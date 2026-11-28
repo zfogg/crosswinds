@@ -1,8 +1,8 @@
 use bevy::{
     prelude::*,
     window::{
-        Monitor, MonitorSelection, PrimaryMonitor, PrimaryWindow, VideoMode, VideoModeSelection,
-        WindowMode, WindowResolution,
+        Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
+        VideoModeSelection, WindowMode, WindowResolution,
     },
 };
 use crosswinds_sim::{DisplayMode, PlayerSettings};
@@ -41,6 +41,11 @@ impl ClientSettings {
         Window {
             title: "Crosswinds — Gale Reach".into(),
             resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
+            present_mode: if self.0.vsync {
+                PresentMode::AutoVsync
+            } else {
+                PresentMode::AutoNoVsync
+            },
             ..default()
         }
     }

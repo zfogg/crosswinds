@@ -54,6 +54,7 @@ pub struct PlayerSettings {
     pub window_width: u32,
     pub window_height: u32,
     pub window_mode: DisplayMode,
+    pub vsync: bool,
 }
 
 impl Default for PlayerSettings {
@@ -71,6 +72,7 @@ impl Default for PlayerSettings {
             window_width: 1280,
             window_height: 720,
             window_mode: DisplayMode::Windowed,
+            vsync: false,
         }
     }
 }
