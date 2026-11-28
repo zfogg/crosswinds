@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 pub enum HeroId { Brann, Sable, Ione }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum AbilityId {
+    BrannShoulderCharge, BrannGuardStance, BrannAnchorSweep, BrannShockwave,
+    SablePiercingShot, SableSidestep, SableSnaringLine, SableVolley,
+    IoneArcingOrb, IoneGroundSlow, IoneShield, IoneStormZone,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Team { Tide, Gale }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -17,7 +24,7 @@ pub struct HeroDefinition {
     pub mana: f32,
     pub attack_range: f32,
     pub attack_damage: f32,
-    pub ability_cost: f32,
+    pub abilities: Vec<(AbilityId, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,9 +60,9 @@ pub struct MatchState {
 impl HeroDefinition {
     pub fn roster() -> [Self; 3] {
         [
-            Self { id: HeroId::Brann, name: "Brann".into(), health: 720.0, mana: 260.0, attack_range: 2.8, attack_damage: 55.0, ability_cost: 45.0 },
-            Self { id: HeroId::Sable, name: "Sable".into(), health: 480.0, mana: 340.0, attack_range: 18.0, attack_damage: 42.0, ability_cost: 60.0 },
-            Self { id: HeroId::Ione, name: "Ione".into(), health: 520.0, mana: 420.0, attack_range: 16.0, attack_damage: 38.0, ability_cost: 70.0 },
+            Self { id: HeroId::Brann, name: "Brann".into(), health: 720.0, mana: 260.0, attack_range: 2.8, attack_damage: 55.0, abilities: vec![(AbilityId::BrannShoulderCharge, 35.0), (AbilityId::BrannGuardStance, 50.0), (AbilityId::BrannAnchorSweep, 65.0), (AbilityId::BrannShockwave, 110.0)] },
+            Self { id: HeroId::Sable, name: "Sable".into(), health: 480.0, mana: 340.0, attack_range: 18.0, attack_damage: 42.0, abilities: vec![(AbilityId::SablePiercingShot, 40.0), (AbilityId::SableSidestep, 30.0), (AbilityId::SableSnaringLine, 55.0), (AbilityId::SableVolley, 100.0)] },
+            Self { id: HeroId::Ione, name: "Ione".into(), health: 520.0, mana: 420.0, attack_range: 16.0, attack_damage: 38.0, abilities: vec![(AbilityId::IoneArcingOrb, 55.0), (AbilityId::IoneGroundSlow, 75.0), (AbilityId::IoneShield, 45.0), (AbilityId::IoneStormZone, 125.0)] },
         ]
     }
 }
@@ -91,10 +98,11 @@ impl MatchState {
         if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 1.0 { self.enemy.health -= self.hero.definition.attack_damage; self.events.push(SimEvent::AttackHit); true } else { false }
     }
 
-    pub fn cast(&mut self) -> bool {
+    pub fn cast(&mut self, ability: AbilityId) -> bool {
         if self.hero.ability_cooldown > 0.0 { return false; }
-        if self.hero.mana < self.hero.definition.ability_cost { self.events.push(SimEvent::NotEnoughMana); return false; }
-        self.hero.mana -= self.hero.definition.ability_cost; self.hero.ability_cooldown = 4.0;
+        let Some((_, cost)) = self.hero.definition.abilities.iter().find(|(id, _)| *id == ability) else { return false; };
+        if self.hero.mana < *cost { self.events.push(SimEvent::NotEnoughMana); return false; }
+        self.hero.mana -= *cost; self.hero.ability_cooldown = 4.0;
         if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 4.0 { self.enemy.health -= self.hero.definition.attack_damage * 2.2; }
         self.events.push(SimEvent::AbilityCast); true
     }

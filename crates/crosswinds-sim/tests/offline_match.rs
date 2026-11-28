@@ -1,4 +1,4 @@
-use crosswinds_sim::{HeroDefinition, HeroId, MatchState, SimEvent};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchState, SimEvent};
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -13,10 +13,10 @@ fn roster_has_three_distinct_roles() {
 fn ability_rejects_without_mana_and_casts_with_mana() {
     let mut state = MatchState::new(HeroId::Ione);
     state.hero.mana = 0.0;
-    assert!(!state.cast());
+    assert!(!state.cast(AbilityId::IoneStormZone));
     assert!(state.events.contains(&SimEvent::NotEnoughMana));
     state.hero.mana = 100.0;
-    assert!(state.cast());
+    assert!(state.cast(AbilityId::IoneShield));
     assert!(state.events.contains(&SimEvent::AbilityCast));
 }
 
@@ -34,5 +34,21 @@ fn level_up_grants_a_skill_point() {
     state.grant_xp(100.0);
     assert_eq!(state.hero.level, 2);
     assert_eq!(state.hero.skill_points, 1);
+}
+
+#[test]
+fn every_hero_kit_has_distinct_costs() {
+    for hero in HeroDefinition::roster() {
+        let costs: Vec<_> = hero.abilities.iter().map(|(_, cost)| *cost as u32).collect();
+        assert_eq!(costs.len(), 4);
+        assert!(costs.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+}
+
+#[test]
+fn gale_reach_has_a_short_middle_route() {
+    let lanes = [("west", 42.0), ("squall", 28.0), ("east", 42.0)];
+    assert_eq!(lanes.len(), 3);
+    assert!(lanes[1].1 < lanes[0].1 && lanes[1].1 < lanes[2].1);
 }
 

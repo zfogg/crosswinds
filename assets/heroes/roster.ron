@@ -6,7 +6,7 @@
         mana: 260.0,
         attack_range: 2.8,
         attack_damage: 55.0,
-        ability_cost: 45.0,
+        abilities: [("BrannShoulderCharge", 35.0), ("BrannGuardStance", 50.0), ("BrannAnchorSweep", 65.0), ("BrannShockwave", 110.0)],
     ),
     (
         id: "Sable",
@@ -15,7 +15,7 @@
         mana: 340.0,
         attack_range: 18.0,
         attack_damage: 42.0,
-        ability_cost: 60.0,
+        abilities: [("SablePiercingShot", 40.0), ("SableSidestep", 30.0), ("SableSnaringLine", 55.0), ("SableVolley", 100.0)],
     ),
     (
         id: "Ione",
@@ -24,7 +24,7 @@
         mana: 420.0,
         attack_range: 16.0,
         attack_damage: 38.0,
-        ability_cost: 70.0,
+        abilities: [("IoneArcingOrb", 55.0), ("IoneGroundSlow", 75.0), ("IoneShield", 45.0), ("IoneStormZone", 125.0)],
     ),
 ]
 

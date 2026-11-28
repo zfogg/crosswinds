@@ -1,6 +1,10 @@
 (
     name: "Gale Reach",
-    lanes: ["west_lane", "east_lane"],
+    lanes: [
+        (id: "west_lane", length: 42.0, waypoints: [(-20.0, 0.0, -7.0), (-8.0, 0.0, -7.0), (8.0, 0.0, -7.0), (20.0, 0.0, -7.0)]),
+        (id: "squall_lane", length: 28.0, waypoints: [(-14.0, 0.0, 0.0), (-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), (14.0, 0.0, 0.0)]),
+        (id: "east_lane", length: 42.0, waypoints: [(-20.0, 0.0, 7.0), (-8.0, 0.0, 7.0), (8.0, 0.0, 7.0), (20.0, 0.0, 7.0)]),
+    ],
     anchor: (position: (0.0, 0.0, 0.0), open_seconds: 18.0, closed_seconds: 12.0),
     cores: [(team: "Tide", position: (-15.0, 0.0, 0.0)), (team: "Gale", position: (15.0, 0.0, 0.0))],
 )

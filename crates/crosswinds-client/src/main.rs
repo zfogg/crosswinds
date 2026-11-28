@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::{HeroId, MatchState};
+use crosswinds_sim::{AbilityId, HeroId, MatchState};
 
 #[derive(Resource)] struct Game(MatchState);
 #[derive(Component)] struct Hero;
@@ -23,7 +23,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(enemy_mat), Transform::from_xyz(8.0, 1.0, 0.0)));
 }
 
-fn input(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) { let mut dir = Vec3::ZERO; if keys.pressed(KeyCode::KeyW) { dir.z -= 1.0; } if keys.pressed(KeyCode::KeyS) { dir.z += 1.0; } if keys.pressed(KeyCode::KeyA) { dir.x -= 1.0; } if keys.pressed(KeyCode::KeyD) { dir.x += 1.0; } if dir.length_squared() > 0.0 { game.0.hero.position += dir.normalize() * 0.12; } if keys.just_pressed(KeyCode::Space) { game.0.attack(); } if keys.just_pressed(KeyCode::KeyQ) { game.0.cast(); } }
+fn input(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) { let mut dir = Vec3::ZERO; if keys.pressed(KeyCode::KeyW) { dir.z -= 1.0; } if keys.pressed(KeyCode::KeyS) { dir.z += 1.0; } if keys.pressed(KeyCode::KeyA) { dir.x -= 1.0; } if keys.pressed(KeyCode::KeyD) { dir.x += 1.0; } if dir.length_squared() > 0.0 { game.0.hero.position += dir.normalize() * 0.12; } if keys.just_pressed(KeyCode::Space) { game.0.attack(); } if keys.just_pressed(KeyCode::KeyQ) { game.0.cast(AbilityId::SablePiercingShot); } }
 fn tick(time: Res<Time>, mut game: ResMut<Game>) { game.0.tick(time.delta_secs()); }
 fn follow_camera(mut hero: Query<&mut Transform, With<Hero>>, game: Res<Game>) { if let Ok(mut t) = hero.single_mut() { t.translation = game.0.hero.position; } }
 
