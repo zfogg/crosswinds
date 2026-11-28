@@ -6,6 +6,7 @@
         mana: 260.0,
         attack_range: 2.8,
         attack_damage: 55.0,
+        attack_windup: 0.28,
         abilities: [
             (BrannShoulderCharge, 35.0),
             (BrannGuardStance, 50.0),
@@ -20,6 +21,7 @@
         mana: 340.0,
         attack_range: 18.0,
         attack_damage: 42.0,
+        attack_windup: 0.13,
         abilities: [
             (SablePiercingShot, 40.0),
             (SableSidestep, 30.0),
@@ -34,6 +36,7 @@
         mana: 420.0,
         attack_range: 16.0,
         attack_damage: 38.0,
+        attack_windup: 0.18,
         abilities: [
             (IoneArcingOrb, 55.0),
             (IoneGroundSlow, 75.0),

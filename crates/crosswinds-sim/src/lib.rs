@@ -4,6 +4,9 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+mod projectiles;
+use projectiles::{Bolt, hits_hero};
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
     Brann,
@@ -109,6 +112,7 @@ pub struct HeroDefinition {
     pub mana: f32,
     pub attack_range: f32,
     pub attack_damage: f32,
+    pub attack_windup: f32,
     pub abilities: Vec<(AbilityId, f32)>,
 }
 
@@ -130,6 +134,10 @@ pub struct HeroState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimEvent {
     AttackHit,
+    AttackStarted,
+    AttackCanceled,
+    AttackReleased,
+    AttackMissed,
     AbilityCast,
     NotEnoughMana,
     LevelUp,
@@ -152,6 +160,15 @@ pub struct MatchState {
     pub minions_spawned: u32,
     pub outcome: MatchOutcome,
     pub aim_direction: Vec3,
+    bolts: Vec<Bolt>,
+    pending_attack: Option<AttackWindup>,
+}
+
+#[derive(Debug)]
+struct AttackWindup {
+    duration: f32,
+    remaining: f32,
+    direction: Vec3,
 }
 
 impl HeroDefinition {
@@ -212,6 +229,8 @@ impl MatchState {
             minions_spawned: 0,
             outcome: MatchOutcome::InProgress,
             aim_direction: Vec3::X,
+            bolts: Vec::new(),
+            pending_attack: None,
         }
     }
 
@@ -244,14 +263,18 @@ impl MatchState {
             self.minions_spawned += 1;
             self.gale_core = (self.gale_core - 8.0).max(0.0);
         }
-        if self.enemy.health < self.enemy.definition.health * 0.25 {
+        let enemy_start = self.enemy.position;
+        if self.enemy.health > 0.0 && self.enemy.health < self.enemy.definition.health * 0.25 {
             self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0);
             self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
-        } else if self.enemy.position.distance(self.hero.position)
-            <= self.enemy.definition.attack_range
+        } else if self.enemy.health > 0.0
+            && self.enemy.position.distance(self.hero.position)
+                <= self.enemy.definition.attack_range
         {
             self.tide_core = (self.tide_core - dt * 1.5).max(0.0);
         }
+        self.advance_bolts(dt, enemy_start);
+        self.advance_attack(dt);
         if self.enemy.health <= 0.0 {
             self.grant_xp(75.0);
             self.enemy.health = self.enemy.definition.health;
@@ -271,19 +294,100 @@ impl MatchState {
     }
 
     pub fn attack(&mut self) -> bool {
-        if self.hero.attack_cooldown > 0.0 {
+        if self.hero.attack_cooldown > 0.0
+            || self.hero.health <= 0.0
+            || self.pending_attack.is_some()
+        {
             return false;
         }
-        self.hero.attack_cooldown = 0.65;
-        if self.hero.position.distance(self.enemy.position)
-            <= self.hero.definition.attack_range + 1.0
+        let duration = self.hero.definition.attack_windup;
+        self.pending_attack = Some(AttackWindup {
+            duration,
+            remaining: duration,
+            direction: self.aim_direction,
+        });
+        self.hero.attack_cooldown = duration + 0.37;
+        self.events.push(SimEvent::AttackStarted);
+        true
+    }
+
+    pub fn attack_windup_fraction(&self) -> Option<f32> {
+        self.pending_attack
+            .as_ref()
+            .map(|attack| 1.0 - (attack.remaining / attack.duration).clamp(0.0, 1.0))
+    }
+
+    fn advance_attack(&mut self, dt: f32) {
+        let Some(attack) = &mut self.pending_attack else {
+            return;
+        };
+        if self.hero.health <= 0.0 {
+            self.pending_attack = None;
+            self.events.push(SimEvent::AttackCanceled);
+            return;
+        }
+        attack.remaining -= dt;
+        if attack.remaining > 0.0 {
+            return;
+        }
+        let direction = attack.direction;
+        self.pending_attack = None;
+        self.release_attack(direction);
+    }
+
+    fn release_attack(&mut self, direction: Vec3) {
+        self.events.push(SimEvent::AttackReleased);
+        if self.hero.definition.id != HeroId::Brann {
+            self.bolts.push(Bolt {
+                position: self.hero.position,
+                direction,
+                speed: 30.0,
+                remaining: self.hero.definition.attack_range,
+                damage: self.hero.definition.attack_damage,
+            });
+            return;
+        }
+
+        let offset = self.enemy.position - self.hero.position;
+        if self.enemy.health > 0.0
+            && offset.length() <= self.hero.definition.attack_range
+            && offset.normalize_or_zero().dot(direction) >= 0.35
         {
             self.enemy.health -= self.hero.definition.attack_damage;
             self.events.push(SimEvent::AttackHit);
-            true
         } else {
-            false
+            self.events.push(SimEvent::AttackMissed);
         }
+    }
+
+    pub fn bolt_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.bolts.iter().map(|bolt| bolt.position)
+    }
+
+    fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
+        self.bolts.retain_mut(|bolt| {
+            let full_step = bolt.speed * dt;
+            let distance = full_step.min(bolt.remaining);
+            let end = bolt.position + bolt.direction * distance;
+            let fraction = if full_step > 0.0 {
+                distance / full_step
+            } else {
+                0.0
+            };
+            let enemy_end = enemy_start.lerp(self.enemy.position, fraction);
+            if self.enemy.health > 0.0 && hits_hero(bolt.position, end, enemy_start, enemy_end) {
+                self.enemy.health -= bolt.damage;
+                self.events.push(SimEvent::AttackHit);
+                return false;
+            }
+            bolt.position = end;
+            bolt.remaining -= distance;
+            if bolt.remaining <= 0.0 {
+                self.events.push(SimEvent::AttackMissed);
+                return false;
+            }
+            true
+        });
     }
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
@@ -298,9 +402,8 @@ impl MatchState {
                 }
             }
             MatchCommand::Aim { direction } => {
-                let direction = Vec3::from_array(direction);
-                if direction.length_squared() > 0.0 {
-                    self.aim_direction = direction.normalize();
+                if let Some(direction) = Vec3::from_array(direction).try_normalize() {
+                    self.aim_direction = direction;
                     true
                 } else {
                     false

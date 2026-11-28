@@ -1,0 +1,54 @@
+use crosswinds_sim::{HeroId, MatchCommand, MatchState, SimEvent};
+use glam::Vec3;
+
+#[test]
+fn melee_damage_lands_once_at_the_end_of_windup() {
+    let mut game = MatchState::new(HeroId::Brann);
+    game.enemy.position = game.hero.position + Vec3::X * 2.0;
+    let before = game.enemy.health;
+    let windup = game.hero.definition.attack_windup;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    assert!(!game.apply_command(MatchCommand::BasicAttack));
+    assert!(game.events.contains(&SimEvent::AttackStarted));
+
+    game.tick(windup * 0.5);
+    assert_eq!(game.enemy.health, before);
+    assert!(!game.events.contains(&SimEvent::AttackReleased));
+    game.tick(windup * 0.5);
+    let after = before - game.hero.definition.attack_damage;
+    assert_eq!(game.enemy.health, after);
+    assert!(game.events.contains(&SimEvent::AttackReleased));
+    assert!(game.events.contains(&SimEvent::AttackHit));
+    game.tick(1.0 / 60.0);
+    assert_eq!(game.enemy.health, after);
+}
+
+#[test]
+fn melee_target_can_leave_range_during_windup() {
+    let mut game = MatchState::new(HeroId::Brann);
+    game.enemy.position = game.hero.position + Vec3::X * 2.0;
+    let before = game.enemy.health;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.enemy.position += Vec3::X * 3.0;
+    game.tick(game.hero.definition.attack_windup);
+    assert_eq!(game.enemy.health, before);
+    assert!(game.events.contains(&SimEvent::AttackMissed));
+}
+
+#[test]
+fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.enemy.position = game.hero.position + Vec3::X * 10.0;
+    let before = game.enemy.health;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    assert_eq!(game.bolt_positions().count(), 1);
+    assert_eq!(game.enemy.health, before);
+    game.tick(0.5);
+    assert_eq!(game.bolt_positions().count(), 0);
+    assert_eq!(
+        game.enemy.health,
+        before - game.hero.definition.attack_damage
+    );
+    assert!(game.events.contains(&SimEvent::AttackHit));
+}
