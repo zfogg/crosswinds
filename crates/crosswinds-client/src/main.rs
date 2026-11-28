@@ -2,6 +2,7 @@ use avian3d::prelude::*;
 use bevy::{input::InputSystems, prelude::*, window::PrimaryWindow};
 use crosswinds_sim::{HeroId, MatchCommand, MatchState};
 
+mod reticle;
 mod settings;
 
 #[derive(Resource)]
@@ -49,9 +50,17 @@ fn main() {
         .insert_resource(previous)
         .init_resource::<PlayerInput>()
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, reticle::spawn_reticle))
         .add_systems(PreUpdate, sample_input.after(InputSystems))
-        .add_systems(Update, (present_actors, present_bolts, update_hud))
+        .add_systems(
+            Update,
+            (
+                present_actors,
+                present_bolts,
+                update_hud,
+                reticle::update_reticle,
+            ),
+        )
         .add_systems(
             Update,
             (settings::select_display_mode, settings::apply_display_mode).chain(),
@@ -175,22 +184,17 @@ fn sample_input(
         pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
     );
     if mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Space) {
+        let origin = Vec3::from_array(game.0.hero.position.to_array());
         if let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single())
-            && let Some(cursor) = window.cursor_position()
-            && let Ok(ray) = camera.viewport_to_world(transform, cursor)
+            && let Some((_, direction)) = reticle::cursor_aim(window, camera, transform, origin)
         {
-            let origin = Vec3::from_array(game.0.hero.position.to_array());
-            if ray.direction.y < -0.001 {
-                let distance = (origin.y - ray.origin.y) / ray.direction.y;
-                if distance > 0.0 {
-                    let target = ray.get_point(distance);
-                    input.pending.push(MatchCommand::Aim {
-                        direction: (target - origin).to_array(),
-                    });
-                }
-            }
+            input.pending.push(MatchCommand::Aim {
+                direction: direction.to_array(),
+            });
+            input.pending.push(MatchCommand::BasicAttack);
+        } else if keys.just_pressed(KeyCode::Space) {
+            input.pending.push(MatchCommand::BasicAttack);
         }
-        input.pending.push(MatchCommand::BasicAttack);
     }
 
     let slots = [
