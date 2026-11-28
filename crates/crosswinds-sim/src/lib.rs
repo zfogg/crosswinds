@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 mod projectiles;
-use projectiles::{Bolt, hits_hero};
+mod terrain;
+use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction};
+pub use terrain::{Terrain, TerrainBox};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
@@ -138,6 +140,7 @@ pub enum SimEvent {
     AttackCanceled,
     AttackReleased,
     AttackMissed,
+    AttackBlocked,
     AbilityCast,
     NotEnoughMana,
     LevelUp,
@@ -353,6 +356,17 @@ impl MatchState {
             && offset.length() <= self.hero.definition.attack_range
             && offset.normalize_or_zero().dot(direction) >= 0.35
         {
+            if Terrain::gale_reach()
+                .sphere_cast(
+                    self.hero.position.to_array(),
+                    self.enemy.position.to_array(),
+                    0.02,
+                )
+                .is_some()
+            {
+                self.events.push(SimEvent::AttackBlocked);
+                return;
+            }
             self.enemy.health -= self.hero.definition.attack_damage;
             self.events.push(SimEvent::AttackHit);
         } else {
@@ -375,7 +389,21 @@ impl MatchState {
                 0.0
             };
             let enemy_end = enemy_start.lerp(self.enemy.position, fraction);
-            if self.enemy.health > 0.0 && hits_hero(bolt.position, end, enemy_start, enemy_end) {
+            let wall = Terrain::gale_reach().sphere_cast(
+                bolt.position.to_array(),
+                end.to_array(),
+                BOLT_RADIUS,
+            );
+            let hero = if self.enemy.health > 0.0 {
+                hero_hit_fraction(bolt.position, end, enemy_start, enemy_end)
+            } else {
+                None
+            };
+            if wall.is_some_and(|fraction| hero.is_none_or(|hit| fraction <= hit)) {
+                self.events.push(SimEvent::AttackBlocked);
+                return false;
+            }
+            if hero.is_some() {
                 self.enemy.health -= bolt.damage;
                 self.events.push(SimEvent::AttackHit);
                 return false;

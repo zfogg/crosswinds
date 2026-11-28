@@ -52,3 +52,33 @@ fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
     );
     assert!(game.events.contains(&SimEvent::AttackHit));
 }
+
+#[test]
+fn cover_stops_a_bolt_before_it_reaches_a_hero_in_the_same_sweep() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
+    game.enemy.position = Vec3::new(0.0, 1.0, -2.6);
+    let before = game.enemy.health;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    game.tick(0.5);
+    assert_eq!(game.enemy.health, before);
+    assert_eq!(game.bolt_positions().count(), 0);
+    assert!(game.events.contains(&SimEvent::AttackBlocked));
+}
+
+#[test]
+fn a_hero_in_front_of_cover_is_hit_before_the_wall() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
+    game.enemy.position = Vec3::new(-6.0, 1.0, -2.6);
+    let before = game.enemy.health;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    game.tick(0.5);
+    assert_eq!(
+        game.enemy.health,
+        before - game.hero.definition.attack_damage
+    );
+    assert!(game.events.contains(&SimEvent::AttackHit));
+}

@@ -7,4 +7,5 @@ edition.workspace = true
 glam.workspace = true
 serde.workspace = true
 ron.workspace = true
+parry3d.workspace = true
 

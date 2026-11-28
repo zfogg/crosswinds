@@ -1,6 +1,6 @@
 use avian3d::prelude::*;
 use bevy::{input::InputSystems, prelude::*, window::PrimaryWindow};
-use crosswinds_sim::{HeroId, MatchCommand, MatchState};
+use crosswinds_sim::{HeroId, MatchCommand, MatchState, Terrain};
 
 mod reticle;
 mod settings;
@@ -88,13 +88,20 @@ fn setup(
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     let island = materials.add(Color::srgb(0.07, 0.16, 0.22));
-    commands.spawn((
-        RigidBody::Static,
-        Collider::cuboid(42.0, 1.0, 20.0),
-        Mesh3d(meshes.add(Cuboid::new(42.0, 1.0, 20.0))),
-        MeshMaterial3d(island.clone()),
-        Transform::from_xyz(0.0, -0.5, 0.0),
-    ));
+    let cover = materials.add(Color::srgb(0.23, 0.29, 0.32));
+    let terrain = Terrain::gale_reach();
+    for (solid, material) in std::iter::once((&terrain.ground, &island))
+        .chain(terrain.cover.iter().map(|solid| (solid, &cover)))
+    {
+        let [width, height, depth] = solid.size;
+        commands.spawn((
+            RigidBody::Static,
+            Collider::cuboid(width, height, depth),
+            Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
+            MeshMaterial3d(material.clone()),
+            Transform::from_translation(Vec3::from_array(solid.center)),
+        ));
+    }
     let lane = materials.add(Color::srgb(0.12, 0.28, 0.34));
     for z in [-7.0, 0.0, 7.0] {
         let width = if z == 0.0 { 28.0 } else { 42.0 };
@@ -259,8 +266,14 @@ fn present_actors(
         };
     }
     if let Ok(mut transform) = camera.single_mut() {
-        transform.translation = hero + Vec3::new(0.0, 11.0, 14.0);
-        transform.look_at(hero + Vec3::new(0.0, 0.8, 0.0), Vec3::Y);
+        let focus = hero + Vec3::Y * 0.8;
+        let boom = Vec3::new(0.0, 10.2, 14.0);
+        let desired = focus + boom;
+        let clearance = Terrain::gale_reach()
+            .sphere_cast(focus.to_array(), desired.to_array(), 0.25)
+            .map_or(1.0, |hit| (hit - 0.01).max(0.0));
+        transform.translation = focus + boom * clearance;
+        transform.look_to(-boom, Vec3::Y);
     }
 }
 
