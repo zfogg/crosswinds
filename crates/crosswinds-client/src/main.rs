@@ -3,12 +3,15 @@ use crosswinds_sim::{AbilityId, HeroId, MatchState};
 
 #[derive(Resource)] struct Game(MatchState);
 #[derive(Component)] struct Hero;
+#[derive(Component)] struct HudText;
 
 fn main() {
     App::new().add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "Crosswinds — Gale Reach".into(), resolution: (1280, 720).into(), ..default() }), ..default() }))
         .insert_resource(Game(MatchState::new(HeroId::Sable)))
+        .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, setup)
-        .add_systems(Update, (input, tick, follow_camera))
+        .add_systems(Update, (input, follow_camera, update_hud))
+        .add_systems(FixedUpdate, tick)
         .run();
 }
 
@@ -36,9 +39,12 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         };
         commands.spawn((Mesh3d(meshes.add(Cylinder::new(0.45, 0.12))), MeshMaterial3d(materials.add(color)), Transform::from_xyz(-8.0 + index as f32 * 3.0, 0.08, -9.0)));
     }
+    commands.spawn((Text::new("CROSSWINDS // GALE REACH"), TextFont { font_size: 22.0, ..default() }, TextColor(Color::srgb(0.7, 0.9, 1.0)), Node { position_type: PositionType::Absolute, top: Val::Px(18.0), left: Val::Px(24.0), ..default() }));
+    commands.spawn((Text::new("Loading match telemetry..."), HudText, TextFont { font_size: 16.0, ..default() }, TextColor(Color::WHITE), Node { position_type: PositionType::Absolute, bottom: Val::Px(22.0), left: Val::Px(24.0), ..default() }));
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) { let mut dir = Vec3::ZERO; if keys.pressed(KeyCode::KeyW) { dir.z -= 1.0; } if keys.pressed(KeyCode::KeyS) { dir.z += 1.0; } if keys.pressed(KeyCode::KeyA) { dir.x -= 1.0; } if keys.pressed(KeyCode::KeyD) { dir.x += 1.0; } if dir.length_squared() > 0.0 { game.0.hero.position += dir.normalize() * 0.12; } if keys.just_pressed(KeyCode::Space) { game.0.attack(); } if keys.just_pressed(KeyCode::Digit1) { game.0.cast(AbilityId::SablePiercingShot); } if keys.just_pressed(KeyCode::Digit2) { game.0.cast(AbilityId::SableSidestep); } if keys.just_pressed(KeyCode::Digit3) { game.0.cast(AbilityId::SableSnaringLine); } if keys.just_pressed(KeyCode::Digit4) { game.0.cast(AbilityId::SableVolley); } }
-fn tick(time: Res<Time>, mut game: ResMut<Game>) { game.0.tick(time.delta_secs()); }
+fn tick(time: Res<Time<Fixed>>, mut game: ResMut<Game>) { game.0.tick(time.delta_secs()); }
 fn follow_camera(mut hero: Query<&mut Transform, With<Hero>>, game: Res<Game>) { if let Ok(mut t) = hero.single_mut() { t.translation = game.0.hero.position; } }
+fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) { let Ok(mut label) = labels.single_mut() else { return; }; let hero = &game.0.hero; **label = format!("{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  CD {:.1}s  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}  [WASD] move [SPACE] attack [1-4] abilities", hero.definition.name, hero.health, hero.definition.health, hero.mana, hero.definition.mana, hero.level, hero.skill_points, hero.ability_cooldown, if game.0.anchor_open { "OPEN" } else { "CLOSED" }, game.0.anchor_timer, game.0.tide_core, game.0.gale_core); }
 
