@@ -73,7 +73,7 @@ fn setup(
     commands.spawn((
         DirectionalLight {
             illuminance: 18_000.0,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -132,7 +132,7 @@ fn setup(
     commands.spawn((
         Text::new("CROSSWINDS // GALE REACH"),
         TextFont {
-            font_size: 22.0,
+            font_size: bevy::text::FontSize::Px(22.0),
             ..default()
         },
         TextColor(Color::srgb(0.7, 0.9, 1.0)),
@@ -147,7 +147,7 @@ fn setup(
         Text::new("Loading match telemetry..."),
         HudText,
         TextFont {
-            font_size: 16.0,
+            font_size: bevy::text::FontSize::Px(16.0),
             ..default()
         },
         TextColor(Color::WHITE),
