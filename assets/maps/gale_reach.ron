@@ -1,0 +1,7 @@
+(
+    name: "Gale Reach",
+    lanes: ["west_lane", "east_lane"],
+    anchor: (position: (0.0, 0.0, 0.0), open_seconds: 18.0, closed_seconds: 12.0),
+    cores: [(team: "Tide", position: (-15.0, 0.0, 0.0)), (team: "Gale", position: (15.0, 0.0, 0.0))],
+)
+

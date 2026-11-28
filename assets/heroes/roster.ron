@@ -1,0 +1,30 @@
+[
+    (
+        id: "Brann",
+        name: "Brann, Anchor Keeper",
+        health: 720.0,
+        mana: 260.0,
+        attack_range: 2.8,
+        attack_damage: 55.0,
+        ability_cost: 45.0,
+    ),
+    (
+        id: "Sable",
+        name: "Sable, Rigging Scout",
+        health: 480.0,
+        mana: 340.0,
+        attack_range: 18.0,
+        attack_damage: 42.0,
+        ability_cost: 60.0,
+    ),
+    (
+        id: "Ione",
+        name: "Ione, Storm Caller",
+        health: 520.0,
+        mana: 420.0,
+        attack_range: 16.0,
+        attack_damage: 38.0,
+        ability_cost: 70.0,
+    ),
+]
+
