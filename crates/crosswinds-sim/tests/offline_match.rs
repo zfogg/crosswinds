@@ -1,4 +1,4 @@
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, StatusEffect};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, PlayerSettings, SimEvent, StatusEffect};
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -82,5 +82,12 @@ fn core_break_ends_match_and_rematch_resets_it() {
     assert!(state.apply_command(MatchCommand::Rematch));
     assert_eq!(state.outcome, MatchOutcome::InProgress);
     assert_eq!(state.gale_core, 1000.0);
+}
+
+#[test]
+fn default_settings_are_remappable_and_window_safe() {
+    let settings = PlayerSettings::default();
+    assert_eq!(settings.ability_keys, ["1", "2", "3", "4"]);
+    assert!(settings.window_width >= 640 && settings.window_height >= 360);
 }
 
