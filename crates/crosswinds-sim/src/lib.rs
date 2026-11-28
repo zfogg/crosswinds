@@ -45,6 +45,9 @@ pub struct MatchState {
     pub anchor_open: bool,
     pub anchor_timer: f32,
     pub events: Vec<SimEvent>,
+    pub tide_core: f32,
+    pub gale_core: f32,
+    pub minions_spawned: u32,
 }
 
 impl HeroDefinition {
@@ -65,7 +68,7 @@ impl MatchState {
             time: 0.0,
             hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
             enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
-            anchor_open: false, anchor_timer: 12.0, events: Vec::new(),
+            anchor_open: false, anchor_timer: 12.0, events: Vec::new(), tide_core: 1000.0, gale_core: 1000.0, minions_spawned: 0,
         }
     }
 
@@ -77,6 +80,9 @@ impl MatchState {
         self.hero.ability_cooldown = (self.hero.ability_cooldown - dt).max(0.0);
         self.anchor_timer -= dt;
         if self.anchor_timer <= 0.0 { self.anchor_open = !self.anchor_open; self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 }; self.events.push(SimEvent::AnchorOpened); }
+        if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 { self.minions_spawned += 1; self.gale_core = (self.gale_core - 8.0).max(0.0); }
+        if self.enemy.health < self.enemy.definition.health * 0.25 { self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0); self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health); }
+        else if self.enemy.position.distance(self.hero.position) <= self.enemy.definition.attack_range { self.tide_core = (self.tide_core - dt * 1.5).max(0.0); }
     }
 
     pub fn attack(&mut self) -> bool {
