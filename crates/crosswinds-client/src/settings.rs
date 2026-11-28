@@ -41,9 +41,18 @@ impl ClientSettings {
         Window {
             title: "Crosswinds — Gale Reach".into(),
             resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
-            decorations: !self.0.fullscreen,
+            mode: if self.0.fullscreen_windowed {
+                WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+            } else {
+                WindowMode::Windowed
+            },
+            decorations: !self.0.fullscreen && !self.0.fullscreen_windowed,
             ..default()
         }
+    }
+
+    fn requests_exclusive_fullscreen(&self) -> bool {
+        self.0.fullscreen && !self.0.fullscreen_windowed
     }
 }
 
@@ -61,7 +70,7 @@ pub(crate) fn apply_fullscreen(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut applied: Local<bool>,
 ) {
-    if *applied || !settings.0.fullscreen {
+    if *applied || !settings.requests_exclusive_fullscreen() {
         return;
     }
     // Winit publishes monitor video modes after it starts.
@@ -109,6 +118,23 @@ mod tests {
         assert_eq!(defaults, PlayerSettings::default());
         let legacy: PlayerSettings = ron::from_str("(window_width: 1920, window_height: 1080)").unwrap();
         assert!(!legacy.fullscreen);
+        assert!(!legacy.fullscreen_windowed);
         assert_eq!(legacy.window_width, 1920);
+    }
+
+    #[test]
+    fn fullscreen_windowed_takes_precedence_and_has_no_decorations() {
+        let settings = ClientSettings(PlayerSettings {
+            fullscreen: true,
+            fullscreen_windowed: true,
+            ..PlayerSettings::default()
+        });
+        let window = settings.window();
+        assert_eq!(
+            window.mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
+        );
+        assert!(!window.decorations);
+        assert!(!settings.requests_exclusive_fullscreen());
     }
 }
