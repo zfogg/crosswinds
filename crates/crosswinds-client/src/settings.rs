@@ -38,17 +38,16 @@ impl ClientSettings {
     }
 
     pub(crate) fn window(&self) -> Window {
-        Window {
+        let mut window = Window {
             title: "Crosswinds — Gale Reach".into(),
             resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
-            mode: if self.0.fullscreen_windowed {
-                WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
-            } else {
-                WindowMode::Windowed
-            },
-            decorations: !self.0.fullscreen && !self.0.fullscreen_windowed,
+            decorations: !self.requests_exclusive_fullscreen(),
             ..default()
+        };
+        if self.0.fullscreen_windowed {
+            window.set_maximized(true);
         }
+        window
     }
 
     fn requests_exclusive_fullscreen(&self) -> bool {
@@ -123,18 +122,16 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_windowed_takes_precedence_and_has_no_decorations() {
+    fn fullscreen_windowed_maximizes_a_decorated_window() {
         let settings = ClientSettings(PlayerSettings {
             fullscreen: true,
             fullscreen_windowed: true,
             ..PlayerSettings::default()
         });
-        let window = settings.window();
-        assert_eq!(
-            window.mode,
-            WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
-        );
-        assert!(!window.decorations);
+        let mut window = settings.window();
+        assert_eq!(window.mode, WindowMode::Windowed);
+        assert!(window.decorations);
+        assert_eq!(window.internal.take_maximize_request(), Some(true));
         assert!(!settings.requests_exclusive_fullscreen());
     }
 }

@@ -16,7 +16,7 @@ cargo test --workspace
 
 Set `fullscreen: true` in `assets/settings.ron` and restart the client to use exclusive fullscreen on the primary display. Set `window_width` and `window_height` in physical pixels. The client selects an exact display mode at the highest available refresh rate and renders to the window at that resolution. If the display does not expose an exact mode, the client logs a warning and opens in windowed mode.
 
-Set `fullscreen_windowed: true` for borderless fullscreen at the primary display's current physical resolution. This takes precedence if both fullscreen settings are enabled. Set both to `false` for a decorated window at the configured size.
+Set `fullscreen_windowed: true` to start maximized with the title bar and native window borders. The OS sets the maximized size and the client renders at the resulting physical client-area resolution. This takes precedence if both fullscreen settings are enabled. Set both to `false` for a decorated window at the configured size.
 
 The `crosswinds-sim` crate is intentionally window-free and owns match state, vitals, combat commands, XP, cores, waves, and the anchor clock. The Bevy client is a presentation shell over that model, leaving a clean seam for a future authoritative `crosswinds-server`.
 
