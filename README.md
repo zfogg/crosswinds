@@ -22,7 +22,7 @@ Set `window_mode` in `assets/settings.ron` for startup, or switch live with F9, 
 
 Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
 
-In the current arena, move with WASD and aim with the mouse. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target.
+In the current arena, click the window to capture the mouse and aim with the centered reticle. Escape releases the mouse. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover.
 
 The `crosswinds-sim` crate is intentionally window-free and owns match state, vitals, combat commands, XP, cores, waves, and the anchor clock. The Bevy client is a presentation shell over that model, leaving a clean seam for a future authoritative `crosswinds-server`.
 

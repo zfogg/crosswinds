@@ -383,6 +383,22 @@ impl MatchState {
         self.bolts.iter().map(|bolt| bolt.position)
     }
 
+    /// Returns the first terrain or enemy-hero point under the camera reticle.
+    /// Combat still launches a fresh sweep from the caster.
+    pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
+        let start = Vec3::from_array(camera_origin);
+        let end = Vec3::from_array(ray_end);
+        let wall = Terrain::gale_reach()
+            .sphere_cast(camera_origin, ray_end, 0.01)
+            .unwrap_or(1.0);
+        let hero = if self.enemy.health > 0.0 {
+            hero_hit_fraction(start, end, self.enemy.position, self.enemy.position).unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        start.lerp(end, wall.min(hero)).to_array()
+    }
+
     fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
         self.bolts.retain_mut(|bolt| {
             let full_step = bolt.speed * dt;

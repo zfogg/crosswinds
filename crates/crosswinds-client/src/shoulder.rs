@@ -1,0 +1,82 @@
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+};
+use crosswinds_sim::Terrain;
+
+use crate::settings::ClientSettings;
+
+#[derive(Resource)]
+pub(crate) struct ShoulderLook {
+    yaw: f32,
+    pitch: f32,
+    pub(crate) captured: bool,
+    pub(crate) attack_ready: bool,
+}
+
+impl Default for ShoulderLook {
+    fn default() -> Self {
+        Self {
+            yaw: -std::f32::consts::FRAC_PI_2,
+            pitch: -0.16,
+            captured: false,
+            attack_ready: false,
+        }
+    }
+}
+
+impl ShoulderLook {
+    pub(crate) fn heading(&self) -> Quat {
+        Quat::from_rotation_y(self.yaw)
+    }
+
+    pub(crate) fn camera(&self, hero: Vec3) -> Transform {
+        let heading = self.heading();
+        let rotation = heading * Quat::from_rotation_x(self.pitch);
+        let focus = hero + Vec3::Y * 0.78;
+        let boom = heading * Vec3::X * 0.88 + rotation * Vec3::Z * 4.6;
+        let desired = focus + boom;
+        let clearance = Terrain::gale_reach()
+            .sphere_cast(focus.to_array(), desired.to_array(), 0.25)
+            .map_or(1.0, |hit| (hit - 0.01).max(0.0));
+        Transform::from_translation(focus + boom * clearance).with_rotation(rotation)
+    }
+}
+
+pub(crate) fn update_look(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    settings: Res<ClientSettings>,
+    mut window: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut look: ResMut<ShoulderLook>,
+) {
+    let Ok((window, mut cursor)) = window.single_mut() else {
+        return;
+    };
+    let was_captured = look.captured;
+    if !window.focused || keys.just_pressed(KeyCode::Escape) {
+        look.captured = false;
+    } else if mouse.just_pressed(MouseButton::Left) {
+        look.captured = true;
+    }
+    look.attack_ready = look.captured && was_captured;
+    let grab = if look.captured {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != grab || cursor.visible == look.captured {
+        cursor.grab_mode = grab;
+        cursor.visible = !look.captured;
+    }
+
+    if look.attack_ready {
+        let (sensitivity, invert_y) = settings.mouse_look();
+        let scale = 0.0025 * sensitivity;
+        let vertical = if invert_y { -1.0 } else { 1.0 };
+        look.yaw = (look.yaw - motion.delta.x * scale).rem_euclid(std::f32::consts::TAU);
+        look.pitch = (look.pitch - motion.delta.y * scale * vertical).clamp(-1.15, 0.9);
+    }
+}

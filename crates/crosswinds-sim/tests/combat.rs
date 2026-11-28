@@ -82,3 +82,24 @@ fn a_hero_in_front_of_cover_is_hit_before_the_wall() {
     );
     assert!(game.events.contains(&SimEvent::AttackHit));
 }
+
+#[test]
+fn a_clear_camera_ray_cannot_shoot_around_cover_from_the_hero_origin() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-5.8, 1.0, -2.6);
+    game.enemy.position = Vec3::new(-1.0, 1.0, -2.6);
+    let camera = Vec3::new(-5.8, 1.0, -6.0);
+    let ray_end = camera + (game.enemy.position - camera) * 4.0;
+    let aim = Vec3::from_array(game.aim_point(camera.to_array(), ray_end.to_array()));
+    assert!(aim.distance(game.enemy.position) < 0.8);
+
+    let health = game.enemy.health;
+    game.apply_command(MatchCommand::Aim {
+        direction: (aim - game.hero.position).to_array(),
+    });
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    game.tick(0.5);
+    assert_eq!(game.enemy.health, health);
+    assert!(game.events.contains(&SimEvent::AttackBlocked));
+}

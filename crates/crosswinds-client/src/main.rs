@@ -1,11 +1,13 @@
 use avian3d::prelude::*;
-use bevy::{input::InputSystems, prelude::*, window::PrimaryWindow};
+use bevy::{input::InputSystems, prelude::*};
 use crosswinds_sim::{
     HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MatchCommand, MatchState, Terrain,
 };
 
 mod reticle;
 mod settings;
+mod shoulder;
+use shoulder::ShoulderLook;
 
 #[derive(Resource)]
 struct Game(MatchState);
@@ -51,9 +53,15 @@ fn main() {
         .insert_resource(Game(game))
         .insert_resource(previous)
         .init_resource::<PlayerInput>()
+        .init_resource::<ShoulderLook>()
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, (setup, reticle::spawn_reticle))
-        .add_systems(PreUpdate, sample_input.after(InputSystems))
+        .add_systems(
+            PreUpdate,
+            (shoulder::update_look, sample_input)
+                .chain()
+                .after(InputSystems),
+        )
         .add_systems(
             Update,
             (
@@ -181,40 +189,41 @@ fn setup(
 fn sample_input(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
-    window: Query<&Window, With<PrimaryWindow>>,
-    camera: Query<(&Camera, &GlobalTransform), With<CameraRig>>,
+    look: Res<ShoulderLook>,
     game: Res<Game>,
     mut input: ResMut<PlayerInput>,
 ) {
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
-    input.movement = Vec3::new(
-        pressed(KeyCode::KeyD) - pressed(KeyCode::KeyA),
-        0.0,
-        pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
-    );
+    input.movement = look.heading()
+        * Vec3::new(
+            pressed(KeyCode::KeyD) - pressed(KeyCode::KeyA),
+            0.0,
+            pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
+        );
     let slots = [
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
         KeyCode::Digit4,
     ];
-    let mouse_attack = mouse.just_pressed(MouseButton::Left);
+    let mouse_attack = look.attack_ready && mouse.just_pressed(MouseButton::Left);
     let keyboard_attack = keys.just_pressed(KeyCode::Space);
     if !mouse_attack && !keyboard_attack && !slots.iter().any(|&key| keys.just_pressed(key)) {
         return;
     }
 
     let origin = Vec3::from_array(game.0.hero.position.to_array());
-    let mut has_aim = false;
-    if let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single())
-        && let Some((_, direction)) = reticle::cursor_aim(window, camera, transform, origin)
-    {
-        has_aim = true;
-        input.pending.push(MatchCommand::Aim {
-            direction: direction.to_array(),
-        });
-    }
-    if keyboard_attack || (mouse_attack && has_aim) {
+    let camera = look.camera(origin);
+    let forward = *camera.forward();
+    let target = Vec3::from_array(game.0.aim_point(
+        camera.translation.to_array(),
+        (camera.translation + forward * 55.0).to_array(),
+    ));
+    let aim = (target - origin).try_normalize().unwrap_or(forward);
+    input.pending.push(MatchCommand::Aim {
+        direction: aim.to_array(),
+    });
+    if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
     }
     for (key, &(ability, _)) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
@@ -255,6 +264,7 @@ fn present_actors(
     time: Res<Time<Fixed>>,
     game: Res<Game>,
     previous: Res<PreviousPositions>,
+    look: Res<ShoulderLook>,
     mut actors: Query<(&Actor, &mut Transform)>,
     mut camera: Query<&mut Transform, (With<CameraRig>, Without<Actor>)>,
 ) {
@@ -266,21 +276,14 @@ fn present_actors(
         transform.translation = match actor {
             Actor::Player => {
                 let windup = game.0.attack_windup_fraction().unwrap_or(0.0);
-                transform.rotation = Quat::from_rotation_z(-windup * 0.35);
+                transform.rotation = look.heading() * Quat::from_rotation_z(-windup * 0.35);
                 hero
             }
             Actor::Enemy => enemy,
         };
     }
     if let Ok(mut transform) = camera.single_mut() {
-        let focus = hero + Vec3::Y * 0.8;
-        let boom = Vec3::new(0.0, 10.2, 14.0);
-        let desired = focus + boom;
-        let clearance = Terrain::gale_reach()
-            .sphere_cast(focus.to_array(), desired.to_array(), 0.25)
-            .map_or(1.0, |hit| (hit - 0.01).max(0.0));
-        transform.translation = focus + boom * clearance;
-        transform.look_to(-boom, Vec3::Y);
+        *transform = look.camera(hero);
     }
 }
 

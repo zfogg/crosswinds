@@ -11,6 +11,16 @@ use crosswinds_sim::{DisplayMode, PlayerSettings};
 pub(crate) struct ClientSettings(PlayerSettings);
 
 impl ClientSettings {
+    pub(crate) fn mouse_look(&self) -> (f32, bool) {
+        let sensitivity = self.0.mouse_sensitivity;
+        let sensitivity = if sensitivity.is_finite() {
+            sensitivity.clamp(0.05, 10.0)
+        } else {
+            1.0
+        };
+        (sensitivity, self.0.invert_y)
+    }
+
     pub(crate) fn load() -> Self {
         let path = "assets/settings.ron";
         let source = match std::fs::read_to_string(path) {
