@@ -10,6 +10,7 @@ The first playable build will be an offline match on one map. Pick a hero, fight
 
 ```text
 cargo run -p crosswinds-client
+cargo run -p crosswinds-server
 cargo test --workspace
 ```
 
