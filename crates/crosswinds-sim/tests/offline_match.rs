@@ -1,4 +1,4 @@
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchState, SimEvent, StatusEffect};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -61,5 +61,15 @@ fn gale_reach_has_a_short_middle_route() {
     let lanes = [("west", 42.0), ("squall", 28.0), ("east", 42.0)];
     assert_eq!(lanes.len(), 3);
     assert!(lanes[1].1 < lanes[0].1 && lanes[1].1 < lanes[2].1);
+}
+
+#[test]
+fn commands_are_the_client_server_boundary() {
+    let mut state = MatchState::new(HeroId::Sable);
+    let start = state.hero.position;
+    assert!(state.apply_command(MatchCommand::Move { direction: [1.0, 0.0, 0.0] }));
+    assert!(state.hero.position.x > start.x);
+    assert!(state.apply_command(MatchCommand::Aim { direction: [0.0, 0.0, -1.0] }));
+    assert_eq!(state.aim_direction, glam::Vec3::NEG_Z);
 }
 

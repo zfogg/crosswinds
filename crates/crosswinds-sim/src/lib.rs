@@ -19,6 +19,19 @@ pub enum Team { Tide, Gale }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StatusEffect { Slowed { multiplier: f32, remaining: f32 }, Shield { amount: f32, remaining: f32 } }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub enum MatchCommand {
+    Move { direction: [f32; 3] },
+    Aim { direction: [f32; 3] },
+    BasicAttack,
+    Cast { ability: AbilityId },
+    SpendSkillPoint,
+    Rematch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum MatchOutcome { InProgress, TideVictory, GaleVictory }
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HeroDefinition {
     pub id: HeroId,
@@ -59,6 +72,8 @@ pub struct MatchState {
     pub tide_core: f32,
     pub gale_core: f32,
     pub minions_spawned: u32,
+    pub outcome: MatchOutcome,
+    pub aim_direction: Vec3,
 }
 
 impl HeroDefinition {
@@ -80,6 +95,7 @@ impl MatchState {
             hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
             enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
             anchor_open: false, anchor_timer: 12.0, events: Vec::new(), tide_core: 1000.0, gale_core: 1000.0, minions_spawned: 0,
+            outcome: MatchOutcome::InProgress, aim_direction: Vec3::X,
         }
     }
 
@@ -104,6 +120,17 @@ impl MatchState {
         if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 1.0 { self.enemy.health -= self.hero.definition.attack_damage; self.events.push(SimEvent::AttackHit); true } else { false }
     }
 
+    pub fn apply_command(&mut self, command: MatchCommand) -> bool {
+        match command {
+            MatchCommand::Move { direction } => { let direction = Vec3::from_array(direction); if direction.length_squared() > 0.0 { self.hero.position += direction.normalize() * 0.12; true } else { false } }
+            MatchCommand::Aim { direction } => { let direction = Vec3::from_array(direction); if direction.length_squared() > 0.0 { self.aim_direction = direction.normalize(); true } else { false } }
+            MatchCommand::BasicAttack => self.attack(),
+            MatchCommand::Cast { ability } => self.cast(ability),
+            MatchCommand::SpendSkillPoint => { if self.hero.skill_points > 0 { self.hero.skill_points -= 1; true } else { false } }
+            MatchCommand::Rematch => { *self = Self::new(self.hero.definition.id); true }
+        }
+    }
+
     pub fn cast(&mut self, ability: AbilityId) -> bool {
         if self.hero.ability_cooldown > 0.0 { return false; }
         let Some((_, cost)) = self.hero.definition.abilities.iter().find(|(id, _)| *id == ability) else { return false; };
@@ -118,6 +145,6 @@ impl MatchState {
         self.events.push(SimEvent::AbilityCast); true
     }
 
-    pub fn grant_xp(&mut self, amount: f32) { self.hero.xp += amount; let threshold = self.hero.level as f32 * 100.0; if self.hero.xp >= threshold { self.hero.xp -= threshold; self.hero.level += 1; self.hero.skill_points += 1; self.events.push(SimEvent::LevelUp); } }
+    pub fn grant_xp(&mut self, amount: f32) { self.hero.xp += amount; while self.hero.xp >= self.hero.level as f32 * 100.0 { self.hero.xp -= self.hero.level as f32 * 100.0; self.hero.level += 1; self.hero.skill_points += 1; self.events.push(SimEvent::LevelUp); } }
 }
 
