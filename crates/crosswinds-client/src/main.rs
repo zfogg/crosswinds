@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use avian3d::prelude::*;
 use crosswinds_sim::{AbilityId, HeroId, MatchState};
 
 #[derive(Resource)] struct Game(MatchState);
@@ -6,7 +7,7 @@ use crosswinds_sim::{AbilityId, HeroId, MatchState};
 #[derive(Component)] struct HudText;
 
 fn main() {
-    App::new().add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "Crosswinds — Gale Reach".into(), resolution: (1280, 720).into(), ..default() }), ..default() }))
+    App::new().add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "Crosswinds — Gale Reach".into(), resolution: (1280, 720).into(), ..default() }), ..default() }), PhysicsPlugins::default()))
         .insert_resource(Game(MatchState::new(HeroId::Sable)))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, setup)
@@ -19,14 +20,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 14.0, 18.0).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((DirectionalLight { illuminance: 18_000.0, shadows_enabled: true, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     let island = materials.add(Color::srgb(0.07, 0.16, 0.22));
-    commands.spawn((Mesh3d(meshes.add(Cuboid::new(42.0, 1.0, 20.0))), MeshMaterial3d(island.clone()), Transform::from_xyz(0.0, -0.5, 0.0)));
+    commands.spawn((RigidBody::Static, Collider::cuboid(42.0, 1.0, 20.0), Mesh3d(meshes.add(Cuboid::new(42.0, 1.0, 20.0))), MeshMaterial3d(island.clone()), Transform::from_xyz(0.0, -0.5, 0.0)));
     let lane = materials.add(Color::srgb(0.12, 0.28, 0.34));
     for z in [-7.0, 0.0, 7.0] {
         let width = if z == 0.0 { 28.0 } else { 42.0 };
         commands.spawn((Mesh3d(meshes.add(Cuboid::new(width, 0.04, 3.8))), MeshMaterial3d(lane.clone()), Transform::from_xyz(0.0, 0.03, z)));
     }
     let hero_mat = materials.add(Color::srgb(0.05, 0.65, 0.9));
-    commands.spawn((Hero, Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(hero_mat), Transform::from_xyz(-8.0, 1.0, 0.0)));
+    commands.spawn((Hero, RigidBody::Kinematic, Collider::capsule(0.65, 1.4), Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(hero_mat), Transform::from_xyz(-8.0, 1.0, 0.0)));
     let enemy_mat = materials.add(Color::srgb(0.9, 0.18, 0.25));
     commands.spawn((Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(enemy_mat), Transform::from_xyz(8.0, 1.0, 0.0)));
     // Hero silhouettes are data-driven: adding a hero to the simulation roster automatically
