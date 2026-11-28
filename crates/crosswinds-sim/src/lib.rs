@@ -58,8 +58,8 @@ pub struct MatchState {
 }
 
 impl HeroDefinition {
-    pub fn roster() -> [Self; 3] {
-        [
+    pub fn roster() -> Vec<Self> {
+        vec![
             Self { id: HeroId::Brann, name: "Brann".into(), health: 720.0, mana: 260.0, attack_range: 2.8, attack_damage: 55.0, abilities: vec![(AbilityId::BrannShoulderCharge, 35.0), (AbilityId::BrannGuardStance, 50.0), (AbilityId::BrannAnchorSweep, 65.0), (AbilityId::BrannShockwave, 110.0)] },
             Self { id: HeroId::Sable, name: "Sable".into(), health: 480.0, mana: 340.0, attack_range: 18.0, attack_damage: 42.0, abilities: vec![(AbilityId::SablePiercingShot, 40.0), (AbilityId::SableSidestep, 30.0), (AbilityId::SableSnaringLine, 55.0), (AbilityId::SableVolley, 100.0)] },
             Self { id: HeroId::Ione, name: "Ione".into(), health: 520.0, mana: 420.0, attack_range: 16.0, attack_damage: 38.0, abilities: vec![(AbilityId::IoneArcingOrb, 55.0), (AbilityId::IoneGroundSlow, 75.0), (AbilityId::IoneShield, 45.0), (AbilityId::IoneStormZone, 125.0)] },
@@ -70,7 +70,7 @@ impl HeroDefinition {
 impl MatchState {
     pub fn new(hero: HeroId) -> Self {
         let definition = HeroDefinition::roster().into_iter().find(|x| x.id == hero).unwrap();
-        let enemy_definition = HeroDefinition::roster()[1].clone();
+        let enemy_definition = HeroDefinition::roster().into_iter().find(|x| x.id == HeroId::Sable).unwrap();
         Self {
             time: 0.0,
             hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },

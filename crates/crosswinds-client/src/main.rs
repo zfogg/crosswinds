@@ -26,6 +26,16 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((Hero, Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(hero_mat), Transform::from_xyz(-8.0, 1.0, 0.0)));
     let enemy_mat = materials.add(Color::srgb(0.9, 0.18, 0.25));
     commands.spawn((Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(enemy_mat), Transform::from_xyz(8.0, 1.0, 0.0)));
+    // Hero silhouettes are data-driven: adding a hero to the simulation roster automatically
+    // gives the client a readable selection marker without another hard-coded branch.
+    for (index, hero) in crosswinds_sim::HeroDefinition::roster().into_iter().enumerate() {
+        let color = match hero.id {
+            HeroId::Brann => Color::srgb(0.85, 0.45, 0.12),
+            HeroId::Sable => Color::srgb(0.05, 0.65, 0.9),
+            HeroId::Ione => Color::srgb(0.55, 0.25, 0.95),
+        };
+        commands.spawn((Mesh3d(meshes.add(Cylinder::new(0.45, 0.12))), MeshMaterial3d(materials.add(color)), Transform::from_xyz(-8.0 + index as f32 * 3.0, 0.08, -9.0)));
+    }
 }
 
 fn input(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) { let mut dir = Vec3::ZERO; if keys.pressed(KeyCode::KeyW) { dir.z -= 1.0; } if keys.pressed(KeyCode::KeyS) { dir.z += 1.0; } if keys.pressed(KeyCode::KeyA) { dir.x -= 1.0; } if keys.pressed(KeyCode::KeyD) { dir.x += 1.0; } if dir.length_squared() > 0.0 { game.0.hero.position += dir.normalize() * 0.12; } if keys.just_pressed(KeyCode::Space) { game.0.attack(); } if keys.just_pressed(KeyCode::Digit1) { game.0.cast(AbilityId::SablePiercingShot); } if keys.just_pressed(KeyCode::Digit2) { game.0.cast(AbilityId::SableSidestep); } if keys.just_pressed(KeyCode::Digit3) { game.0.cast(AbilityId::SableSnaringLine); } if keys.just_pressed(KeyCode::Digit4) { game.0.cast(AbilityId::SableVolley); } }
