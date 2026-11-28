@@ -16,6 +16,9 @@ pub enum AbilityId {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Team { Tide, Gale }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StatusEffect { Slowed { multiplier: f32, remaining: f32 }, Shield { amount: f32, remaining: f32 } }
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HeroDefinition {
     pub id: HeroId,
@@ -39,10 +42,11 @@ pub struct HeroState {
     pub skill_points: u32,
     pub attack_cooldown: f32,
     pub ability_cooldown: f32,
+    pub statuses: Vec<StatusEffect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimEvent { AttackHit, AbilityCast, NotEnoughMana, LevelUp, AnchorOpened }
+pub enum SimEvent { AttackHit, AbilityCast, NotEnoughMana, LevelUp, AnchorOpened, Dash, ShieldApplied, ZoneCreated }
 
 #[derive(Debug)]
 pub struct MatchState {
@@ -73,8 +77,8 @@ impl MatchState {
         let enemy_definition = HeroDefinition::roster().into_iter().find(|x| x.id == HeroId::Sable).unwrap();
         Self {
             time: 0.0,
-            hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
-            enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
+            hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
+            enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
             anchor_open: false, anchor_timer: 12.0, events: Vec::new(), tide_core: 1000.0, gale_core: 1000.0, minions_spawned: 0,
         }
     }
@@ -85,6 +89,8 @@ impl MatchState {
         self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
         self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
         self.hero.ability_cooldown = (self.hero.ability_cooldown - dt).max(0.0);
+        self.hero.statuses.retain_mut(|status| match status { StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => { *remaining -= dt; *remaining > 0.0 } });
+        self.enemy.statuses.retain_mut(|status| match status { StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => { *remaining -= dt; *remaining > 0.0 } });
         self.anchor_timer -= dt;
         if self.anchor_timer <= 0.0 { self.anchor_open = !self.anchor_open; self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 }; self.events.push(SimEvent::AnchorOpened); }
         if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 { self.minions_spawned += 1; self.gale_core = (self.gale_core - 8.0).max(0.0); }
@@ -103,7 +109,12 @@ impl MatchState {
         let Some((_, cost)) = self.hero.definition.abilities.iter().find(|(id, _)| *id == ability) else { return false; };
         if self.hero.mana < *cost { self.events.push(SimEvent::NotEnoughMana); return false; }
         self.hero.mana -= *cost; self.hero.ability_cooldown = 4.0;
-        if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 4.0 { self.enemy.health -= self.hero.definition.attack_damage * 2.2; }
+        match ability {
+            AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => { self.hero.position.x += 3.0; self.events.push(SimEvent::Dash); }
+            AbilityId::BrannGuardStance | AbilityId::IoneShield => { self.hero.statuses.push(StatusEffect::Shield { amount: self.hero.definition.health * 0.18, remaining: 2.5 }); self.events.push(SimEvent::ShieldApplied); }
+            AbilityId::SableSnaringLine | AbilityId::IoneGroundSlow => { self.enemy.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 3.0 }); self.events.push(SimEvent::ZoneCreated); }
+            _ => { if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 4.0 { self.enemy.health -= self.hero.definition.attack_damage * 2.2; } self.events.push(SimEvent::ZoneCreated); }
+        }
         self.events.push(SimEvent::AbilityCast); true
     }
 

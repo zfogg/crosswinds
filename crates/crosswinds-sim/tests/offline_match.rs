@@ -1,4 +1,4 @@
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchState, SimEvent};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchState, SimEvent, StatusEffect};
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -43,6 +43,17 @@ fn every_hero_kit_has_distinct_costs() {
         assert_eq!(costs.len(), 4);
         assert!(costs.windows(2).all(|pair| pair[0] != pair[1]));
     }
+}
+
+#[test]
+fn ability_behaviors_create_reusable_statuses() {
+    let mut state = MatchState::new(HeroId::Ione);
+    assert!(state.cast(AbilityId::IoneShield));
+    assert!(state.hero.statuses.iter().any(|s| matches!(s, StatusEffect::Shield { .. })));
+    state.tick(4.1);
+    assert!(state.hero.statuses.is_empty());
+    assert!(state.cast(AbilityId::IoneGroundSlow));
+    assert!(state.enemy.statuses.iter().any(|s| matches!(s, StatusEffect::Slowed { .. })));
 }
 
 #[test]
