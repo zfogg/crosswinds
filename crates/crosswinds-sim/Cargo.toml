@@ -1,0 +1,10 @@
+[package]
+name = "crosswinds-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+ron.workspace = true
+

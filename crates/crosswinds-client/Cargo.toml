@@ -1,0 +1,9 @@
+[package]
+name = "crosswinds-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy.workspace = true
+crosswinds-sim.workspace = true
+

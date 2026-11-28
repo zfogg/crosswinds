@@ -1,0 +1,98 @@
+//! Deterministic, window-free gameplay model. The client and future server both consume this crate.
+
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum HeroId { Brann, Sable, Ione }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Team { Tide, Gale }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct HeroDefinition {
+    pub id: HeroId,
+    pub name: String,
+    pub health: f32,
+    pub mana: f32,
+    pub attack_range: f32,
+    pub attack_damage: f32,
+    pub ability_cost: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct HeroState {
+    pub definition: HeroDefinition,
+    pub team: Team,
+    pub position: Vec3,
+    pub health: f32,
+    pub mana: f32,
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub attack_cooldown: f32,
+    pub ability_cooldown: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SimEvent { AttackHit, AbilityCast, NotEnoughMana, LevelUp, AnchorOpened }
+
+#[derive(Debug)]
+pub struct MatchState {
+    pub time: f32,
+    pub hero: HeroState,
+    pub enemy: HeroState,
+    pub anchor_open: bool,
+    pub anchor_timer: f32,
+    pub events: Vec<SimEvent>,
+}
+
+impl HeroDefinition {
+    pub fn roster() -> [Self; 3] {
+        [
+            Self { id: HeroId::Brann, name: "Brann".into(), health: 720.0, mana: 260.0, attack_range: 2.8, attack_damage: 55.0, ability_cost: 45.0 },
+            Self { id: HeroId::Sable, name: "Sable".into(), health: 480.0, mana: 340.0, attack_range: 18.0, attack_damage: 42.0, ability_cost: 60.0 },
+            Self { id: HeroId::Ione, name: "Ione".into(), health: 520.0, mana: 420.0, attack_range: 16.0, attack_damage: 38.0, ability_cost: 70.0 },
+        ]
+    }
+}
+
+impl MatchState {
+    pub fn new(hero: HeroId) -> Self {
+        let definition = HeroDefinition::roster().into_iter().find(|x| x.id == hero).unwrap();
+        let enemy_definition = HeroDefinition::roster()[1].clone();
+        Self {
+            time: 0.0,
+            hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
+            enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0 },
+            anchor_open: false, anchor_timer: 12.0, events: Vec::new(),
+        }
+    }
+
+    pub fn tick(&mut self, dt: f32) {
+        self.events.clear(); self.time += dt;
+        self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
+        self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
+        self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
+        self.hero.ability_cooldown = (self.hero.ability_cooldown - dt).max(0.0);
+        self.anchor_timer -= dt;
+        if self.anchor_timer <= 0.0 { self.anchor_open = !self.anchor_open; self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 }; self.events.push(SimEvent::AnchorOpened); }
+    }
+
+    pub fn attack(&mut self) -> bool {
+        if self.hero.attack_cooldown > 0.0 { return false; }
+        self.hero.attack_cooldown = 0.65;
+        if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 1.0 { self.enemy.health -= self.hero.definition.attack_damage; self.events.push(SimEvent::AttackHit); true } else { false }
+    }
+
+    pub fn cast(&mut self) -> bool {
+        if self.hero.ability_cooldown > 0.0 { return false; }
+        if self.hero.mana < self.hero.definition.ability_cost { self.events.push(SimEvent::NotEnoughMana); return false; }
+        self.hero.mana -= self.hero.definition.ability_cost; self.hero.ability_cooldown = 4.0;
+        if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 4.0 { self.enemy.health -= self.hero.definition.attack_damage * 2.2; }
+        self.events.push(SimEvent::AbilityCast); true
+    }
+
+    pub fn grant_xp(&mut self, amount: f32) { self.hero.xp += amount; let threshold = self.hero.level as f32 * 100.0; if self.hero.xp >= threshold { self.hero.xp -= threshold; self.hero.level += 1; self.hero.skill_points += 1; self.events.push(SimEvent::LevelUp); } }
+}
+

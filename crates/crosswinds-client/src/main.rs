@@ -1,0 +1,29 @@
+use bevy::prelude::*;
+use crosswinds_sim::{HeroId, MatchState};
+
+#[derive(Resource)] struct Game(MatchState);
+#[derive(Component)] struct Hero;
+
+fn main() {
+    App::new().add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "Crosswinds — Gale Reach".into(), resolution: (1280, 720).into(), ..default() }), ..default() }))
+        .insert_resource(Game(MatchState::new(HeroId::Sable)))
+        .add_systems(Startup, setup)
+        .add_systems(Update, (input, tick, follow_camera))
+        .run();
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 14.0, 18.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    commands.spawn((DirectionalLight { illuminance: 18_000.0, shadows_enabled: true, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    let island = materials.add(Color::srgb(0.07, 0.16, 0.22));
+    commands.spawn((Mesh3d(meshes.add(Cuboid::new(34.0, 1.0, 20.0))), MeshMaterial3d(island), Transform::from_xyz(0.0, -0.5, 0.0)));
+    let hero_mat = materials.add(Color::srgb(0.05, 0.65, 0.9));
+    commands.spawn((Hero, Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(hero_mat), Transform::from_xyz(-8.0, 1.0, 0.0)));
+    let enemy_mat = materials.add(Color::srgb(0.9, 0.18, 0.25));
+    commands.spawn((Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))), MeshMaterial3d(enemy_mat), Transform::from_xyz(8.0, 1.0, 0.0)));
+}
+
+fn input(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game>) { let mut dir = Vec3::ZERO; if keys.pressed(KeyCode::KeyW) { dir.z -= 1.0; } if keys.pressed(KeyCode::KeyS) { dir.z += 1.0; } if keys.pressed(KeyCode::KeyA) { dir.x -= 1.0; } if keys.pressed(KeyCode::KeyD) { dir.x += 1.0; } if dir.length_squared() > 0.0 { game.0.hero.position += dir.normalize() * 0.12; } if keys.just_pressed(KeyCode::Space) { game.0.attack(); } if keys.just_pressed(KeyCode::KeyQ) { game.0.cast(); } }
+fn tick(time: Res<Time>, mut game: ResMut<Game>) { game.0.tick(time.delta_secs()); }
+fn follow_camera(mut hero: Query<&mut Transform, With<Hero>>, game: Res<Game>) { if let Ok(mut t) = hero.single_mut() { t.translation = game.0.hero.position; } }
+
