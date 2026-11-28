@@ -1,5 +1,5 @@
 use avian3d::prelude::*;
-use bevy::{input::InputSystems, prelude::*};
+use bevy::{input::InputSystems, prelude::*, window::PrimaryWindow};
 use crosswinds_sim::{HeroId, MatchCommand, MatchState};
 
 mod settings;
@@ -51,7 +51,7 @@ fn main() {
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, setup)
         .add_systems(PreUpdate, sample_input.after(InputSystems))
-        .add_systems(Update, (present_actors, update_hud))
+        .add_systems(Update, (present_actors, present_bolts, update_hud))
         .add_systems(
             Update,
             (settings::select_display_mode, settings::apply_display_mode).chain(),
@@ -160,14 +160,36 @@ fn setup(
     ));
 }
 
-fn sample_input(keys: Res<ButtonInput<KeyCode>>, game: Res<Game>, mut input: ResMut<PlayerInput>) {
+fn sample_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    camera: Query<(&Camera, &GlobalTransform), With<CameraRig>>,
+    game: Res<Game>,
+    mut input: ResMut<PlayerInput>,
+) {
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
     input.movement = Vec3::new(
         pressed(KeyCode::KeyD) - pressed(KeyCode::KeyA),
         0.0,
         pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
     );
-    if keys.just_pressed(KeyCode::Space) {
+    if mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Space) {
+        if let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single())
+            && let Some(cursor) = window.cursor_position()
+            && let Ok(ray) = camera.viewport_to_world(transform, cursor)
+        {
+            let origin = Vec3::from_array(game.0.hero.position.to_array());
+            if ray.direction.y < -0.001 {
+                let distance = (origin.y - ray.origin.y) / ray.direction.y;
+                if distance > 0.0 {
+                    let target = ray.get_point(distance);
+                    input.pending.push(MatchCommand::Aim {
+                        direction: (target - origin).to_array(),
+                    });
+                }
+            }
+        }
         input.pending.push(MatchCommand::BasicAttack);
     }
 
@@ -224,7 +246,11 @@ fn present_actors(
     let enemy = previous.enemy.lerp(current.enemy, alpha);
     for (actor, mut transform) in &mut actors {
         transform.translation = match actor {
-            Actor::Player => hero,
+            Actor::Player => {
+                let windup = game.0.attack_windup_fraction().unwrap_or(0.0);
+                transform.rotation = Quat::from_rotation_z(-windup * 0.35);
+                hero
+            }
             Actor::Enemy => enemy,
         };
     }
@@ -233,13 +259,28 @@ fn present_actors(
         transform.look_at(hero + Vec3::new(0.0, 0.8, 0.0), Vec3::Y);
     }
 }
+
+fn present_bolts(game: Res<Game>, mut gizmos: Gizmos) {
+    for position in game.0.bolt_positions() {
+        let center = Vec3::from_array(position.to_array());
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let radius = axis * 0.16;
+            gizmos.line(
+                center - radius,
+                center + radius,
+                Color::srgb(0.4, 0.95, 1.0),
+            );
+        }
+    }
+}
+
 fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
     let Ok(mut label) = labels.single_mut() else {
         return;
     };
     let hero = &game.0.hero;
     **label = format!(
-        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  CD {:.1}s  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}  [WASD] move [SPACE] attack [1-4] abilities",
+        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  CD {:.1}s  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}  [WASD] move [LMB] attack [1-4] abilities",
         hero.definition.name,
         hero.health,
         hero.definition.health,
