@@ -32,13 +32,28 @@ pub enum MatchCommand {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum MatchOutcome { InProgress, TideVictory, GaleVictory }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum DisplayMode {
+    Windowed,
+    FullscreenWindowed,
+    Fullscreen,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct PlayerSettings {
-    pub move_forward: String, pub move_back: String, pub move_left: String, pub move_right: String,
-    pub ability_keys: [String; 4], pub mouse_sensitivity: f32, pub invert_y: bool, pub camera_shake: bool,
-    pub master_volume: f32, pub window_width: u32, pub window_height: u32, pub fullscreen: bool,
-    pub fullscreen_windowed: bool,
+    pub move_forward: String,
+    pub move_back: String,
+    pub move_left: String,
+    pub move_right: String,
+    pub ability_keys: [String; 4],
+    pub mouse_sensitivity: f32,
+    pub invert_y: bool,
+    pub camera_shake: bool,
+    pub master_volume: f32,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub window_mode: DisplayMode,
 }
 
 impl Default for PlayerSettings {
@@ -55,8 +70,7 @@ impl Default for PlayerSettings {
             master_volume: 0.8,
             window_width: 1280,
             window_height: 720,
-            fullscreen: false,
-            fullscreen_windowed: false,
+            window_mode: DisplayMode::Windowed,
         }
     }
 }

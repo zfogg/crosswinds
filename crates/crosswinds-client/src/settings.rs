@@ -5,7 +5,7 @@ use bevy::{
         WindowMode, WindowResolution,
     },
 };
-use crosswinds_sim::PlayerSettings;
+use crosswinds_sim::{DisplayMode, PlayerSettings};
 
 #[derive(Resource)]
 pub(crate) struct ClientSettings(PlayerSettings);
@@ -44,14 +44,14 @@ impl ClientSettings {
             decorations: !self.requests_exclusive_fullscreen(),
             ..default()
         };
-        if self.0.fullscreen_windowed {
+        if self.0.window_mode == DisplayMode::FullscreenWindowed {
             window.set_maximized(true);
         }
         window
     }
 
     fn requests_exclusive_fullscreen(&self) -> bool {
-        self.0.fullscreen && !self.0.fullscreen_windowed
+        self.0.window_mode == DisplayMode::Fullscreen
     }
 }
 
@@ -111,21 +111,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_file_and_legacy_defaults_parse() {
+    fn shipped_settings_match_defaults() {
         let defaults: PlayerSettings =
             ron::from_str(include_str!("../../../assets/settings.ron")).unwrap();
         assert_eq!(defaults, PlayerSettings::default());
-        let legacy: PlayerSettings = ron::from_str("(window_width: 1920, window_height: 1080)").unwrap();
-        assert!(!legacy.fullscreen);
-        assert!(!legacy.fullscreen_windowed);
-        assert_eq!(legacy.window_width, 1920);
     }
 
     #[test]
     fn fullscreen_windowed_maximizes_a_decorated_window() {
         let settings = ClientSettings(PlayerSettings {
-            fullscreen: true,
-            fullscreen_windowed: true,
+            window_mode: DisplayMode::FullscreenWindowed,
             ..PlayerSettings::default()
         });
         let mut window = settings.window();
