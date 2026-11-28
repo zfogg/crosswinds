@@ -2,17 +2,22 @@ use bevy::prelude::*;
 use avian3d::prelude::*;
 use crosswinds_sim::{AbilityId, HeroId, MatchState};
 
+mod settings;
+
 #[derive(Resource)] struct Game(MatchState);
 #[derive(Component)] struct Hero;
 #[derive(Component)] struct CameraRig;
 #[derive(Component)] struct HudText;
 
 fn main() {
-    App::new().add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { title: "Crosswinds — Gale Reach".into(), resolution: (1280, 720).into(), ..default() }), ..default() }), PhysicsPlugins::default()))
+    let settings = settings::ClientSettings::load();
+    App::new().add_plugins((DefaultPlugins.set(WindowPlugin { primary_window: Some(settings.window()), ..default() }), PhysicsPlugins::default()))
+        .insert_resource(settings)
         .insert_resource(Game(MatchState::new(HeroId::Sable)))
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, setup)
         .add_systems(Update, (input, follow_camera, update_hud))
+        .add_systems(Update, settings::apply_fullscreen)
         .add_systems(FixedUpdate, tick)
         .run();
 }

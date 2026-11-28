@@ -7,4 +7,5 @@ edition.workspace = true
 bevy.workspace = true
 avian3d.workspace = true
 crosswinds-sim.workspace = true
+ron.workspace = true
 
