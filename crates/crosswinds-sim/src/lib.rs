@@ -112,6 +112,9 @@ impl MatchState {
         if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 { self.minions_spawned += 1; self.gale_core = (self.gale_core - 8.0).max(0.0); }
         if self.enemy.health < self.enemy.definition.health * 0.25 { self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0); self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health); }
         else if self.enemy.position.distance(self.hero.position) <= self.enemy.definition.attack_range { self.tide_core = (self.tide_core - dt * 1.5).max(0.0); }
+        if self.enemy.health <= 0.0 { self.grant_xp(75.0); self.enemy.health = self.enemy.definition.health; self.enemy.position = Vec3::new(8.0, 1.0, 0.0); }
+        if self.hero.health <= 0.0 { self.hero.health = self.hero.definition.health; self.hero.position = Vec3::new(-8.0, 1.0, 0.0); }
+        self.outcome = if self.gale_core <= 0.0 { MatchOutcome::TideVictory } else if self.tide_core <= 0.0 { MatchOutcome::GaleVictory } else { MatchOutcome::InProgress };
     }
 
     pub fn attack(&mut self) -> bool {

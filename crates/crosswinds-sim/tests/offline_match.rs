@@ -1,4 +1,4 @@
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, StatusEffect};
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -71,5 +71,16 @@ fn commands_are_the_client_server_boundary() {
     assert!(state.hero.position.x > start.x);
     assert!(state.apply_command(MatchCommand::Aim { direction: [0.0, 0.0, -1.0] }));
     assert_eq!(state.aim_direction, glam::Vec3::NEG_Z);
+}
+
+#[test]
+fn core_break_ends_match_and_rematch_resets_it() {
+    let mut state = MatchState::new(HeroId::Brann);
+    state.gale_core = 0.0;
+    state.tick(1.0 / 60.0);
+    assert_eq!(state.outcome, MatchOutcome::TideVictory);
+    assert!(state.apply_command(MatchCommand::Rematch));
+    assert_eq!(state.outcome, MatchOutcome::InProgress);
+    assert_eq!(state.gale_core, 1000.0);
 }
 
