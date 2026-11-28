@@ -133,7 +133,11 @@ mod tests {
             bit_depth: 24,
         };
         let fast = mode(size, 120_000);
-        let modes = [mode(size, 60_000), fast, mode(UVec2::new(3840, 2160), 144_000)];
+        let modes = [
+            mode(size, 60_000),
+            fast,
+            mode(UVec2::new(3840, 2160), 144_000),
+        ];
         assert_eq!(exact_mode(&modes, size), Some(fast));
         assert_eq!(exact_mode(&modes, UVec2::new(1280, 720)), None);
     }

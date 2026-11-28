@@ -12,8 +12,12 @@ fn main() {
     for _ in 0..60 {
         state.tick(1.0 / 60.0);
         next += tick;
-        if let Some(wait) = next.checked_duration_since(Instant::now()) { std::thread::sleep(wait); }
+        if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
     }
-    println!("match time {:.2}s; cores {:.0}/{:.0}", state.time, state.tide_core, state.gale_core);
+    println!(
+        "match time {:.2}s; cores {:.0}/{:.0}",
+        state.time, state.tide_core, state.gale_core
+    );
 }
-

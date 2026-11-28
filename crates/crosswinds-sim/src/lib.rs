@@ -2,22 +2,42 @@
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum HeroId { Brann, Sable, Ione }
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum AbilityId {
-    BrannShoulderCharge, BrannGuardStance, BrannAnchorSweep, BrannShockwave,
-    SablePiercingShot, SableSidestep, SableSnaringLine, SableVolley,
-    IoneArcingOrb, IoneGroundSlow, IoneShield, IoneStormZone,
+pub enum HeroId {
+    Brann,
+    Sable,
+    Ione,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum Team { Tide, Gale }
+pub enum AbilityId {
+    BrannShoulderCharge,
+    BrannGuardStance,
+    BrannAnchorSweep,
+    BrannShockwave,
+    SablePiercingShot,
+    SableSidestep,
+    SableSnaringLine,
+    SableVolley,
+    IoneArcingOrb,
+    IoneGroundSlow,
+    IoneShield,
+    IoneStormZone,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum Team {
+    Tide,
+    Gale,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum StatusEffect { Slowed { multiplier: f32, remaining: f32 }, Shield { amount: f32, remaining: f32 } }
+pub enum StatusEffect {
+    Slowed { multiplier: f32, remaining: f32 },
+    Shield { amount: f32, remaining: f32 },
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub enum MatchCommand {
@@ -30,7 +50,11 @@ pub enum MatchCommand {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum MatchOutcome { InProgress, TideVictory, GaleVictory }
+pub enum MatchOutcome {
+    InProgress,
+    TideVictory,
+    GaleVictory,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum DisplayMode {
@@ -104,7 +128,16 @@ pub struct HeroState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimEvent { AttackHit, AbilityCast, NotEnoughMana, LevelUp, AnchorOpened, Dash, ShieldApplied, ZoneCreated }
+pub enum SimEvent {
+    AttackHit,
+    AbilityCast,
+    NotEnoughMana,
+    LevelUp,
+    AnchorOpened,
+    Dash,
+    ShieldApplied,
+    ZoneCreated,
+}
 
 #[derive(Debug)]
 pub struct MatchState {
@@ -122,77 +155,232 @@ pub struct MatchState {
 }
 
 impl HeroDefinition {
-    pub fn roster() -> Vec<Self> {
-        vec![
-            Self { id: HeroId::Brann, name: "Brann".into(), health: 720.0, mana: 260.0, attack_range: 2.8, attack_damage: 55.0, abilities: vec![(AbilityId::BrannShoulderCharge, 35.0), (AbilityId::BrannGuardStance, 50.0), (AbilityId::BrannAnchorSweep, 65.0), (AbilityId::BrannShockwave, 110.0)] },
-            Self { id: HeroId::Sable, name: "Sable".into(), health: 480.0, mana: 340.0, attack_range: 18.0, attack_damage: 42.0, abilities: vec![(AbilityId::SablePiercingShot, 40.0), (AbilityId::SableSidestep, 30.0), (AbilityId::SableSnaringLine, 55.0), (AbilityId::SableVolley, 100.0)] },
-            Self { id: HeroId::Ione, name: "Ione".into(), health: 520.0, mana: 420.0, attack_range: 16.0, attack_damage: 38.0, abilities: vec![(AbilityId::IoneArcingOrb, 55.0), (AbilityId::IoneGroundSlow, 75.0), (AbilityId::IoneShield, 45.0), (AbilityId::IoneStormZone, 125.0)] },
-        ]
+    pub fn roster() -> &'static [Self] {
+        static ROSTER: LazyLock<Vec<HeroDefinition>> = LazyLock::new(|| {
+            ron::from_str(include_str!("../../../assets/heroes/roster.ron"))
+                .expect("assets/heroes/roster.ron must contain valid hero definitions")
+        });
+        &ROSTER
+    }
+
+    fn for_id(id: HeroId) -> Self {
+        Self::roster()
+            .iter()
+            .find(|hero| hero.id == id)
+            .unwrap_or_else(|| panic!("assets/heroes/roster.ron is missing {id:?}"))
+            .clone()
     }
 }
 
 impl MatchState {
     pub fn new(hero: HeroId) -> Self {
-        let definition = HeroDefinition::roster().into_iter().find(|x| x.id == hero).unwrap();
-        let enemy_definition = HeroDefinition::roster().into_iter().find(|x| x.id == HeroId::Sable).unwrap();
+        let definition = HeroDefinition::for_id(hero);
+        let enemy_definition = HeroDefinition::for_id(HeroId::Sable);
         Self {
             time: 0.0,
-            hero: HeroState { health: definition.health, mana: definition.mana, definition, team: Team::Tide, position: Vec3::new(-8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
-            enemy: HeroState { health: enemy_definition.health, mana: enemy_definition.mana, definition: enemy_definition, team: Team::Gale, position: Vec3::new(8.0, 1.0, 0.0), level: 1, xp: 0.0, skill_points: 0, attack_cooldown: 0.0, ability_cooldown: 0.0, statuses: Vec::new() },
-            anchor_open: false, anchor_timer: 12.0, events: Vec::new(), tide_core: 1000.0, gale_core: 1000.0, minions_spawned: 0,
-            outcome: MatchOutcome::InProgress, aim_direction: Vec3::X,
+            hero: HeroState {
+                health: definition.health,
+                mana: definition.mana,
+                definition,
+                team: Team::Tide,
+                position: Vec3::new(-8.0, 1.0, 0.0),
+                level: 1,
+                xp: 0.0,
+                skill_points: 0,
+                attack_cooldown: 0.0,
+                ability_cooldown: 0.0,
+                statuses: Vec::new(),
+            },
+            enemy: HeroState {
+                health: enemy_definition.health,
+                mana: enemy_definition.mana,
+                definition: enemy_definition,
+                team: Team::Gale,
+                position: Vec3::new(8.0, 1.0, 0.0),
+                level: 1,
+                xp: 0.0,
+                skill_points: 0,
+                attack_cooldown: 0.0,
+                ability_cooldown: 0.0,
+                statuses: Vec::new(),
+            },
+            anchor_open: false,
+            anchor_timer: 12.0,
+            events: Vec::new(),
+            tide_core: 1000.0,
+            gale_core: 1000.0,
+            minions_spawned: 0,
+            outcome: MatchOutcome::InProgress,
+            aim_direction: Vec3::X,
         }
     }
 
     pub fn tick(&mut self, dt: f32) {
-        self.events.clear(); self.time += dt;
+        self.events.clear();
+        self.time += dt;
         self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
         self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
         self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
         self.hero.ability_cooldown = (self.hero.ability_cooldown - dt).max(0.0);
-        self.hero.statuses.retain_mut(|status| match status { StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => { *remaining -= dt; *remaining > 0.0 } });
-        self.enemy.statuses.retain_mut(|status| match status { StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => { *remaining -= dt; *remaining > 0.0 } });
+        self.hero.statuses.retain_mut(|status| match status {
+            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
+                *remaining -= dt;
+                *remaining > 0.0
+            }
+        });
+        self.enemy.statuses.retain_mut(|status| match status {
+            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
+                *remaining -= dt;
+                *remaining > 0.0
+            }
+        });
         self.anchor_timer -= dt;
-        if self.anchor_timer <= 0.0 { self.anchor_open = !self.anchor_open; self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 }; self.events.push(SimEvent::AnchorOpened); }
-        if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 { self.minions_spawned += 1; self.gale_core = (self.gale_core - 8.0).max(0.0); }
-        if self.enemy.health < self.enemy.definition.health * 0.25 { self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0); self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health); }
-        else if self.enemy.position.distance(self.hero.position) <= self.enemy.definition.attack_range { self.tide_core = (self.tide_core - dt * 1.5).max(0.0); }
-        if self.enemy.health <= 0.0 { self.grant_xp(75.0); self.enemy.health = self.enemy.definition.health; self.enemy.position = Vec3::new(8.0, 1.0, 0.0); }
-        if self.hero.health <= 0.0 { self.hero.health = self.hero.definition.health; self.hero.position = Vec3::new(-8.0, 1.0, 0.0); }
-        self.outcome = if self.gale_core <= 0.0 { MatchOutcome::TideVictory } else if self.tide_core <= 0.0 { MatchOutcome::GaleVictory } else { MatchOutcome::InProgress };
+        if self.anchor_timer <= 0.0 {
+            self.anchor_open = !self.anchor_open;
+            self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 };
+            self.events.push(SimEvent::AnchorOpened);
+        }
+        if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 {
+            self.minions_spawned += 1;
+            self.gale_core = (self.gale_core - 8.0).max(0.0);
+        }
+        if self.enemy.health < self.enemy.definition.health * 0.25 {
+            self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0);
+            self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
+        } else if self.enemy.position.distance(self.hero.position)
+            <= self.enemy.definition.attack_range
+        {
+            self.tide_core = (self.tide_core - dt * 1.5).max(0.0);
+        }
+        if self.enemy.health <= 0.0 {
+            self.grant_xp(75.0);
+            self.enemy.health = self.enemy.definition.health;
+            self.enemy.position = Vec3::new(8.0, 1.0, 0.0);
+        }
+        if self.hero.health <= 0.0 {
+            self.hero.health = self.hero.definition.health;
+            self.hero.position = Vec3::new(-8.0, 1.0, 0.0);
+        }
+        self.outcome = if self.gale_core <= 0.0 {
+            MatchOutcome::TideVictory
+        } else if self.tide_core <= 0.0 {
+            MatchOutcome::GaleVictory
+        } else {
+            MatchOutcome::InProgress
+        };
     }
 
     pub fn attack(&mut self) -> bool {
-        if self.hero.attack_cooldown > 0.0 { return false; }
+        if self.hero.attack_cooldown > 0.0 {
+            return false;
+        }
         self.hero.attack_cooldown = 0.65;
-        if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 1.0 { self.enemy.health -= self.hero.definition.attack_damage; self.events.push(SimEvent::AttackHit); true } else { false }
+        if self.hero.position.distance(self.enemy.position)
+            <= self.hero.definition.attack_range + 1.0
+        {
+            self.enemy.health -= self.hero.definition.attack_damage;
+            self.events.push(SimEvent::AttackHit);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         match command {
-            MatchCommand::Move { direction } => { let direction = Vec3::from_array(direction); if direction.length_squared() > 0.0 { self.hero.position += direction.normalize() * 0.12; true } else { false } }
-            MatchCommand::Aim { direction } => { let direction = Vec3::from_array(direction); if direction.length_squared() > 0.0 { self.aim_direction = direction.normalize(); true } else { false } }
+            MatchCommand::Move { direction } => {
+                let direction = Vec3::from_array(direction);
+                if direction.length_squared() > 0.0 {
+                    self.hero.position += direction.normalize() * 0.12;
+                    true
+                } else {
+                    false
+                }
+            }
+            MatchCommand::Aim { direction } => {
+                let direction = Vec3::from_array(direction);
+                if direction.length_squared() > 0.0 {
+                    self.aim_direction = direction.normalize();
+                    true
+                } else {
+                    false
+                }
+            }
             MatchCommand::BasicAttack => self.attack(),
             MatchCommand::Cast { ability } => self.cast(ability),
-            MatchCommand::SpendSkillPoint => { if self.hero.skill_points > 0 { self.hero.skill_points -= 1; true } else { false } }
-            MatchCommand::Rematch => { *self = Self::new(self.hero.definition.id); true }
+            MatchCommand::SpendSkillPoint => {
+                if self.hero.skill_points > 0 {
+                    self.hero.skill_points -= 1;
+                    true
+                } else {
+                    false
+                }
+            }
+            MatchCommand::Rematch => {
+                *self = Self::new(self.hero.definition.id);
+                true
+            }
         }
     }
 
     pub fn cast(&mut self, ability: AbilityId) -> bool {
-        if self.hero.ability_cooldown > 0.0 { return false; }
-        let Some((_, cost)) = self.hero.definition.abilities.iter().find(|(id, _)| *id == ability) else { return false; };
-        if self.hero.mana < *cost { self.events.push(SimEvent::NotEnoughMana); return false; }
-        self.hero.mana -= *cost; self.hero.ability_cooldown = 4.0;
-        match ability {
-            AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => { self.hero.position.x += 3.0; self.events.push(SimEvent::Dash); }
-            AbilityId::BrannGuardStance | AbilityId::IoneShield => { self.hero.statuses.push(StatusEffect::Shield { amount: self.hero.definition.health * 0.18, remaining: 2.5 }); self.events.push(SimEvent::ShieldApplied); }
-            AbilityId::SableSnaringLine | AbilityId::IoneGroundSlow => { self.enemy.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 3.0 }); self.events.push(SimEvent::ZoneCreated); }
-            _ => { if self.hero.position.distance(self.enemy.position) <= self.hero.definition.attack_range + 4.0 { self.enemy.health -= self.hero.definition.attack_damage * 2.2; } self.events.push(SimEvent::ZoneCreated); }
+        if self.hero.ability_cooldown > 0.0 {
+            return false;
         }
-        self.events.push(SimEvent::AbilityCast); true
+        let Some((_, cost)) = self
+            .hero
+            .definition
+            .abilities
+            .iter()
+            .find(|(id, _)| *id == ability)
+        else {
+            return false;
+        };
+        if self.hero.mana < *cost {
+            self.events.push(SimEvent::NotEnoughMana);
+            return false;
+        }
+        self.hero.mana -= *cost;
+        self.hero.ability_cooldown = 4.0;
+        match ability {
+            AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
+                self.hero.position.x += 3.0;
+                self.events.push(SimEvent::Dash);
+            }
+            AbilityId::BrannGuardStance | AbilityId::IoneShield => {
+                self.hero.statuses.push(StatusEffect::Shield {
+                    amount: self.hero.definition.health * 0.18,
+                    remaining: 2.5,
+                });
+                self.events.push(SimEvent::ShieldApplied);
+            }
+            AbilityId::SableSnaringLine | AbilityId::IoneGroundSlow => {
+                self.enemy.statuses.push(StatusEffect::Slowed {
+                    multiplier: 0.45,
+                    remaining: 3.0,
+                });
+                self.events.push(SimEvent::ZoneCreated);
+            }
+            _ => {
+                if self.hero.position.distance(self.enemy.position)
+                    <= self.hero.definition.attack_range + 4.0
+                {
+                    self.enemy.health -= self.hero.definition.attack_damage * 2.2;
+                }
+                self.events.push(SimEvent::ZoneCreated);
+            }
+        }
+        self.events.push(SimEvent::AbilityCast);
+        true
     }
 
-    pub fn grant_xp(&mut self, amount: f32) { self.hero.xp += amount; while self.hero.xp >= self.hero.level as f32 * 100.0 { self.hero.xp -= self.hero.level as f32 * 100.0; self.hero.level += 1; self.hero.skill_points += 1; self.events.push(SimEvent::LevelUp); } }
+    pub fn grant_xp(&mut self, amount: f32) {
+        self.hero.xp += amount;
+        while self.hero.xp >= self.hero.level as f32 * 100.0 {
+            self.hero.xp -= self.hero.level as f32 * 100.0;
+            self.hero.level += 1;
+            self.hero.skill_points += 1;
+            self.events.push(SimEvent::LevelUp);
+        }
+    }
 }
-

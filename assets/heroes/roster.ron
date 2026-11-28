@@ -1,30 +1,45 @@
 [
     (
-        id: "Brann",
+        id: Brann,
         name: "Brann, Anchor Keeper",
         health: 720.0,
         mana: 260.0,
         attack_range: 2.8,
         attack_damage: 55.0,
-        abilities: [("BrannShoulderCharge", 35.0), ("BrannGuardStance", 50.0), ("BrannAnchorSweep", 65.0), ("BrannShockwave", 110.0)],
+        abilities: [
+            (BrannShoulderCharge, 35.0),
+            (BrannGuardStance, 50.0),
+            (BrannAnchorSweep, 65.0),
+            (BrannShockwave, 110.0),
+        ],
     ),
     (
-        id: "Sable",
+        id: Sable,
         name: "Sable, Rigging Scout",
         health: 480.0,
         mana: 340.0,
         attack_range: 18.0,
         attack_damage: 42.0,
-        abilities: [("SablePiercingShot", 40.0), ("SableSidestep", 30.0), ("SableSnaringLine", 55.0), ("SableVolley", 100.0)],
+        abilities: [
+            (SablePiercingShot, 40.0),
+            (SableSidestep, 30.0),
+            (SableSnaringLine, 55.0),
+            (SableVolley, 100.0),
+        ],
     ),
     (
-        id: "Ione",
+        id: Ione,
         name: "Ione, Storm Caller",
         health: 520.0,
         mana: 420.0,
         attack_range: 16.0,
         attack_damage: 38.0,
-        abilities: [("IoneArcingOrb", 55.0), ("IoneGroundSlow", 75.0), ("IoneShield", 45.0), ("IoneStormZone", 125.0)],
+        abilities: [
+            (IoneArcingOrb, 55.0),
+            (IoneGroundSlow, 75.0),
+            (IoneShield, 45.0),
+            (IoneStormZone, 125.0),
+        ],
     ),
 ]
 
