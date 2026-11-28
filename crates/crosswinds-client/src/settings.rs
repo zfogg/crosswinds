@@ -38,20 +38,11 @@ impl ClientSettings {
     }
 
     pub(crate) fn window(&self) -> Window {
-        let mut window = Window {
+        Window {
             title: "Crosswinds — Gale Reach".into(),
             resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
-            decorations: !self.requests_exclusive_fullscreen(),
             ..default()
-        };
-        if self.0.window_mode == DisplayMode::FullscreenWindowed {
-            window.set_maximized(true);
         }
-        window
-    }
-
-    fn requests_exclusive_fullscreen(&self) -> bool {
-        self.0.window_mode == DisplayMode::Fullscreen
     }
 }
 
@@ -63,33 +54,65 @@ fn exact_mode(modes: &[VideoMode], size: UVec2) -> Option<VideoMode> {
         .max_by_key(|mode| (mode.refresh_rate_millihertz, mode.bit_depth))
 }
 
-pub(crate) fn apply_fullscreen(
+pub(crate) fn select_display_mode(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut settings: ResMut<ClientSettings>,
+) {
+    for (key, mode) in [
+        (KeyCode::F9, DisplayMode::Windowed),
+        (KeyCode::F10, DisplayMode::FullscreenWindowed),
+        (KeyCode::F11, DisplayMode::Fullscreen),
+    ] {
+        if keys.just_pressed(key) {
+            settings.0.window_mode = mode;
+        }
+    }
+}
+
+pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut applied: Local<bool>,
+    mut handled: Local<Option<DisplayMode>>,
 ) {
-    if *applied || !settings.requests_exclusive_fullscreen() {
+    let requested = settings.0.window_mode;
+    if *handled == Some(requested) {
         return;
     }
-    // Winit publishes monitor video modes after it starts.
-    let (Ok(monitor), Ok(mut window)) = (monitors.single(), windows.single_mut()) else {
+    let Ok(mut window) = windows.single_mut() else {
         return;
     };
-    let size = UVec2::new(settings.0.window_width, settings.0.window_height);
-    if let Some(mode) = exact_mode(&monitor.video_modes, size) {
-        window.mode = WindowMode::Fullscreen(
-            MonitorSelection::Primary,
-            VideoModeSelection::Specific(mode),
-        );
-    } else {
-        window.decorations = true;
-        warn!(
-            "Primary monitor has no exclusive mode at {}x{}. Using windowed mode.",
-            size.x, size.y
-        );
+    match requested {
+        DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
+            set_windowed_mode(&mut window, requested == DisplayMode::FullscreenWindowed);
+        }
+        DisplayMode::Fullscreen => {
+            // Winit publishes monitor video modes after it starts.
+            let Ok(monitor) = monitors.single() else {
+                return;
+            };
+            let size = UVec2::new(settings.0.window_width, settings.0.window_height);
+            if let Some(mode) = exact_mode(&monitor.video_modes, size) {
+                window.decorations = false;
+                window.mode = WindowMode::Fullscreen(
+                    MonitorSelection::Primary,
+                    VideoModeSelection::Specific(mode),
+                );
+            } else {
+                warn!(
+                    "Primary monitor has no exclusive mode at {}x{}. Keeping the current display mode.",
+                    size.x, size.y
+                );
+            }
+        }
     }
-    *applied = true;
+    *handled = Some(requested);
+}
+
+fn set_windowed_mode(window: &mut Window, maximized: bool) {
+    window.mode = WindowMode::Windowed;
+    window.decorations = true;
+    window.set_maximized(maximized);
 }
 
 #[cfg(test)]
@@ -118,15 +141,18 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_windowed_maximizes_a_decorated_window() {
-        let settings = ClientSettings(PlayerSettings {
-            window_mode: DisplayMode::FullscreenWindowed,
-            ..PlayerSettings::default()
-        });
-        let mut window = settings.window();
+    fn leaving_exclusive_fullscreen_restores_decorations_and_requests_maximize() {
+        let mut window = Window {
+            decorations: false,
+            mode: WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current),
+            ..default()
+        };
+        set_windowed_mode(&mut window, true);
         assert_eq!(window.mode, WindowMode::Windowed);
         assert!(window.decorations);
         assert_eq!(window.internal.take_maximize_request(), Some(true));
-        assert!(!settings.requests_exclusive_fullscreen());
+
+        set_windowed_mode(&mut window, false);
+        assert_eq!(window.internal.take_maximize_request(), Some(false));
     }
 }

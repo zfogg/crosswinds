@@ -14,11 +14,11 @@ cargo run -p crosswinds-server
 cargo test --workspace
 ```
 
-Set `window_mode` in `assets/settings.ron` and restart the client.
+Set `window_mode` in `assets/settings.ron` for startup, or switch live with F9, F10, and F11. The shortcuts apply for the current session.
 
-- `FullscreenWindowed` starts maximized with a native title bar and borders. The client renders at the resulting physical client-area size.
-- `Fullscreen` uses exclusive fullscreen on the primary display without a title bar or borders. The client requests an exact match for `window_width` and `window_height` in physical pixels. If that size is unavailable, it logs a warning and opens windowed.
-- `Windowed` opens a decorated window at the configured size.
+- F9 selects `Windowed`, a regular decorated window.
+- F10 selects `FullscreenWindowed`, a maximized window with a native title bar and borders. The client renders at the resulting physical client-area size.
+- F11 selects `Fullscreen`, exclusive fullscreen on the primary display without a title bar or borders. The client requests an exact match for `window_width` and `window_height` in physical pixels. If that size is unavailable, it logs a warning and keeps the current display mode.
 
 The `crosswinds-sim` crate is intentionally window-free and owns match state, vitals, combat commands, XP, cores, waves, and the anchor clock. The Bevy client is a presentation shell over that model, leaving a clean seam for a future authoritative `crosswinds-server`.
 

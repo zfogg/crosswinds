@@ -17,7 +17,7 @@ fn main() {
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, setup)
         .add_systems(Update, (input, follow_camera, update_hud))
-        .add_systems(Update, settings::apply_fullscreen)
+        .add_systems(Update, (settings::select_display_mode, settings::apply_display_mode).chain())
         .add_systems(FixedUpdate, tick)
         .run();
 }
