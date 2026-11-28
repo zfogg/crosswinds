@@ -1,6 +1,8 @@
 use avian3d::prelude::*;
 use bevy::{input::InputSystems, prelude::*, window::PrimaryWindow};
-use crosswinds_sim::{HeroId, MatchCommand, MatchState, Terrain};
+use crosswinds_sim::{
+    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MatchCommand, MatchState, Terrain,
+};
 
 mod reticle;
 mod settings;
@@ -121,7 +123,7 @@ fn setup(
     commands.spawn((
         PlayerCollider,
         RigidBody::Kinematic,
-        Collider::capsule(0.65, 1.4),
+        Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
         Transform::from_xyz(-8.0, 1.0, 0.0),
     ));
     let enemy_mat = materials.add(Color::srgb(0.9, 0.18, 0.25));
@@ -190,26 +192,31 @@ fn sample_input(
         0.0,
         pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
     );
-    if mouse.just_pressed(MouseButton::Left) || keys.just_pressed(KeyCode::Space) {
-        let origin = Vec3::from_array(game.0.hero.position.to_array());
-        if let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single())
-            && let Some((_, direction)) = reticle::cursor_aim(window, camera, transform, origin)
-        {
-            input.pending.push(MatchCommand::Aim {
-                direction: direction.to_array(),
-            });
-            input.pending.push(MatchCommand::BasicAttack);
-        } else if keys.just_pressed(KeyCode::Space) {
-            input.pending.push(MatchCommand::BasicAttack);
-        }
-    }
-
     let slots = [
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
         KeyCode::Digit4,
     ];
+    let mouse_attack = mouse.just_pressed(MouseButton::Left);
+    let keyboard_attack = keys.just_pressed(KeyCode::Space);
+    if !mouse_attack && !keyboard_attack && !slots.iter().any(|&key| keys.just_pressed(key)) {
+        return;
+    }
+
+    let origin = Vec3::from_array(game.0.hero.position.to_array());
+    let mut has_aim = false;
+    if let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single())
+        && let Some((_, direction)) = reticle::cursor_aim(window, camera, transform, origin)
+    {
+        has_aim = true;
+        input.pending.push(MatchCommand::Aim {
+            direction: direction.to_array(),
+        });
+    }
+    if keyboard_attack || (mouse_attack && has_aim) {
+        input.pending.push(MatchCommand::BasicAttack);
+    }
     for (key, &(ability, _)) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
         if keys.just_pressed(key) {
             input.pending.push(MatchCommand::Cast { ability });

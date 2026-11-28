@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 mod projectiles;
 mod terrain;
 use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction};
-pub use terrain::{Terrain, TerrainBox};
+pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
@@ -268,7 +268,12 @@ impl MatchState {
         }
         let enemy_start = self.enemy.position;
         if self.enemy.health > 0.0 && self.enemy.health < self.enemy.definition.health * 0.25 {
-            self.enemy.position.x = (self.enemy.position.x + 0.08).min(8.0);
+            let retreat = Vec3::new(8.0, 1.0, 0.0) - self.enemy.position;
+            self.enemy.position = Terrain::gale_reach().move_capsule(
+                self.enemy.position,
+                retreat.clamp_length_max(4.8 * dt),
+                true,
+            );
             self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
         } else if self.enemy.health > 0.0
             && self.enemy.position.distance(self.hero.position)
@@ -421,9 +426,13 @@ impl MatchState {
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         match command {
             MatchCommand::Move { direction } => {
-                let direction = Vec3::from_array(direction);
-                if direction.length_squared() > 0.0 {
-                    self.hero.position += direction.normalize() * 0.12;
+                if let Some(direction) = Vec3::new(direction[0], 0.0, direction[2]).try_normalize()
+                {
+                    self.hero.position = Terrain::gale_reach().move_capsule(
+                        self.hero.position,
+                        direction * 0.12,
+                        true,
+                    );
                     true
                 } else {
                     false
@@ -475,7 +484,15 @@ impl MatchState {
         self.hero.ability_cooldown = 4.0;
         match ability {
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
-                self.hero.position.x += 3.0;
+                let aim = Vec3::new(self.aim_direction.x, 0.0, self.aim_direction.z);
+                let forward = aim.try_normalize().unwrap_or(Vec3::X);
+                let direction = if ability == AbilityId::SableSidestep {
+                    forward.cross(Vec3::Y)
+                } else {
+                    forward
+                };
+                self.hero.position =
+                    Terrain::gale_reach().move_capsule(self.hero.position, direction * 3.0, false);
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {

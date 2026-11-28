@@ -3,10 +3,14 @@ use std::sync::LazyLock;
 use glam::Vec3;
 use parry3d::{
     math::{Pose, Vector},
-    query::{ShapeCastOptions, cast_shapes},
-    shape::{Ball, Cuboid, Shape},
+    query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
+    shape::{Ball, Capsule, Cuboid, Shape},
 };
 use serde::Deserialize;
+
+pub const HERO_CAPSULE_RADIUS: f32 = 0.65;
+pub const HERO_CAPSULE_SEGMENT: f32 = 1.4;
+const SKIN: f32 = 0.015;
 
 #[derive(Debug, Deserialize)]
 pub struct TerrainBox {
@@ -36,11 +40,56 @@ impl Terrain {
         let ball = Ball::new(radius);
         std::iter::once(&self.ground)
             .chain(&self.cover)
-            .filter_map(|solid| {
-                let cuboid = Cuboid::new(Vector::from_array(solid.size) * 0.5);
-                cast_fraction(from, delta, &ball, Vec3::from_array(solid.center), &cuboid)
-            })
+            .filter_map(|solid| solid.cast(from, delta, &ball).map(|hit| hit.time_of_impact))
             .min_by(f32::total_cmp)
+    }
+
+    pub(crate) fn move_capsule(&self, start: Vec3, step: Vec3, slide: bool) -> Vec3 {
+        let capsule = Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, HERO_CAPSULE_RADIUS);
+        let floor = Vec3::from_array(self.ground.center);
+        let extents = Vec3::from_array(self.ground.size) * 0.5;
+        let floor_limit = |target: Vec3| {
+            Vec3::new(
+                target.x.clamp(
+                    floor.x - extents.x + HERO_CAPSULE_RADIUS,
+                    floor.x + extents.x - HERO_CAPSULE_RADIUS,
+                ),
+                start.y,
+                target.z.clamp(
+                    floor.z - extents.z + HERO_CAPSULE_RADIUS,
+                    floor.z + extents.z - HERO_CAPSULE_RADIUS,
+                ),
+            )
+        };
+        let mut position = start;
+        let mut delta = floor_limit(start + step) - start;
+        for _ in 0..if slide { 3 } else { 1 } {
+            let distance = delta.length();
+            if distance <= f32::EPSILON {
+                break;
+            }
+            let hit = self
+                .cover
+                .iter()
+                .filter_map(|solid| solid.cast(position, delta, &capsule))
+                .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact));
+            let Some(hit) = hit else {
+                return position + delta;
+            };
+            position += delta * (hit.time_of_impact - SKIN / distance).max(0.0);
+            let normal = Vec3::new(hit.normal2.x, 0.0, hit.normal2.z).normalize_or_zero();
+            let remaining = delta * (1.0 - hit.time_of_impact);
+            let tangent = remaining - normal * remaining.dot(normal).min(0.0);
+            delta = floor_limit(position + tangent) - position;
+        }
+        position
+    }
+}
+
+impl TerrainBox {
+    fn cast(&self, from: Vec3, delta: Vec3, shape: &dyn Shape) -> Option<ShapeCastHit> {
+        let cuboid = Cuboid::new(Vector::from_array(self.size) * 0.5);
+        cast(from, delta, shape, Vec3::from_array(self.center), &cuboid)
     }
 }
 
@@ -51,6 +100,16 @@ pub(crate) fn cast_fraction(
     target: Vec3,
     target_shape: &dyn Shape,
 ) -> Option<f32> {
+    cast(from, delta, shape, target, target_shape).map(|hit| hit.time_of_impact)
+}
+
+fn cast(
+    from: Vec3,
+    delta: Vec3,
+    shape: &dyn Shape,
+    target: Vec3,
+    target_shape: &dyn Shape,
+) -> Option<ShapeCastHit> {
     cast_shapes(
         &Pose::from_translation(Vector::from_array(from.to_array())),
         Vector::from_array(delta.to_array()),
@@ -64,5 +123,4 @@ pub(crate) fn cast_fraction(
         },
     )
     .expect("Gale Reach uses supported convex shapes")
-    .map(|hit| hit.time_of_impact)
 }
