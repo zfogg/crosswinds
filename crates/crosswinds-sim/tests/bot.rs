@@ -1,6 +1,6 @@
 mod common;
 
-use crosswinds_sim::{AnchorState, Combatant, HeroId, MatchState, SimEvent, Team};
+use crosswinds_sim::{AnchorState, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
@@ -20,6 +20,27 @@ fn bot_shoots_through_the_normal_projectile_loop() {
     });
     assert!(hit);
     assert_eq!(game.aim_direction, player_aim);
+}
+
+#[test]
+fn bot_leads_a_player_strafing_across_its_aim() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(1.0, 1.0, -3.5);
+    for _ in 0..228 {
+        game.tick(DT);
+    }
+    let hit = (0..48).any(|_| {
+        assert!(game.apply_command(MatchCommand::Move {
+            direction: Vec3::Z.to_array(),
+        }));
+        game.tick(DT);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
+                && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
+        })
+    });
+    assert!(hit, "the bot's first shot missed a steady strafe");
 }
 
 #[test]

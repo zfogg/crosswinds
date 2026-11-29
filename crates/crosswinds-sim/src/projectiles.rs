@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
+pub(crate) const BASIC_BOLT_SPEED: f32 = 30.0;
 const ORB_TARGET_HEIGHT: f32 = 0.65;
 const ORB_GRAVITY: f32 = 19.0;
 const ORB_TRACE_STEP: f32 = 1.0 / 60.0;
@@ -96,7 +97,7 @@ impl Bolt {
             position: hero.position,
             previous: hero.position,
             direction,
-            speed: 30.0,
+            speed: BASIC_BOLT_SPEED,
             gravity: 0.0,
             remaining: hero.definition.attack_range,
             flight_remaining: None,
