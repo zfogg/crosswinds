@@ -5,6 +5,8 @@ use pathfinding::prelude::astar;
 
 use crate::{Team, Terrain};
 
+const GRAPH_CONNECTION_RANGE: f32 = 14.0;
+
 #[derive(Debug, Default)]
 pub(crate) struct Navigator {
     plan: Option<Path>,
@@ -41,7 +43,9 @@ impl Navigator {
                 b - from
             };
         }
-        if from.distance_squared(goal) < 14.0 * 14.0 && clear(map, from, goal, bridge_open) {
+        if from.distance_squared(goal) < GRAPH_CONNECTION_RANGE.powi(2)
+            && clear(map, from, goal, bridge_open)
+        {
             self.plan = None;
             return goal - from;
         }
@@ -84,7 +88,13 @@ fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Optio
     let shortcut = bridge_open.then(|| map.shortcut_endpoints().to_vec());
     for path in lane_paths.chain(junction_paths).chain(shortcut) {
         let mut previous = None;
-        for position in path {
+        // Leave attachment points along long causeways so a bot can replan midway.
+        let steps = path.windows(2).flat_map(|edge| {
+            let [start, end] = [edge[0], edge[1]];
+            let segments = (start.distance(end) / GRAPH_CONNECTION_RANGE).ceil() as u32;
+            (0..segments).map(move |step| start.lerp(end, step as f32 / segments as f32))
+        });
+        for position in steps.chain(path.last().copied()) {
             let point = position + Vec3::Y;
             let index = nodes
                 .iter()
@@ -105,7 +115,7 @@ fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Optio
     }
     for endpoint in [0, 1] {
         for index in 2..nodes.len() {
-            if nodes[endpoint].distance_squared(nodes[index]) <= 14.0 * 14.0
+            if nodes[endpoint].distance_squared(nodes[index]) <= GRAPH_CONNECTION_RANGE.powi(2)
                 && clear(map, nodes[endpoint], nodes[index], bridge_open)
             {
                 connect(&mut neighbors, &nodes, endpoint, index);
