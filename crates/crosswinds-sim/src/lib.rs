@@ -23,6 +23,7 @@ pub use hit_geometry::{
 };
 mod minions;
 mod navigation;
+mod progression;
 mod projectiles;
 mod terrain;
 mod towers;
@@ -444,20 +445,9 @@ impl MatchState {
         } else if let Some(direction) = AttackWindup::advance(&mut self.bot_attack, dt) {
             self.bolts.push(Bolt::basic(&self.enemy, direction));
         }
-        let nearby_defeats = self
-            .waves
-            .units
-            .iter()
-            .filter(|unit| {
-                unit.health <= 0.0
-                    && unit.team != self.hero.team
-                    && unit.position.distance_squared(self.hero.position) <= 12.0 * 12.0
-            })
-            .count();
-        self.grant_xp(nearby_defeats as f32 * 24.0);
+        self.award_defeat_xp();
         self.defend_attacked_heroes(0);
         self.waves.units.retain(|unit| unit.health > 0.0);
-        let defeated_enemy = !self.enemy.is_alive() && self.enemy.respawn_at.is_none();
         let map = self.map;
         if self
             .enemy
@@ -465,9 +455,6 @@ impl MatchState {
         {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.bot = bot::Bot::default();
-        }
-        if defeated_enemy {
-            self.grant_xp(75.0);
         }
         self.hero
             .update_respawn(self.time, map.hero_spawn(self.hero.team));
@@ -1000,16 +987,6 @@ impl MatchState {
             if let SimEvent::Damage(damage) = *event {
                 self.waves.defend_hero(self.map, damage);
             }
-        }
-    }
-
-    pub fn grant_xp(&mut self, amount: f32) {
-        self.hero.xp += amount;
-        while self.hero.xp >= self.hero.xp_goal() {
-            self.hero.xp -= self.hero.xp_goal();
-            self.hero.level += 1;
-            self.hero.skill_points += 1;
-            self.events.push(SimEvent::LevelUp);
         }
     }
 }
