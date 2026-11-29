@@ -14,6 +14,7 @@ mod towers;
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+pub use projectiles::ProjectileFrame;
 use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 pub use towers::{TOWER_RADIUS, Tower};
@@ -498,6 +499,15 @@ impl MatchState {
         self.bolts.iter().map(|bolt| bolt.position)
     }
 
+    pub fn projectile_frames(&self) -> impl Iterator<Item = ProjectileFrame> + '_ {
+        self.bolts.iter().map(|bolt| ProjectileFrame {
+            previous: bolt.previous.to_array(),
+            position: bolt.position.to_array(),
+            direction: bolt.direction.to_array(),
+            team: bolt.team,
+        })
+    }
+
     pub fn minions(&self) -> &[Minion] {
         &self.waves.units
     }
@@ -671,6 +681,7 @@ impl MatchState {
                 self.events.push(SimEvent::AttackHit);
                 return false;
             }
+            bolt.previous = bolt.position;
             bolt.position = end;
             bolt.remaining -= distance;
             if bolt.remaining <= 0.0 {

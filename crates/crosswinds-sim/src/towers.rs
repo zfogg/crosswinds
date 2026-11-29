@@ -66,6 +66,7 @@ impl Tower {
         Some(Bolt {
             team: self.team,
             position: self.position,
+            previous: self.position,
             direction,
             speed: 26.0,
             remaining: self.position.distance(target) + 0.6,

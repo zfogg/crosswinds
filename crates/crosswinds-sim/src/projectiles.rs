@@ -10,10 +10,19 @@ pub(crate) const HERO_HIT_RADIUS: f32 = 0.65;
 pub(crate) struct Bolt {
     pub team: Team,
     pub position: Vec3,
+    pub previous: Vec3,
     pub direction: Vec3,
     pub speed: f32,
     pub remaining: f32,
     pub damage: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectileFrame {
+    pub previous: [f32; 3],
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub team: Team,
 }
 
 impl Bolt {
@@ -21,6 +30,7 @@ impl Bolt {
         Self {
             team: hero.team,
             position: hero.position,
+            previous: hero.position,
             direction,
             speed: 30.0,
             remaining: hero.definition.attack_range,

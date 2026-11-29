@@ -5,6 +5,7 @@ use crosswinds_sim::{
     MatchOutcome, MatchState, Team, Terrain,
 };
 
+mod fireball;
 mod menu;
 mod reticle;
 mod settings;
@@ -56,6 +57,7 @@ fn main() {
             }),
             PhysicsPlugins::default(),
             menu::MatchMenu,
+            fireball::Fireballs,
         ))
         .insert_resource(settings)
         .insert_resource(Game(game))
@@ -341,17 +343,6 @@ fn present_actors(
 }
 
 fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
-    for position in game.0.bolt_positions() {
-        let center = Vec3::from_array(position.to_array());
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            let radius = axis * 0.16;
-            gizmos.line(
-                center - radius,
-                center + radius,
-                Color::srgb(0.4, 0.95, 1.0),
-            );
-        }
-    }
     let team_color = |team| match team {
         Team::Tide => Color::srgb(0.25, 0.85, 1.0),
         Team::Gale => Color::srgb(1.0, 0.4, 0.25),
