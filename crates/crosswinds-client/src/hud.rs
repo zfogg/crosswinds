@@ -1,4 +1,4 @@
-use bevy::{prelude::*, text::FontSize};
+use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
 use crosswinds_sim::{AnchorState, MatchCommand, TargetKind, TowerLine};
 
 use crate::{Game, MatchHud, PlayerInput, menu::Screen, shoulder::ShoulderLook};
@@ -57,9 +57,9 @@ fn spawn(mut commands: Commands) {
     commands
         .spawn((
             MatchHud,
+            Visibility::Hidden,
             BackgroundColor(PANEL),
             Node {
-                display: Display::None,
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(12.0),
                 left: Val::Px(12.0),
@@ -139,9 +139,9 @@ fn spawn(mut commands: Commands) {
                             card.spawn((
                                 Button,
                                 RankButton(index),
-                                Visibility::Hidden,
                                 BackgroundColor(PANEL),
                                 Node {
+                                    display: Display::None,
                                     justify_content: JustifyContent::Center,
                                     padding: UiRect::vertical(Val::Px(2.0)),
                                     ..default()
@@ -220,7 +220,10 @@ fn refresh(
             Meter::Mana => hero.mana / hero.definition.mana,
             Meter::Experience => hero.xp / threshold,
         };
-        node.width = Val::Percent(ratio.clamp(0.0, 1.0) * 100.0);
+        let width = Val::Percent(ratio.clamp(0.0, 1.0) * 100.0);
+        if node.width != width {
+            node.width = width;
+        }
     }
     for (readout, mut text) in &mut labels {
         let updated = match *readout {
@@ -301,11 +304,14 @@ fn rank_buttons(
         if node.display != display {
             node.display = display;
         }
-        color.0 = if look.hud_cursor && eligible && *interaction != Interaction::None {
+        let tint = if look.hud_cursor && eligible && *interaction != Interaction::None {
             Color::srgb(0.20, 0.43, 0.46)
         } else {
             PANEL
         };
+        if color.0 != tint {
+            color.0 = tint;
+        }
         if look.hud_cursor
             && eligible
             && interaction.is_changed()
@@ -321,18 +327,29 @@ fn rank_buttons(
 fn target_health(
     game: Res<Game>,
     look: Res<ShoulderLook>,
-    mut root: Query<&mut Visibility, With<TargetPanel>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
     mut label: Query<&mut Text, With<TargetText>>,
-    mut fill: Query<&mut Node, With<TargetMeter>>,
+    mut fill: Query<&mut Node, (With<TargetMeter>, Without<TargetPanel>)>,
 ) {
-    let Ok(mut root) = root.single_mut() else {
+    let Ok((mut visible, mut root)) = root.single_mut() else {
         return;
     };
+    let compact = window.single().is_ok_and(|window| window.width() < 820.0);
+    let alignment = if compact {
+        JustifyContent::FlexStart
+    } else {
+        JustifyContent::Center
+    };
+    if root.justify_content != alignment {
+        root.justify_content = alignment;
+        root.padding.left = Val::Px(if compact { 12.0 } else { 0.0 });
+    }
     let target = look
         .captured
         .then(|| crate::aim_at_reticle(&game.0, &look))
         .and_then(|contact| contact.target);
-    root.set_if_neq(if target.is_some() {
+    visible.set_if_neq(if target.is_some() {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -352,8 +369,14 @@ fn target_health(
         TargetKind::Core { protected: true } => "Core / Shielded",
         TargetKind::Core { protected: false } => "Core",
     };
-    **label = format!("{name}\n{:.0} / {:.0}", target.health, target.max_health);
-    fill.width = Val::Percent((target.health / target.max_health).clamp(0.0, 1.0) * 100.0);
+    let text = format!("{name}\n{:.0} / {:.0}", target.health, target.max_health);
+    if **label != text {
+        **label = text;
+    }
+    let width = Val::Percent((target.health / target.max_health).clamp(0.0, 1.0) * 100.0);
+    if fill.width != width {
+        fill.width = width;
+    }
 }
 
 fn hide_target(mut root: Query<&mut Visibility, With<TargetPanel>>) {
@@ -367,6 +390,26 @@ mod tests {
     use crosswinds_sim::{HeroId, MatchState};
 
     use super::*;
+
+    #[test]
+    fn match_enter_shows_the_panel_while_rank_buttons_collapse() {
+        let mut app = App::new();
+        app.add_systems(Startup, (spawn, crate::show_match_hud).chain());
+        app.update();
+        let world = app.world_mut();
+        let (root, visibility) = world
+            .query_filtered::<(&Node, &Visibility), With<MatchHud>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(root.display, Display::Flex);
+        assert_eq!(*visibility, Visibility::Visible);
+        assert!(
+            world
+                .query_filtered::<&Node, With<RankButton>>()
+                .iter(world)
+                .all(|node| node.display == Display::None)
+        );
+    }
 
     #[test]
     fn clicking_a_rank_button_sends_a_command_only_with_the_hud_cursor() {
