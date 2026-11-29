@@ -1,7 +1,8 @@
 use avian3d::prelude::*;
 use bevy::{input::InputSystems, prelude::*};
 use crosswinds_sim::{
-    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MatchCommand, MatchState, Terrain,
+    CORE_RADIUS, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, MatchCommand,
+    MatchState, Team, Terrain,
 };
 
 mod reticle;
@@ -66,7 +67,7 @@ fn main() {
             Update,
             (
                 present_actors,
-                present_bolts,
+                present_field,
                 update_hud,
                 reticle::update_reticle,
             ),
@@ -113,13 +114,21 @@ fn setup(
         ));
     }
     let lane = materials.add(Color::srgb(0.12, 0.28, 0.34));
-    for z in [-7.0, 0.0, 7.0] {
-        let width = if z == 0.0 { 28.0 } else { 42.0 };
-        commands.spawn((
-            Mesh3d(meshes.add(Cuboid::new(width, 0.04, 3.8))),
-            MeshMaterial3d(lane.clone()),
-            Transform::from_xyz(0.0, 0.03, z),
-        ));
+    for i in 0..terrain.lanes.len() {
+        let route: Vec<_> = terrain
+            .lane_route(i, Team::Tide)
+            .map(|point| Vec3::from_array(point.to_array()))
+            .collect();
+        for edge in route.windows(2) {
+            let delta = edge[1] - edge[0];
+            let center = edge[0].lerp(edge[1], 0.5) + Vec3::Y * 0.03;
+            commands.spawn((
+                Mesh3d(meshes.add(Cuboid::new(delta.length(), 0.035, 2.4))),
+                MeshMaterial3d(lane.clone()),
+                Transform::from_translation(center)
+                    .with_rotation(Quat::from_rotation_y(-delta.z.atan2(delta.x))),
+            ));
+        }
     }
     let hero_mat = materials.add(Color::srgb(0.05, 0.65, 0.9));
     commands.spawn((
@@ -287,7 +296,7 @@ fn present_actors(
     }
 }
 
-fn present_bolts(game: Res<Game>, mut gizmos: Gizmos) {
+fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
     for position in game.0.bolt_positions() {
         let center = Vec3::from_array(position.to_array());
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
@@ -296,6 +305,27 @@ fn present_bolts(game: Res<Game>, mut gizmos: Gizmos) {
                 center - radius,
                 center + radius,
                 Color::srgb(0.4, 0.95, 1.0),
+            );
+        }
+    }
+    let team_color = |team| match team {
+        Team::Tide => Color::srgb(0.25, 0.85, 1.0),
+        Team::Gale => Color::srgb(1.0, 0.4, 0.25),
+    };
+    for unit in game.0.minions() {
+        let position = Vec3::from_array(unit.position.to_array());
+        gizmos.sphere(position, MINION_RADIUS, team_color(unit.team));
+    }
+    for (team, health) in [
+        (Team::Tide, game.0.tide_core),
+        (Team::Gale, game.0.gale_core),
+    ] {
+        if health > 0.0 {
+            let position = Vec3::from_array(Terrain::gale_reach().core_position(team).to_array());
+            gizmos.sphere(
+                position + Vec3::Y * CORE_RADIUS,
+                CORE_RADIUS,
+                team_color(team),
             );
         }
     }

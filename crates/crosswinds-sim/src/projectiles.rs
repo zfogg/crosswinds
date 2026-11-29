@@ -23,12 +23,22 @@ pub(crate) fn hero_hit_fraction(
     hero_from: Vec3,
     hero_to: Vec3,
 ) -> Option<f32> {
+    unit_hit_fraction(from, to, hero_from, hero_to, HERO_HIT_RADIUS)
+}
+
+pub(crate) fn unit_hit_fraction(
+    from: Vec3,
+    to: Vec3,
+    unit_from: Vec3,
+    unit_to: Vec3,
+    radius: f32,
+) -> Option<f32> {
     cast_fraction(
-        from - hero_from,
-        (to - from) - (hero_to - hero_from),
+        from - unit_from,
+        (to - from) - (unit_to - unit_from),
         &Ball::new(BOLT_RADIUS),
         Vec3::ZERO,
-        &Ball::new(HERO_HIT_RADIUS),
+        &Ball::new(radius),
     )
 }
 

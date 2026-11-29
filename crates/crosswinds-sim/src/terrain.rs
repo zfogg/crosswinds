@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use crate::Team;
 use glam::Vec3;
 use parry3d::{
     math::{Pose, Vector},
@@ -22,9 +23,46 @@ pub struct TerrainBox {
 pub struct Terrain {
     pub ground: TerrainBox,
     pub cover: Vec<TerrainBox>,
+    pub lanes: Vec<Lane>,
+    pub cores: Vec<CoreSite>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Lane {
+    pub id: String,
+    pub waypoints: Vec<[f32; 3]>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CoreSite {
+    pub team: Team,
+    pub position: [f32; 3],
 }
 
 impl Terrain {
+    pub fn core_position(&self, team: Team) -> Vec3 {
+        Vec3::from_array(
+            self.cores
+                .iter()
+                .find(|core| core.team == team)
+                .expect("the map needs one core per team")
+                .position,
+        )
+    }
+
+    pub fn lane_route(&self, lane: usize, team: Team) -> impl Iterator<Item = Vec3> + '_ {
+        let points = &self.lanes[lane].waypoints;
+        let team_order = (0..points.len()).map(move |i| {
+            if team == Team::Tide {
+                i
+            } else {
+                points.len() - 1 - i
+            }
+        });
+        std::iter::once(self.core_position(team))
+            .chain(team_order.map(|i| Vec3::from_array(points[i])))
+            .chain(std::iter::once(self.core_position(team.opponent())))
+    }
     pub fn gale_reach() -> &'static Self {
         static MAP: LazyLock<Terrain> = LazyLock::new(|| {
             ron::from_str(include_str!("../../../assets/maps/gale_reach.ron"))

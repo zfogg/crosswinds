@@ -97,9 +97,18 @@ fn ability_behaviors_create_reusable_statuses() {
 
 #[test]
 fn gale_reach_has_a_short_middle_route() {
-    let lanes = [("west", 42.0), ("squall", 28.0), ("east", 42.0)];
-    assert_eq!(lanes.len(), 3);
-    assert!(lanes[1].1 < lanes[0].1 && lanes[1].1 < lanes[2].1);
+    let terrain = crosswinds_sim::Terrain::gale_reach();
+    assert_eq!(terrain.lanes.len(), 3);
+    let length = |lane| {
+        let route: Vec<_> = terrain
+            .lane_route(lane, crosswinds_sim::Team::Tide)
+            .collect();
+        route
+            .windows(2)
+            .map(|edge| edge[0].distance(edge[1]))
+            .sum::<f32>()
+    };
+    assert!(length(1) < length(0) && length(1) < length(2));
 }
 
 #[test]
@@ -118,13 +127,57 @@ fn commands_are_the_client_server_boundary() {
 
 #[test]
 fn core_break_ends_match_and_rematch_resets_it() {
-    let mut state = MatchState::new(HeroId::Brann);
-    state.gale_core = 0.0;
-    state.tick(1.0 / 60.0);
+    let mut state = MatchState::new(HeroId::Sable);
+    state.hero.position = glam::Vec3::new(12.0, 1.0, 2.0);
+    let core = crosswinds_sim::Terrain::gale_reach().core_position(crosswinds_sim::Team::Gale)
+        + glam::Vec3::Y * crosswinds_sim::CORE_RADIUS;
+    state.apply_command(MatchCommand::Aim {
+        direction: (core - state.hero.position).to_array(),
+    });
+    for _ in 0..60 * 30 {
+        state.apply_command(MatchCommand::BasicAttack);
+        state.tick(1.0 / 60.0);
+        if state.outcome != MatchOutcome::InProgress {
+            break;
+        }
+    }
     assert_eq!(state.outcome, MatchOutcome::TideVictory);
     assert!(state.apply_command(MatchCommand::Rematch));
     assert_eq!(state.outcome, MatchOutcome::InProgress);
     assert_eq!(state.gale_core, 1000.0);
+    assert!(state.minions().is_empty());
+}
+
+#[test]
+fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
+    let mut state = MatchState::new(HeroId::Sable);
+    for _ in 0..60 * 10 {
+        state.tick(1.0 / 60.0);
+        if state.minions().iter().any(|unit| unit.health < 90.0) {
+            break;
+        }
+    }
+    assert_eq!(state.gale_core, 1000.0);
+    assert_eq!(state.tide_core, 1000.0);
+    assert_eq!(state.minions().len(), 6);
+    assert!(state.minions().iter().any(|unit| unit.health < 90.0));
+}
+
+#[test]
+fn clearing_the_middle_lane_lets_allied_minions_damage_the_core() {
+    let mut state = MatchState::new(HeroId::Brann);
+    state.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+    for _ in 0..60 * 30 {
+        state.apply_command(MatchCommand::BasicAttack);
+        state.tick(1.0 / 60.0);
+        if state.gale_core < 1000.0 {
+            break;
+        }
+    }
+    // Brann never moved into attack range of the enemy core.
+    assert_eq!(state.hero.position.x, 0.0);
+    assert!(state.gale_core < 1000.0);
+    assert_eq!(state.tide_core, 1000.0);
 }
 
 #[test]

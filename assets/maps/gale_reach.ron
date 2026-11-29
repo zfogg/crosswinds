@@ -6,11 +6,11 @@
         (center: (4.0, 1.4, 2.6), size: (1.0, 2.8, 2.6)),
     ],
     lanes: [
-        (id: "west_lane", length: 42.0, waypoints: [(-20.0, 0.0, -7.0), (-8.0, 0.0, -7.0), (8.0, 0.0, -7.0), (20.0, 0.0, -7.0)]),
-        (id: "squall_lane", length: 28.0, waypoints: [(-14.0, 0.0, 0.0), (-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), (14.0, 0.0, 0.0)]),
-        (id: "east_lane", length: 42.0, waypoints: [(-20.0, 0.0, 7.0), (-8.0, 0.0, 7.0), (8.0, 0.0, 7.0), (20.0, 0.0, 7.0)]),
+        (id: "west_lane", waypoints: [(-18.0, 0.0, -7.0), (18.0, 0.0, -7.0)]),
+        (id: "squall_lane", waypoints: [(-7.0, 0.0, 0.0), (7.0, 0.0, 0.0)]),
+        (id: "east_lane", waypoints: [(-18.0, 0.0, 7.0), (18.0, 0.0, 7.0)]),
     ],
     anchor: (position: (0.0, 0.0, 0.0), open_seconds: 18.0, closed_seconds: 12.0),
-    cores: [(team: "Tide", position: (-15.0, 0.0, 0.0)), (team: "Gale", position: (15.0, 0.0, 0.0))],
+    cores: [(team: Tide, position: (-15.0, 0.0, 0.0)), (team: Gale, position: (15.0, 0.0, 0.0))],
 )
 

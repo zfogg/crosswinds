@@ -4,9 +4,12 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+mod minions;
 mod projectiles;
 mod terrain;
-use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction};
+use minions::Waves;
+pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -36,6 +39,15 @@ pub enum AbilityId {
 pub enum Team {
     Tide,
     Gale,
+}
+
+impl Team {
+    pub fn opponent(self) -> Self {
+        match self {
+            Self::Tide => Self::Gale,
+            Self::Gale => Self::Tide,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,11 +172,11 @@ pub struct MatchState {
     pub events: Vec<SimEvent>,
     pub tide_core: f32,
     pub gale_core: f32,
-    pub minions_spawned: u32,
     pub outcome: MatchOutcome,
     pub aim_direction: Vec3,
     bolts: Vec<Bolt>,
     pending_attack: Option<AttackWindup>,
+    waves: Waves,
 }
 
 #[derive(Debug)]
@@ -172,6 +184,13 @@ struct AttackWindup {
     duration: f32,
     remaining: f32,
     direction: Vec3,
+}
+
+#[derive(Clone, Copy)]
+enum BasicTarget {
+    Hero,
+    Minion(usize),
+    Core,
 }
 
 impl HeroDefinition {
@@ -229,16 +248,19 @@ impl MatchState {
             events: Vec::new(),
             tide_core: 1000.0,
             gale_core: 1000.0,
-            minions_spawned: 0,
             outcome: MatchOutcome::InProgress,
             aim_direction: Vec3::X,
             bolts: Vec::new(),
             pending_attack: None,
+            waves: Waves::default(),
         }
     }
 
     pub fn tick(&mut self, dt: f32) {
         self.events.clear();
+        if self.outcome != MatchOutcome::InProgress {
+            return;
+        }
         self.time += dt;
         self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
         self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
@@ -262,10 +284,13 @@ impl MatchState {
             self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 };
             self.events.push(SimEvent::AnchorOpened);
         }
-        if self.time >= self.minions_spawned as f32 * 15.0 + 15.0 {
-            self.minions_spawned += 1;
-            self.gale_core = (self.gale_core - 8.0).max(0.0);
-        }
+        self.waves
+            .units
+            .iter_mut()
+            .for_each(|unit| unit.previous = unit.position);
+        let (tide_damage, gale_damage) = self.waves.tick(dt, Terrain::gale_reach());
+        self.tide_core = (self.tide_core - tide_damage).max(0.0);
+        self.gale_core = (self.gale_core - gale_damage).max(0.0);
         let enemy_start = self.enemy.position;
         if self.enemy.health > 0.0 && self.enemy.health < self.enemy.definition.health * 0.25 {
             let retreat = Vec3::new(8.0, 1.0, 0.0) - self.enemy.position;
@@ -275,14 +300,21 @@ impl MatchState {
                 true,
             );
             self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
-        } else if self.enemy.health > 0.0
-            && self.enemy.position.distance(self.hero.position)
-                <= self.enemy.definition.attack_range
-        {
-            self.tide_core = (self.tide_core - dt * 1.5).max(0.0);
         }
         self.advance_bolts(dt, enemy_start);
         self.advance_attack(dt);
+        let nearby_defeats = self
+            .waves
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.health <= 0.0
+                    && unit.team != self.hero.team
+                    && unit.position.distance_squared(self.hero.position) <= 12.0 * 12.0
+            })
+            .count();
+        self.grant_xp(nearby_defeats as f32 * 24.0);
+        self.waves.units.retain(|unit| unit.health > 0.0);
         if self.enemy.health <= 0.0 {
             self.grant_xp(75.0);
             self.enemy.health = self.enemy.definition.health;
@@ -356,23 +388,41 @@ impl MatchState {
             return;
         }
 
-        let offset = self.enemy.position - self.hero.position;
-        if self.enemy.health > 0.0
-            && offset.length() <= self.hero.definition.attack_range
-            && offset.normalize_or_zero().dot(direction) >= 0.35
-        {
+        let minions = self
+            .waves
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, unit)| unit.team != self.hero.team && unit.health > 0.0)
+            .map(|(i, unit)| (BasicTarget::Minion(i), unit.position));
+        let hero = (self.enemy.health > 0.0).then_some((BasicTarget::Hero, self.enemy.position));
+        let core = (BasicTarget::Core, self.enemy_core_center());
+        let target = hero
+            .into_iter()
+            .chain(minions)
+            .chain([core])
+            .filter_map(|(target, position)| {
+                let offset = position - self.hero.position;
+                let distance = offset.length();
+                (distance <= self.hero.definition.attack_range
+                    && offset.normalize_or_zero().dot(direction) >= 0.35)
+                    .then_some((target, position, distance))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((target, position, _)) = target {
             if Terrain::gale_reach()
-                .sphere_cast(
-                    self.hero.position.to_array(),
-                    self.enemy.position.to_array(),
-                    0.02,
-                )
+                .sphere_cast(self.hero.position.to_array(), position.to_array(), 0.02)
                 .is_some()
             {
                 self.events.push(SimEvent::AttackBlocked);
                 return;
             }
-            self.enemy.health -= self.hero.definition.attack_damage;
+            let health = match target {
+                BasicTarget::Hero => &mut self.enemy.health,
+                BasicTarget::Minion(i) => &mut self.waves.units[i].health,
+                BasicTarget::Core => &mut self.gale_core,
+            };
+            *health = (*health - self.hero.definition.attack_damage).max(0.0);
             self.events.push(SimEvent::AttackHit);
         } else {
             self.events.push(SimEvent::AttackMissed);
@@ -381,6 +431,14 @@ impl MatchState {
 
     pub fn bolt_positions(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.bolts.iter().map(|bolt| bolt.position)
+    }
+
+    pub fn minions(&self) -> &[Minion] {
+        &self.waves.units
+    }
+
+    fn enemy_core_center(&self) -> Vec3 {
+        Terrain::gale_reach().core_position(self.hero.team.opponent()) + Vec3::Y * CORE_RADIUS
     }
 
     /// Returns the first terrain or enemy-hero point under the camera reticle.
@@ -396,10 +454,23 @@ impl MatchState {
         } else {
             1.0
         };
-        start.lerp(end, wall.min(hero)).to_array()
+        let core = self.enemy_core_center();
+        let minions = self
+            .waves
+            .units
+            .iter()
+            .filter(|unit| unit.team != self.hero.team && unit.health > 0.0)
+            .filter_map(|unit| {
+                unit_hit_fraction(start, end, unit.position, unit.position, MINION_RADIUS)
+            });
+        let contact = minions
+            .chain(unit_hit_fraction(start, end, core, core, CORE_RADIUS))
+            .fold(wall.min(hero), f32::min);
+        start.lerp(end, contact).to_array()
     }
 
     fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
+        let core = self.enemy_core_center();
         self.bolts.retain_mut(|bolt| {
             let full_step = bolt.speed * dt;
             let distance = full_step.min(bolt.remaining);
@@ -420,12 +491,40 @@ impl MatchState {
             } else {
                 None
             };
-            if wall.is_some_and(|fraction| hero.is_none_or(|hit| fraction <= hit)) {
+            let minions = self
+                .waves
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, unit)| unit.team != self.hero.team && unit.health > 0.0)
+                .filter_map(|(i, unit)| {
+                    unit_hit_fraction(
+                        bolt.position,
+                        end,
+                        unit.previous,
+                        unit.previous.lerp(unit.position, fraction),
+                        MINION_RADIUS,
+                    )
+                    .map(|hit| (hit, BasicTarget::Minion(i)))
+                });
+            let core_hit = unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS);
+            let target = hero
+                .map(|hit| (hit, BasicTarget::Hero))
+                .into_iter()
+                .chain(minions)
+                .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if wall.is_some_and(|fraction| target.is_none_or(|hit| fraction <= hit.0)) {
                 self.events.push(SimEvent::AttackBlocked);
                 return false;
             }
-            if hero.is_some() {
-                self.enemy.health -= bolt.damage;
+            if let Some((_, target)) = target {
+                let health = match target {
+                    BasicTarget::Hero => &mut self.enemy.health,
+                    BasicTarget::Minion(i) => &mut self.waves.units[i].health,
+                    BasicTarget::Core => &mut self.gale_core,
+                };
+                *health = (*health - bolt.damage).max(0.0);
                 self.events.push(SimEvent::AttackHit);
                 return false;
             }
@@ -440,6 +539,9 @@ impl MatchState {
     }
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
+        if self.outcome != MatchOutcome::InProgress && command != MatchCommand::Rematch {
+            return false;
+        }
         match command {
             MatchCommand::Move { direction } => {
                 if let Some(direction) = Vec3::new(direction[0], 0.0, direction[2]).try_normalize()
