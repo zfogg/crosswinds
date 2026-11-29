@@ -51,6 +51,12 @@ The hero models share their body dimensions with the hitboxes in `assets/heroes/
 uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_heroes.py
 ```
 
+Gale Reach's coastal ambience is an embedded stereo loop. Regenerate it with Python and FFmpeg.
+
+```text
+python assets/audio/build_gale_ambience.py
+```
+
 The game uses stable Rust, Bevy 0.19 and Avian 0.7. Cargo builds the game and runs the tests.
 
 Crosswinds defaults to DX12 on Windows, Vulkan on Linux and Steam Deck, and Metal on macOS. Windows uses Vulkan when no hardware DX12 adapter is found. Set `WGPU_BACKEND=vulkan` in the game's environment to select Vulkan explicitly, including when a listed DX12 adapter fails to start. Bevy logs the selected adapter and backend at info level.

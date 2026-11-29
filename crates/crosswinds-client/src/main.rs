@@ -121,6 +121,7 @@ fn main() {
                 avatar::animate_joints,
                 scenery::animate_cores,
                 reticle::update_reticle,
+                sound::mix_ambience,
                 shoulder::apply_shake
                     .after(present_camera)
                     .run_if(in_state(Screen::Playing)),

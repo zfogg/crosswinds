@@ -1,12 +1,18 @@
-use bevy::{audio::Volume, prelude::*};
+use bevy::{
+    audio::{AudioSink, AudioSinkPlayback, Volume},
+    prelude::*,
+};
 use crosswinds_sim::{Combatant, SimEvent};
 
-use crate::{Game, settings::ClientSettings};
+use crate::{Game, menu::Screen, settings::ClientSettings};
 
 const CUE_COUNT: usize = 12;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
+
+#[derive(Component)]
+pub(crate) struct CoastAmbience;
 
 pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
     let mut cue = |bytes: &'static [u8]| {
@@ -28,6 +34,38 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
         cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
     ]));
+    commands.spawn((
+        CoastAmbience,
+        AudioPlayer::new(cue(include_bytes!(
+            "../../../assets/audio/gale-reach-ambience.ogg"
+        ))),
+        PlaybackSettings::LOOP.with_volume(Volume::SILENT),
+    ));
+}
+
+pub(crate) fn mix_ambience(
+    time: Res<Time<Real>>,
+    settings: Res<ClientSettings>,
+    screen: Res<State<Screen>>,
+    game: Res<Game>,
+    mut ambience: Query<&mut AudioSink, With<CoastAmbience>>,
+) {
+    let Ok(mut sink) = ambience.single_mut() else {
+        return;
+    };
+    let master = settings.master_volume();
+    if master == 0.0 {
+        sink.set_volume(Volume::SILENT);
+        return;
+    }
+    let target = match screen.get() {
+        Screen::Playing if game.0.shortcut_active() => 0.26,
+        Screen::Playing => 0.19,
+        _ => 0.085,
+    } * master;
+    let current = sink.volume().to_linear();
+    let blend = 1.0 - (-2.0 * time.delta_secs()).exp();
+    sink.set_volume(Volume::Linear(current + (target - current) * blend));
 }
 
 pub(crate) fn play(
@@ -98,5 +136,20 @@ mod tests {
                     .any(|sample| sample != 0.0)
             );
         }
+        let mut ambience = app
+            .world_mut()
+            .query_filtered::<&AudioPlayer, With<CoastAmbience>>();
+        let ambience = ambience.single(app.world()).unwrap();
+        let asset = app
+            .world()
+            .resource::<Assets<AudioSource>>()
+            .get(&ambience.0)
+            .unwrap();
+        assert!(
+            asset
+                .decoder()
+                .take(48_000)
+                .any(|sample| sample.abs() > 0.02)
+        );
     }
 }
