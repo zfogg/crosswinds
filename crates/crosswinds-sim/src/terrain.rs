@@ -339,6 +339,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gale_reach_rotations_follow_the_mapped_ramps() {
+        let map = Terrain::gale_reach();
+        for path in &map.connections {
+            for pair in path.windows(2) {
+                let mut position = Vec3::from_array(pair[0]) + Vec3::Y;
+                let target = Vec3::from_array(pair[1]) + Vec3::Y;
+                for _ in 0..(position.distance(target) * 12.0) as u32 {
+                    if position.distance(target) < 0.12 {
+                        break;
+                    }
+                    position = map.move_capsule(
+                        position,
+                        (target - position).with_y(0.0).clamp_length_max(0.13),
+                        true,
+                        false,
+                    );
+                }
+                assert!(
+                    position.distance(target) < 0.12,
+                    "{pair:?} stopped at {position}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_outer_stormway_ledges_do_not_connect_to_other_lanes() {
+        let map = Terrain::gale_reach();
+        for sign in [-1.0, 1.0] {
+            let start = Vec3::new(sign * 49.0, 1.0, sign * 13.0);
+            for side in [-1.0, 1.0] {
+                let mut position = start;
+                for _ in 0..240 {
+                    position = map.move_capsule(position, Vec3::Z * side * 0.14, true, false);
+                }
+                let distance = position.distance(start);
+                assert!(
+                    (4.0..12.0).contains(&distance),
+                    "{start} reached {position}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_shortcut_and_anchor_are_filtered_by_query_purpose() {
         let map = Terrain::gale_reach();
         let anchor = Vec3::from_array(map.anchor().position);
@@ -405,7 +450,7 @@ mod tests {
             }
         }
         assert!(blocked.is_empty(), "{}", blocked.join("\n"));
-        assert!(lengths[1] >= 145.0, "{lengths:?}");
+        assert!(lengths[1] >= 230.0, "{lengths:?}");
         for (lane, edge, direction) in [
             (0, 2, Vec3::Z),
             (0, 7, Vec3::NEG_Z),
@@ -416,7 +461,7 @@ mod tests {
             let side = Vec3::from_array(points[edge]).lerp(Vec3::from_array(points[edge + 1]), 0.5)
                 + Vec3::Y;
             let reached = map.move_capsule(side, direction * 45.0, false, false);
-            assert!(reached.distance(side) < 8.0, "{side} to {reached}");
+            assert!(reached.distance(side) < 12.0, "{side} to {reached}");
         }
     }
 

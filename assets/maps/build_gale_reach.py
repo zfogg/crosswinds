@@ -110,6 +110,28 @@ def deck(start, end, width, thickness, palette, decorate, lift):
             box(center, (width * 0.32, 0.018, span / count - 0.046), tint, axes)
 
 
+def cliff_spur(start, end, width, thickness, index):
+    """Hang basalt below isolated headlands, leaving the elevated crossings clear."""
+    forward = (end - start).normalized()
+    across = UP.cross(forward).normalized()
+    top = start.lerp(end, 0.5) - forward.cross(across) * (thickness - 0.08)
+    span = min((end - start).length * 0.34, width * 0.70)
+    depth = 15.0 + index % 4 * 2.0
+    points = []
+    for height, scale, shift in [(0.0, 1.0, 0.0), (-4.0, 1.13, 0.08),
+                                 (-depth * 0.72, 0.74, -0.13), (-depth, 0.26, 0.03)]:
+        for side in range(8):
+            angle = math.tau * side / 8
+            point = top + UP * height + across * (width * (shift + scale * 0.39 * math.cos(angle)))
+            points.append(point + forward * (span * scale * math.sin(angle)))
+    for ring in range(3):
+        for side in range(8):
+            a = ring * 8 + side
+            b = ring * 8 + (side + 1) % 8
+            material = "slate" if ring == 0 and side % 3 == 0 else "basalt"
+            geometry(material, top, [points[i] for i in (a, b, b + 8, a + 8)], [(0, 1, 2, 3)])
+
+
 def cover(center, size, index):
     width, height, depth = size
     kind = "dock wood" if 8 <= index <= 11 else "slate"
@@ -217,11 +239,15 @@ def build():
                 lift = 0.102
                 compass_rose(start.lerp(end, 0.72) + UP * (lift + 0.01))
             deck(start, end, float(width), float(thickness), style, decorate, lift)
+            if label.startswith("Twin headlands") or (
+                decorate and label in {"High Road", "Low Docks"} and count in {1, 2, 3, 8, 9, 10}
+            ):
+                cliff_spur(start, end, float(width), float(thickness), count)
             count += 1
 
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
-    assert len(solids) == 18, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 22, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         cover(center, size, index)
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
