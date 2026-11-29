@@ -465,14 +465,42 @@ fn spawn_towers(
     }
 }
 
-fn present_towers(game: Res<Game>, mut visuals: Query<(&TowerVisual, &mut Visibility)>) {
-    for (tower, mut visibility) in &mut visuals {
-        let alive = game.0.towers()[tower.0].health > 0.0;
+fn present_towers(
+    game: Res<Game>,
+    screen: Res<State<Screen>>,
+    mut visuals: Query<(&TowerVisual, &mut Visibility)>,
+    mut gizmos: Gizmos,
+) {
+    for (index, mut visibility) in &mut visuals {
+        let tower = &game.0.towers()[index.0];
+        let alive = tower.health > 0.0;
         visibility.set_if_neq(if alive {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
+        if !alive || *screen.get() != Screen::Playing {
+            continue;
+        }
+        if let Some((target, buildup)) = tower.attack_telegraph() {
+            gizmos.line(
+                Vec3::from_array(tower.muzzle().to_array()),
+                Vec3::from_array(target.to_array()),
+                Color::srgba(1.0, 0.48 + 0.36 * buildup, 0.18, 0.24 + 0.66 * buildup),
+            );
+        }
+        let range = tower.attack_range();
+        let distance = tower.position.distance(game.0.hero.position);
+        if tower.team != game.0.hero.team && distance < range + 2.5 {
+            let center = Vec3::from_array(tower.position.to_array())
+                - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
+            let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
+            gizmos.circle(
+                Isometry3d::new(center, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                range,
+                Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
+            );
+        }
     }
 }
 

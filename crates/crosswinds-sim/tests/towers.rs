@@ -43,8 +43,15 @@ fn enemy_tower_defends_its_lane_with_projectiles() {
     let health = game.hero.health;
     game.tick(DT);
     assert_eq!(game.hero.health, health);
-    assert_eq!(game.bolt_positions().count(), 1);
-    for _ in 0..30 {
+    assert_eq!(game.bolt_positions().count(), 0);
+    assert_eq!(
+        game.towers()
+            .iter()
+            .filter(|tower| tower.attack_telegraph().is_some())
+            .count(),
+        1
+    );
+    for _ in 0..60 {
         game.tick(DT);
     }
     assert!(game.hero.health < health);

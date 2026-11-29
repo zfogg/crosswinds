@@ -11,6 +11,7 @@ pub const TOWER_RADIUS: f32 = 0.9;
 const HEALTH: f32 = 240.0;
 const DAMAGE: f32 = 32.0;
 const COOLDOWN: f32 = 1.1;
+const CHARGE: f32 = 0.32;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub enum TowerLine {
@@ -27,6 +28,7 @@ pub struct Tower {
     pub position: Vec3,
     pub health: f32,
     cooldown: f32,
+    charging: Option<(f32, Vec3)>,
 }
 
 impl CombatBody for Tower {
@@ -66,6 +68,15 @@ impl Tower {
         }
     }
 
+    pub fn muzzle(&self) -> Vec3 {
+        self.position + Vec3::Y * (1.46 - TOWER_RADIUS)
+    }
+
+    pub fn attack_telegraph(&self) -> Option<(Vec3, f32)> {
+        self.charging
+            .map(|(remaining, target)| (target, 1.0 - remaining / CHARGE))
+    }
+
     pub(crate) fn new(site: &TowerSite) -> Self {
         Self {
             team: site.team,
@@ -73,6 +84,7 @@ impl Tower {
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
             health: HEALTH,
             cooldown: 0.0,
+            charging: None,
         }
     }
 
@@ -87,6 +99,28 @@ impl Tower {
             return None;
         }
         self.cooldown = (self.cooldown - dt).max(0.0);
+        if let Some((remaining, target)) = self.charging {
+            let remaining = remaining - dt;
+            if remaining > 0.0 {
+                self.charging = Some((remaining, target));
+                return None;
+            }
+            self.charging = None;
+            let origin = self.muzzle();
+            let offset = target - origin;
+            return Some(Bolt {
+                team: self.team,
+                source: self.combatant(),
+                position: origin,
+                previous: origin,
+                direction: offset.try_normalize()?,
+                speed: 26.0,
+                gravity: 0.0,
+                remaining: offset.length() + 0.6,
+                damage: DAMAGE,
+                effect: Default::default(),
+            });
+        }
         if self.cooldown > 0.0 {
             return None;
         }
@@ -94,7 +128,7 @@ impl Tower {
         let can_target = |point: Vec3| {
             self.position.distance_squared(point) <= range * range
                 && map
-                    .sphere_cast(self.position.to_array(), point.to_array(), BOLT_RADIUS)
+                    .sphere_cast(self.muzzle().to_array(), point.to_array(), BOLT_RADIUS)
                     .is_none()
         };
         let minion = minions
@@ -108,19 +142,54 @@ impl Tower {
         let target = minion.map(|unit| unit.position).or_else(|| {
             (hero.health > 0.0 && can_target(hero.position)).then_some(hero.position)
         })?;
-        let direction = (target - self.position).try_normalize()?;
+        self.charging = Some((CHARGE, target));
         self.cooldown = COOLDOWN;
-        Some(Bolt {
-            team: self.team,
-            source: Combatant::Tower { team: self.team },
-            position: self.position,
-            previous: self.position,
-            direction,
-            speed: 26.0,
-            gravity: 0.0,
-            remaining: self.position.distance(target) + 0.6,
-            damage: DAMAGE,
-            effect: Default::default(),
-        })
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{HeroId, MatchState};
+
+    use super::*;
+
+    #[test]
+    fn the_tower_telegraphs_a_minion_even_when_a_hero_is_closer() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.tick(2.0);
+        let unit = game
+            .minions()
+            .iter()
+            .find(|unit| unit.team == Team::Tide)
+            .unwrap();
+        let mut tower = Tower::new(&TowerSite {
+            team: Team::Gale,
+            line: TowerLine::Outer,
+            lane: None,
+            position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
+        });
+        let mut hero = game.hero.clone();
+        hero.position = tower.position - Vec3::X * 0.8;
+        assert!(
+            tower
+                .shoot(
+                    1.0 / 60.0,
+                    Terrain::gale_reach(),
+                    &hero,
+                    std::slice::from_ref(unit)
+                )
+                .is_none()
+        );
+        assert_eq!(tower.attack_telegraph().unwrap().0, unit.position);
+        let bolt = tower
+            .shoot(CHARGE, Terrain::gale_reach(), &hero, &[])
+            .unwrap();
+        assert_eq!(bolt.position, tower.muzzle());
+        assert!(
+            bolt.direction
+                .dot((unit.position - bolt.position).normalize())
+                > 0.999
+        );
     }
 }
