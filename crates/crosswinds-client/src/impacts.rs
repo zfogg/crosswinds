@@ -1,4 +1,4 @@
-use bevy::{prelude::*, text::FontSize};
+use bevy::{prelude::*, text::FontSize, ui::widget::TextShadow};
 use crosswinds_sim::{Combatant, SimEvent, Terrain};
 
 use crate::{CameraRig, Game, menu::Screen, presentation_time, tick, tick_event_time};
@@ -30,6 +30,7 @@ struct FloatingDamage {
 }
 
 const LIFETIME: f32 = 0.68;
+const SHADOW_COLOR: Color = Color::srgb(0.025, 0.035, 0.055);
 
 fn spawn(mut commands: Commands, game: Res<Game>, fixed: Res<Time<Fixed>>) {
     let game = &game.0;
@@ -73,6 +74,10 @@ fn spawn(mut commands: Commands, game: Res<Game>, fixed: Res<Time<Fixed>>) {
                 ..default()
             },
             TextColor(color),
+            TextShadow {
+                offset: Vec2::splat(1.5),
+                color: SHADOW_COLOR,
+            },
             TextLayout::justify(Justify::Center),
             Node {
                 position_type: PositionType::Absolute,
@@ -93,6 +98,7 @@ type DamageLabels<'w, 's> = Query<
         &'static FloatingDamage,
         &'static mut Node,
         &'static mut TextColor,
+        &'static mut TextShadow,
         &'static mut Visibility,
     ),
 >;
@@ -111,7 +117,7 @@ fn present(
         return;
     };
     let time = presentation_time(game.0.time, &fixed);
-    for (entity, hit, mut node, mut color, mut visible) in &mut readouts {
+    for (entity, hit, mut node, mut color, mut shadow, mut visible) in &mut readouts {
         let age = time - hit.at;
         if age >= LIFETIME {
             commands.entity(entity).despawn();
@@ -139,7 +145,9 @@ fn present(
         let phase = age / LIFETIME;
         node.left = Val::Px(point.x - 36.0 + hit.offset * (0.6 + phase));
         node.top = Val::Px(point.y - 36.0 * phase);
-        color.0 = hit.color.with_alpha(((1.0 - phase) * 2.5).min(1.0));
+        let opacity = ((1.0 - phase) * 2.5).min(1.0);
+        color.0 = hit.color.with_alpha(opacity);
+        shadow.color = SHADOW_COLOR.with_alpha(opacity);
         *visible = Visibility::Visible;
     }
 }
