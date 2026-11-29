@@ -41,6 +41,8 @@ struct CameraRig;
 struct HudText;
 #[derive(Component)]
 struct MatchHud;
+#[derive(Component)]
+struct TowerVisual(usize);
 
 fn main() {
     let settings = settings::ClientSettings::load();
@@ -75,6 +77,7 @@ fn main() {
                 present_actors,
                 present_field,
                 present_bridge,
+                present_towers,
                 update_hud,
                 reticle::update_reticle,
             ),
@@ -110,6 +113,7 @@ fn setup(
     let island = materials.add(Color::srgb(0.07, 0.16, 0.22));
     let cover = materials.add(Color::srgb(0.23, 0.29, 0.32));
     let terrain = Terrain::gale_reach();
+    spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
     for (solid, material) in std::iter::once((&terrain.ground, &island))
         .chain(terrain.cover.iter().map(|solid| (solid, &cover)))
     {
@@ -368,6 +372,86 @@ fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
                 team_color(team),
             );
         }
+    }
+}
+
+fn spawn_towers(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    terrain: &Terrain,
+) {
+    let stone = materials.add(Color::srgb(0.12, 0.17, 0.20));
+    let brass = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.47, 0.31, 0.16),
+        metallic: 0.5,
+        perceptual_roughness: 0.52,
+        ..default()
+    });
+    let lens = |team| {
+        let (r, g, b) = match team {
+            Team::Tide => (0.10, 0.70, 0.95),
+            Team::Gale => (0.95, 0.24, 0.10),
+        };
+        StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            emissive: LinearRgba::rgb(r * 1.5, g * 1.5, b * 1.5),
+            ..default()
+        }
+    };
+    let tide = materials.add(lens(Team::Tide));
+    let gale = materials.add(lens(Team::Gale));
+    let base = meshes.add(Cylinder::new(0.7, 0.25));
+    let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
+    let rim = meshes.add(Cylinder::new(0.58, 0.12));
+    let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
+    for (index, site) in terrain.towers.iter().enumerate() {
+        let color = if site.team == Team::Tide {
+            &tide
+        } else {
+            &gale
+        };
+        commands
+            .spawn((
+                TowerVisual(index),
+                Transform::from_translation(Vec3::from_array(site.position)),
+                Visibility::Inherited,
+            ))
+            .with_children(|tower| {
+                for (mesh, material, height) in [
+                    (&base, &stone, 0.125),
+                    (&column, &stone, 0.68),
+                    (&rim, &brass, 1.15),
+                    (&rim, &brass, 0.29),
+                ] {
+                    tower.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz(0.0, height, 0.0),
+                    ));
+                }
+                tower.spawn((
+                    Mesh3d(prism.clone()),
+                    MeshMaterial3d(color.clone()),
+                    Transform::from_xyz(0.0, 1.46, 0.0).with_rotation(Quat::from_euler(
+                        EulerRot::XYZ,
+                        0.58,
+                        0.78,
+                        0.0,
+                    )),
+                ));
+            });
+    }
+}
+
+fn present_towers(game: Res<Game>, mut visuals: Query<(&TowerVisual, &mut Visibility)>) {
+    for (tower, mut visibility) in &mut visuals {
+        let alive = game.0.towers()[tower.0].health > 0.0;
+        visibility.set_if_neq(if alive {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 

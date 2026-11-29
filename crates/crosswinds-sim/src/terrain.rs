@@ -25,6 +25,7 @@ pub struct Terrain {
     pub cover: Vec<TerrainBox>,
     pub lanes: Vec<Lane>,
     pub cores: Vec<CoreSite>,
+    pub towers: Vec<TowerSite>,
     pub anchor: AnchorSite,
 }
 
@@ -37,6 +38,12 @@ pub struct Lane {
 
 #[derive(Debug, Deserialize)]
 pub struct CoreSite {
+    pub team: Team,
+    pub position: [f32; 3],
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TowerSite {
     pub team: Team,
     pub position: [f32; 3],
 }

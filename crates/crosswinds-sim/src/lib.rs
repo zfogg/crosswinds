@@ -10,11 +10,13 @@ mod minions;
 mod navigation;
 mod projectiles;
 mod terrain;
+mod towers;
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
+pub use towers::{TOWER_RADIUS, Tower};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
@@ -207,6 +209,7 @@ pub struct MatchState {
     bot_attack: Option<AttackWindup>,
     bot: bot::Bot,
     waves: Waves,
+    towers: Vec<Tower>,
 }
 
 #[derive(Debug)]
@@ -245,6 +248,7 @@ impl AttackWindup {
 enum BasicTarget {
     Hero,
     Minion(usize),
+    Tower(usize),
     Core,
 }
 
@@ -309,6 +313,11 @@ impl MatchState {
             bot_attack: None,
             bot: bot::Bot::default(),
             waves: Waves::default(),
+            towers: Terrain::gale_reach()
+                .towers
+                .iter()
+                .map(Tower::new)
+                .collect(),
         }
     }
 
@@ -357,6 +366,16 @@ impl MatchState {
         self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
         self.advance_attack(dt);
+        for tower in &mut self.towers {
+            let hero = if tower.team == self.hero.team {
+                &self.enemy
+            } else {
+                &self.hero
+            };
+            if let Some(bolt) = tower.shoot(dt, Terrain::gale_reach(), hero, &self.waves.units) {
+                self.bolts.push(bolt);
+            }
+        }
         if self.enemy.health <= 0.0 {
             self.bot_attack = None;
         } else if let Some(direction) = AttackWindup::advance(&mut self.bot_attack, dt) {
@@ -435,9 +454,16 @@ impl MatchState {
             .map(|(i, unit)| (BasicTarget::Minion(i), unit.position));
         let hero = (self.enemy.health > 0.0).then_some((BasicTarget::Hero, self.enemy.position));
         let core = (BasicTarget::Core, self.enemy_core_center());
+        let towers = self
+            .towers
+            .iter()
+            .enumerate()
+            .filter(|(_, tower)| tower.team != self.hero.team && tower.health > 0.0)
+            .map(|(i, tower)| (BasicTarget::Tower(i), tower.position));
         let target = hero
             .into_iter()
             .chain(minions)
+            .chain(towers)
             .chain([core])
             .filter_map(|(target, position)| {
                 let offset = position - self.hero.position;
@@ -458,6 +484,7 @@ impl MatchState {
             let health = match target {
                 BasicTarget::Hero => &mut self.enemy.health,
                 BasicTarget::Minion(i) => &mut self.waves.units[i].health,
+                BasicTarget::Tower(i) => &mut self.towers[i].health,
                 BasicTarget::Core => &mut self.gale_core,
             };
             *health = (*health - self.hero.definition.attack_damage).max(0.0);
@@ -473,6 +500,10 @@ impl MatchState {
 
     pub fn minions(&self) -> &[Minion] {
         &self.waves.units
+    }
+
+    pub fn towers(&self) -> &[Tower] {
+        &self.towers
     }
 
     fn enemy_core_center(&self) -> Vec3 {
@@ -502,6 +533,14 @@ impl MatchState {
                 unit_hit_fraction(start, end, unit.position, unit.position, MINION_RADIUS)
             });
         let contact = minions
+            .chain(
+                self.towers
+                    .iter()
+                    .filter(|tower| tower.team != self.hero.team && tower.health > 0.0)
+                    .filter_map(|tower| {
+                        unit_hit_fraction(start, end, tower.position, tower.position, TOWER_RADIUS)
+                    }),
+            )
             .chain(unit_hit_fraction(start, end, core, core, CORE_RADIUS))
             .fold(wall.min(hero), f32::min);
         start.lerp(end, contact).to_array()
@@ -584,10 +623,26 @@ impl MatchState {
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
             let core_hit = unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS);
+            let towers = self
+                .towers
+                .iter()
+                .enumerate()
+                .filter(|(_, tower)| tower.team == target_team && tower.health > 0.0)
+                .filter_map(|(i, tower)| {
+                    unit_hit_fraction(
+                        bolt.position,
+                        end,
+                        tower.position,
+                        tower.position,
+                        TOWER_RADIUS,
+                    )
+                    .map(|hit| (hit, BasicTarget::Tower(i)))
+                });
             let target = hero
                 .map(|hit| (hit, BasicTarget::Hero))
                 .into_iter()
                 .chain(minions)
+                .chain(towers)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if wall.is_some_and(|fraction| target.is_none_or(|hit| fraction <= hit.0)) {
@@ -600,6 +655,10 @@ impl MatchState {
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
                         unit.health = (unit.health - bolt.damage).max(0.0);
+                    }
+                    BasicTarget::Tower(i) => {
+                        let tower = &mut self.towers[i];
+                        tower.health = (tower.health - bolt.damage).max(0.0);
                     }
                     BasicTarget::Core => {
                         let health = match target_team {

@@ -23,5 +23,11 @@
         deck: (center: (0.0, 1.2, 0.0), size: (2.8, 2.4, 2.8)),
     ),
     cores: [(team: Tide, position: (-15.0, 0.0, 0.0)), (team: Gale, position: (15.0, 0.0, 0.0))],
+    towers: [
+        (team: Tide, position: (-12.0, 0.0, -6.0)),
+        (team: Tide, position: (-12.0, 0.0, 6.0)),
+        (team: Gale, position: (12.0, 0.0, -6.0)),
+        (team: Gale, position: (12.0, 0.0, 6.0)),
+    ],
 )
 

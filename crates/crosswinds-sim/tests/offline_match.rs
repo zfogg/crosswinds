@@ -125,7 +125,8 @@ fn commands_are_the_client_server_boundary() {
 #[test]
 fn core_break_ends_match_and_rematch_resets_it() {
     let mut state = MatchState::new(HeroId::Sable);
-    state.hero.position = glam::Vec3::new(12.0, 1.0, 2.0);
+    // Approach through the center. The flank approach is guarded by a tower.
+    state.hero.position = glam::Vec3::new(15.0, 1.0, 1.6);
     let core = crosswinds_sim::Terrain::gale_reach().core_position(crosswinds_sim::Team::Gale)
         + glam::Vec3::Y * crosswinds_sim::CORE_RADIUS;
     state.apply_command(MatchCommand::Aim {
