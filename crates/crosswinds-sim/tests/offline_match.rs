@@ -1,8 +1,8 @@
 mod common;
 
 use crosswinds_sim::{
-    AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
-    StatusEffect, Team, TowerLine,
+    AbilityId, HeroDefinition, HeroId, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome, MatchState,
+    SimEvent, StatusEffect, Team, TowerLine,
 };
 use glam::Vec3;
 
@@ -148,14 +148,29 @@ fn gale_reach_has_a_short_middle_route() {
 fn commands_are_the_client_server_boundary() {
     let mut state = MatchState::on_map(HeroId::Sable, common::arena());
     let start = state.hero.position;
-    assert!(state.apply_command(MatchCommand::Move {
-        direction: [1.0, 0.0, 0.0]
-    }));
+    let movement = MatchCommand::Move {
+        direction: [1.0, 0.0, 0.0],
+    };
+    let mut single_move = MatchState::on_map(HeroId::Sable, common::arena());
+    single_move.step([movement]);
+    state.step([
+        movement,
+        movement,
+        MatchCommand::Aim {
+            direction: [0.0, 0.0, -1.0],
+        },
+        MatchCommand::BasicAttack,
+    ]);
+    assert_eq!(state.time, MATCH_TICK_SECONDS);
     assert!(state.hero.position.x > start.x);
-    assert!(state.apply_command(MatchCommand::Aim {
-        direction: [0.0, 0.0, -1.0]
-    }));
+    assert_eq!(state.hero.position, single_move.hero.position);
     assert_eq!(state.aim_direction, glam::Vec3::NEG_Z);
+    assert!(
+        state
+            .events
+            .iter()
+            .any(|event| matches!(event, SimEvent::AttackStarted { .. }))
+    );
 }
 
 #[test]

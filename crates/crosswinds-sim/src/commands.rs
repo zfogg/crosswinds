@@ -1,9 +1,12 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{AbilityId, AttackWindup, CombatBody, MatchOutcome, MatchState, SimEvent, Team};
+use crate::{
+    AbilityId, AttackWindup, CombatBody, MATCH_TICK_SECONDS, MatchOutcome, MatchState, SimEvent,
+    Team,
+};
 
-const PLAYER_STEP_PER_TICK: f32 = 0.12;
+const PLAYER_SPEED: f32 = 7.2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub enum MatchCommand {
@@ -18,12 +21,33 @@ pub enum MatchCommand {
 }
 
 impl MatchState {
+    /// Advances one match tick, then consumes the player's input for the next tick.
+    /// Both phases leave their events available for presentation or replication.
+    /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
+    pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
+        self.tick(MATCH_TICK_SECONDS);
+        let mut moved = false;
+        for command in commands {
+            match command {
+                MatchCommand::Move { .. } if moved => {}
+                MatchCommand::Move { .. } => moved = self.apply_command(command),
+                MatchCommand::Rematch => {
+                    self.apply_command(command);
+                    break;
+                }
+                _ => {
+                    self.apply_command(command);
+                }
+            }
+        }
+    }
+
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         if command == MatchCommand::Rematch {
             *self = Self::on_map(self.hero.definition.id, self.map);
             return true;
         }
-        self.apply_hero_command(self.hero.team, command, PLAYER_STEP_PER_TICK)
+        self.apply_hero_command(self.hero.team, command, PLAYER_SPEED * MATCH_TICK_SECONDS)
     }
 
     pub fn attack(&mut self) -> bool {

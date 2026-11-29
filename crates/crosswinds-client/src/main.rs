@@ -5,8 +5,8 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
-    Team, Terrain,
+    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand, MatchOutcome, MatchState,
+    SimEvent, Team, Terrain,
 };
 
 mod avatar;
@@ -108,7 +108,7 @@ fn main() {
         .init_resource::<PlayerInput>()
         .init_resource::<shoulder::CameraShake>()
         .insert_resource(look)
-        .insert_resource(Time::<Fixed>::from_hz(60.0))
+        .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
         .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
         .add_systems(
             PreUpdate,
@@ -302,14 +302,23 @@ fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
 }
 
 fn tick(
-    time: Res<Time<Fixed>>,
     mut game: ResMut<Game>,
     mut input: ResMut<PlayerInput>,
     mut previous: ResMut<PreviousPositions>,
     mut screen: ResMut<NextState<Screen>>,
 ) {
     *previous = positions(&game.0);
-    game.0.tick(time.delta_secs());
+    let movement = MatchCommand::Move {
+        direction: input.movement.to_array(),
+    };
+    let facing = MatchCommand::Face {
+        direction: input.facing.to_array(),
+    };
+    game.0.step(
+        [movement, facing]
+            .into_iter()
+            .chain(input.pending.drain(..)),
+    );
     for event in &game.0.events {
         if let SimEvent::HeroRespawned(team) = event {
             if *team == game.0.hero.team {
@@ -321,16 +330,6 @@ fn tick(
     }
     if game.0.outcome != MatchOutcome::InProgress {
         screen.set(Screen::Results);
-        return;
-    }
-    game.0.apply_command(MatchCommand::Move {
-        direction: input.movement.to_array(),
-    });
-    game.0.apply_command(MatchCommand::Face {
-        direction: input.facing.to_array(),
-    });
-    for command in input.pending.drain(..) {
-        game.0.apply_command(command);
     }
 }
 
@@ -603,18 +602,15 @@ mod input_tests {
         let mut game = MatchState::new(HeroId::Sable);
         game.hero.position = Vec3::Y;
         game.hero.health = 0.0;
-        let mut time = Time::<Fixed>::from_hz(60.0);
-        time.advance_by(Duration::from_secs(1));
         let mut app = App::new();
-        app.insert_resource(time)
-            .insert_resource(positions(&game))
+        app.insert_resource(positions(&game))
             .insert_resource(Game(game))
             .init_resource::<PlayerInput>()
             .init_resource::<NextState<Screen>>()
             .add_systems(FixedUpdate, tick);
         app.world_mut().run_schedule(FixedUpdate);
         assert_eq!(app.world().resource::<PreviousPositions>().hero, Vec3::Y);
-        for _ in 0..3 {
+        for _ in 0..3 * MATCH_TICK_HZ {
             app.world_mut().run_schedule(FixedUpdate);
         }
         let spawn = Vec3::from_array(map.hero_spawn(Team::Tide).to_array());
@@ -721,6 +717,7 @@ mod input_tests {
         let game = MatchState::new(HeroId::Sable);
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, InputPlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                 17,
             )))

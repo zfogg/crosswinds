@@ -1,10 +1,8 @@
 use crosswinds_sim::{
-    AbilityId, Combatant, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Team, Terrain,
-    TowerLine,
+    AbilityId, Combatant, HeroId, MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome,
+    MatchState, SimEvent, Team, Terrain, TowerLine,
 };
 use glam::Vec3;
-
-const DT: f32 = 1.0 / 60.0;
 
 #[test]
 fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
@@ -48,7 +46,8 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         .collect();
     let core = map.core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
 
-    for _ in 0..60 * 480 {
+    let mut commands = Vec::with_capacity(6);
+    for _ in 0..MATCH_TICK_HZ * 480 {
         let position = game.hero.position;
         if game.hero.health <= 0.0 {
             waypoint = 0;
@@ -73,7 +72,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             .iter()
             .filter(|unit| unit.team == Team::Gale && unit.position.y.abs() < 1.0)
             .map(|unit| {
-                let velocity = (unit.position - unit.previous_position()) / DT;
+                let velocity = (unit.position - unit.previous_position()) / MATCH_TICK_SECONDS;
                 let lead =
                     game.hero.definition.attack_windup + unit.position.distance(position) / 30.0;
                 unit.position + velocity * lead
@@ -111,23 +110,29 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             })
         });
         if let Some(direction) = dodge {
-            game.apply_command(MatchCommand::Move {
+            commands.push(MatchCommand::Move {
                 direction: direction.to_array(),
             });
         }
         if let Some(point) = target {
-            game.apply_command(MatchCommand::AimAt {
+            commands.push(MatchCommand::AimAt {
                 point: point.to_array(),
             });
-            game.apply_command(MatchCommand::Cast {
+            commands.push(MatchCommand::Cast {
                 ability: AbilityId::SablePiercingShot,
             });
-            game.apply_command(MatchCommand::BasicAttack);
-        } else if dodge.is_none()
+            commands.push(MatchCommand::BasicAttack);
+        }
+        let open_base_approach = position.distance_squared(core) > 9.0_f32.powi(2)
+            && defenses
+                .iter()
+                .all(|&index| game.towers()[index].health <= 0.0);
+        if dodge.is_none()
+            && (target.is_none() || open_base_approach)
             && let Some(&point) = waypoints.get(waypoint)
         {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
-                game.apply_command(MatchCommand::Move {
+                commands.push(MatchCommand::Move {
                     direction: (point - position).to_array(),
                 });
             } else if waypoint != shrine || saw_bridge_open {
@@ -135,11 +140,14 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             }
         }
         if !ranked {
-            ranked = game.apply_command(MatchCommand::RankUp {
+            commands.push(MatchCommand::RankUp {
                 ability: AbilityId::SablePiercingShot,
             });
         }
-        game.tick(DT);
+        game.step(commands.drain(..));
+        ranked |= game
+            .events
+            .contains(&SimEvent::AbilityRanked(AbilityId::SablePiercingShot));
         saw_bridge_open |= game.events.contains(&SimEvent::AnchorOpened);
         hit_a_moving_minion |= game.events.iter().any(|event| {
             let SimEvent::Damage(hit) = event else {
@@ -179,7 +187,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             .iter()
             .all(|&index| game.towers()[index].health == 0.0)
     );
-    assert!(game.apply_command(MatchCommand::Rematch));
+    game.step([MatchCommand::Rematch]);
     assert_eq!(game.outcome, MatchOutcome::InProgress);
     assert_eq!(game.hero.position, spawn);
     assert!(game.core_is_protected(Team::Gale));

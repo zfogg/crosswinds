@@ -47,6 +47,8 @@ pub use zones::{PlacedZone, ZoneKind};
 
 pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
 pub const CORE_MAX_HEALTH: f32 = 1000.0;
+pub const MATCH_TICK_HZ: u32 = 60;
+pub const MATCH_TICK_SECONDS: f32 = 1.0 / MATCH_TICK_HZ as f32;
 
 #[cfg(test)]
 fn test_arena() -> &'static Terrain {
