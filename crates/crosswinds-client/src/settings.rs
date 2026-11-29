@@ -7,10 +7,14 @@ use bevy::{
 };
 use crosswinds_sim::{DisplayMode, PlayerSettings};
 
-#[derive(Resource)]
+#[derive(Default, Resource)]
 pub(crate) struct ClientSettings(PlayerSettings);
 
 impl ClientSettings {
+    pub(crate) fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.0.window_mode = mode;
+    }
+
     pub(crate) fn master_volume(&self) -> f32 {
         if self.0.master_volume.is_finite() {
             self.0.master_volume.clamp(0.0, 1.0)
@@ -88,7 +92,7 @@ pub(crate) fn select_display_mode(
         (KeyCode::F11, DisplayMode::Fullscreen),
     ] {
         if keys.just_pressed(key) {
-            settings.0.window_mode = mode;
+            settings.set_display_mode(mode);
         }
     }
 }
