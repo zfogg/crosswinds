@@ -1,10 +1,25 @@
 use bevy::prelude::*;
-use crosswinds_sim::Team;
+use crosswinds_sim::{PROJECTILE_RADIUS, ProjectileImpact, SimEvent, Team};
 
-use crate::Game;
+use crate::{Game, menu::Screen, tick};
 
 #[derive(Component)]
-struct Fireball;
+struct Fireball(Team);
+
+#[derive(Component)]
+struct ImpactFlash;
+
+const FLASH_SECONDS: f32 = 0.24;
+
+struct TimedImpact {
+    hit: ProjectileImpact,
+    start: f32,
+    time: f32,
+    flash: Option<Entity>,
+}
+
+#[derive(Default, Resource)]
+struct Impacts(Vec<TimedImpact>);
 
 #[derive(Component)]
 struct FlameLobe {
@@ -29,8 +44,17 @@ pub(crate) struct Fireballs;
 impl Plugin for Fireballs {
     fn build(&self, app: &mut App) {
         app.init_resource::<FireballPool>()
+            .init_resource::<Impacts>()
             .add_systems(Startup, load_fireballs)
-            .add_systems(Update, (present_fireballs, animate_flames).chain());
+            .add_systems(OnEnter(Screen::Playing), reset_impacts)
+            .add_systems(
+                FixedUpdate,
+                record_impacts.after(tick).run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(
+                Update,
+                (present_fireballs, animate_flames, present_impacts).chain(),
+            );
     }
 }
 
@@ -69,14 +93,15 @@ fn spawn_fireball(
     commands: &mut Commands,
     assets: &FireballAssets,
     transform: Transform,
+    team: Team,
 ) -> Entity {
     commands
-        .spawn((Fireball, transform, Visibility::Inherited))
+        .spawn((Fireball(team), transform, Visibility::Inherited))
         .with_children(|fireball| {
             fireball.spawn((
                 Mesh3d(assets.sphere.clone()),
                 MeshMaterial3d(assets.core.clone()),
-                Transform::from_scale(Vec3::new(0.096, 0.096, 0.14)),
+                Transform::from_scale(Vec3::splat(PROJECTILE_RADIUS)),
             ));
             for (length, radius, orbit, phase) in [
                 (0.10, 0.15, 0.025, 0.0),
@@ -105,32 +130,53 @@ fn present_fireballs(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     assets: Res<FireballAssets>,
+    impacts: Res<Impacts>,
     mut pool: ResMut<FireballPool>,
-    mut roots: Query<(&mut Transform, &mut Visibility), With<Fireball>>,
+    mut roots: Query<(&mut Transform, &mut Visibility, &mut Fireball)>,
 ) {
+    let now = presentation_time(game.0.time, &fixed);
+    let active = game.0.projectile_frames().map(|flight| {
+        let start = Vec3::from_array(flight.previous);
+        let end = Vec3::from_array(flight.position);
+        (
+            start.lerp(end, fixed.overstep_fraction()),
+            Vec3::from_array(flight.direction),
+            flight.team,
+        )
+    });
+    let final_steps = impacts.0.iter().filter_map(|impact| {
+        if !impact.hit.stopped || now >= impact.time || impact.time <= impact.start {
+            return None;
+        }
+        let fraction = ((now - impact.start) / (impact.time - impact.start)).clamp(0.0, 1.0);
+        Some((
+            Vec3::from_array(impact.hit.from.lerp(impact.hit.center, fraction).to_array()),
+            Vec3::from_array(impact.hit.direction.to_array()),
+            impact.hit.team,
+        ))
+    });
     let mut count = 0;
-    for (index, flight) in game.0.projectile_frames().enumerate() {
+    for (index, (position, direction, team)) in active.chain(final_steps).enumerate() {
         count = index + 1;
-        let direction = Vec3::from_array(flight.direction);
         let up = if direction.y.abs() < 0.95 {
             Vec3::Y
         } else {
             Vec3::Z
         };
-        let position = Vec3::from_array(flight.previous)
-            .lerp(Vec3::from_array(flight.position), fixed.overstep_fraction());
         let pose = Transform::from_translation(position).looking_to(direction, up);
         if let Some(entity) = pool.0.get(index) {
-            if let Ok((mut transform, mut visibility)) = roots.get_mut(*entity) {
+            if let Ok((mut transform, mut visibility, mut fireball)) = roots.get_mut(*entity) {
                 *transform = pose;
                 visibility.set_if_neq(Visibility::Inherited);
+                fireball.0 = team;
             }
         } else {
-            pool.0.push(spawn_fireball(&mut commands, &assets, pose));
+            pool.0
+                .push(spawn_fireball(&mut commands, &assets, pose, team));
         }
     }
     for &entity in &pool.0[count..] {
-        if let Ok((_, mut visibility)) = roots.get_mut(entity) {
+        if let Ok((_, mut visibility, _)) = roots.get_mut(entity) {
             visibility.set_if_neq(Visibility::Hidden);
         }
     }
@@ -140,8 +186,7 @@ fn animate_flames(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     assets: Res<FireballAssets>,
-    pool: Res<FireballPool>,
-    children: Query<&Children, With<Fireball>>,
+    fireballs: Query<(&Fireball, &Children, &Visibility)>,
     mut lobes: Query<(
         &FlameLobe,
         &mut Transform,
@@ -149,11 +194,11 @@ fn animate_flames(
     )>,
 ) {
     let time = game.0.time + fixed.overstep().as_secs_f32();
-    for (index, flight) in game.0.projectile_frames().enumerate() {
-        let Ok(children) = children.get(pool.0[index]) else {
+    for (fireball, children, visibility) in &fireballs {
+        if *visibility == Visibility::Hidden {
             continue;
-        };
-        let mantle = &assets.mantle[usize::from(flight.team == Team::Gale)];
+        }
+        let mantle = &assets.mantle[usize::from(fireball.0 == Team::Gale)];
         for child in children.iter() {
             let Ok((lobe, mut transform, mut material)) = lobes.get_mut(child) else {
                 continue;
@@ -171,4 +216,77 @@ fn animate_flames(
             }
         }
     }
+}
+
+fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
+    match_time - fixed.timestep().as_secs_f32() + fixed.overstep().as_secs_f32()
+}
+
+fn record_impacts(game: Res<Game>, fixed: Res<Time<Fixed>>, mut impacts: ResMut<Impacts>) {
+    let dt = fixed.timestep().as_secs_f32();
+    let start = game.0.time - dt;
+    for event in &game.0.events {
+        if let SimEvent::ProjectileImpact(hit) = *event {
+            impacts.0.push(TimedImpact {
+                hit,
+                start,
+                time: start + hit.tick_fraction * dt,
+                flash: None,
+            });
+        }
+    }
+}
+
+fn reset_impacts(mut commands: Commands, game: Res<Game>, mut impacts: ResMut<Impacts>) {
+    if game.0.time == 0.0 {
+        for flash in impacts.0.drain(..).filter_map(|impact| impact.flash) {
+            commands.entity(flash).despawn();
+        }
+    }
+}
+
+fn present_impacts(
+    mut commands: Commands,
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    assets: Res<FireballAssets>,
+    mut impacts: ResMut<Impacts>,
+    mut flashes: Query<&mut Transform, With<ImpactFlash>>,
+) {
+    let now = presentation_time(game.0.time, &fixed);
+    impacts.0.retain_mut(|impact| {
+        let age = now - impact.time;
+        if age < 0.0 {
+            return true;
+        }
+        if age >= FLASH_SECONDS {
+            if let Some(flash) = impact.flash {
+                commands.entity(flash).despawn();
+            }
+            return false;
+        }
+        let point = impact.hit.center + impact.hit.direction * PROJECTILE_RADIUS;
+        let phase = age / FLASH_SECONDS;
+        let radius = (0.08 + 0.85 * phase) * (1.0 - phase);
+        let pose = Transform::from_translation(Vec3::from_array(point.to_array()))
+            .with_scale(Vec3::splat(radius));
+        if let Some(flash) = impact.flash {
+            if let Ok(mut transform) = flashes.get_mut(flash) {
+                *transform = pose;
+            }
+        } else {
+            let material = assets.mantle[usize::from(impact.hit.team == Team::Gale)].clone();
+            impact.flash = Some(
+                commands
+                    .spawn((
+                        ImpactFlash,
+                        Mesh3d(assets.sphere.clone()),
+                        MeshMaterial3d(material),
+                        pose,
+                    ))
+                    .id(),
+            );
+        }
+        true
+    });
 }

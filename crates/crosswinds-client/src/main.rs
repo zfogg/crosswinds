@@ -29,6 +29,7 @@ struct Game(MatchState);
 #[derive(Resource, Default)]
 struct PlayerInput {
     movement: Vec3,
+    facing: Vec3,
     pending: Vec<MatchCommand>,
 }
 
@@ -241,6 +242,7 @@ fn sample_input(
         return;
     }
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
+    input.facing = look.heading() * Vec3::NEG_Z;
     input.movement = look.heading()
         * Vec3::new(
             pressed(KeyCode::KeyD) - pressed(KeyCode::KeyA),
@@ -314,6 +316,9 @@ fn tick(
     game.0.apply_command(MatchCommand::Move {
         direction: input.movement.to_array(),
     });
+    game.0.apply_command(MatchCommand::Face {
+        direction: input.facing.to_array(),
+    });
     for command in input.pending.drain(..) {
         game.0.apply_command(command);
     }
@@ -345,6 +350,10 @@ fn present_actors(
 ) {
     let current = positions(&game.0);
     let alpha = time.overstep_fraction();
+    let seconds_before_tick = time
+        .timestep()
+        .saturating_sub(time.overstep())
+        .as_secs_f32();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
     for (actor, avatar, mut transform, mut visibility) in &mut actors {
@@ -362,7 +371,9 @@ fn present_actors(
         }
         transform.translation = position;
         if state.health <= 0.0 {
-            let elapsed = HERO_RESPAWN_SECONDS - state.respawn_time_remaining(game.0.time);
+            let elapsed = HERO_RESPAWN_SECONDS
+                - state.respawn_time_remaining(game.0.time)
+                - seconds_before_tick;
             let fall = (elapsed / 0.68).clamp(0.0, 1.0).powi(2);
             transform.rotation = standing_rotations[index]
                 * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
@@ -371,14 +382,11 @@ fn present_actors(
         }
         match actor {
             Actor::Player => {
-                let windup = game.0.attack_windup_fraction().unwrap_or(0.0);
+                let windup = state.attack_pose(seconds_before_tick);
                 transform.rotation = look.heading() * Quat::from_rotation_z(-windup * 0.35);
             }
             Actor::Enemy => {
-                let facing = (hero - enemy).with_y(0.0);
-                if facing.length_squared() > 0.001 {
-                    transform.look_to(facing, Vec3::Y);
-                }
+                transform.look_to(Vec3::from_array(state.facing.to_array()), Vec3::Y);
             }
         }
         standing_rotations[index] = transform.rotation;

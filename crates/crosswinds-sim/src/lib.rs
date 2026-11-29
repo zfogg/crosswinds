@@ -9,7 +9,9 @@ mod bot;
 mod brann;
 pub use brann::Shockwave;
 mod combat_body;
+mod hit_geometry;
 pub use combat_body::{CombatBody, Combatant, Death, Hurtbox};
+pub use hit_geometry::{HeroSilhouette, MINION_MODEL_LIFT};
 mod minions;
 mod navigation;
 mod projectiles;
@@ -19,14 +21,16 @@ mod zones;
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
-pub use projectiles::ProjectileFrame;
+pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
+pub use projectiles::{ProjectileFrame, ProjectileImpact};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 use towers::core_protected;
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
+const BASIC_ATTACK_RECOVERY_SECONDS: f32 = 0.37;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
@@ -75,6 +79,7 @@ pub enum StatusEffect {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub enum MatchCommand {
     Move { direction: [f32; 3] },
+    Face { direction: [f32; 3] },
     Aim { direction: [f32; 3] },
     AimAt { point: [f32; 3] },
     BasicAttack,
@@ -173,6 +178,7 @@ pub struct HeroState {
     pub definition: HeroDefinition,
     pub team: Team,
     pub position: Vec3,
+    pub facing: Vec3,
     pub health: f32,
     pub mana: f32,
     pub level: u32,
@@ -187,6 +193,7 @@ pub struct HeroState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
     Death(Death),
+    ProjectileImpact(ProjectileImpact),
     AttackHit,
     AttackStarted,
     AttackCanceled,
@@ -248,7 +255,7 @@ impl AttackWindup {
             remaining: duration,
             direction,
         });
-        actor.attack_cooldown = duration + 0.37;
+        actor.attack_cooldown = duration + BASIC_ATTACK_RECOVERY_SECONDS;
         true
     }
 
@@ -301,6 +308,7 @@ impl MatchState {
                 definition,
                 team: Team::Tide,
                 position: Vec3::new(-8.0, 1.0, 0.0),
+                facing: Vec3::X,
                 level: 1,
                 xp: 0.0,
                 skill_points: 0,
@@ -315,6 +323,7 @@ impl MatchState {
                 definition: enemy_definition,
                 team: Team::Gale,
                 position: Vec3::new(8.0, 1.0, 0.0),
+                facing: Vec3::NEG_X,
                 level: 1,
                 xp: 0.0,
                 skill_points: 0,
@@ -677,7 +686,7 @@ impl MatchState {
                     .iter()
                     .filter(|tower| tower.team != self.hero.team && tower.health > 0.0)
                     .filter_map(|tower| {
-                        unit_hit_fraction(start, end, tower.position, tower.position, TOWER_RADIUS)
+                        tower.swept_hit(self.hero.team, start, end, tower.position, 1.0)
                     }),
             )
             .chain(unit_hit_fraction(start, end, core, core, CORE_RADIUS))
@@ -697,6 +706,7 @@ impl MatchState {
         );
         match order {
             bot::Order::Move(offset) => {
+                self.enemy.face(offset);
                 self.enemy.position = map.move_capsule(
                     self.enemy.position,
                     offset.clamp_length_max(4.2 * dt * self.enemy.speed_multiplier()),
@@ -705,6 +715,7 @@ impl MatchState {
                 );
             }
             bot::Order::Shoot(offset) => {
+                self.enemy.face(offset);
                 if let Some(direction) = offset.try_normalize() {
                     AttackWindup::begin(&mut self.enemy, &mut self.bot_attack, direction);
                 }
@@ -765,13 +776,7 @@ impl MatchState {
                 .enumerate()
                 .filter(|(_, tower)| tower.team == target_team && tower.health > 0.0)
                 .filter_map(|(i, tower)| {
-                    unit_hit_fraction(
-                        bolt.position,
-                        end,
-                        tower.position,
-                        tower.position,
-                        TOWER_RADIUS,
-                    )
+                    tower.swept_hit(bolt.team, bolt.position, end, tower.position, 1.0)
                     .map(|hit| (hit, BasicTarget::Tower(i)))
                 });
             let target = hero
@@ -781,11 +786,12 @@ impl MatchState {
                 .chain(towers)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if wall.is_some_and(|fraction| target.is_none_or(|hit| fraction <= hit.0)) {
+            if let Some(wall) = wall.filter(|wall| target.is_none_or(|hit| *wall <= hit.0)) {
+                self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, wall, fraction, true)));
                 self.events.push(SimEvent::AttackBlocked);
                 return false;
             }
-            let Some((_, target)) = target else { break; };
+            let Some((contact, target)) = target else { break; };
             let mut continues = false;
                 match target {
                     BasicTarget::Hero => {
@@ -819,6 +825,7 @@ impl MatchState {
                     BasicTarget::Tower(i) => self.towers[i].receive_hit(bolt.source, bolt.damage, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
+                            self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, contact, fraction, true)));
                             self.events.push(SimEvent::AttackBlocked);
                             return false;
                         }
@@ -829,6 +836,7 @@ impl MatchState {
                         *health = (*health - bolt.damage).max(0.0);
                     }
                 }
+                self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, contact, fraction, !continues)));
                 self.events.push(SimEvent::AttackHit);
                 if !continues {
                     return false;
@@ -873,6 +881,10 @@ impl MatchState {
                 } else {
                     false
                 }
+            }
+            MatchCommand::Face { direction } => {
+                self.hero.face(Vec3::from_array(direction));
+                true
             }
             MatchCommand::Aim { direction } => {
                 if let Some(direction) = Vec3::from_array(direction).try_normalize() {
@@ -1069,6 +1081,10 @@ impl MatchState {
 }
 
 impl CombatBody for HeroState {
+    fn facing(&self) -> Vec3 {
+        self.facing
+    }
+
     fn combatant(&self) -> Combatant {
         Combatant::Hero {
             team: self.team,
@@ -1104,6 +1120,30 @@ impl CombatBody for HeroState {
 }
 
 impl HeroState {
+    pub fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
+        if !self.is_alive() || self.attack_cooldown <= 0.0 {
+            return 0.0;
+        }
+        let remaining = self.attack_cooldown + seconds_before_tick.max(0.0);
+        let recovery = BASIC_ATTACK_RECOVERY_SECONDS;
+        if remaining > recovery {
+            let windup = self.definition.attack_windup;
+            (1.0 - (remaining - recovery) / windup)
+                .clamp(0.0, 1.0)
+                .powi(2)
+        } else {
+            (remaining / recovery).powi(2)
+        }
+    }
+
+    fn face(&mut self, direction: Vec3) {
+        if self.is_alive()
+            && let Some(heading) = direction.with_y(0.0).try_normalize()
+        {
+            self.facing = heading;
+        }
+    }
+
     fn update_respawn(&mut self, now: f32, spawn: Vec3) -> bool {
         if self.is_alive() {
             return false;

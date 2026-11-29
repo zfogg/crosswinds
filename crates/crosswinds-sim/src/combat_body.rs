@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::{HeroId, SimEvent, Team, projectiles::unit_hit_fraction};
+use crate::{HeroId, SimEvent, Team, hit_geometry::body_contact};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combatant {
@@ -37,6 +37,10 @@ pub trait CombatBody {
     fn is_alive(&self) -> bool;
     fn take_damage(&mut self, amount: f32);
 
+    fn facing(&self) -> Vec3 {
+        Vec3::NEG_Z
+    }
+
     fn receive_hit(&mut self, killer: Combatant, amount: f32, events: &mut Vec<SimEvent>) {
         if !self.is_alive() {
             return;
@@ -63,12 +67,11 @@ pub trait CombatBody {
         if !self.is_alive() || attacker == body.team {
             return None;
         }
-        unit_hit_fraction(
-            from,
-            to,
-            previous,
-            previous.lerp(body.position, fraction),
-            body.radius,
+        body_contact(
+            self.combatant(),
+            self.facing(),
+            from - previous,
+            (to - from) - (body.position - previous) * fraction,
         )
     }
 }

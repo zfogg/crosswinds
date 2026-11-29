@@ -13,6 +13,7 @@ pub struct Minion {
     pub(crate) id: u32,
     pub(crate) slow_remaining: f32,
     pub position: Vec3,
+    pub facing: Vec3,
     pub team: Team,
     pub health: f32,
     pub(crate) previous: Vec3,
@@ -33,6 +34,10 @@ impl Minion {
 }
 
 impl CombatBody for Minion {
+    fn facing(&self) -> Vec3 {
+        self.facing
+    }
+
     fn combatant(&self) -> Combatant {
         Combatant::Minion {
             team: self.team,
@@ -109,6 +114,11 @@ impl Waves {
                         id: self.next_id,
                         slow_remaining: 0.0,
                         position,
+                        facing: if team == Team::Tide {
+                            Vec3::X
+                        } else {
+                            Vec3::NEG_X
+                        },
                         previous: position,
                         team,
                         health: 90.0,
@@ -200,6 +210,11 @@ impl Waves {
                         true,
                         bridge_open,
                     );
+                    if let Some(heading) =
+                        (unit.position - unit.previous).with_y(0.0).try_normalize()
+                    {
+                        unit.facing = heading;
+                    }
                 }
             } else if unit.attack_cooldown <= 0.0 {
                 unit.attack_cooldown = 0.8;
@@ -238,6 +253,7 @@ mod tests {
                 id: 0,
                 slow_remaining: 0.0,
                 position,
+                facing: Vec3::X,
                 previous: position,
                 team: Team::Tide,
                 health: 90.0,

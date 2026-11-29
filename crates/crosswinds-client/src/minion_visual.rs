@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::Team;
+use crosswinds_sim::{MINION_MODEL_LIFT, Team};
 
 use crate::{
     Game,
@@ -68,6 +68,11 @@ fn present_minions(
     mut models: Query<(Entity, &mut MinionModel, &mut Transform)>,
 ) {
     let units = game.0.minions();
+    let time = game.0.time
+        - fixed
+            .timestep()
+            .saturating_sub(fixed.overstep())
+            .as_secs_f32();
     let mut missing: bevy::platform::collections::HashMap<_, _> =
         units.iter().map(|unit| (unit.id(), unit)).collect();
     let position = |unit: &crosswinds_sim::Minion| {
@@ -75,14 +80,14 @@ fn present_minions(
             .previous_position()
             .lerp(unit.position, fixed.overstep_fraction());
         Vec3::from_array(interpolated.to_array())
-            + Vec3::Y * (0.12 + 0.065 * (game.0.time * 9.0 + unit.id() as f32).sin())
+            + Vec3::Y * (MINION_MODEL_LIFT + 0.021 * (time * 9.0 + unit.id() as f32).sin())
     };
     for (entity, mut model, mut transform) in &mut models {
         let Some(unit) = missing.remove(&model.id) else {
             if let Some((impact, started)) = deaths.minion_death(model.id) {
-                let fall = ((game.0.time - started) / MINION_FALL_SECONDS).clamp(0.0, 1.0);
+                let fall = ((time - started) / MINION_FALL_SECONDS).clamp(0.0, 1.0);
                 let from = *model.fall_rotation.get_or_insert(transform.rotation);
-                transform.translation = impact + Vec3::Y * (0.12 - 0.42 * fall * fall);
+                transform.translation = impact + Vec3::Y * (MINION_MODEL_LIFT - 0.42 * fall * fall);
                 transform.rotation = from * Quat::from_rotation_z(fall * 2.4);
                 transform.scale = Vec3::splat(1.0 - 0.8 * fall.powi(3));
             } else {
@@ -94,10 +99,7 @@ fn present_minions(
             transform.scale = Vec3::ONE;
         }
         transform.translation = position(unit);
-        let travel = Vec3::from_array((unit.position - unit.previous_position()).to_array());
-        if travel.length_squared() > 0.00001 {
-            transform.look_to(travel, Vec3::Y);
-        }
+        transform.look_to(Vec3::from_array(unit.facing.to_array()), Vec3::Y);
     }
     for unit in units.iter().filter(|unit| missing.contains_key(&unit.id())) {
         let (team_index, heading) = match unit.team {

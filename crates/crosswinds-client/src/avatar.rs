@@ -123,11 +123,11 @@ fn rod(
 }
 
 fn sculpt(root: &mut ChildSpawnerCommands, geo: &Geometry, pal: &Palette, hero: HeroId) {
-    let (width, chin, depth) = match hero {
-        HeroId::Brann => (0.83, 0.86, 0.53),
-        HeroId::Sable => (0.56, 0.82, 0.38),
-        HeroId::Ione => (0.59, 0.98, 0.41),
-    };
+    let crosswinds_sim::HeroSilhouette {
+        width,
+        helmet_y: chin,
+        depth,
+    } = crosswinds_sim::HeroSilhouette::for_hero(hero);
     let v = Vec3::new;
     let fixed = Quat::IDENTITY;
     part(
@@ -381,10 +381,16 @@ fn weapon(root: &mut ChildSpawnerCommands, geo: &Geometry, pal: &Palette, hero: 
 
 pub(crate) fn animate_joints(
     game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
     previous: Res<PreviousPositions>,
     avatars: Query<&Actor, With<Avatar>>,
     mut joints: Query<(&ChildOf, &Joint, &mut Transform), Without<Avatar>>,
 ) {
+    let seconds_before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    let phase = game.0.time - seconds_before_tick;
     let now = crate::positions(&game.0);
     let meters = [
         now.hero.distance(previous.hero),
@@ -395,15 +401,15 @@ pub(crate) fn animate_joints(
             continue;
         };
         let (travel, attack) = match actor {
-            Actor::Player => (meters[0], game.0.attack_windup_fraction().unwrap_or(0.0)),
-            Actor::Enemy => (meters[1], 0.0),
+            Actor::Player => (meters[0], game.0.hero.attack_pose(seconds_before_tick)),
+            Actor::Enemy => (meters[1], game.0.enemy.attack_pose(seconds_before_tick)),
         };
-        let stride = (travel * 8.0).clamp(0.0, 1.0) * (game.0.time * 13.0).sin() * joint.side;
+        let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let turn = match joint.kind {
             Motion::Leg => Quat::from_rotation_x(stride * 0.60),
             Motion::Arm => Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side),
             Motion::Mantle => {
-                Quat::from_rotation_x(stride.abs() * 0.38 + (game.0.time * 2.4).sin() * 0.11)
+                Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
             }
         };
         transform.translation = joint.anchor;

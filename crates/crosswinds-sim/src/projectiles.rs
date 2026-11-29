@@ -3,7 +3,7 @@ use parry3d::shape::Ball;
 
 use crate::{CombatBody, Combatant, HeroState, Team, terrain::cast_fraction};
 
-pub(crate) const BOLT_RADIUS: f32 = 0.12;
+pub const BOLT_RADIUS: f32 = 0.096;
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
@@ -48,7 +48,34 @@ pub struct ProjectileFrame {
     pub team: Team,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileImpact {
+    pub from: Vec3,
+    pub center: Vec3,
+    pub direction: Vec3,
+    pub team: Team,
+    pub tick_fraction: f32,
+    pub stopped: bool,
+}
+
 impl Bolt {
+    pub(crate) fn contact(
+        &self,
+        end: Vec3,
+        contact: f32,
+        step_fraction: f32,
+        stopped: bool,
+    ) -> ProjectileImpact {
+        ProjectileImpact {
+            from: self.position,
+            center: self.position.lerp(end, contact),
+            direction: self.direction,
+            team: self.team,
+            tick_fraction: contact * step_fraction,
+            stopped,
+        }
+    }
+
     pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
         Self {
             team: hero.team,

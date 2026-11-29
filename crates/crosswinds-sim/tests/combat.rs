@@ -55,6 +55,30 @@ fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
 }
 
 #[test]
+fn ranged_impact_keeps_the_terminal_contact_step_for_rendering() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-2.0, 1.0, -4.8);
+    game.enemy.position = game.hero.position + Vec3::X * 4.0;
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    game.tick(0.2);
+    let hit = game
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SimEvent::ProjectileImpact(hit) => Some(hit),
+            _ => None,
+        })
+        .expect("a hit exposes the terminal sweep");
+    assert!(hit.stopped);
+    assert_eq!(hit.from, game.hero.position);
+    assert!(hit.center.x > game.enemy.position.x - 0.4);
+    assert!(hit.center.x < game.enemy.position.x);
+    assert!((0.0..1.0).contains(&hit.tick_fraction));
+    assert_eq!(game.bolt_positions().count(), 0);
+}
+
+#[test]
 fn cover_stops_a_bolt_before_it_reaches_a_hero_in_the_same_sweep() {
     let mut game = MatchState::new(HeroId::Sable);
     game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
