@@ -10,7 +10,7 @@ use crate::{
 pub const TOWER_RADIUS: f32 = 0.9;
 pub(crate) const MAX_HEALTH: f32 = 240.0;
 const DAMAGE: f32 = 32.0;
-const COOLDOWN: f32 = 1.1;
+const COOLDOWN: f32 = 1.45;
 const CHARGE: f32 = 0.32;
 const BOLT_SPEED: f32 = 26.0;
 
