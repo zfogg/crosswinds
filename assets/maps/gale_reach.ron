@@ -175,8 +175,8 @@
         shortcut: (start: (-9.0, 4.0, -17.0), end: (9.0, 4.0, 17.0), width: 4.2, thickness: 0.48),
     ),
     cores: [
-        (team: Tide, position: (-43.0, 0.0, -17.0), hero_spawn: (-39.5, 1.0, -17.0)),
-        (team: Gale, position: (43.0, 0.0, 17.0), hero_spawn: (39.5, 1.0, 17.0)),
+        (team: Tide, position: (-43.0, 0.0, -17.0), hero_spawn: (-36.4, 1.0, -15.5)),
+        (team: Gale, position: (43.0, 0.0, 17.0), hero_spawn: (36.4, 1.0, 15.5)),
     ],
     towers: [
         (team: Tide, line: Inner, lane: Some("high_road"), position: (-35.0, 0.0, -21.95)),
