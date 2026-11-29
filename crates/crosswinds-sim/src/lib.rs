@@ -178,10 +178,23 @@ pub enum SimEvent {
     Damage(Damage),
     ProjectileImpact(ProjectileImpact),
     AttackResolved(AttackResolution),
-    AttackStarted { source: Combatant, position: Vec3 },
-    AttackCanceled { source: Combatant },
-    AttackReleased { source: Combatant, position: Vec3 },
-    MinionStrike { id: u32, landed: bool },
+    AttackStarted {
+        source: Combatant,
+        position: Vec3,
+    },
+    AttackCanceled {
+        source: Combatant,
+    },
+    AttackReleased {
+        source: Combatant,
+        position: Vec3,
+    },
+    MinionStrike {
+        id: u32,
+        position: Vec3,
+        landed: bool,
+        tick_fraction: f32,
+    },
     AbilityStarted(AbilityId),
     AbilityReleased(AbilityId),
     AbilityCanceled(AbilityId),

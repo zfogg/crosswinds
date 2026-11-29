@@ -37,6 +37,7 @@ struct MinionAssets {
     striker: Handle<Mesh>,
     spark: Handle<Mesh>,
     slash: Handle<Mesh>,
+    warning_ring: Handle<Mesh>,
     armor: Handle<StandardMaterial>,
     slash_glow: Handle<StandardMaterial>,
     hot_armor: Handle<StandardMaterial>,
@@ -71,6 +72,9 @@ struct MinionSpark(f32);
 #[derive(Component)]
 struct MinionSlash;
 
+#[derive(Component)]
+struct MinionWarning;
+
 #[derive(Default)]
 struct CombatCue {
     hits: Vec<f32>,
@@ -101,6 +105,7 @@ type ModelParts<'w, 's> = Query<
         Option<&'static MinionSpark>,
         Has<MinionSlash>,
         Has<MinionHull>,
+        Has<MinionWarning>,
         Option<&'static MinionEye>,
         &'static mut MeshMaterial3d<StandardMaterial>,
     ),
@@ -145,6 +150,7 @@ fn build_assets(
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; slash.len()])
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, slash),
         ),
+        warning_ring: meshes.add(Annulus::new(0.62, 0.68).mesh().resolution(30)),
         armor: materials.add(Color::srgb(0.23, 0.33, 0.36)),
         slash_glow: materials.add(StandardMaterial {
             base_color: Color::srgb(0.75, 0.94, 1.0),
@@ -264,6 +270,15 @@ fn present_minions(
                     Transform::IDENTITY,
                     Visibility::Hidden,
                 ));
+                body.spawn((
+                    MinionWarning,
+                    NotShadowCaster,
+                    Mesh3d(assets.warning_ring.clone()),
+                    MeshMaterial3d(assets.alarm.clone()),
+                    Transform::from_xyz(0.0, -0.43, 0.0)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                    Visibility::Hidden,
+                ));
                 for side in [-1.0, 1.0] {
                     body.spawn((
                         MinionFin(side),
@@ -306,8 +321,14 @@ fn record_hits(game: Res<Game>, fixed: Res<Time<Fixed>>, mut hits: ResMut<Minion
     });
     for event in &game.0.events {
         match *event {
-            SimEvent::MinionStrike { id, landed } => {
-                hits.0.entry(id).or_default().swing = Some((now, landed));
+            SimEvent::MinionStrike {
+                id,
+                landed,
+                tick_fraction,
+                ..
+            } => {
+                let at = tick_event_time(now, dt, tick_fraction);
+                hits.0.entry(id).or_default().swing = Some((at, landed));
             }
             SimEvent::Damage(damage) if damage.amount > 0.0 => {
                 if let Combatant::Minion { id, .. } = damage.target {
@@ -331,11 +352,8 @@ fn animate_combat(
     mut models: Query<(&mut MinionModel, &Children)>,
     mut parts: ModelParts,
 ) {
-    let before_tick = fixed
-        .timestep()
-        .saturating_sub(fixed.overstep())
-        .as_secs_f32();
-    let time = game.0.time - before_tick;
+    let time = presentation_time(game.0.time, &fixed);
+    let before_tick = game.0.time - time;
     for (mut model, children) in &mut models {
         let pulse = |at: Option<f32>, duration: f32| {
             at.map_or(0.0, |at| {
@@ -365,20 +383,34 @@ fn animate_combat(
         }
         model.animating = animating;
         model.alert = alert;
-        let attack = if released > 0.0 {
-            pose.max(released)
-        } else {
-            pose
-        };
+        // The release cue covers the final swing even if the attacker died in the trade.
+        let attack = if unit.is_some() { pose } else { released };
         let bracing = (-attack).max(0.0);
         let thrust = attack.max(0.0);
         let recoil = hit * (hit * std::f32::consts::TAU).cos();
         for child in children.iter() {
-            let Ok((mut pose, mut visibility, fin, striker, spark, slash, hull, eye, mut material)) =
-                parts.get_mut(child)
+            let Ok((
+                mut pose,
+                mut visibility,
+                fin,
+                striker,
+                spark,
+                slash,
+                hull,
+                warning,
+                eye,
+                mut material,
+            )) = parts.get_mut(child)
             else {
                 continue;
             };
+            if warning {
+                *visibility = if alert {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
             if let Some(fin) = fin {
                 let side = fin.0;
                 pose.rotation = Quat::from_rotation_z(
@@ -404,8 +436,9 @@ fn animate_combat(
                 let progress = 1.0 - released;
                 let width = if landed { 1.0 } else { 0.66 };
                 pose.translation = Vec3::new(0.0, 0.12 + progress * 0.14, -progress * 0.20);
-                pose.rotation = Quat::from_rotation_z(0.26 - progress * 0.52);
-                pose.scale = Vec3::new(width * released.sqrt(), 1.0, 0.78 + 0.26 * progress);
+                pose.rotation = Quat::from_rotation_y(-0.64 + progress * 1.55)
+                    * Quat::from_rotation_z(0.31 - progress * 0.62);
+                pose.scale = Vec3::new(width * released.sqrt(), 1.0, 1.08 + 0.24 * progress);
             }
             if let Some(spark) = spark {
                 *visibility = if hit > 0.0 {
@@ -421,10 +454,13 @@ fn animate_combat(
                 pose.scale = Vec3::new(hit, hit * 1.55, hit);
             }
             if hull {
-                pose.translation =
-                    Vec3::new(0.055 * recoil, 0.085 * recoil, 0.10 * hit - 0.13 * thrust);
+                pose.translation = Vec3::new(
+                    0.09 * recoil,
+                    0.10 * recoil,
+                    0.14 * hit + 0.13 * bracing - 0.15 * thrust,
+                );
                 pose.rotation = Quat::from_rotation_x(0.32 * bracing - 0.22 * thrust)
-                    * Quat::from_rotation_z(0.42 * recoil);
+                    * Quat::from_rotation_z(0.58 * recoil);
                 let wanted = if hit > 0.15 {
                     &assets.hot_armor
                 } else {

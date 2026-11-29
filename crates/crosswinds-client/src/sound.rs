@@ -115,9 +115,15 @@ pub(crate) fn play(
                 }
                 Combatant::Tower { .. } => continue,
             },
-            SimEvent::Damage(hit) if matches!(hit.source, Combatant::Minion { .. }) => {
-                let distance = hit.position.distance(game.0.hero.position);
-                (9, 0.56 * (1.0 - distance / 13.0).max(0.0))
+            SimEvent::MinionStrike {
+                position, landed, ..
+            } => {
+                let distance = position.distance(game.0.hero.position);
+                if *landed {
+                    (9, 0.56 * (1.0 - distance / 13.0).max(0.0))
+                } else {
+                    (2, 0.22 * (1.0 - distance / 9.0).max(0.0))
+                }
             }
             _ => continue,
         };

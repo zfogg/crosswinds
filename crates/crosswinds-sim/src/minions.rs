@@ -166,7 +166,7 @@ pub(crate) struct Waves {
     pub units: Vec<Minion>,
     until_next: f32,
     spawned_in_wave: u8,
-    attacks: Vec<(Combatant, WaveTarget)>,
+    attacks: Vec<(Combatant, WaveTarget, f32)>,
     next_id: u32,
 }
 
@@ -436,13 +436,16 @@ impl Waves {
                     unit.turn(body.position - unit.position);
                 }
                 if remaining <= dt {
-                    let landed = aim.is_some_and(|(_, reaches)| reaches);
+                    let tick_fraction = (remaining / dt).clamp(0.0, 1.0);
+                    let contact = aim.filter(|(_, reaches)| *reaches);
                     events.push(SimEvent::MinionStrike {
                         id: unit.id,
-                        landed,
+                        position: contact.map_or(unit.position, |(body, _)| body.position),
+                        landed: contact.is_some(),
+                        tick_fraction,
                     });
-                    if landed {
-                        self.attacks.push((unit.combatant(), kind));
+                    if contact.is_some() {
+                        self.attacks.push((unit.combatant(), kind, tick_fraction));
                     }
                 }
                 continue;
@@ -475,19 +478,22 @@ impl Waves {
                 unit.steer(map, guard.position, dt);
             }
         }
-        for (source, target) in self.attacks.drain(..) {
+        self.attacks.sort_by(|a, b| a.2.total_cmp(&b.2));
+        for (source, target, tick_fraction) in self.attacks.drain(..) {
             match target {
                 WaveTarget::Minion(id) => {
                     if let Ok(index) = self.units.binary_search_by_key(&id, |unit| unit.id) {
-                        self.units[index].receive_hit(source, 30.0, events);
+                        self.units[index].receive_hit_at(source, 30.0, tick_fraction, events);
                     }
                 }
                 WaveTarget::Hero(team) => {
                     if let Some(target) = heroes.iter_mut().find(|hero| hero.team == team) {
-                        target.receive_hit(source, 12.0, events);
+                        target.receive_hit_at(source, 12.0, tick_fraction, events);
                     }
                 }
-                WaveTarget::Tower(index) => towers[index].receive_hit(source, 30.0, events),
+                WaveTarget::Tower(index) => {
+                    towers[index].receive_hit_at(source, 30.0, tick_fraction, events)
+                }
                 WaveTarget::Core(Team::Tide) => damage.tide_core += 45.0,
                 WaveTarget::Core(Team::Gale) => damage.gale_core += 45.0,
             }
@@ -654,23 +660,23 @@ mod tests {
                 .all(|unit| unit.attack.is_some() && unit.health == 90.0)
         );
         assert!(events.is_empty());
-        waves.tick(ATTACK_WINDUP, map, &mut [], &mut events, &mut []);
+        waves.tick(2.0 * ATTACK_WINDUP, map, &mut [], &mut events, &mut []);
         assert!(
             waves
                 .units
                 .iter()
-                .all(|unit| unit.health == 60.0 && unit.attack_pose(0.0) > 0.98)
+                .all(|unit| unit.health == 60.0 && unit.attack_pose(ATTACK_WINDUP) > 0.98)
         );
         for unit in &waves.units {
-            assert!(events.contains(&SimEvent::MinionStrike {
-                id: unit.id,
-                landed: true,
-            }));
+            assert!(events.iter().any(|event| matches!(event,
+                SimEvent::MinionStrike { id, landed: true, tick_fraction, .. }
+                    if *id == unit.id && *tick_fraction == 0.5
+            )));
         }
         assert_eq!(
             events
                 .iter()
-                .filter(|event| matches!(event, SimEvent::Damage(hit) if hit.tick_fraction == 1.0))
+                .filter(|event| matches!(event, SimEvent::Damage(hit) if hit.tick_fraction == 0.5))
                 .count(),
             2
         );
@@ -693,10 +699,9 @@ mod tests {
         assert_eq!(events.len(), 2);
         for unit in &waves.units {
             assert_eq!(unit.health, map.minion_health);
-            assert!(events.contains(&SimEvent::MinionStrike {
-                id: unit.id,
-                landed: false,
-            }));
+            assert!(events.iter().any(|event| matches!(event,
+                SimEvent::MinionStrike { id, landed: false, .. } if *id == unit.id
+            )));
         }
     }
 
