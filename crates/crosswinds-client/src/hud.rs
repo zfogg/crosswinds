@@ -238,6 +238,11 @@ fn refresh(
                     AnchorState::Capturing { remaining, .. } => {
                         format!("Capturing {remaining:.1}s")
                     }
+                    AnchorState::Open { remaining }
+                        if remaining < crate::storm_bridge::WARNING_SECONDS =>
+                    {
+                        format!("Closing {remaining:.1}s")
+                    }
                     AnchorState::Open { remaining } => format!("Bridge {remaining:.1}s"),
                     AnchorState::Cooling { remaining } => format!("Anchor {remaining:.1}s"),
                 };

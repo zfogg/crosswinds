@@ -25,6 +25,7 @@ mod settings;
 mod settings_menu;
 mod shoulder;
 mod sound;
+mod storm_bridge;
 use bindings::Control;
 use menu::Screen;
 use shoulder::ShoulderLook;
@@ -59,8 +60,6 @@ struct CameraRig;
 struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
-#[derive(Component)]
-struct ShortcutDeck;
 
 fn main() {
     let settings = settings::ClientSettings::load();
@@ -74,6 +73,7 @@ fn main() {
                 ..default()
             }),
             scenery::GaleReachArt,
+            storm_bridge::StormBridge,
             avatar::HeroArt,
             menu::MatchMenu,
             settings_menu::SettingsMenu,
@@ -111,7 +111,6 @@ fn main() {
             (
                 present_actors,
                 present_camera,
-                present_bridge,
                 present_zones,
                 cast_visual::present.run_if(in_state(Screen::Playing)),
                 present_towers,
@@ -180,21 +179,6 @@ fn setup(
     ));
     spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
     scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
-    let shortcut = terrain.shortcut();
-    let [width, height, depth] = shortcut.size.to_array();
-    commands.spawn((
-        ShortcutDeck,
-        Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.17, 0.53, 0.63),
-            emissive: LinearRgba::rgb(0.03, 0.66, 0.89),
-            metallic: 0.45,
-            ..default()
-        })),
-        Transform::from_translation(Vec3::from_array(shortcut.center.to_array()))
-            .with_rotation(Quat::from_array(shortcut.rotation.to_array())),
-        Visibility::Hidden,
-    ));
 }
 
 fn sample_input(
@@ -574,35 +558,6 @@ fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
                 );
             }
         }
-    }
-}
-
-fn present_bridge(
-    game: Res<Game>,
-    mut meshes: Query<&mut Visibility, With<ShortcutDeck>>,
-    mut gizmos: Gizmos,
-) {
-    let site = Terrain::gale_reach().anchor();
-    let anchor = Vec3::from_array(site.position) + Vec3::Y * 0.075;
-    let open = game.0.anchor.is_open();
-    let color = if open {
-        Color::srgb(0.25, 0.85, 1.0)
-    } else {
-        Color::srgb(1.0, 0.65, 0.25)
-    };
-    let ring = |segment| {
-        let angle = segment as f32 * std::f32::consts::TAU / 24.0;
-        anchor + Vec3::new(angle.cos(), 0.0, angle.sin()) * site.radius
-    };
-    for i in 0..24 {
-        gizmos.line(ring(i), ring(i + 1), color);
-    }
-    for mut visible in &mut meshes {
-        visible.set_if_neq(if game.0.shortcut_active() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
     }
 }
 
