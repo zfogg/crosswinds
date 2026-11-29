@@ -1,10 +1,10 @@
 use bevy::{audio::Volume, prelude::*};
-use crosswinds_sim::SimEvent;
+use crosswinds_sim::{Combatant, SimEvent};
 
 use crate::{Game, settings::ClientSettings};
 
 #[derive(Resource)]
-pub(crate) struct CombatSounds([Handle<AudioSource>; 7]);
+pub(crate) struct CombatSounds([Handle<AudioSource>; 9]);
 
 pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
     let mut cue = |bytes: &'static [u8]| {
@@ -20,6 +20,8 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/ability.ogg")),
         cue(include_bytes!("../../../assets/audio/rank.ogg")),
         cue(include_bytes!("../../../assets/audio/anchor.ogg")),
+        cue(include_bytes!("../../../assets/audio/hero-fall.ogg")),
+        cue(include_bytes!("../../../assets/audio/minion-break.ogg")),
     ]));
 }
 
@@ -33,7 +35,7 @@ pub(crate) fn play(
     if master == 0.0 {
         return;
     }
-    let mut played = [false; 7];
+    let mut played = [false; 9];
     for event in &game.0.events {
         let (index, gain) = match event {
             SimEvent::AttackReleased => (0, 0.50),
@@ -43,6 +45,11 @@ pub(crate) fn play(
             SimEvent::AbilityCast => (4, 0.60),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
+            SimEvent::Death(death) => match death.victim {
+                Combatant::Hero { .. } => (7, 0.70),
+                Combatant::Minion { .. } => (8, 0.32),
+                Combatant::Tower { .. } => continue,
+            },
             _ => continue,
         };
         if !std::mem::replace(&mut played[index], true) {

@@ -6,11 +6,12 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MatchCommand, MatchOutcome, MatchState,
-    Team, Terrain,
+    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HERO_RESPAWN_SECONDS, HeroId, MatchCommand,
+    MatchOutcome, MatchState, Team, Terrain,
 };
 
 mod avatar;
+mod deaths;
 mod fireball;
 mod menu;
 mod minion_visual;
@@ -67,6 +68,7 @@ fn main() {
             PhysicsPlugins::default(),
             menu::MatchMenu,
             fireball::Fireballs,
+            deaths::DeathFeedback,
             minion_visual::MinionVisuals,
         ))
         .insert_resource(settings)
@@ -339,35 +341,47 @@ fn present_actors(
     look: Res<ShoulderLook>,
     mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
     mut camera: Query<&mut Transform, (With<CameraRig>, Without<Actor>)>,
+    mut standing_rotations: Local<[Quat; 2]>,
 ) {
     let current = positions(&game.0);
     let alpha = time.overstep_fraction();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
     for (actor, avatar, mut transform, mut visibility) in &mut actors {
-        let state = match actor {
-            Actor::Player => &game.0.hero,
-            Actor::Enemy => &game.0.enemy,
+        let (state, index, position) = match actor {
+            Actor::Player => (&game.0.hero, 0, hero),
+            Actor::Enemy => (&game.0.enemy, 1, enemy),
         };
-        visibility.set_if_neq(if avatar.0 == state.definition.id && state.health > 0.0 {
+        visibility.set_if_neq(if avatar.0 == state.definition.id {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
-        transform.translation = match actor {
+        if avatar.0 != state.definition.id {
+            continue;
+        }
+        transform.translation = position;
+        if state.health <= 0.0 {
+            let elapsed = HERO_RESPAWN_SECONDS - state.respawn_time_remaining(game.0.time);
+            let fall = (elapsed / 0.68).clamp(0.0, 1.0).powi(2);
+            transform.rotation = standing_rotations[index]
+                * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
+            transform.translation.y -= 0.75 * fall;
+            continue;
+        }
+        match actor {
             Actor::Player => {
                 let windup = game.0.attack_windup_fraction().unwrap_or(0.0);
                 transform.rotation = look.heading() * Quat::from_rotation_z(-windup * 0.35);
-                hero
             }
             Actor::Enemy => {
                 let facing = (hero - enemy).with_y(0.0);
                 if facing.length_squared() > 0.001 {
                     transform.look_to(facing, Vec3::Y);
                 }
-                enemy
             }
-        };
+        }
+        standing_rotations[index] = transform.rotation;
     }
     if let Ok(mut transform) = camera.single_mut() {
         *transform = look.camera(hero);
@@ -563,8 +577,16 @@ fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
         })
         .collect::<Vec<_>>()
         .join("    ");
+    let controls = if hero.health <= 0.0 {
+        format!(
+            "Respawning in {:.1}s",
+            hero.respawn_time_remaining(game.0.time)
+        )
+    } else {
+        "[WASD] move  [LMB] attack  [1-4] cast  [F1-F4] upgrade".into()
+    };
     **label = format!(
-        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}\n{}\n[WASD] move  [LMB] attack  [1–4] cast  [F1–F4] upgrade",
+        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}\n{}\n{controls}",
         hero.definition.name,
         hero.health,
         hero.definition.health,

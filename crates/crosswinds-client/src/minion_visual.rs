@@ -1,7 +1,10 @@
 use bevy::prelude::*;
 use crosswinds_sim::Team;
 
-use crate::Game;
+use crate::{
+    Game,
+    deaths::{DeathLog, MINION_FALL_SECONDS},
+};
 
 pub(crate) struct MinionVisuals;
 
@@ -23,7 +26,10 @@ struct MinionAssets {
 }
 
 #[derive(Component)]
-struct MinionModel(u32);
+struct MinionModel {
+    id: u32,
+    fall_rotation: Option<Quat>,
+}
 
 fn build_assets(
     mut commands: Commands,
@@ -58,7 +64,8 @@ fn present_minions(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     assets: Res<MinionAssets>,
-    mut models: Query<(Entity, &MinionModel, &mut Transform)>,
+    deaths: Res<DeathLog>,
+    mut models: Query<(Entity, &mut MinionModel, &mut Transform)>,
 ) {
     let units = game.0.minions();
     let mut missing: bevy::platform::collections::HashMap<_, _> =
@@ -70,11 +77,22 @@ fn present_minions(
         Vec3::from_array(interpolated.to_array())
             + Vec3::Y * (0.12 + 0.065 * (game.0.time * 9.0 + unit.id() as f32).sin())
     };
-    for (entity, model, mut transform) in &mut models {
-        let Some(unit) = missing.remove(&model.0) else {
-            commands.entity(entity).despawn();
+    for (entity, mut model, mut transform) in &mut models {
+        let Some(unit) = missing.remove(&model.id) else {
+            if let Some((impact, started)) = deaths.minion_death(model.id) {
+                let fall = ((game.0.time - started) / MINION_FALL_SECONDS).clamp(0.0, 1.0);
+                let from = *model.fall_rotation.get_or_insert(transform.rotation);
+                transform.translation = impact + Vec3::Y * (0.12 - 0.42 * fall * fall);
+                transform.rotation = from * Quat::from_rotation_z(fall * 2.4);
+                transform.scale = Vec3::splat(1.0 - 0.8 * fall.powi(3));
+            } else {
+                commands.entity(entity).despawn();
+            }
             continue;
         };
+        if model.fall_rotation.take().is_some() {
+            transform.scale = Vec3::ONE;
+        }
         transform.translation = position(unit);
         let travel = Vec3::from_array((unit.position - unit.previous_position()).to_array());
         if travel.length_squared() > 0.00001 {
@@ -88,7 +106,10 @@ fn present_minions(
         };
         commands
             .spawn((
-                MinionModel(unit.id()),
+                MinionModel {
+                    id: unit.id(),
+                    fall_rotation: None,
+                },
                 Transform::from_translation(position(unit)).looking_to(heading, Vec3::Y),
                 Visibility::Inherited,
             ))
