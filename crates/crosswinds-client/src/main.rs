@@ -110,6 +110,7 @@ fn main() {
             Update,
             (
                 present_actors,
+                present_camera,
                 present_bridge,
                 present_zones,
                 present_placement.run_if(in_state(Screen::Playing)),
@@ -118,7 +119,7 @@ fn main() {
                 scenery::animate_cores,
                 reticle::update_reticle,
                 shoulder::apply_shake
-                    .after(present_actors)
+                    .after(present_camera)
                     .run_if(in_state(Screen::Playing)),
             ),
         )
@@ -150,6 +151,7 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    let terrain = Terrain::gale_reach();
     commands.spawn((
         CameraRig,
         Camera3d::default(),
@@ -160,12 +162,12 @@ fn setup(
         DistanceFog {
             color: Color::srgb(0.15, 0.25, 0.31),
             falloff: FogFalloff::Linear {
-                start: 22.0,
-                end: 67.0,
+                start: 34.0,
+                end: 117.0,
             },
             ..default()
         },
-        Transform::from_xyz(-8.0, 12.0, 13.0).looking_at(Vec3::new(-8.0, 0.0, 0.0), Vec3::Y),
+        coast_camera(terrain),
     ));
     commands.spawn((
         DirectionalLight {
@@ -178,7 +180,6 @@ fn setup(
     ));
     let island = materials.add(Color::srgb(0.13, 0.22, 0.25));
     let cover = materials.add(Color::srgb(0.20, 0.28, 0.30));
-    let terrain = Terrain::gale_reach();
     spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
     scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
     let shortcut = terrain.shortcut();
@@ -428,7 +429,6 @@ fn present_actors(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
-    mut camera: Query<&mut Transform, (With<CameraRig>, Without<Actor>)>,
     mut standing_rotations: Local<[Quat; 2]>,
 ) {
     let current = positions(&game.0);
@@ -474,8 +474,36 @@ fn present_actors(
         }
         standing_rotations[index] = transform.rotation;
     }
-    if let Ok(mut transform) = camera.single_mut() {
-        *transform = look.camera(hero, game.0.shortcut_active());
+}
+
+fn coast_camera(terrain: &Terrain) -> Transform {
+    let home = Vec3::from_array(terrain.core_position(Team::Tide).to_array());
+    let heading = (-home).normalize();
+    Transform::from_translation(home - heading * 13.0 + Vec3::new(0.0, 19.0, -18.0))
+        .looking_at(home + heading * 26.0, Vec3::Y)
+}
+
+fn present_camera(
+    screen: Res<State<Screen>>,
+    time: Res<Time<Fixed>>,
+    game: Res<Game>,
+    previous: Res<PreviousPositions>,
+    look: Res<ShoulderLook>,
+    mut camera: Query<&mut Transform, With<CameraRig>>,
+) {
+    let Ok(mut transform) = camera.single_mut() else {
+        return;
+    };
+    match screen.get() {
+        Screen::Title | Screen::TitleSettings | Screen::Heroes => {
+            *transform = coast_camera(Terrain::gale_reach());
+        }
+        Screen::Playing | Screen::Results => {
+            let current = Vec3::from_array(game.0.hero.position.to_array());
+            let hero = previous.hero.lerp(current, time.overstep_fraction());
+            *transform = look.camera(hero, game.0.shortcut_active());
+        }
+        Screen::Paused | Screen::PauseSettings => {}
     }
 }
 

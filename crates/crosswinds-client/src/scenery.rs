@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
 
 use crate::Game;
@@ -169,6 +169,21 @@ fn dress_routes(
     });
     let wood = materials.add(Color::srgb(0.28, 0.16, 0.095));
     for (lane, route) in map.lanes.iter().enumerate() {
+        let width = [7.5, 7.9, 9.0][lane];
+        for (i, edge) in route.waypoints.windows(2).enumerate() {
+            let from_end = i.min(route.waypoints.len() - 2 - i);
+            // The central causeways and stacked approaches are exposed spans.
+            if from_end > 2 {
+                continue;
+            }
+            let a = Vec3::from_array(edge[0]);
+            let b = Vec3::from_array(edge[1]);
+            commands.spawn((
+                Mesh3d(meshes.add(cliff_face(a, b, width, lane * 13 + from_end))),
+                MeshMaterial3d(cliff.clone()),
+                Transform::IDENTITY,
+            ));
+        }
         let sites = route.waypoints.iter().map(|p| Vec3::from_array(*p));
         for (i, site) in sites.enumerate() {
             if i % 2 != 0 {
@@ -296,6 +311,57 @@ fn shape(
             .with_scale(size)
             .with_rotation(rotation),
     ));
+}
+
+fn cliff_face(a: Vec3, b: Vec3, width: f32, seed: usize) -> Mesh {
+    const CORNERS: usize = 12;
+    let along = (b - a).with_y(0.0);
+    let across = along.normalize().cross(Vec3::Y) * width;
+    let center = a.lerp(b, 0.5);
+    let ring = |level: usize| {
+        std::array::from_fn::<_, CORNERS, _>(|corner| {
+            let angle = corner as f32 * std::f32::consts::TAU / CORNERS as f32;
+            let roughness = noise(seed * 19 + corner * 61);
+            let (length_scale, width_scale) = [(0.49, 0.48), (0.46, 0.44), (0.54, 0.54)][level];
+            let along_fraction = angle.cos() * length_scale;
+            let side_fraction = angle.sin() * width_scale * (0.77 + roughness * 0.23);
+            let edge = center + along * along_fraction + across * side_fraction;
+            let top = a.lerp(b, 0.5 + along_fraction).y - 0.45;
+            let y = [top, top * 0.41 - 5.4 * 0.59 - roughness * 0.6, -6.4][level];
+            edge.with_y(y)
+        })
+    };
+    let rings = [ring(0), ring(1), ring(2)];
+    let mut vertices = Vec::with_capacity(2 * CORNERS * 6);
+    let mut colors = Vec::with_capacity(vertices.capacity());
+    for level in 0..2 {
+        for i in 0..CORNERS {
+            let next = (i + 1) % CORNERS;
+            let [a, b, c, d] = [
+                rings[level][i],
+                rings[level][next],
+                rings[level + 1][next],
+                rings[level + 1][i],
+            ];
+            for mut triangle in [[a, b, c], [a, c, d]] {
+                let normal = (triangle[1] - triangle[0]).cross(triangle[2] - triangle[0]);
+                if normal.dot(((a + b) * 0.5 - center).with_y(0.0)) < 0.0 {
+                    triangle.swap(1, 2);
+                }
+                let tint = (1.15 - level as f32 * 0.27) * (0.8 + noise(seed + i * 37) * 0.33);
+                colors.extend([[tint * 0.95, tint, tint * 1.06, 1.0]; 3]);
+                vertices.extend(triangle.map(|vertex| vertex.to_array()));
+            }
+        }
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.compute_flat_normals();
+    mesh
 }
 
 fn noise(seed: usize) -> f32 {

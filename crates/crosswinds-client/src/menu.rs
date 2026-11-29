@@ -84,6 +84,11 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         }
         Screen::Playing => return,
     };
+    let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
+        0.28
+    } else {
+        0.78
+    };
     commands
         .spawn((
             Overlay,
@@ -96,7 +101,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.78)),
+            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
             root.spawn((
