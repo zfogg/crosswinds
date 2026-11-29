@@ -723,6 +723,12 @@ impl MatchState {
         &self.waves.units
     }
 
+    pub fn minion(&self, id: u32) -> Option<&Minion> {
+        let units = self.minions();
+        let index = units.binary_search_by_key(&id, Minion::id).ok()?;
+        Some(&units[index])
+    }
+
     pub fn bot_route(&self) -> impl Iterator<Item = Vec3> + '_ {
         std::iter::once(self.enemy.position).chain(self.bot.planned_points())
     }

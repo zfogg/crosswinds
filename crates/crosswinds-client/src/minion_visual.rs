@@ -1,5 +1,6 @@
 use bevy::{
-    asset::RenderAssetUsages, mesh::PrimitiveTopology, platform::collections::HashMap, prelude::*,
+    asset::RenderAssetUsages, light::NotShadowCaster, mesh::PrimitiveTopology,
+    platform::collections::HashMap, prelude::*,
 };
 use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, SimEvent, Team};
 
@@ -45,6 +46,8 @@ struct MinionAssets {
 struct MinionModel {
     id: u32,
     fall_rotation: Option<Quat>,
+    animating: bool,
+    alert: bool,
 }
 
 #[derive(Component)]
@@ -192,7 +195,8 @@ fn present_minions(
             }
             continue;
         };
-        if model.fall_rotation.take().is_some() {
+        if model.fall_rotation.is_some() {
+            model.fall_rotation = None;
             transform.scale = Vec3::ONE;
         }
         transform.translation = position(unit);
@@ -214,6 +218,8 @@ fn present_minions(
                 MinionModel {
                     id: unit.id(),
                     fall_rotation: None,
+                    animating: true,
+                    alert: false,
                 },
                 Transform::from_translation(position(unit))
                     .looking_to(Vec3::from_array(unit.facing.to_array()), Vec3::Y),
@@ -228,6 +234,7 @@ fn present_minions(
                 ));
                 body.spawn((
                     MinionEye(team_index),
+                    NotShadowCaster,
                     Mesh3d(assets.crystal.clone()),
                     MeshMaterial3d(assets.lenses[team_index].clone()),
                     Transform::from_xyz(0.0, 0.04, -0.29)
@@ -235,12 +242,14 @@ fn present_minions(
                 ));
                 body.spawn((
                     MinionStriker,
+                    NotShadowCaster,
                     Mesh3d(assets.striker.clone()),
                     MeshMaterial3d(assets.lenses[team_index].clone()),
                     Transform::from_xyz(0.0, 0.0, -0.27),
                 ));
                 body.spawn((
                     MinionSlash,
+                    NotShadowCaster,
                     Mesh3d(assets.slash.clone()),
                     MeshMaterial3d(assets.slash_glow.clone()),
                     Transform::IDENTITY,
@@ -249,6 +258,7 @@ fn present_minions(
                 for side in [-1.0, 1.0] {
                     body.spawn((
                         MinionFin(side),
+                        NotShadowCaster,
                         Mesh3d(assets.fin.clone()),
                         MeshMaterial3d(assets.brass.clone()),
                         Transform::from_xyz(side * 0.27, 0.02, 0.08)
@@ -258,6 +268,7 @@ fn present_minions(
                 for angle in [0.1_f32, 1.36, 2.62, 3.88, 5.14] {
                     body.spawn((
                         MinionSpark(angle),
+                        NotShadowCaster,
                         Mesh3d(assets.spark.clone()),
                         MeshMaterial3d(assets.hot_armor.clone()),
                         Transform::IDENTITY,
@@ -302,14 +313,14 @@ fn animate_combat(
     fixed: Res<Time<Fixed>>,
     hits: Res<MinionCombatCues>,
     assets: Res<MinionAssets>,
-    models: Query<(&MinionModel, &Children)>,
+    mut models: Query<(&mut MinionModel, &Children)>,
     mut parts: ModelParts,
 ) {
     let before_tick = fixed
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    for (model, children) in &models {
+    for (mut model, children) in &mut models {
         let pulse = |at: Option<f32>, duration: f32| {
             at.map_or(0.0, |at| {
                 let age = game.0.time - before_tick - at;
@@ -326,8 +337,15 @@ fn animate_combat(
         let released = pulse(swing.map(|(at, _)| at), 0.15);
         let landed = swing.is_some_and(|(_, landed)| landed);
         let contact = if landed { released } else { 0.0 };
-        let unit = game.0.minions().iter().find(|unit| unit.id() == model.id);
+        let unit = game.0.minion(model.id);
         let pose = unit.map_or(0.0, |unit| unit.attack_pose(before_tick));
+        let alert = unit.is_some_and(|unit| unit.focused_hero().is_some());
+        let animating = pose != 0.0 || released > 0.0 || hit > 0.0;
+        if !animating && !model.animating && alert == model.alert {
+            continue;
+        }
+        model.animating = animating;
+        model.alert = alert;
         let attack = if released > 0.0 {
             pose.max(released)
         } else {
@@ -336,7 +354,6 @@ fn animate_combat(
         let bracing = (-attack).max(0.0);
         let thrust = attack.max(0.0);
         let recoil = hit * (hit * std::f32::consts::TAU).cos();
-        let alert = unit.is_some_and(|unit| unit.focused_hero().is_some());
         for child in children.iter() {
             let Ok((mut pose, mut visibility, fin, striker, spark, slash, hull, eye, mut material)) =
                 parts.get_mut(child)
