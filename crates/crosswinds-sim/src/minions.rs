@@ -19,6 +19,7 @@ const DEFEND_RANGE: f32 = 9.0;
 const AGGRO_LEASH: f32 = 6.0;
 const AGGRO_SECONDS: f32 = 5.0;
 const LOST_SIGHT_GRACE: f32 = 0.45;
+const CHASE_FOOTING_TOLERANCE: f32 = 0.24;
 pub const MINION_RADIUS: f32 = 0.45;
 pub const CORE_RADIUS: f32 = 1.15;
 
@@ -85,6 +86,20 @@ impl Minion {
             true,
         );
         self.turn(self.position - self.previous);
+    }
+
+    fn can_chase(&self, map: &Terrain, hero: Vec3) -> bool {
+        if map
+            .sphere_cast(self.position.to_array(), hero.to_array(), 0.03)
+            .is_some()
+        {
+            return false;
+        }
+        let feet = hero - Vec3::Y * (1.0 - MINION_RADIUS);
+        // A clear line of sight can still cross an open gap or a different lane elevation.
+        map.move_minion(self.position, feet - self.position, false)
+            .distance_squared(feet)
+            <= CHASE_FOOTING_TOLERANCE.powi(2)
     }
 
     fn turn(&mut self, forward: Vec3) {
@@ -182,9 +197,7 @@ impl Waves {
                 && unit.is_alive()
                 && unit.position.distance_squared(damage.position) <= DEFEND_RANGE.powi(2)
                 && unit.position.distance_squared(attacker_position) <= AGGRO_RANGE.powi(2)
-                && map
-                    .sphere_cast(unit.position.to_array(), attacker_position.to_array(), 0.03)
-                    .is_none()
+                && unit.can_chase(map, attacker_position)
             {
                 unit.focus = Some(HeroFocus {
                     team: attacker,
@@ -309,17 +322,19 @@ impl Waves {
                 if !within_leash {
                     return None;
                 }
-                let visible = map
-                    .sphere_cast(unit.position.to_array(), body.position.to_array(), 0.03)
-                    .is_none();
-                focus.unseen_for = if visible { 0.0 } else { focus.unseen_for + dt };
-                focus.expires_in = if visible && in_reach(body) {
+                let reachable = unit.can_chase(map, body.position);
+                focus.unseen_for = if reachable {
+                    0.0
+                } else {
+                    focus.unseen_for + dt
+                };
+                focus.expires_in = if reachable && in_reach(body) {
                     AGGRO_SECONDS
                 } else {
                     focus.expires_in - dt
                 };
                 (focus.expires_in > 0.0 && focus.unseen_for < LOST_SIGHT_GRACE)
-                    .then_some((focus, visible.then_some(body.position)))
+                    .then_some((focus, reachable.then_some(body.position)))
             });
             let mut route = map.lane_route(unit.lane, unit.team);
             let waypoint = route
@@ -374,6 +389,9 @@ impl Waves {
                     })
             };
             let in_range = target.and_then(|kind| {
+                if focus.is_some_and(|(_, destination)| destination.is_none()) {
+                    return None;
+                }
                 body_at(kind)
                     .filter(|body| in_reach(*body))
                     .map(|body| (kind, body.position))
@@ -383,7 +401,12 @@ impl Waves {
                 (WaveTarget::Hero(_), None) | (_, Some(_)) => false,
                 (_, None) => true,
             });
-            let aim = attack.and_then(|(kind, _)| body_at(kind).map(|body| (body, in_reach(body))));
+            let aim = attack.and_then(|(kind, _)| {
+                body_at(kind).map(|body| {
+                    let reachable = focus.is_none_or(|(_, destination)| destination.is_some());
+                    (body, reachable && in_reach(body))
+                })
+            });
             let queued = attack.is_none()
                 && in_range.is_none()
                 && focus.is_none()
@@ -769,14 +792,65 @@ mod tests {
         waves.defend_hero(map, hit, Vec3::new(-12.0, 1.0, 2.6));
         assert_eq!(waves.units[0].focused_hero(), None);
 
-        state.hero.position = Vec3::new(5.5, 1.0, -2.0);
+        state.hero.position = Vec3::new(2.5, 1.0, -2.0);
         waves.defend_hero(map, hit, state.hero.position);
         assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
-        state.hero.position.z = 2.6;
+        state.hero.position = Vec3::new(5.5, 1.0, 2.6);
         waves.tick(0.20, map, &mut [&mut state.hero], &mut events, &mut []);
         assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
         assert_eq!(waves.units[0].position, position);
         waves.tick(0.25, map, &mut [&mut state.hero], &mut events, &mut []);
         assert_eq!(waves.units[0].focused_hero(), None);
+    }
+
+    #[test]
+    fn defending_minions_do_not_aggro_across_an_open_gap() {
+        let arena = include_str!("../testdata/combat_arena.ron").replace(
+            "(start: (-21.0, 0.0, 0.0), end: (21.0, 0.0, 0.0), width: 20.0, thickness: 1.0)",
+            "(start: (-21.0, 0.0, 0.0), end: (-1.0, 0.0, 0.0), width: 20.0, thickness: 1.0),
+             (start: (1.0, 0.0, 0.0), end: (21.0, 0.0, 0.0), width: 20.0, thickness: 1.0)",
+        );
+        let map = &Terrain::from_ron(&arena).unwrap();
+        let mut waves = Waves::default();
+        waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut []);
+        let unit = waves
+            .units
+            .iter_mut()
+            .find(|unit| unit.team == Team::Gale)
+            .unwrap();
+        let id = unit.id;
+        unit.position = Vec3::new(-2.5, MINION_RADIUS, 0.0);
+        let damage = Damage {
+            source: Combatant::Hero {
+                team: Team::Tide,
+                hero: HeroId::Sable,
+            },
+            target: Combatant::Hero {
+                team: Team::Gale,
+                hero: HeroId::Sable,
+            },
+            position: Vec3::new(-2.0, 1.0, 0.5),
+            amount: 20.0,
+            tick_fraction: 1.0,
+        };
+        let across = Vec3::new(1.5, 1.0, 0.0);
+        assert!(
+            map.sphere_cast(unit.position.to_array(), across.to_array(), 0.03)
+                .is_none()
+        );
+        waves.defend_hero(map, damage, across);
+        let focus = |waves: &Waves| {
+            waves
+                .units
+                .iter()
+                .find(|unit| unit.id == id)
+                .unwrap()
+                .focused_hero()
+        };
+        assert_eq!(focus(&waves), None);
+        waves.defend_hero(map, damage, Vec3::new(-3.0, 1.0, 0.0));
+        assert_eq!(focus(&waves), Some(Team::Tide));
+        waves.tick(0.02, map, &mut [], &mut Vec::new(), &mut []);
+        assert_eq!(focus(&waves), None);
     }
 }
