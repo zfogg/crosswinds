@@ -46,7 +46,7 @@ pub(crate) fn build_coast(
         Transform::from_xyz(0.0, -5.1, 0.0),
     ));
 
-    let [width, _, depth] = map.ground.size;
+    let [width, depth] = map.bounds;
     for span in 0..4 {
         let horizontal = span < 2;
         let length = if horizontal { width } else { depth };

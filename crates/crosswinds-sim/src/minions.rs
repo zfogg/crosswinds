@@ -202,12 +202,11 @@ impl Waves {
                 if delta.length() <= 0.06 {
                     unit.waypoint += 1;
                 } else {
-                    unit.position = map.move_capsule(
+                    unit.position = map.move_minion(
                         unit.position,
                         delta.clamp_length_max(
                             MINION_SPEED * dt * if unit.slow_remaining > 0.0 { 0.45 } else { 1.0 },
                         ),
-                        true,
                         bridge_open,
                     );
                     if let Some(heading) =
