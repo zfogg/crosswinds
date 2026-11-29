@@ -14,6 +14,7 @@ mod avatar;
 mod deaths;
 mod fireball;
 mod hud;
+mod impacts;
 mod menu;
 mod minimap;
 mod minion_visual;
@@ -72,6 +73,7 @@ fn main() {
             PhysicsPlugins::default(),
             menu::MatchMenu,
             hud::CombatHud,
+            impacts::DamageReadouts,
             minimap::Minimap,
             fireball::Fireballs,
             deaths::DeathFeedback,
