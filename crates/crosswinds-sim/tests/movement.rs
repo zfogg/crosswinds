@@ -1,9 +1,11 @@
+mod common;
+
 use crosswinds_sim::{AbilityId, HERO_CAPSULE_RADIUS, HeroId, MatchCommand, MatchState};
 use glam::Vec3;
 
 #[test]
 fn walking_into_cover_preserves_motion_along_the_wall() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(-5.2, 1.0, -3.4);
     for _ in 0..10 {
         game.apply_command(MatchCommand::Move {
@@ -16,7 +18,7 @@ fn walking_into_cover_preserves_motion_along_the_wall() {
 
 #[test]
 fn a_charge_uses_aim_and_stops_at_cover() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(-4.0, 1.0, -6.0);
     game.apply_command(MatchCommand::Aim {
         direction: Vec3::Z.to_array(),
@@ -31,7 +33,7 @@ fn a_charge_uses_aim_and_stops_at_cover() {
 
 #[test]
 fn capsule_stays_on_the_graybox_deck_at_its_edge() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(20.3, 1.0, 0.0);
     game.apply_command(MatchCommand::Move {
         direction: [1.0, 1.0, 0.0],

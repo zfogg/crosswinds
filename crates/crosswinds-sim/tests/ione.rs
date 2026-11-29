@@ -1,9 +1,11 @@
+mod common;
+
 use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, ZoneKind};
 use glam::Vec3;
 
 #[test]
 fn orb_rises_then_falls_into_target() {
-    let mut game = MatchState::new(HeroId::Ione);
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     game.enemy.position = Vec3::new(4.0, 1.0, 0.0);
     assert!(game.apply_command(MatchCommand::AimAt {
         point: game.enemy.position.to_array()
@@ -23,7 +25,7 @@ fn orb_rises_then_falls_into_target() {
 
 #[test]
 fn storm_has_repeated_pulses_and_releases_targets_that_leave() {
-    let mut game = MatchState::new(HeroId::Ione);
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     game.grant_xp(1500.0);
     game.enemy.position = Vec3::new(1.0, 1.0, 0.0);
     let storm = AbilityId::IoneStormZone;
@@ -47,7 +49,7 @@ fn storm_has_repeated_pulses_and_releases_targets_that_leave() {
 
 #[test]
 fn obstructed_ground_placement_does_not_spend_mana() {
-    let mut game = MatchState::new(HeroId::Ione);
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     game.hero.position.z = -2.6;
     assert!(game.apply_command(MatchCommand::AimAt {
         point: [0.0, 0.0, -2.6]

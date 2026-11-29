@@ -1,9 +1,11 @@
+mod common;
+
 use crosswinds_sim::{HeroId, MatchCommand, MatchState, SimEvent};
 use glam::Vec3;
 
 #[test]
 fn melee_damage_lands_once_at_the_end_of_windup() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(-1.0, 1.0, -4.8);
     game.enemy.position = game.hero.position + Vec3::X * 2.0;
     let before = game.enemy.health;
@@ -26,7 +28,7 @@ fn melee_damage_lands_once_at_the_end_of_windup() {
 
 #[test]
 fn melee_target_can_leave_range_during_windup() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.enemy.position = game.hero.position + Vec3::X * 2.0;
     let before = game.enemy.health;
     assert!(game.apply_command(MatchCommand::BasicAttack));
@@ -38,7 +40,7 @@ fn melee_target_can_leave_range_during_windup() {
 
 #[test]
 fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.enemy.position = game.hero.position + Vec3::X * 10.0;
     let before = game.enemy.health;
     assert!(game.apply_command(MatchCommand::BasicAttack));
@@ -56,7 +58,7 @@ fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
 
 #[test]
 fn ranged_impact_keeps_the_terminal_contact_step_for_rendering() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-2.0, 1.0, -4.8);
     game.enemy.position = game.hero.position + Vec3::X * 4.0;
     assert!(game.apply_command(MatchCommand::BasicAttack));
@@ -80,7 +82,7 @@ fn ranged_impact_keeps_the_terminal_contact_step_for_rendering() {
 
 #[test]
 fn cover_stops_a_bolt_before_it_reaches_a_hero_in_the_same_sweep() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
     game.enemy.position = Vec3::new(0.0, 1.0, -2.6);
     let before = game.enemy.health;
@@ -94,7 +96,7 @@ fn cover_stops_a_bolt_before_it_reaches_a_hero_in_the_same_sweep() {
 
 #[test]
 fn a_hero_in_front_of_cover_is_hit_before_the_wall() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
     game.enemy.position = Vec3::new(-6.0, 1.0, -2.6);
     let before = game.enemy.health;
@@ -110,7 +112,7 @@ fn a_hero_in_front_of_cover_is_hit_before_the_wall() {
 
 #[test]
 fn a_clear_camera_ray_cannot_shoot_around_cover_from_the_hero_origin() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-5.8, 1.0, -2.6);
     game.enemy.position = Vec3::new(-1.0, 1.0, -2.6);
     let camera = Vec3::new(-5.8, 1.0, -6.0);

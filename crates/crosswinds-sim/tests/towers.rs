@@ -1,3 +1,5 @@
+mod common;
+
 use crosswinds_sim::{HeroId, MatchCommand, MatchState, Team, Terrain, TowerLine};
 use glam::Vec3;
 
@@ -38,7 +40,7 @@ fn three_towers_per_lane_and_two_core_guards_per_team() {
 
 #[test]
 fn enemy_tower_defends_its_lane_with_projectiles() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(9.5, 1.0, -9.5);
     let health = game.hero.health;
     game.tick(DT);
@@ -59,7 +61,7 @@ fn enemy_tower_defends_its_lane_with_projectiles() {
 
 #[test]
 fn player_can_destroy_a_tower_and_rematch_restores_it() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let index = game
         .towers()
         .iter()

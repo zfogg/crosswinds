@@ -41,50 +41,14 @@ pub(crate) fn build_coast(
         ..default()
     });
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(160.0, 160.0))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(240.0, 240.0))),
         MeshMaterial3d(sea),
         Transform::from_xyz(0.0, -5.1, 0.0),
     ));
 
-    let [width, depth] = map.bounds;
-    for span in 0..4 {
-        let horizontal = span < 2;
-        let length = if horizontal { width } else { depth };
-        let teeth = (length / 1.35).round() as usize;
-        let side = if span % 2 == 0 { -1.0 } else { 1.0 };
-        for i in 0..teeth {
-            let t = (i as f32 + 0.5) / teeth as f32;
-            let height = 2.7 + 2.3 * noise(i * 17 + span * 59);
-            let along = (t - 0.5) * length;
-            let edge = if horizontal {
-                Vec3::new(along, 0.0, side * depth * 0.49)
-            } else {
-                Vec3::new(side * width * 0.49, 0.0, along)
-            };
-            shape(
-                commands,
-                &shard,
-                &shale[(span + i) % shale.len()],
-                edge + Vec3::NEG_Y * (height * 0.5 + 0.18),
-                Vec3::new(2.0, height, 2.1),
-                Quat::from_rotation_y(t * 9.0 + span as f32),
-            );
-            if i % 4 == 1 {
-                shape(
-                    commands,
-                    &slab,
-                    &copper,
-                    edge + Vec3::NEG_Y * 0.34,
-                    Vec3::new(0.31, 0.73, 0.31),
-                    Quat::from_rotation_y(0.785),
-                );
-            }
-        }
-    }
-
     for i in 0..14 {
         let angle = i as f32 * std::f32::consts::TAU / 14.0;
-        let distance = 29.0 + 28.0 * noise(i * 71);
+        let distance = 58.0 + 33.0 * noise(i * 71);
         let height = 5.0 + 14.0 * noise(i * 139);
         shape(
             commands,
@@ -124,6 +88,8 @@ pub(crate) fn build_coast(
             Quat::IDENTITY,
         );
     }
+
+    dress_routes(commands, meshes, materials, map, &shard, &shale[0], &copper);
 
     let pedestal = meshes.add(Cylinder::new(CORE_RADIUS, 0.28));
     let ward_shape = meshes.add(Sphere::new(1.0));
@@ -184,6 +150,134 @@ pub(crate) fn build_coast(
                 }
             });
     }
+}
+
+fn dress_routes(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    map: &Terrain,
+    stone: &Handle<Mesh>,
+    cliff: &Handle<StandardMaterial>,
+    bronze: &Handle<StandardMaterial>,
+) {
+    let rail = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let collar = meshes.add(Torus::new(0.68, 0.89));
+    let bell = meshes.add(Cone {
+        radius: 0.78,
+        height: 1.28,
+    });
+    let wood = materials.add(Color::srgb(0.28, 0.16, 0.095));
+    for (lane, route) in map.lanes.iter().enumerate() {
+        let sites = route.waypoints.iter().map(|p| Vec3::from_array(*p));
+        for (i, site) in sites.enumerate() {
+            if i % 2 != 0 {
+                continue;
+            }
+            let height = (site.y + 6.0).max(2.1);
+            let rock = site - Vec3::Y * (height * 0.52 + 0.6);
+            shape(
+                commands,
+                stone,
+                cliff,
+                rock,
+                Vec3::new(5.1, height, 5.4),
+                Quat::from_rotation_y(i as f32 * 0.7),
+            );
+            if i == 2 || i + 3 == route.waypoints.len() {
+                match lane {
+                    0 => {
+                        for side in [-1.0, 1.0] {
+                            let plinth = site + Vec3::new(side * 2.8, 1.85, 0.0);
+                            shape(
+                                commands,
+                                &rail,
+                                cliff,
+                                plinth,
+                                Vec3::new(0.55, 3.7, 0.65),
+                                Quat::IDENTITY,
+                            );
+                            shape(
+                                commands,
+                                &rail,
+                                bronze,
+                                plinth.with_y(site.y + 3.72),
+                                Vec3::new(0.80, 0.28, 0.84),
+                                Quat::IDENTITY,
+                            );
+                            shape(
+                                commands,
+                                &rail,
+                                cliff,
+                                site + Vec3::new(side * 1.86, 4.0, 0.0),
+                                Vec3::new(2.0, 0.42, 0.68),
+                                Quat::from_rotation_z(-side * 0.12),
+                            );
+                        }
+                    }
+                    2 => {
+                        for side in [-1.0, 1.0] {
+                            let edge = site + Vec3::new(0.0, 0.5, side * 3.1);
+                            shape(
+                                commands,
+                                &rail,
+                                &wood,
+                                edge,
+                                Vec3::new(4.8, 0.21, 0.19),
+                                Quat::IDENTITY,
+                            );
+                            for along in [-2.1, 0.0, 2.1] {
+                                shape(
+                                    commands,
+                                    &rail,
+                                    &wood,
+                                    edge + Vec3::X * along - Vec3::Y * 0.25,
+                                    Vec3::new(0.18, 0.72, 0.24),
+                                    Quat::IDENTITY,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let court = Vec3::from_array(map.anchor.position);
+    for side in [-1.0, 1.0] {
+        shape(
+            commands,
+            &rail,
+            cliff,
+            court + Vec3::new(side * 2.3, 1.67, 0.0),
+            Vec3::new(0.36, 3.5, 0.38),
+            Quat::IDENTITY,
+        );
+    }
+    shape(
+        commands,
+        &rail,
+        bronze,
+        court + Vec3::Y * 3.5,
+        Vec3::new(5.1, 0.21, 0.33),
+        Quat::IDENTITY,
+    );
+    shape(
+        commands,
+        &bell,
+        bronze,
+        court + Vec3::Y * 2.83,
+        Vec3::new(0.73, 0.68, 0.73),
+        Quat::IDENTITY,
+    );
+    shape(
+        commands,
+        &collar,
+        bronze,
+        court + Vec3::Y * 2.44,
+        Vec3::splat(0.70),
+        Quat::IDENTITY,
+    );
 }
 
 fn shape(

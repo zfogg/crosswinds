@@ -1,9 +1,11 @@
+mod common;
+
 use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, StatusEffect, Team};
 use glam::Vec3;
 
 #[test]
 fn minions_hit_hostile_heroes_but_leave_friendly_heroes_alone() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(14.0, 1.0, 0.0);
     let before = game.hero.health;
     for _ in 0..140 {
@@ -11,7 +13,7 @@ fn minions_hit_hostile_heroes_but_leave_friendly_heroes_alone() {
     }
     assert!(game.hero.health < before);
 
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(-14.0, 1.0, 0.0);
     for _ in 0..140 {
         game.tick(1.0 / 60.0);
@@ -21,7 +23,7 @@ fn minions_hit_hostile_heroes_but_leave_friendly_heroes_alone() {
 
 #[test]
 fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(13.7, 1.0, 0.55);
     for _ in 0..115 {
         game.tick(1.0 / 60.0);

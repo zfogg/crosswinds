@@ -32,6 +32,13 @@ pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
+
+#[cfg(test)]
+fn test_arena() -> &'static Terrain {
+    static ARENA: LazyLock<Terrain> =
+        LazyLock::new(|| Terrain::from_ron(include_str!("../testdata/combat_arena.ron")).unwrap());
+    &ARENA
+}
 const BASIC_ATTACK_RECOVERY_SECONDS: f32 = 0.37;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -219,6 +226,7 @@ pub enum SimEvent {
 
 #[derive(Debug)]
 pub struct MatchState {
+    map: &'static Terrain,
     pub time: f32,
     pub hero: HeroState,
     pub enemy: HeroState,
@@ -299,10 +307,14 @@ impl HeroDefinition {
 
 impl MatchState {
     pub fn new(hero: HeroId) -> Self {
+        Self::on_map(hero, Terrain::gale_reach())
+    }
+
+    pub fn on_map(hero: HeroId, map: &'static Terrain) -> Self {
         let definition = HeroDefinition::for_id(hero);
         let enemy_definition = HeroDefinition::for_id(HeroId::Sable);
-        let map = Terrain::gale_reach();
         Self {
+            map,
             time: 0.0,
             hero: HeroState {
                 health: definition.health,
@@ -379,7 +391,7 @@ impl MatchState {
         });
         self.anchor.update(
             dt,
-            &Terrain::gale_reach().anchor,
+            &self.map.anchor,
             (self.hero.health > 0.0).then_some(self.hero.position),
             (self.enemy.health > 0.0).then_some(self.enemy.position),
             &mut self.events,
@@ -390,8 +402,7 @@ impl MatchState {
             .for_each(|unit| unit.previous = unit.position);
         let wave = self.waves.tick(
             dt,
-            Terrain::gale_reach(),
-            self.anchor.is_open(),
+            self.map,
             &mut [&mut self.hero, &mut self.enemy],
             &mut self.events,
             &mut self.towers,
@@ -414,7 +425,7 @@ impl MatchState {
             } else {
                 &self.hero
             };
-            if let Some(bolt) = tower.shoot(dt, Terrain::gale_reach(), hero, &self.waves.units) {
+            if let Some(bolt) = tower.shoot(dt, self.map, hero, &self.waves.units) {
                 self.bolts.push(bolt);
             }
         }
@@ -436,7 +447,7 @@ impl MatchState {
         self.grant_xp(nearby_defeats as f32 * 24.0);
         self.waves.units.retain(|unit| unit.health > 0.0);
         let defeated_enemy = !self.enemy.is_alive() && self.enemy.respawn_at.is_none();
-        let map = Terrain::gale_reach();
+        let map = self.map;
         if self
             .enemy
             .update_respawn(self.time, map.hero_spawn(self.enemy.team))
@@ -520,7 +531,8 @@ impl MatchState {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((target, position, _)) = target {
-            if Terrain::gale_reach()
+            if self
+                .map
                 .sphere_cast(self.hero.position.to_array(), position.to_array(), 0.02)
                 .is_some()
             {
@@ -576,7 +588,7 @@ impl MatchState {
         self.shockwaves.retain_mut(|wave| {
             wave.step(
                 dt,
-                Terrain::gale_reach(),
+                self.map,
                 self.anchor.is_open(),
                 &mut self.enemy,
                 &mut self.waves.units,
@@ -618,7 +630,7 @@ impl MatchState {
                 zone.until_pulse += 0.5;
                 pulses += 1;
             }
-            let map = Terrain::gale_reach();
+            let map = self.map;
             let contained = |position: Vec3| {
                 zone.contains(position)
                     && map.sphere_cast(
@@ -660,7 +672,13 @@ impl MatchState {
     }
 
     fn enemy_core_center(&self) -> Vec3 {
-        Terrain::gale_reach().core_position(self.hero.team.opponent()) + Vec3::Y * CORE_RADIUS
+        self.map.core_position(self.hero.team.opponent()) + Vec3::Y * CORE_RADIUS
+    }
+
+    pub fn shortcut_active(&self) -> bool {
+        self.anchor.is_open()
+            || self.map.on_bridge(self.hero.position)
+            || self.map.on_bridge(self.enemy.position)
     }
 
     /// Returns the first terrain or enemy-hero point under the camera reticle.
@@ -668,8 +686,9 @@ impl MatchState {
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
         let start = Vec3::from_array(camera_origin);
         let end = Vec3::from_array(ray_end);
-        let wall = Terrain::gale_reach()
-            .sphere_cast(camera_origin, ray_end, 0.01)
+        let wall = self
+            .map
+            .sphere_cast_in_match(camera_origin, ray_end, 0.01, self.shortcut_active())
             .unwrap_or(1.0);
         let hero = self
             .enemy
@@ -696,7 +715,7 @@ impl MatchState {
     }
 
     fn move_or_farm_bot(&mut self, dt: f32) {
-        let map = Terrain::gale_reach();
+        let map = self.map;
         let order = self.bot.decide(
             self.time,
             map,
@@ -723,16 +742,15 @@ impl MatchState {
             }
             bot::Order::Wait => {}
         }
-        let home = map
-            .core_position(self.enemy.team)
-            .with_y(self.enemy.position.y);
+        let home = map.core_position(self.enemy.team) + Vec3::Y;
         if self.bot.is_retreating() && self.enemy.position.distance_squared(home) < 2.0 * 2.0 {
             self.enemy.health = (self.enemy.health + 46.0 * dt).min(self.enemy.definition.health);
         }
     }
 
     fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
-        let map = Terrain::gale_reach();
+        let map = self.map;
+        let shortcut_active = self.shortcut_active();
         self.bolts.retain_mut(|bolt| {
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
@@ -752,7 +770,7 @@ impl MatchState {
                 let start = self.hero.position;
                 (&mut self.hero, start)
             };
-            let wall = map.sphere_cast(bolt.position.to_array(), end.to_array(), BOLT_RADIUS);
+            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active);
             loop {
             let hero = if bolt.effect.can_hit_hero() {
                 opponent.swept_hit(bolt.team, bolt.position, end, start, fraction)
@@ -872,7 +890,7 @@ impl MatchState {
                 }
                 if let Some(direction) = Vec3::new(direction[0], 0.0, direction[2]).try_normalize()
                 {
-                    self.hero.position = Terrain::gale_reach().move_capsule(
+                    self.hero.position = self.map.move_capsule(
                         self.hero.position,
                         direction * 0.12,
                         true,
@@ -909,7 +927,7 @@ impl MatchState {
             MatchCommand::Cast { ability } => self.cast(ability),
             MatchCommand::RankUp { ability } => self.rank_up(ability),
             MatchCommand::Rematch => {
-                *self = Self::new(self.hero.definition.id);
+                *self = Self::on_map(self.hero.definition.id, self.map);
                 true
             }
         }
@@ -959,7 +977,7 @@ impl MatchState {
         );
         let mut center = Vec3::ZERO;
         if placed {
-            let map = Terrain::gale_reach();
+            let map = self.map;
             let aim = self
                 .aim_position
                 .unwrap_or(self.hero.position + self.aim_direction * 12.0);
@@ -993,7 +1011,7 @@ impl MatchState {
                 } else {
                     forward
                 };
-                let map = Terrain::gale_reach();
+                let map = self.map;
                 let start = self.hero.position;
                 let end =
                     map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
@@ -1006,7 +1024,7 @@ impl MatchState {
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::BrannAnchorSweep => {
-                let map = Terrain::gale_reach();
+                let map = self.map;
                 let origin = self.hero.position;
                 let aim = self.planar_aim();
                 self.strike_hostile_units(76.0 * power, |target| {

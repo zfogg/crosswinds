@@ -1,6 +1,4 @@
-use crosswinds_sim::{
-    AnchorState, HERO_CAPSULE_RADIUS, HeroId, MatchCommand, MatchState, SimEvent, Team, Terrain,
-};
+use crosswinds_sim::{AnchorState, HeroId, MatchCommand, MatchState, SimEvent, Team, Terrain};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
@@ -8,18 +6,19 @@ const DT: f32 = 1.0 / 60.0;
 #[test]
 fn uncontested_capture_schedules_the_opening_for_the_next_tick() {
     let mut game = MatchState::new(HeroId::Sable);
-    let site = &Terrain::gale_reach().anchor;
+    let map = Terrain::gale_reach();
+    let site = &map.anchor;
     let capture_position = Vec3::from_array(site.position) + Vec3::Y;
     game.hero.position = capture_position;
     game.enemy.position = capture_position;
     game.tick(site.capture_seconds);
     assert_eq!(game.anchor, AnchorState::Ready);
 
-    game.enemy.position = Vec3::new(8.0, 1.0, 0.0);
+    game.enemy.position = map.hero_spawn(Team::Gale);
     game.tick(site.capture_seconds);
     assert_eq!(game.anchor, AnchorState::Scheduled { team: Team::Tide });
     assert!(game.events.contains(&SimEvent::AnchorCaptured(Team::Tide)));
-    game.hero.position = Vec3::new(-8.0, 1.0, 0.0);
+    game.hero.position = map.hero_spawn(Team::Tide);
     game.tick(DT);
     assert!(game.anchor.is_open());
     assert!(game.events.contains(&SimEvent::AnchorOpened));
@@ -28,39 +27,48 @@ fn uncontested_capture_schedules_the_opening_for_the_next_tick() {
 #[test]
 fn bridge_closure_bars_entry_and_lets_occupants_leave() {
     let mut game = MatchState::new(HeroId::Sable);
-    let deck_edge = Terrain::gale_reach().anchor.deck.size[0] * 0.5;
-    let east = MatchCommand::Move {
-        direction: [1.0, 0.0, 0.0],
+    let map = Terrain::gale_reach();
+    let [left, right] = map.shortcut_endpoints().map(|p| p + Vec3::Y);
+    let across = MatchCommand::Move {
+        direction: (right - left).to_array(),
     };
-    game.hero.position = Vec3::new(-3.0, 1.0, 0.0);
-    for _ in 0..25 {
-        game.apply_command(east);
+    game.hero.position = left;
+    for _ in 0..80 {
+        game.apply_command(across);
     }
-    assert!(game.hero.position.x < -deck_edge - HERO_CAPSULE_RADIUS);
+    assert!(!map.on_bridge(game.hero.position));
+    assert!(game.hero.position.distance(left) < 4.0);
 
-    game.anchor = AnchorState::Open { remaining: 1.0 };
-    for _ in 0..18 {
-        game.apply_command(east);
+    game.anchor = AnchorState::Open { remaining: 0.5 };
+    for _ in 0..100 {
+        game.apply_command(across);
     }
-    assert!(game.hero.position.x.abs() < deck_edge);
-    game.tick(1.0);
+    assert!(map.on_bridge(game.hero.position));
+    game.tick(0.5);
     assert!(game.events.contains(&SimEvent::AnchorClosed));
-    for _ in 0..40 {
-        game.apply_command(east);
+    for _ in 0..270 {
+        game.apply_command(across);
     }
-    assert!(game.hero.position.x > deck_edge + HERO_CAPSULE_RADIUS);
+    assert!(!map.on_bridge(game.hero.position));
+    assert!(game.hero.position.distance(right) < 4.0);
 }
 
 #[test]
-fn a_wave_bound_for_the_bridge_replans_to_the_bypass_after_closure() {
-    let mut game = MatchState::new(HeroId::Sable);
-    game.anchor = AnchorState::Open { remaining: 5.0 };
-    for _ in 0..60 * 8 {
-        game.tick(DT);
+fn the_main_waves_keep_the_same_permanent_routes_with_the_shortcut_open() {
+    let mut closed = MatchState::new(HeroId::Sable);
+    let mut open = MatchState::new(HeroId::Sable);
+    closed.anchor = AnchorState::Cooling { remaining: 60.0 };
+    open.anchor = AnchorState::Open { remaining: 60.0 };
+    for _ in 0..60 * 10 {
+        closed.tick(DT);
+        open.tick(DT);
     }
-    assert!(!game.anchor.is_open());
-    let corridor = game.minions().iter().filter(|unit| {
-        unit.position.x.abs() < 7.5 && unit.position.z > 3.0 && unit.position.z < 6.0
-    });
-    assert_eq!(corridor.count(), 2);
+    let positions = |game: &MatchState| {
+        game.minions()
+            .iter()
+            .map(|minion| minion.position)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&closed), positions(&open));
+    assert_eq!(closed.minions().len(), 6);
 }

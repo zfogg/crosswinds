@@ -156,7 +156,8 @@ mod tests {
 
     #[test]
     fn the_tower_telegraphs_a_minion_even_when_a_hero_is_closer() {
-        let mut game = MatchState::new(HeroId::Sable);
+        let map = crate::test_arena();
+        let mut game = MatchState::on_map(HeroId::Sable, map);
         game.tick(2.0);
         let unit = game
             .minions()
@@ -173,18 +174,11 @@ mod tests {
         hero.position = tower.position - Vec3::X * 0.8;
         assert!(
             tower
-                .shoot(
-                    1.0 / 60.0,
-                    Terrain::gale_reach(),
-                    &hero,
-                    std::slice::from_ref(unit)
-                )
+                .shoot(1.0 / 60.0, map, &hero, std::slice::from_ref(unit))
                 .is_none()
         );
         assert_eq!(tower.attack_telegraph().unwrap().0, unit.position);
-        let bolt = tower
-            .shoot(CHARGE, Terrain::gale_reach(), &hero, &[])
-            .unwrap();
+        let bolt = tower.shoot(CHARGE, map, &hero, &[]).unwrap();
         assert_eq!(bolt.position, tower.muzzle());
         assert!(
             bolt.direction

@@ -1,6 +1,8 @@
+mod common;
+
 use crosswinds_sim::{
     AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, PlayerSettings,
-    SimEvent, StatusEffect, Team, Terrain, TowerLine,
+    SimEvent, StatusEffect, Team, TowerLine,
 };
 use glam::Vec3;
 
@@ -27,7 +29,7 @@ fn roster_has_three_distinct_roles() {
 
 #[test]
 fn ability_rejects_without_mana_and_casts_with_mana() {
-    let mut state = MatchState::new(HeroId::Ione);
+    let mut state = MatchState::on_map(HeroId::Ione, common::arena());
     state.hero.mana = 0.0;
     assert!(!state.cast(AbilityId::IoneShield));
     assert!(state.events.contains(&SimEvent::NotEnoughMana));
@@ -38,7 +40,7 @@ fn ability_rejects_without_mana_and_casts_with_mana() {
 
 #[test]
 fn level_up_grants_a_skill_point() {
-    let mut state = MatchState::new(HeroId::Sable);
+    let mut state = MatchState::on_map(HeroId::Sable, common::arena());
     state.grant_xp(100.0);
     assert_eq!(state.hero.level, 2);
     assert_eq!(state.hero.skill_points, 1);
@@ -56,7 +58,7 @@ fn every_hero_kit_has_distinct_costs() {
                     .iter()
                     .all(|other| other.id != ability.id && other.mana != cost)
             );
-            let mut state = MatchState::new(hero.id);
+            let mut state = MatchState::on_map(hero.id, common::arena());
             let before = state.hero.mana;
             if ability.ranks[0].level > 1 {
                 state.grant_xp(1500.0);
@@ -72,7 +74,7 @@ fn every_hero_kit_has_distinct_costs() {
 
 #[test]
 fn ability_behaviors_create_reusable_statuses() {
-    let mut state = MatchState::new(HeroId::Ione);
+    let mut state = MatchState::on_map(HeroId::Ione, common::arena());
     assert!(state.cast(AbilityId::IoneShield));
     assert!(
         state
@@ -115,7 +117,7 @@ fn gale_reach_has_a_short_middle_route() {
 
 #[test]
 fn commands_are_the_client_server_boundary() {
-    let mut state = MatchState::new(HeroId::Sable);
+    let mut state = MatchState::on_map(HeroId::Sable, common::arena());
     let start = state.hero.position;
     assert!(state.apply_command(MatchCommand::Move {
         direction: [1.0, 0.0, 0.0]
@@ -129,9 +131,8 @@ fn commands_are_the_client_server_boundary() {
 
 #[test]
 fn core_break_ends_match_and_rematch_resets_it() {
-    let mut state = MatchState::new(HeroId::Sable);
-    let core =
-        Terrain::gale_reach().core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+    let mut state = MatchState::on_map(HeroId::Sable, common::arena());
+    let core = common::arena().core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
     let guards: Vec<_> = state
         .towers()
         .iter()
@@ -194,7 +195,7 @@ fn core_break_ends_match_and_rematch_resets_it() {
 
 #[test]
 fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
-    let mut state = MatchState::new(HeroId::Sable);
+    let mut state = MatchState::on_map(HeroId::Sable, common::arena());
     for _ in 0..60 * 10 {
         state.tick(1.0 / 60.0);
         if state.minions().iter().any(|unit| unit.health < 90.0) {
@@ -209,8 +210,8 @@ fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
 
 #[test]
 fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
-    let mut state = MatchState::new(HeroId::Brann);
-    let site = &crosswinds_sim::Terrain::gale_reach().anchor;
+    let mut state = MatchState::on_map(HeroId::Brann, common::arena());
+    let site = &common::arena().anchor;
     state.hero.position = glam::Vec3::from_array(site.position) + glam::Vec3::Y;
     for _ in 0..180 {
         state.tick(1.0 / 60.0);

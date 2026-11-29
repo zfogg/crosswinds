@@ -55,6 +55,8 @@ struct HudText;
 struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
+#[derive(Component)]
+struct ShortcutDeck;
 
 fn main() {
     let settings = settings::ClientSettings::load();
@@ -160,6 +162,21 @@ fn setup(
     let terrain = Terrain::gale_reach();
     spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
     scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
+    let shortcut = terrain.shortcut();
+    let [width, height, depth] = shortcut.size.to_array();
+    commands.spawn((
+        ShortcutDeck,
+        Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.17, 0.53, 0.63),
+            emissive: LinearRgba::rgb(0.03, 0.66, 0.89),
+            metallic: 0.45,
+            ..default()
+        })),
+        Transform::from_translation(Vec3::from_array(shortcut.center.to_array()))
+            .with_rotation(Quat::from_array(shortcut.rotation.to_array())),
+        Visibility::Hidden,
+    ));
     for deck in terrain.decks() {
         let [width, height, depth] = deck.size.to_array();
         commands.spawn((
@@ -181,8 +198,12 @@ fn setup(
             Transform::from_translation(Vec3::from_array(solid.center)),
         ));
     }
-    let lane = materials.add(Color::srgb(0.30, 0.40, 0.40));
-    for i in 0..terrain.lanes.len() {
+    let lanes = [
+        materials.add(Color::srgb(0.27, 0.32, 0.43)),
+        materials.add(Color::srgb(0.41, 0.39, 0.29)),
+        materials.add(Color::srgb(0.41, 0.26, 0.17)),
+    ];
+    for (i, lane) in lanes.iter().enumerate() {
         let route: Vec<_> = terrain
             .lane_route(i, Team::Tide)
             .map(|point| Vec3::from_array(point.to_array()))
@@ -283,7 +304,7 @@ fn sample_input(
     }
 
     let origin = Vec3::from_array(game.0.hero.position.to_array());
-    let camera = look.camera(origin);
+    let camera = look.camera(origin, game.0.shortcut_active());
     let forward = *camera.forward();
     let target = Vec3::from_array(game.0.aim_point(
         camera.translation.to_array(),
@@ -404,7 +425,7 @@ fn present_actors(
         standing_rotations[index] = transform.rotation;
     }
     if let Ok(mut transform) = camera.single_mut() {
-        *transform = look.camera(hero);
+        *transform = look.camera(hero, game.0.shortcut_active());
     }
 }
 
@@ -564,7 +585,11 @@ fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
     }
 }
 
-fn present_bridge(game: Res<Game>, mut gizmos: Gizmos) {
+fn present_bridge(
+    game: Res<Game>,
+    mut meshes: Query<&mut Visibility, With<ShortcutDeck>>,
+    mut gizmos: Gizmos,
+) {
     let site = &Terrain::gale_reach().anchor;
     let anchor = Vec3::from_array(site.position) + Vec3::Y * 0.075;
     let open = game.0.anchor.is_open();
@@ -580,17 +605,12 @@ fn present_bridge(game: Res<Game>, mut gizmos: Gizmos) {
     for i in 0..24 {
         gizmos.line(ring(i), ring(i + 1), color);
     }
-    let [x, _, z] = site.deck.center;
-    let [width, _, depth] = site.deck.size;
-    for i in 0..=8 {
-        if open || i == 0 || i == 8 {
-            let x = x + width * (i as f32 / 8.0 - 0.5);
-            gizmos.line(
-                Vec3::new(x, 0.09, z - depth * 0.5),
-                Vec3::new(x, 0.09, z + depth * 0.5),
-                color,
-            );
-        }
+    for mut visible in &mut meshes {
+        visible.set_if_neq(if game.0.shortcut_active() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 

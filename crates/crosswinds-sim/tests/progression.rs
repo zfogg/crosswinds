@@ -1,3 +1,5 @@
+mod common;
+
 use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
 
 fn rank(game: &MatchState, id: AbilityId) -> usize {
@@ -12,8 +14,8 @@ fn rank(game: &MatchState, id: AbilityId) -> usize {
 #[test]
 fn upgrading_improves_shield_strength_and_cast_cooldown() {
     let shield = AbilityId::IoneShield;
-    let mut baseline = MatchState::new(HeroId::Ione);
-    let mut ranked = MatchState::new(HeroId::Ione);
+    let mut baseline = MatchState::on_map(HeroId::Ione, common::arena());
+    let mut ranked = MatchState::on_map(HeroId::Ione, common::arena());
     ranked.grant_xp(100.0);
     assert!(ranked.apply_command(MatchCommand::RankUp { ability: shield }));
     assert_eq!(ranked.hero.skill_points, 0);
@@ -38,7 +40,7 @@ fn upgrading_improves_shield_strength_and_cast_cooldown() {
 
 #[test]
 fn rank_cap_and_level_gate_do_not_consume_points() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let volley = AbilityId::SableVolley;
     let rank_volley = MatchCommand::RankUp { ability: volley };
     let mana = game.hero.mana;
@@ -66,7 +68,7 @@ fn rank_cap_and_level_gate_do_not_consume_points() {
 
 #[test]
 fn cooldown_only_blocks_the_slot_that_was_cast() {
-    let mut game = MatchState::new(HeroId::Ione);
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     assert!(game.cast(AbilityId::IoneShield));
     let mana = game.hero.mana;
     assert!(!game.cast(AbilityId::IoneShield));
@@ -77,8 +79,8 @@ fn cooldown_only_blocks_the_slot_that_was_cast() {
 #[test]
 fn ranking_charge_increases_travel_distance_on_open_ground() {
     let charge = AbilityId::BrannShoulderCharge;
-    let mut baseline = MatchState::new(HeroId::Brann);
-    let mut ranked = MatchState::new(HeroId::Brann);
+    let mut baseline = MatchState::on_map(HeroId::Brann, common::arena());
+    let mut ranked = MatchState::on_map(HeroId::Brann, common::arena());
     ranked.grant_xp(100.0);
     assert!(ranked.apply_command(MatchCommand::RankUp { ability: charge }));
     assert!(baseline.cast(charge));

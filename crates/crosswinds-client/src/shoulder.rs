@@ -36,14 +36,14 @@ impl ShoulderLook {
         Quat::from_rotation_y(self.yaw)
     }
 
-    pub(crate) fn camera(&self, hero: Vec3) -> Transform {
+    pub(crate) fn camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
         let heading = self.heading();
         let rotation = heading * Quat::from_rotation_x(self.pitch);
         let focus = hero + Vec3::Y * 0.78;
         let boom = heading * Vec3::X * 0.88 + rotation * Vec3::Z * 4.6;
         let desired = focus + boom;
         let clearance = Terrain::gale_reach()
-            .sphere_cast(focus.to_array(), desired.to_array(), 0.25)
+            .sphere_cast_in_match(focus.to_array(), desired.to_array(), 0.25, shortcut_active)
             .map_or(1.0, |hit| (hit - 0.01).max(0.0));
         Transform::from_translation(focus + boom * clearance).with_rotation(rotation)
     }

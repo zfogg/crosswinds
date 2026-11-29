@@ -39,14 +39,14 @@ impl Bot {
         } else if health >= 0.7 {
             self.retreating = false;
         }
-        let home = map.core_position(bot.team).with_y(bot.position.y);
+        let home = map.core_position(bot.team) + Vec3::Y;
         if self.retreating {
             return Order::Move(
                 self.navigation
                     .heading(map, bot.position, home, anchor.is_open()),
             );
         }
-        let shrine = Vec3::from_array(map.anchor.position).with_y(bot.position.y);
+        let shrine = Vec3::from_array(map.anchor.position) + Vec3::Y;
         let contest = matches!(
             anchor,
             AnchorState::Capturing {
@@ -96,7 +96,9 @@ impl Bot {
         let destination = if matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. }) {
             shrine
         } else {
-            farm.map_or(Vec3::new(5.0, bot.position.y, 0.0), |unit| unit.position)
+            farm.map_or(shrine, |unit| {
+                unit.position + Vec3::Y * (1.0 - crate::MINION_RADIUS)
+            })
         };
         Order::Move(
             self.navigation

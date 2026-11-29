@@ -19,7 +19,6 @@ pub struct Minion {
     pub(crate) previous: Vec3,
     lane: usize,
     waypoint: usize,
-    bridge_route: bool,
     attack_cooldown: f32,
 }
 
@@ -99,7 +98,6 @@ impl Waves {
         &mut self,
         dt: f32,
         map: &Terrain,
-        bridge_open: bool,
         heroes: &mut [&mut HeroState],
         events: &mut Vec<SimEvent>,
         towers: &mut [Tower],
@@ -124,7 +122,6 @@ impl Waves {
                         health: 90.0,
                         lane,
                         waypoint: 1,
-                        bridge_route: bridge_open,
                         attack_cooldown: 0.0,
                     });
                     self.next_id += 1;
@@ -168,17 +165,7 @@ impl Waves {
             let unit = &mut self.units[i];
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
-            if map.lanes[unit.lane].bypass.is_some() {
-                let own_side =
-                    (unit.position.x < map.anchor.deck.center[0]) == (unit.team == Team::Tide);
-                if !bridge_open && unit.bridge_route && own_side && !map.on_bridge(unit.position) {
-                    unit.bridge_route = false;
-                    unit.waypoint = 1;
-                } else if bridge_open && unit.waypoint == 1 {
-                    unit.bridge_route = true;
-                }
-            }
-            let mut route = map.routed_lane(unit.lane, unit.team, unit.bridge_route);
+            let mut route = map.lane_route(unit.lane, unit.team);
             let destination = route
                 .nth(unit.waypoint)
                 .map(|point| point + Vec3::Y * MINION_RADIUS);
@@ -207,7 +194,6 @@ impl Waves {
                         delta.clamp_length_max(
                             MINION_SPEED * dt * if unit.slow_remaining > 0.0 { 0.45 } else { 1.0 },
                         ),
-                        bridge_open,
                     );
                     if let Some(heading) =
                         (unit.position - unit.previous).with_y(0.0).try_normalize()
@@ -231,46 +217,5 @@ impl Waves {
             }
         }
         damage
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_minion_already_crossing_reaches_the_far_landing_after_closure() {
-        let map = Terrain::gale_reach();
-        let lane = map
-            .lanes
-            .iter()
-            .position(|lane| lane.bypass.is_some())
-            .unwrap();
-        let position = Vec3::new(-0.5, MINION_RADIUS, 0.0);
-        let mut waves = Waves {
-            units: vec![Minion {
-                id: 0,
-                slow_remaining: 0.0,
-                position,
-                facing: Vec3::X,
-                previous: position,
-                team: Team::Tide,
-                health: 90.0,
-                lane,
-                waypoint: 2,
-                bridge_route: true,
-                attack_cooldown: 0.0,
-            }],
-            until_next: 12.0,
-            attacks: Vec::new(),
-            next_id: 1,
-        };
-        for _ in 0..60 * 3 {
-            waves.tick(1.0 / 60.0, map, false, &mut [], &mut Vec::new(), &mut []);
-        }
-        let unit = &waves.units[0];
-        assert!(unit.bridge_route);
-        assert!(unit.position.x >= 7.0);
-        assert_eq!(unit.position.z, 0.0);
     }
 }

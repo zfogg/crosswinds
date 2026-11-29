@@ -23,6 +23,8 @@ pub struct Deck {
     top: Vec3,
     normal: Vec3,
     radius: f32,
+    extent_x: f32,
+    extent_z: f32,
 }
 
 impl Deck {
@@ -48,11 +50,16 @@ impl Deck {
             top,
             normal,
             radius: size.length() * 0.5,
+            extent_x: (right.x.abs() * size.x + forward.x.abs() * size.z) * 0.5 + 0.0001,
+            extent_z: (right.z.abs() * size.x + forward.z.abs() * size.z) * 0.5 + 0.0001,
         }
     }
 
     pub(crate) fn height_at(&self, point: Vec3) -> Option<f32> {
         let delta = point - self.top;
+        if delta.x.abs() > self.extent_x || delta.z.abs() > self.extent_z {
+            return None;
+        }
         let height =
             self.top.y - (delta.x * self.normal.x + delta.z * self.normal.z) / self.normal.y;
         let local = self.rotation.conjugate() * (point.with_y(height) - self.top);

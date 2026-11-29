@@ -1,7 +1,7 @@
 use glam::Vec3;
 use serde::Deserialize;
 
-use crate::{SimEvent, Team, TerrainBox};
+use crate::{SimEvent, Team, decks::DeckSpec};
 
 #[derive(Debug, Deserialize)]
 pub struct AnchorSite {
@@ -10,7 +10,7 @@ pub struct AnchorSite {
     pub capture_seconds: f32,
     pub open_seconds: f32,
     pub cooldown_seconds: f32,
-    pub deck: TerrainBox,
+    pub(crate) shortcut: DeckSpec,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -78,7 +78,8 @@ impl AnchorState {
                 let center = Vec3::from_array(site.position);
                 let in_zone = |point: Vec3| {
                     let delta = point - center;
-                    delta.x * delta.x + delta.z * delta.z <= site.radius * site.radius
+                    delta.y.abs() <= 2.0
+                        && delta.x * delta.x + delta.z * delta.z <= site.radius * site.radius
                 };
                 let team = match (tide.is_some_and(in_zone), gale.is_some_and(in_zone)) {
                     (true, false) => Team::Tide,

@@ -1,9 +1,11 @@
+mod common;
+
 use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect, Team};
 use glam::Vec3;
 
 #[test]
 fn piercing_shot_passes_through_a_minion_and_hits_a_hero_once() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.anchor = crosswinds_sim::AnchorState::Open { remaining: 18.0 };
     for _ in 0..210 {
         game.tick(1.0 / 60.0);
@@ -25,7 +27,7 @@ fn piercing_shot_passes_through_a_minion_and_hits_a_hero_once() {
 
 #[test]
 fn snaring_line_applies_on_contact_and_cover_blocks_it() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
     game.enemy.position = Vec3::new(0.0, 1.0, -2.6);
     assert!(game.cast(AbilityId::SableSnaringLine));
@@ -34,7 +36,7 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
     assert!(game.events.contains(&SimEvent::AttackBlocked));
     assert!(game.enemy.statuses.is_empty());
 
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.enemy.position = Vec3::new(0.0, 1.0, 0.0);
     assert!(game.cast(AbilityId::SableSnaringLine));
     game.tick(0.4);
@@ -48,7 +50,7 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
 
 #[test]
 fn volley_releases_a_fan_around_the_aim_direction() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.grant_xp(1500.0);
     assert!(game.apply_command(MatchCommand::RankUp {
         ability: AbilityId::SableVolley

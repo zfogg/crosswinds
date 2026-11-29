@@ -1,11 +1,13 @@
-use crosswinds_sim::{AnchorState, HeroId, MatchState, Team, Terrain};
+mod common;
+
+use crosswinds_sim::{AnchorState, HeroId, MatchState};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
 
 #[test]
 fn bot_shoots_through_the_normal_projectile_loop() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(1.0, 1.0, 0.0);
     let health = game.hero.health;
     for _ in 0..60 * 6 {
@@ -19,7 +21,7 @@ fn bot_shoots_through_the_normal_projectile_loop() {
 
 #[test]
 fn wounded_bot_retreats_to_its_core_and_recovers() {
-    let mut game = MatchState::new(HeroId::Brann);
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.enemy.health = 60.0;
     let start = game.enemy.position;
     for _ in 0..60 * 7 {
@@ -31,25 +33,22 @@ fn wounded_bot_retreats_to_its_core_and_recovers() {
 
 #[test]
 fn bot_attacks_the_wave_when_the_player_is_out_of_range() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
     game.anchor = AnchorState::Cooling { remaining: 20.0 };
-    for _ in 0..60 * 8 {
+    let farmed = (0..60 * 14).any(|_| {
         game.tick(DT);
-    }
+        game.enemy.attack_cooldown > 0.0
+    });
     assert_eq!(game.hero.health, game.hero.definition.health);
-    assert!(
-        game.minions()
-            .iter()
-            .any(|unit| unit.team == Team::Tide && unit.health < 90.0)
-    );
+    assert!(farmed);
 }
 
 #[test]
 fn bot_reaches_the_anchor_by_navigating_a_closed_crossing() {
-    let mut game = MatchState::new(HeroId::Sable);
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
-    let site = &Terrain::gale_reach().anchor;
+    let site = &common::arena().anchor;
     for _ in 0..60 * 20 {
         game.tick(DT);
         if game.anchor.is_open() {

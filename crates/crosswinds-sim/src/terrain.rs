@@ -28,8 +28,11 @@ pub struct Terrain {
     surfaces: Vec<DeckSpec>,
     #[serde(skip)]
     decks: OnceLock<Vec<Deck>>,
+    #[serde(skip)]
+    shortcut: OnceLock<Deck>,
     pub cover: Vec<TerrainBox>,
     pub lanes: Vec<Lane>,
+    pub connections: Vec<Vec<[f32; 3]>>,
     pub cores: Vec<CoreSite>,
     pub towers: Vec<TowerSite>,
     pub anchor: AnchorSite,
@@ -38,8 +41,8 @@ pub struct Terrain {
 #[derive(Debug, Deserialize)]
 pub struct Lane {
     pub id: String,
+    pub name: String,
     pub waypoints: Vec<[f32; 3]>,
-    pub bypass: Option<Vec<[f32; 3]>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +74,18 @@ impl Terrain {
         self.decks
             .get_or_init(|| self.surfaces.iter().map(Deck::from_spec).collect())
     }
+
+    pub fn shortcut(&self) -> &Deck {
+        self.shortcut
+            .get_or_init(|| Deck::from_spec(&self.anchor.shortcut))
+    }
+
+    pub fn shortcut_endpoints(&self) -> [Vec3; 2] {
+        [
+            Vec3::from_array(self.anchor.shortcut.start),
+            Vec3::from_array(self.anchor.shortcut.end),
+        ]
+    }
     pub fn core_position(&self, team: Team) -> Vec3 {
         Vec3::from_array(self.core(team).position)
     }
@@ -93,21 +108,7 @@ impl Terrain {
     }
 
     pub fn lane_route(&self, lane: usize, team: Team) -> impl Iterator<Item = Vec3> + '_ {
-        self.routed_lane(lane, team, true)
-    }
-
-    pub(crate) fn routed_lane(
-        &self,
-        lane: usize,
-        team: Team,
-        bridge: bool,
-    ) -> impl Iterator<Item = Vec3> + '_ {
-        let lane = &self.lanes[lane];
-        let points = if bridge {
-            &lane.waypoints
-        } else {
-            lane.bypass.as_ref().unwrap_or(&lane.waypoints)
-        };
+        let points = &self.lanes[lane].waypoints;
         let team_order = (0..points.len()).map(move |i| {
             if team == Team::Tide {
                 i
@@ -121,19 +122,34 @@ impl Terrain {
     }
     pub fn gale_reach() -> &'static Self {
         static MAP: LazyLock<Terrain> = LazyLock::new(|| {
-            ron::from_str(include_str!("../../../assets/maps/gale_reach.ron"))
+            Terrain::from_ron(include_str!("../../../assets/maps/gale_reach.ron"))
                 .expect("Gale Reach must define ground and cover")
         });
         &MAP
     }
 
+    pub fn from_ron(source: &str) -> Result<Self, ron::error::SpannedError> {
+        ron::from_str(source)
+    }
+
     /// Nearest terrain collision as a fraction along the requested movement.
     pub fn sphere_cast(&self, start: [f32; 3], end: [f32; 3], radius: f32) -> Option<f32> {
+        self.sphere_cast_in_match(start, end, radius, false)
+    }
+
+    pub fn sphere_cast_in_match(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+        bridge_open: bool,
+    ) -> Option<f32> {
         let from = Vec3::from_array(start);
         let delta = Vec3::from_array(end) - from;
         let ball = Ball::new(radius);
         self.decks()
             .iter()
+            .chain(bridge_open.then(|| self.shortcut()))
             .filter_map(|deck| deck.sweep_sphere(from, delta, radius))
             .chain(
                 self.cover.iter().filter_map(|solid| {
@@ -143,12 +159,15 @@ impl Terrain {
             .min_by(f32::total_cmp)
     }
 
-    pub(crate) fn on_bridge(&self, position: Vec3) -> bool {
-        let deck = &self.anchor.deck;
-        let delta = position - Vec3::from_array(deck.center);
-        let x = (delta.x.abs() - deck.size[0] * 0.5).max(0.0);
-        let z = (delta.z.abs() - deck.size[2] * 0.5).max(0.0);
-        x * x + z * z <= HERO_CAPSULE_RADIUS * HERO_CAPSULE_RADIUS
+    pub fn on_bridge(&self, position: Vec3) -> bool {
+        let feet = position.y - 1.0;
+        self.shortcut()
+            .height_at(position)
+            .is_some_and(|height| (feet - height).abs() < 0.42)
+            && !self.decks().iter().any(|deck| {
+                deck.height_at(position)
+                    .is_some_and(|height| (feet - height).abs() < 0.42)
+            })
     }
 
     pub(crate) fn move_capsule(
@@ -170,13 +189,13 @@ impl Terrain {
         )
     }
 
-    pub(crate) fn move_minion(&self, start: Vec3, step: Vec3, bridge_open: bool) -> Vec3 {
+    pub(crate) fn move_minion(&self, start: Vec3, step: Vec3) -> Vec3 {
         let ball = Ball::new(MINION_RADIUS);
         self.move_grounded(
             start,
             step,
             true,
-            bridge_open,
+            false,
             &ball,
             MINION_RADIUS,
             MINION_RADIUS,
@@ -194,7 +213,8 @@ impl Terrain {
         radius: f32,
         ground_offset: f32,
     ) -> Vec3 {
-        let closed_gate = (!bridge_open && !self.on_bridge(start)).then_some(&self.anchor.deck);
+        let shortcut = (ground_offset == 1.0 && (bridge_open || self.on_bridge(start)))
+            .then(|| self.shortcut());
         let limit = Vec3::new(
             self.bounds[0] * 0.5 - radius,
             0.0,
@@ -204,7 +224,7 @@ impl Terrain {
         let mut position = start;
         let mut target = clip(start + step);
         for _ in 0..if slide { 3 } else { 1 } {
-            let supported = self.supported_path(position, target, radius, ground_offset);
+            let supported = self.supported_path(position, target, radius, ground_offset, shortcut);
             let delta = supported - position;
             let distance = delta.length();
             if distance <= f32::EPSILON {
@@ -213,7 +233,6 @@ impl Terrain {
             let hit = self
                 .cover
                 .iter()
-                .chain(closed_gate)
                 .filter_map(|solid| solid.cast(position, delta, shape))
                 .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact));
             let Some(hit) = hit else {
@@ -228,7 +247,14 @@ impl Terrain {
         position
     }
 
-    fn supported_path(&self, start: Vec3, end: Vec3, radius: f32, offset: f32) -> Vec3 {
+    fn supported_path(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        radius: f32,
+        offset: f32,
+        shortcut: Option<&Deck>,
+    ) -> Vec3 {
         let travel = end - start.with_y(0.0);
         if travel.length_squared() <= f32::EPSILON {
             return start;
@@ -237,12 +263,12 @@ impl Terrain {
         let mut last = start;
         for sample in 1..=samples {
             let point = start + travel * (sample as f32 / samples as f32);
-            let Some(height) = self.support_at(point, last.y - offset, radius) else {
+            let Some(height) = self.support_at(point, last.y - offset, radius, shortcut) else {
                 // Walk to the edge of the deck, even when a long dash reaches it first.
                 let mut gap = point;
                 for _ in 0..8 {
                     let mid = last.lerp(gap, 0.5);
-                    if let Some(height) = self.support_at(mid, last.y - offset, radius) {
+                    if let Some(height) = self.support_at(mid, last.y - offset, radius, shortcut) {
                         last = mid.with_y(height + offset);
                     } else {
                         gap = mid;
@@ -255,22 +281,30 @@ impl Terrain {
         last
     }
 
-    fn support_at(&self, point: Vec3, feet: f32, radius: f32) -> Option<f32> {
-        let floor = self
-            .decks()
+    fn support_at(
+        &self,
+        point: Vec3,
+        feet: f32,
+        radius: f32,
+        shortcut: Option<&Deck>,
+    ) -> Option<f32> {
+        self.decks()
             .iter()
+            .chain(shortcut)
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| (feet - MAX_STEP_DOWN..=feet + MAX_STEP_UP).contains(height))
-            .max_by(f32::total_cmp)?;
-        let supported = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
-            .into_iter()
-            .all(|side| {
-                self.decks()
-                    .iter()
-                    .filter_map(|deck| deck.height_at(point + side * radius))
-                    .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
-            });
-        supported.then_some(floor)
+            .filter(|&floor| {
+                [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                    .into_iter()
+                    .all(|side| {
+                        self.decks()
+                            .iter()
+                            .chain(shortcut)
+                            .filter_map(|deck| deck.height_at(point + side * radius))
+                            .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
+                    })
+            })
+            .max_by(f32::total_cmp)
     }
 }
 
@@ -318,9 +352,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gale_reach_routes_have_distinct_lengths_and_continuous_support() {
+        let map = Terrain::gale_reach();
+        assert!(map.bounds[0] >= 100.0 && map.bounds[1] >= 75.0);
+        let mut lengths = Vec::new();
+        let mut blocked = Vec::new();
+        for (index, lane) in map.lanes.iter().enumerate() {
+            let route: Vec<_> = map.lane_route(index, Team::Tide).collect();
+            assert_eq!(
+                route,
+                map.lane_route(index, Team::Gale)
+                    .map(|p| Vec3::new(-p.x, p.y, -p.z))
+                    .collect::<Vec<_>>()
+            );
+            let mut length = 0.0;
+            for edge in route.windows(2) {
+                let start = edge[0] + Vec3::Y * MINION_RADIUS;
+                let desired = edge[1] + Vec3::Y * MINION_RADIUS;
+                let reached = map.move_minion(start, desired - start);
+                if reached.distance(desired) >= 0.05 {
+                    blocked.push(format!(
+                        "{} from {start} to {desired} stopped at {reached}",
+                        lane.name
+                    ));
+                }
+                length += start.distance(desired);
+            }
+            lengths.push(length);
+        }
+        assert!(blocked.is_empty(), "{}", blocked.join("\n"));
+        assert!(
+            lengths[0] > lengths[2] && lengths[2] > lengths[1],
+            "{lengths:?}"
+        );
+        for path in &map.connections {
+            for edge in path.windows(2) {
+                let start = Vec3::from_array(edge[0]) + Vec3::Y;
+                let end = Vec3::from_array(edge[1]) + Vec3::Y;
+                let reached = map.move_capsule(start, end - start, false, false);
+                if reached.distance(end) >= 0.05 {
+                    blocked.push(format!(
+                        "lane junction from {start} to {end} stopped at {reached}"
+                    ));
+                }
+            }
+        }
+        assert!(blocked.is_empty(), "{}", blocked.join("\n"));
+        let side = Vec3::new(-19.0, 5.0, -35.0);
+        let shortcut_attempt = map.move_capsule(side, Vec3::Z * 20.0, false, false);
+        assert!(shortcut_attempt.distance(side) < 7.0);
+    }
+
+    #[test]
     fn ground_follows_a_ramp_and_stays_on_the_correct_deck_at_a_crossing() {
         let mut map: Terrain =
-            ron::from_str(include_str!("../../../assets/maps/gale_reach.ron")).unwrap();
+            Terrain::from_ron(include_str!("../testdata/combat_arena.ron")).unwrap();
         map.bounds = [30.0, 30.0];
         map.cover.clear();
         let deck = |start, end| DeckSpec {
