@@ -28,6 +28,7 @@ mod settings_menu;
 mod shoulder;
 mod sound;
 mod storm_bridge;
+mod water;
 use bindings::Control;
 use menu::Screen;
 use shoulder::ShoulderLook;
@@ -78,6 +79,7 @@ fn main() {
                 .set(renderer::plugin()),
             scenery::GaleReachArt,
             storm_bridge::StormBridge,
+            water::GaleWater,
             avatar::HeroArt,
             menu::MatchMenu,
             settings_menu::SettingsMenu,

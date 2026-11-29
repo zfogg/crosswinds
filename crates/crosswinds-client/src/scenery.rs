@@ -64,18 +64,6 @@ pub(crate) fn build_coast(
         perceptual_roughness: 0.5,
         ..default()
     });
-    let sea = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.028, 0.21, 0.24),
-        metallic: 0.48,
-        perceptual_roughness: 0.27,
-        ..default()
-    });
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(420.0, 420.0))),
-        MeshMaterial3d(sea),
-        Transform::from_xyz(0.0, -5.1, 0.0),
-    ));
-
     for i in 0..14 {
         let angle = i as f32 * std::f32::consts::TAU / 14.0;
         let distance = 1.15 * map.bounds[0].hypot(map.bounds[1]) * 0.5 + 33.0 * noise(i * 71);
