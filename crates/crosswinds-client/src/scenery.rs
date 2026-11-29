@@ -159,11 +159,11 @@ fn dress_routes(
     cliff: &Handle<StandardMaterial>,
 ) {
     for (lane, route) in map.lanes.iter().enumerate() {
-        let width = [7.5, 7.9, 9.0][lane];
+        let width = [15.0, 15.5, 17.5][lane];
         for (i, edge) in route.waypoints.windows(2).enumerate() {
             let from_end = i.min(route.waypoints.len() - 2 - i);
-            // The central causeways and stacked approaches are exposed spans.
-            if from_end > 2 {
+            // Leave the raised central crossings and the two stone causeways open underneath.
+            if from_end > 2 || (lane == 1 && from_end == 1) {
                 continue;
             }
             let a = Vec3::from_array(edge[0]);
@@ -219,9 +219,10 @@ fn cliff_face(a: Vec3, b: Vec3, width: f32, seed: usize) -> Mesh {
         std::array::from_fn::<_, CORNERS, _>(|corner| {
             let angle = corner as f32 * std::f32::consts::TAU / CORNERS as f32;
             let roughness = noise(seed * 19 + corner * 61);
-            let (length_scale, width_scale) = [(0.49, 0.48), (0.46, 0.44), (0.54, 0.54)][level];
-            let along_fraction = angle.cos() * length_scale;
-            let side_fraction = angle.sin() * width_scale * (0.77 + roughness * 0.23);
+            let (length_scale, width_scale) = [(0.49, 0.48), (0.45, 0.49), (0.54, 0.56)][level];
+            let edge = |value: f32| value.signum() * value.abs().sqrt();
+            let along_fraction = edge(angle.cos()) * length_scale;
+            let side_fraction = edge(angle.sin()) * width_scale * (0.84 + roughness * 0.16);
             let edge = center + along * along_fraction + across * side_fraction;
             let top = a.lerp(b, 0.5 + along_fraction).y - 0.45;
             let y = [top, top * 0.41 - 5.4 * 0.59 - roughness * 0.6, -6.4][level];
@@ -245,7 +246,7 @@ fn cliff_face(a: Vec3, b: Vec3, width: f32, seed: usize) -> Mesh {
                 if normal.dot(((a + b) * 0.5 - center).with_y(0.0)) < 0.0 {
                     triangle.swap(1, 2);
                 }
-                let tint = (1.15 - level as f32 * 0.27) * (0.8 + noise(seed + i * 37) * 0.33);
+                let tint = (1.35 - level as f32 * 0.45) * (0.68 + noise(seed + i * 37) * 0.50);
                 colors.extend([[tint * 0.95, tint, tint * 1.06, 1.0]; 3]);
                 vertices.extend(triangle.map(|vertex| vertex.to_array()));
             }
