@@ -424,6 +424,31 @@ mod tests {
     }
 
     #[test]
+    fn high_road_side_ramps_offer_cover_until_the_outer_tower_corner() {
+        let map = Terrain::gale_reach();
+        for mirror in [-1.0_f32, 1.0] {
+            let point = |x, y, z| Vec3::new(x * mirror, y, z * mirror);
+            let exposed_lane = point(-58.0, 6.2, -121.7);
+            let lower_ramp = point(-79.0, 5.0, -119.0);
+            let staging = point(-83.0, 5.0, -131.0);
+            let exit = point(-75.8, 5.0, -139.0);
+            let tower = point(-72.948, 4.9, -139.503);
+            for (from, to) in [(exposed_lane, lower_ramp), (tower, staging)] {
+                assert!(
+                    map.sphere_cast(from.to_array(), to.to_array(), crate::PROJECTILE_RADIUS)
+                        .is_some(),
+                    "exposed shot from {from} to {to}"
+                );
+            }
+            assert!(exit.distance(tower) < 3.0);
+            assert!(
+                map.sphere_cast(exit.to_array(), tower.to_array(), crate::PROJECTILE_RADIUS)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn mooring_yards_have_hard_cover_and_room_to_circle_the_warehouse() {
         let map = Terrain::gale_reach();
         for mirror in [-1.0, 1.0] {

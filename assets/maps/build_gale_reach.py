@@ -189,6 +189,25 @@ def aqueduct_pier(center, size, rng):
         box(tip + UP * 0.09, (0.20, 0.11, 0.22), "signal glass")
 
 
+def aqueduct_screen(center, size):
+    width, height, depth = size
+    box(center, size, "basalt")
+    for side in (-1, 1):
+        wall = center + EAST * (side * (width * 0.5 - 0.012))
+        for row in range(6):
+            offset = UP * (height * ((row + 0.5) / 6 - 0.5))
+            for column in range(3):
+                z = (column - 1) * depth / 3
+                material = "slate" if (row + column) % 3 == 0 else "high stone"
+                box(wall + offset + SOUTH * z,
+                    (0.045, height / 6 - 0.045, depth / 3 - 0.055), material)
+        box(wall + UP * (height * 0.44), (0.075, 0.12, depth * 0.98), "aqueduct trim")
+    top = center + UP * (height * 0.5 - 0.09)
+    for end in (-1, 1):
+        box(top + SOUTH * (end * depth * 0.34), (width * 0.92, 0.18, depth * 0.24),
+            "aqueduct trim")
+
+
 def warehouse(center, size):
     width, height, depth = size
     base = center - UP * (height * 0.5)
@@ -336,12 +355,16 @@ def build():
     rng = random.Random(18490)
     paths = {
         "High Road": ("high stone", "slate"),
+        "Aqueduct side ramps": ("slate", "aqueduct trim"),
         "Stormway": ("causeway", "sandstone"),
         "Low Docks": ("dock wood", "pale wood"),
         "Mooring yards": ("dock wood", "pale wood"),
     }
     # Order overlapping surfaces at junctions to keep coplanar faces from flickering.
-    lifts = {"High Road": 0.017, "Stormway": 0.053, "Low Docks": 0.002, "Mooring yards": 0.056}
+    lifts = {
+        "High Road": 0.017, "Aqueduct side ramps": 0.033, "Stormway": 0.053,
+        "Low Docks": 0.002, "Mooring yards": 0.056,
+    }
     label = ""
     count = 0
     for line in section("surfaces", "cover").splitlines():
@@ -353,7 +376,7 @@ def build():
             a, b, width, thickness = match.groups()
             start, end = Vector(ast.literal_eval(a)), Vector(ast.literal_eval(b))
             style = paths.get(label, ("basalt", "slate"))
-            decorate = label in paths and count < 12
+            decorate = label in paths and count < (8 if label == "Aqueduct side ramps" else 12)
             lift = lifts.get(label, 0.0)
             if label in paths and not decorate:
                 lift += 0.022
@@ -364,15 +387,15 @@ def build():
             deck(start, end, float(width), float(thickness), style, decorate, lift)
             if label == "Mooring yards":
                 dock_piles(start, end, float(width), float(thickness))
-            if label.startswith("Twin headlands") or (
-                decorate and label in {"High Road", "Low Docks"} and count in {1, 2, 3, 8, 9, 10}
-            ):
+            outer_lane_cliff = label in {"High Road", "Low Docks"} and count in {1, 2, 3, 8, 9, 10}
+            side_ramp_cliff = label == "Aqueduct side ramps" and count in {1, 2, 3, 4}
+            if label.startswith("Twin headlands") or outer_lane_cliff or side_ramp_cliff:
                 cliff_spur(start, end, float(width), float(thickness), count)
             count += 1
 
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
-    assert len(solids) == 32, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 36, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
             aqueduct_pier(center, size, rng)
@@ -382,6 +405,8 @@ def build():
             mooring_post(center, size)
         elif 28 <= index <= 31:
             cargo_stack(center, size)
+        elif 32 <= index <= 35:
+            aqueduct_screen(center, size)
         else:
             cover(center, size)
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
