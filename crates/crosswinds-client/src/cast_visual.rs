@@ -24,13 +24,14 @@ pub(crate) fn present(
             } else {
                 Color::srgb(0.99, 0.41, 0.24)
             };
-            draw_placement(&mut gizmos, game, cast.ability, placement, color, bridge);
-            ground_ring(
+            draw_placement(&mut gizmos, game, cast.ability, placement, color);
+            placement_ring(
                 &mut gizmos,
+                game,
+                cast.ability,
                 Vec3::from_array(placement.center.to_array()),
                 placement.radius * (1.0 - 0.78 * cast.pose),
                 color,
-                bridge,
             );
         }
         let hero = previous.hero.lerp(
@@ -46,7 +47,7 @@ pub(crate) fn present(
         } else {
             Color::srgb(0.99, 0.41, 0.24)
         };
-        draw_placement(&mut gizmos, game, ability, placement, color, bridge);
+        draw_placement(&mut gizmos, game, ability, placement, color);
     }
 }
 
@@ -56,10 +57,9 @@ fn draw_placement(
     ability: AbilityId,
     placement: PlacementPreview,
     color: Color,
-    bridge: bool,
 ) {
     let center = Vec3::from_array(placement.center.to_array());
-    ground_ring(gizmos, center, placement.radius, color, bridge);
+    placement_ring(gizmos, game, ability, center, placement.radius, color);
     gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, color);
     if ability == AbilityId::IoneArcingOrb {
         gizmos.linestrip(
@@ -68,6 +68,45 @@ fn draw_placement(
             color.with_alpha(0.72),
         );
     }
+}
+
+fn placement_ring(
+    gizmos: &mut Gizmos,
+    game: &MatchState,
+    ability: AbilityId,
+    center: Vec3,
+    radius: f32,
+    color: Color,
+) {
+    if matches!(
+        ability,
+        AbilityId::IoneGroundSlow | AbilityId::IoneStormZone
+    ) {
+        zone_ring(gizmos, game, center, radius, color);
+    } else {
+        ground_ring(gizmos, center, radius, color, game.shortcut_active());
+    }
+}
+
+pub(crate) fn zone_ring(
+    gizmos: &mut Gizmos,
+    game: &MatchState,
+    center: Vec3,
+    radius: f32,
+    color: Color,
+) {
+    gizmos.linestrip(
+        (0..=36).map(|segment| {
+            let angle = segment as f32 * std::f32::consts::TAU / 36.0;
+            let edge = center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius;
+            zone_marker(game, center, edge)
+        }),
+        color,
+    );
+}
+
+pub(crate) fn zone_marker(game: &MatchState, center: Vec3, edge: Vec3) -> Vec3 {
+    Vec3::from_array(game.zone_reach(center.to_array(), edge.to_array())) + Vec3::Y * 0.07
 }
 
 fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, bridge: bool) {

@@ -555,27 +555,21 @@ fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
         }
     }
     for zone in game.0.zones() {
-        let center = Vec3::from_array(zone.center.to_array()) + Vec3::Y * 0.09;
+        let center = Vec3::from_array(zone.center.to_array());
         let storm = zone.kind == crosswinds_sim::ZoneKind::Storm;
         let tint = if storm {
             Color::srgb(0.78, 0.45, 1.0)
         } else {
             Color::srgb(0.28, 0.90, 1.0)
         };
-        let ring = |segment: usize| {
-            let angle = segment as f32 * std::f32::consts::TAU / 36.0;
-            center + Vec3::new(angle.cos(), 0.0, angle.sin()) * zone.radius
-        };
-        for i in 0..36 {
-            gizmos.line(ring(i), ring(i + 1), tint);
-        }
+        cast_visual::zone_ring(&mut gizmos, &game.0, center, zone.radius, tint);
         if storm {
             let angle = game.0.time * 3.0;
             for offset in [0.0, 2.1, 4.2] {
                 let spoke = Vec3::new((angle + offset).cos(), 0.0, (angle + offset).sin());
                 gizmos.line(
-                    center + spoke * zone.radius * 0.35,
-                    center + spoke * zone.radius,
+                    cast_visual::zone_marker(&game.0, center, center + spoke * zone.radius * 0.35),
+                    cast_visual::zone_marker(&game.0, center, center + spoke * zone.radius),
                     tint,
                 );
             }
