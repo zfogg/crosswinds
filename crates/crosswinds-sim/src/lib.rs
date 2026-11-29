@@ -608,6 +608,17 @@ impl MatchState {
         &self.zones
     }
 
+    /// Return the last reachable ground point from a zone center toward its edge.
+    pub fn zone_reach(&self, center: [f32; 3], edge: [f32; 3]) -> [f32; 3] {
+        self.map
+            .zone_reach(
+                Vec3::from_array(center),
+                Vec3::from_array(edge),
+                self.shortcut_active(),
+            )
+            .to_array()
+    }
+
     pub fn shockwaves(&self) -> &[Shockwave] {
         &self.shockwaves
     }
@@ -650,7 +661,12 @@ impl MatchState {
 
     fn advance_zones(&mut self, dt: f32) {
         let killer = self.hero.combatant();
+        let bridge = self.shortcut_active();
+        let map = self.map;
         self.zones.retain_mut(|zone| {
+            if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
+                return false;
+            }
             let active = dt.min(zone.remaining);
             zone.remaining -= active;
             zone.until_pulse -= active;
@@ -659,24 +675,15 @@ impl MatchState {
                 zone.until_pulse += 0.5;
                 pulses += 1;
             }
-            let map = self.map;
-            let contained = |position: Vec3| {
-                zone.contains(position)
-                    && map.sphere_cast(
-                        (zone.center + Vec3::Y * 0.25).to_array(),
-                        position.to_array(),
-                        0.03,
-                    ).is_none()
-            };
             for _ in 0..pulses {
-                if self.enemy.health > 0.0 && contained(self.enemy.position) {
+                if self.enemy.health > 0.0 && zone.reaches(map, self.enemy.position - Vec3::Y, bridge) {
                     if zone.kind == ZoneKind::Storm {
                         self.enemy.receive_hit(killer, zone.damage, &mut self.events);
                     } else if !self.enemy.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
                         self.enemy.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
                     }
                 }
-                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != self.hero.team && unit.is_alive() && contained(unit.position)) {
+                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != self.hero.team && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
                     if zone.kind == ZoneKind::Storm {
                         unit.receive_hit(killer, zone.damage, &mut self.events);
                     } else {

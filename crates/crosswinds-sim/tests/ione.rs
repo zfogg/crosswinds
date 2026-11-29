@@ -87,6 +87,34 @@ fn a_valid_preview_matches_the_spawned_zone() {
 }
 
 #[test]
+fn slow_zone_boundary_and_effect_both_stop_at_cover() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let center = Vec3::new(-5.4, 0.0, -2.6);
+    let skill = AbilityId::IoneGroundSlow;
+    let preview = game.preview_placement(skill, center).unwrap();
+    assert!(preview.ready);
+    let edge = center + Vec3::X * preview.radius;
+    let boundary = Vec3::from_array(game.zone_reach(center.to_array(), edge.to_array()));
+    assert!((-4.56..-4.50).contains(&boundary.x));
+    assert!(game.apply_command(MatchCommand::AimAt {
+        point: center.to_array()
+    }));
+    common::release(&mut game, skill);
+
+    game.enemy.position = Vec3::new(-3.2, 1.0, -2.6);
+    game.tick(0.1);
+    assert!(game.enemy.statuses.is_empty());
+    game.enemy.position = Vec3::new(-5.1, 1.0, -2.6);
+    game.tick(0.5);
+    assert!(
+        game.enemy
+            .statuses
+            .iter()
+            .any(|status| { matches!(status, crosswinds_sim::StatusEffect::Slowed { .. }) })
+    );
+}
+
+#[test]
 fn orb_preview_checks_the_arc_and_an_unintercepted_orb_ends_over_its_marker() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let target = Vec3::new(2.0, 0.0, -2.6);

@@ -77,6 +77,22 @@ impl Terrain {
             .map(|height| point.with_y(height))
     }
 
+    pub(crate) fn zone_reach(&self, center: Vec3, edge: Vec3, bridge: bool) -> Vec3 {
+        let shortcut = bridge.then(|| self.shortcut());
+        let surface = self.supported_path(center, edge.with_y(0.0), 0.0, 0.0, shortcut);
+        let lift = Vec3::Y * 0.25;
+        let Some(contact) = self.sphere_cast_in_match(
+            (center + lift).to_array(),
+            (surface + lift).to_array(),
+            0.03,
+            bridge,
+        ) else {
+            return surface;
+        };
+        let blocked = center.lerp(surface, contact);
+        self.supported_path(center, blocked.with_y(0.0), 0.0, 0.0, shortcut)
+    }
+
     pub fn decks(&self) -> &[Deck] {
         self.decks
             .get_or_init(|| self.surfaces.iter().map(Deck::from_spec).collect())
@@ -288,15 +304,16 @@ impl Terrain {
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| (feet - MAX_STEP_DOWN..=feet + MAX_STEP_UP).contains(height))
             .filter(|&floor| {
-                [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
-                    .into_iter()
-                    .all(|side| {
-                        self.decks()
-                            .iter()
-                            .chain(shortcut)
-                            .filter_map(|deck| deck.height_at(point + side * radius))
-                            .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
-                    })
+                radius == 0.0
+                    || [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+                        .into_iter()
+                        .all(|side| {
+                            self.decks()
+                                .iter()
+                                .chain(shortcut)
+                                .filter_map(|deck| deck.height_at(point + side * radius))
+                                .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
+                        })
             })
             .max_by(f32::total_cmp)
     }
@@ -337,6 +354,27 @@ fn cast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_reach_follows_slopes_and_stops_at_open_water() {
+        let mut map: Terrain =
+            Terrain::from_ron(include_str!("../testdata/combat_arena.ron")).unwrap();
+        map.cover.clear();
+        let deck = |start, end| DeckSpec {
+            start,
+            end,
+            width: 4.0,
+            thickness: 0.6,
+        };
+        map.surfaces = vec![
+            deck([-4.0, 0.0, 0.0], [0.0, 0.6, 0.0]),
+            deck([0.7, 0.6, 0.0], [4.0, 0.6, 0.0]),
+        ];
+        let origin = Vec3::new(-2.0, 0.3, 0.0);
+        let reached = map.zone_reach(origin, Vec3::new(1.0, 0.0, 0.0), false);
+        assert!(reached.x.abs() < 0.002);
+        assert!((reached.y - 0.6).abs() < 0.002);
+    }
 
     #[test]
     fn gale_reach_rotations_follow_the_mapped_ramps() {

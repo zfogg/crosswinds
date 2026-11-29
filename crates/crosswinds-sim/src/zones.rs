@@ -1,5 +1,7 @@
 use glam::Vec3;
 
+use crate::Terrain;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneKind {
     GroundSlow,
@@ -41,9 +43,13 @@ impl PlacedZone {
         }
     }
 
-    pub(crate) fn contains(&self, position: Vec3) -> bool {
-        let offset = position - self.center;
-        offset.x * offset.x + offset.z * offset.z <= self.radius * self.radius
-            && offset.y.abs() <= 3.0
+    pub(crate) fn reaches(&self, map: &Terrain, feet: Vec3, bridge: bool) -> bool {
+        let offset = feet - self.center;
+        if offset.with_y(0.0).length_squared() > self.radius * self.radius || offset.y.abs() > 3.0 {
+            return false;
+        }
+        let reached = map.zone_reach(self.center, feet, bridge);
+        let difference = reached - feet;
+        difference.with_y(0.0).length_squared() < 0.015 * 0.015 && difference.y.abs() < 0.20
     }
 }
