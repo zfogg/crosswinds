@@ -48,7 +48,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         .collect();
     let core = map.core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
 
-    for _ in 0..60 * 420 {
+    for _ in 0..60 * 480 {
         let position = game.hero.position;
         if game.hero.health <= 0.0 {
             waypoint = 0;
@@ -89,7 +89,13 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             .find(|tower| tower.health > 0.0 && visible(tower.position))
             .map(|tower| tower.position);
         let exposed_core = (!game.core_is_protected(Team::Gale) && visible(core)).then_some(core);
-        let target = exposed_core.or(enemy).or(tower).or(minion);
+        let threatening_minion =
+            minion.filter(|point| position.distance_squared(*point) < 9.0_f32.powi(2));
+        let target = exposed_core
+            .or(enemy)
+            .or(threatening_minion)
+            .or(tower)
+            .or(minion);
         let dodge = game.towers().iter().find_map(|tower| {
             let (aim, _) = tower.attack_telegraph()?;
             if tower.team != Team::Gale || aim.distance_squared(position) > 1.1_f32.powi(2) {
@@ -113,11 +119,9 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             game.apply_command(MatchCommand::AimAt {
                 point: point.to_array(),
             });
-            if enemy == Some(point) || tower == Some(point) || exposed_core == Some(point) {
-                game.apply_command(MatchCommand::Cast {
-                    ability: AbilityId::SablePiercingShot,
-                });
-            }
+            game.apply_command(MatchCommand::Cast {
+                ability: AbilityId::SablePiercingShot,
+            });
             game.apply_command(MatchCommand::BasicAttack);
         } else if dodge.is_none()
             && let Some(&point) = waypoints.get(waypoint)

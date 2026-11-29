@@ -96,7 +96,7 @@ fn the_main_waves_keep_the_same_permanent_routes_with_the_shortcut_open() {
             .collect::<Vec<_>>()
     };
     assert_eq!(positions(&closed), positions(&open));
-    assert_eq!(closed.minions().len(), 6);
+    assert_eq!(closed.minions().len(), 18);
 }
 
 #[test]

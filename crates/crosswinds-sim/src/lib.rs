@@ -780,7 +780,7 @@ impl MatchState {
                 TargetVitals {
                     kind: TargetKind::Minion,
                     health: unit.health,
-                    max_health: minions::MAX_HEALTH,
+                    max_health: self.map.minion_health,
                 },
             );
         }

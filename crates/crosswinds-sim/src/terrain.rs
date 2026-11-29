@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    num::NonZeroU8,
     sync::{LazyLock, OnceLock},
 };
 
@@ -33,6 +34,8 @@ pub struct TerrainBox {
 #[derive(Debug, Deserialize)]
 pub struct Terrain {
     pub bounds: [f32; 2],
+    pub minions_per_wave: NonZeroU8,
+    pub minion_health: f32,
     surfaces: Vec<DeckSpec>,
     #[serde(skip)]
     decks: OnceLock<Vec<Deck>>,
