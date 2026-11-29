@@ -1,7 +1,8 @@
 use crosswinds_sim::{
     AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, PlayerSettings,
-    SimEvent, StatusEffect,
+    SimEvent, StatusEffect, Team, Terrain, TowerLine,
 };
+use glam::Vec3;
 
 #[test]
 fn roster_has_three_distinct_roles() {
@@ -129,13 +130,53 @@ fn commands_are_the_client_server_boundary() {
 #[test]
 fn core_break_ends_match_and_rematch_resets_it() {
     let mut state = MatchState::new(HeroId::Sable);
-    // Approach through the center. The flank approach is guarded by a tower.
-    state.hero.position = glam::Vec3::new(15.0, 1.0, 1.6);
-    let core = crosswinds_sim::Terrain::gale_reach().core_position(crosswinds_sim::Team::Gale)
-        + glam::Vec3::Y * crosswinds_sim::CORE_RADIUS;
-    state.apply_command(MatchCommand::Aim {
-        direction: (core - state.hero.position).to_array(),
-    });
+    let core =
+        Terrain::gale_reach().core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+    let guards: Vec<_> = state
+        .towers()
+        .iter()
+        .enumerate()
+        .filter(|(_, tower)| tower.team == Team::Gale && tower.line == TowerLine::CoreGuard)
+        .map(|(index, tower)| (index, tower.position))
+        .collect();
+    let start = Vec3::new(20.0, 1.0, 0.0);
+    let aim_from = |state: &mut MatchState, position: Vec3, target: Vec3| {
+        state.hero.position = position;
+        assert!(state.apply_command(MatchCommand::AimAt {
+            point: target.to_array()
+        }));
+    };
+    aim_from(&mut state, start, core);
+    for _ in 0..60 {
+        state.apply_command(MatchCommand::BasicAttack);
+        state.tick(1.0 / 60.0);
+    }
+    assert_eq!(state.gale_core, 1000.0);
+    for (index, guard) in guards {
+        assert!(state.core_is_protected(Team::Gale));
+        aim_from(
+            &mut state,
+            Vec3::new(20.0, 1.0, guard.z.signum() * 7.5),
+            guard,
+        );
+        for _ in 0..60 * 7 {
+            state.apply_command(MatchCommand::BasicAttack);
+            state.tick(1.0 / 60.0);
+            if state.towers()[index].health <= 0.0 {
+                break;
+            }
+        }
+        assert_eq!(state.towers()[index].health, 0.0);
+        aim_from(&mut state, start, core);
+        for _ in 0..60 {
+            state.apply_command(MatchCommand::BasicAttack);
+            state.tick(1.0 / 60.0);
+        }
+        assert_eq!(
+            state.gale_core == 1000.0,
+            state.core_is_protected(Team::Gale)
+        );
+    }
     for _ in 0..60 * 30 {
         state.apply_command(MatchCommand::BasicAttack);
         state.tick(1.0 / 60.0);
@@ -147,6 +188,7 @@ fn core_break_ends_match_and_rematch_resets_it() {
     assert!(state.apply_command(MatchCommand::Rematch));
     assert_eq!(state.outcome, MatchOutcome::InProgress);
     assert_eq!(state.gale_core, 1000.0);
+    assert!(state.core_is_protected(Team::Gale));
     assert!(state.minions().is_empty());
 }
 
@@ -166,7 +208,7 @@ fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
 }
 
 #[test]
-fn clearing_the_middle_lane_lets_allied_minions_damage_the_core() {
+fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
     let mut state = MatchState::new(HeroId::Brann);
     let site = &crosswinds_sim::Terrain::gale_reach().anchor;
     state.hero.position = glam::Vec3::from_array(site.position) + glam::Vec3::Y;
@@ -177,17 +219,26 @@ fn clearing_the_middle_lane_lets_allied_minions_damage_the_core() {
         }
     }
     assert!(state.anchor.is_open());
-    state.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+    state.hero.position = Vec3::new(0.0, 1.0, 0.0);
+    let tower = state
+        .towers()
+        .iter()
+        .position(|tower| {
+            tower.team == Team::Gale
+                && tower.line == TowerLine::Outer
+                && tower.position.z.abs() < 2.0
+        })
+        .unwrap();
+    let health = state.towers()[tower].health;
     for _ in 0..60 * 30 {
         state.apply_command(MatchCommand::BasicAttack);
         state.tick(1.0 / 60.0);
-        if state.gale_core < 1000.0 {
+        if state.towers()[tower].health < health {
             break;
         }
     }
-    // Brann never moved into attack range of the enemy core.
-    assert_eq!(state.hero.position.x, 0.0);
-    assert!(state.gale_core < 1000.0);
+    assert!(state.towers()[tower].health < health);
+    assert_eq!(state.gale_core, 1000.0);
     assert_eq!(state.tide_core, 1000.0);
 }
 

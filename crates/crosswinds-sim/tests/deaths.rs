@@ -8,6 +8,7 @@ const DT: f32 = 1.0 / 60.0;
 #[test]
 fn killing_blow_is_attributed_once_before_the_hero_respawns() {
     let mut game = MatchState::new(HeroId::Brann);
+    game.hero.position = Vec3::new(-1.0, 1.0, -4.8);
     game.enemy.position = game.hero.position + Vec3::X * 1.5;
     game.enemy.health = 1.0;
     assert!(game.apply_command(MatchCommand::Aim {

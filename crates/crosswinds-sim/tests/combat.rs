@@ -4,6 +4,7 @@ use glam::Vec3;
 #[test]
 fn melee_damage_lands_once_at_the_end_of_windup() {
     let mut game = MatchState::new(HeroId::Brann);
+    game.hero.position = Vec3::new(-1.0, 1.0, -4.8);
     game.enemy.position = game.hero.position + Vec3::X * 2.0;
     let before = game.enemy.health;
     let windup = game.hero.definition.attack_windup;

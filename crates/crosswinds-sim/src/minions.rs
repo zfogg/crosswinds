@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::{CombatBody, Combatant, HeroState, Hurtbox, SimEvent, Team, Terrain};
+use crate::{CombatBody, Combatant, HeroState, Hurtbox, SimEvent, Team, Terrain, Tower};
 
 const WAVE_INTERVAL: f32 = 12.0;
 const MINION_SPEED: f32 = 2.7;
@@ -67,6 +67,7 @@ pub(crate) struct WaveDamage {
 enum WaveTarget {
     Minion(usize),
     Hero(usize),
+    Tower(usize),
 }
 
 #[derive(Debug)]
@@ -96,6 +97,7 @@ impl Waves {
         bridge_open: bool,
         heroes: &mut [&mut HeroState],
         events: &mut Vec<SimEvent>,
+        towers: &mut [Tower],
     ) -> WaveDamage {
         self.until_next -= dt;
         if self.until_next <= 0.0 {
@@ -143,6 +145,16 @@ impl Waves {
                 let body = hero.hurtbox();
                 hero.is_alive() && in_reach(body, body.position)
             });
+            let target_tower = towers
+                .iter()
+                .enumerate()
+                .filter(|(_, tower)| tower.is_alive() && in_reach(tower.hurtbox(), tower.position))
+                .min_by(|(_, a), (_, b)| {
+                    unit.position
+                        .distance_squared(a.position)
+                        .total_cmp(&unit.position.distance_squared(b.position))
+                })
+                .map(|(index, _)| index);
             let unit = &mut self.units[i];
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
@@ -169,6 +181,12 @@ impl Waves {
                 self.attacks
                     .push((unit.combatant(), WaveTarget::Hero(hero)));
                 unit.attack_cooldown = 0.8;
+            } else if let Some(tower) = target_tower {
+                if unit.attack_cooldown <= 0.0 {
+                    self.attacks
+                        .push((unit.combatant(), WaveTarget::Tower(tower)));
+                    unit.attack_cooldown = 0.8;
+                }
             } else if let Some(destination) = destination {
                 let delta = destination - unit.position;
                 if delta.length() <= 0.06 {
@@ -195,6 +213,7 @@ impl Waves {
             match target {
                 WaveTarget::Minion(index) => self.units[index].receive_hit(source, 30.0, events),
                 WaveTarget::Hero(index) => heroes[index].receive_hit(source, 12.0, events),
+                WaveTarget::Tower(index) => towers[index].receive_hit(source, 30.0, events),
             }
         }
         damage
@@ -232,7 +251,7 @@ mod tests {
             next_id: 1,
         };
         for _ in 0..60 * 3 {
-            waves.tick(1.0 / 60.0, map, false, &mut [], &mut Vec::new());
+            waves.tick(1.0 / 60.0, map, false, &mut [], &mut Vec::new(), &mut []);
         }
         let unit = &waves.units[0];
         assert!(unit.bridge_route);

@@ -22,7 +22,7 @@ fn minions_hit_hostile_heroes_but_leave_friendly_heroes_alone() {
 #[test]
 fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     let mut game = MatchState::new(HeroId::Brann);
-    game.hero.position = Vec3::new(12.8, 1.0, 0.0);
+    game.hero.position = Vec3::new(13.7, 1.0, 0.55);
     for _ in 0..115 {
         game.tick(1.0 / 60.0);
     }

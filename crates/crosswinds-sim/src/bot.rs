@@ -80,7 +80,9 @@ impl Bot {
             .then_some(player.position)
             .or_else(|| {
                 farm.filter(|unit| {
-                    bot.position.distance(unit.position) <= 13.0 && visible(unit.position)
+                    !matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. })
+                        && bot.position.distance(unit.position) <= 13.0
+                        && visible(unit.position)
                 })
                 .map(|unit| unit.position)
             });

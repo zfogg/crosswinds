@@ -1,12 +1,45 @@
-use crosswinds_sim::{HeroId, MatchCommand, MatchState, Team};
+use crosswinds_sim::{HeroId, MatchCommand, MatchState, Team, Terrain, TowerLine};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
 
 #[test]
+fn three_towers_per_lane_and_two_core_guards_per_team() {
+    let map = Terrain::gale_reach();
+    assert_eq!(map.lanes.len(), 3);
+    assert_eq!(map.towers.len(), 22);
+    for team in [Team::Tide, Team::Gale] {
+        let own: Vec<_> = map.towers.iter().filter(|site| site.team == team).collect();
+        assert_eq!(own.len(), 11);
+        assert_eq!(
+            own.iter()
+                .filter(|site| site.lane.is_none() && site.line == TowerLine::CoreGuard)
+                .count(),
+            2
+        );
+        for lane in &map.lanes {
+            for line in [TowerLine::Outer, TowerLine::Middle, TowerLine::Inner] {
+                assert_eq!(
+                    own.iter()
+                        .filter(|site| site.lane.as_deref() == Some(&lane.id) && site.line == line)
+                        .count(),
+                    1
+                );
+            }
+        }
+        for site in own {
+            let [x, y, z] = site.position;
+            assert!(map.towers.iter().any(|other| other.team == team.opponent()
+                && other.line == site.line
+                && other.position == [-x, y, -z]));
+        }
+    }
+}
+
+#[test]
 fn enemy_tower_defends_its_lane_with_projectiles() {
     let mut game = MatchState::new(HeroId::Sable);
-    game.hero.position = Vec3::new(9.0, 1.0, -6.0);
+    game.hero.position = Vec3::new(9.5, 1.0, -9.5);
     let health = game.hero.health;
     game.tick(DT);
     assert_eq!(game.hero.health, health);

@@ -22,7 +22,8 @@ pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 pub use projectiles::ProjectileFrame;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
-pub use towers::{TOWER_RADIUS, Tower};
+use towers::core_protected;
+pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
@@ -385,9 +386,14 @@ impl MatchState {
             self.anchor.is_open(),
             &mut [&mut self.hero, &mut self.enemy],
             &mut self.events,
+            &mut self.towers,
         );
-        self.tide_core = (self.tide_core - wave.tide_core).max(0.0);
-        self.gale_core = (self.gale_core - wave.gale_core).max(0.0);
+        if !self.core_is_protected(Team::Tide) {
+            self.tide_core = (self.tide_core - wave.tide_core).max(0.0);
+        }
+        if !self.core_is_protected(Team::Gale) {
+            self.gale_core = (self.gale_core - wave.gale_core).max(0.0);
+        }
         let enemy_start = self.enemy.position;
         self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
@@ -519,10 +525,15 @@ impl MatchState {
                     self.waves.units[i].receive_hit(killer, damage, &mut self.events)
                 }
                 BasicTarget::Tower(i) => {
-                    let tower = &mut self.towers[i];
-                    tower.health = (tower.health - damage).max(0.0);
+                    self.towers[i].receive_hit(killer, damage, &mut self.events)
                 }
-                BasicTarget::Core => self.gale_core = (self.gale_core - damage).max(0.0),
+                BasicTarget::Core => {
+                    if self.core_is_protected(self.hero.team.opponent()) {
+                        self.events.push(SimEvent::AttackBlocked);
+                        return;
+                    }
+                    self.gale_core = (self.gale_core - damage).max(0.0);
+                }
             }
             self.events.push(SimEvent::AttackHit);
         } else {
@@ -632,6 +643,10 @@ impl MatchState {
 
     pub fn towers(&self) -> &[Tower] {
         &self.towers
+    }
+
+    pub fn core_is_protected(&self, team: Team) -> bool {
+        core_protected(&self.towers, team)
     }
 
     fn enemy_core_center(&self) -> Vec3 {
@@ -801,11 +816,12 @@ impl MatchState {
                             BoltEffect::Stop => {}
                         }
                     }
-                    BasicTarget::Tower(i) => {
-                        let tower = &mut self.towers[i];
-                        tower.health = (tower.health - bolt.damage).max(0.0);
-                    }
+                    BasicTarget::Tower(i) => self.towers[i].receive_hit(bolt.source, bolt.damage, &mut self.events),
                     BasicTarget::Core => {
+                        if core_protected(&self.towers, target_team) {
+                            self.events.push(SimEvent::AttackBlocked);
+                            return false;
+                        }
                         let health = match target_team {
                             Team::Tide => &mut self.tide_core,
                             Team::Gale => &mut self.gale_core,

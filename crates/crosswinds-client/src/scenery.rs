@@ -9,6 +9,9 @@ pub(crate) struct CoreModel(Team);
 #[derive(Component)]
 pub(crate) struct CoreCrystal;
 
+#[derive(Component)]
+pub(crate) struct CoreWard(Team);
+
 pub(crate) fn build_coast(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -123,6 +126,7 @@ pub(crate) fn build_coast(
     }
 
     let pedestal = meshes.add(Cylinder::new(CORE_RADIUS, 0.28));
+    let ward_shape = meshes.add(Sphere::new(1.0));
     for site in &map.cores {
         let color = match site.team {
             Team::Tide => [0.08, 0.82, 1.0],
@@ -133,6 +137,12 @@ pub(crate) fn build_coast(
             emissive: LinearRgba::rgb(color[0] * 2.7, color[1] * 2.7, color[2] * 2.7),
             metallic: 0.35,
             perceptual_roughness: 0.35,
+            ..default()
+        });
+        let ward = materials.add(StandardMaterial {
+            base_color: Color::srgba(color[0], color[1], color[2], 0.16),
+            emissive: LinearRgba::rgb(color[0] * 0.8, color[1] * 0.8, color[2] * 0.8),
+            alpha_mode: AlphaMode::Blend,
             ..default()
         });
         commands
@@ -153,6 +163,12 @@ pub(crate) fn build_coast(
                     MeshMaterial3d(prism),
                     Transform::from_xyz(0.0, CORE_RADIUS + 0.22, 0.0)
                         .with_scale(Vec3::new(1.05, 1.86, 1.05)),
+                ));
+                core.spawn((
+                    CoreWard(site.team),
+                    Mesh3d(ward_shape.clone()),
+                    MeshMaterial3d(ward),
+                    Transform::from_xyz(0.0, 1.15, 0.0).with_scale(Vec3::new(1.34, 1.22, 1.34)),
                 ));
                 for angle in [0.0_f32, 2.094, 4.188] {
                     let axis = Vec3::new(angle.cos(), 0.0, angle.sin());
@@ -193,7 +209,8 @@ fn noise(seed: usize) -> f32 {
 
 pub(crate) fn animate_cores(
     game: Res<Game>,
-    mut cores: Query<(&CoreModel, &mut Visibility)>,
+    mut cores: Query<(&CoreModel, &mut Visibility), Without<CoreWard>>,
+    mut wards: Query<(&CoreWard, &mut Visibility)>,
     mut crystals: Query<&mut Transform, With<CoreCrystal>>,
 ) {
     for (core, mut visibility) in &mut cores {
@@ -211,5 +228,12 @@ pub(crate) fn animate_cores(
         let phase = game.0.time;
         crystal.translation.y = CORE_RADIUS + 0.22 + (phase * 2.4).sin() * 0.13;
         crystal.rotation = Quat::from_rotation_y(phase * 0.45) * Quat::from_rotation_z(0.22);
+    }
+    for (ward, mut visibility) in &mut wards {
+        visibility.set_if_neq(if game.0.core_is_protected(ward.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }

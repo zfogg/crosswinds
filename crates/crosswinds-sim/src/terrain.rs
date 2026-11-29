@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use crate::{AnchorSite, Team};
+use crate::{AnchorSite, Team, TowerLine};
 use glam::Vec3;
 use parry3d::{
     math::{Pose, Vector},
@@ -45,6 +45,8 @@ pub struct CoreSite {
 #[derive(Debug, Deserialize)]
 pub struct TowerSite {
     pub team: Team,
+    pub line: TowerLine,
+    pub lane: Option<String>,
     pub position: [f32; 3],
 }
 
