@@ -299,6 +299,7 @@ impl MatchState {
     pub fn new(hero: HeroId) -> Self {
         let definition = HeroDefinition::for_id(hero);
         let enemy_definition = HeroDefinition::for_id(HeroId::Sable);
+        let map = Terrain::gale_reach();
         Self {
             time: 0.0,
             hero: HeroState {
@@ -307,8 +308,8 @@ impl MatchState {
                 ability_states: initial_ability_states(&definition),
                 definition,
                 team: Team::Tide,
-                position: Vec3::new(-8.0, 1.0, 0.0),
-                facing: Vec3::X,
+                position: map.hero_spawn(Team::Tide),
+                facing: map.spawn_heading(Team::Tide),
                 level: 1,
                 xp: 0.0,
                 skill_points: 0,
@@ -322,8 +323,8 @@ impl MatchState {
                 ability_states: initial_ability_states(&enemy_definition),
                 definition: enemy_definition,
                 team: Team::Gale,
-                position: Vec3::new(8.0, 1.0, 0.0),
-                facing: Vec3::NEG_X,
+                position: map.hero_spawn(Team::Gale),
+                facing: map.spawn_heading(Team::Gale),
                 level: 1,
                 xp: 0.0,
                 skill_points: 0,
@@ -336,7 +337,7 @@ impl MatchState {
             tide_core: 1000.0,
             gale_core: 1000.0,
             outcome: MatchOutcome::InProgress,
-            aim_direction: Vec3::X,
+            aim_direction: map.spawn_heading(Team::Tide),
             aim_position: None,
             zones: Vec::new(),
             shockwaves: Vec::new(),
@@ -345,11 +346,7 @@ impl MatchState {
             bot_attack: None,
             bot: bot::Bot::default(),
             waves: Waves::default(),
-            towers: Terrain::gale_reach()
-                .towers
-                .iter()
-                .map(Tower::new)
-                .collect(),
+            towers: map.towers.iter().map(Tower::new).collect(),
         }
     }
 
@@ -437,17 +434,19 @@ impl MatchState {
         self.grant_xp(nearby_defeats as f32 * 24.0);
         self.waves.units.retain(|unit| unit.health > 0.0);
         let defeated_enemy = !self.enemy.is_alive() && self.enemy.respawn_at.is_none();
+        let map = Terrain::gale_reach();
         if self
             .enemy
-            .update_respawn(self.time, Vec3::new(8.0, 1.0, 0.0))
+            .update_respawn(self.time, map.hero_spawn(self.enemy.team))
         {
+            self.enemy.face(map.spawn_heading(self.enemy.team));
             self.bot = bot::Bot::default();
         }
         if defeated_enemy {
             self.grant_xp(75.0);
         }
         self.hero
-            .update_respawn(self.time, Vec3::new(-8.0, 1.0, 0.0));
+            .update_respawn(self.time, map.hero_spawn(self.hero.team));
         self.outcome = if self.gale_core <= 0.0 {
             MatchOutcome::TideVictory
         } else if self.tide_core <= 0.0 {

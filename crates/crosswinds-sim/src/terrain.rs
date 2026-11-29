@@ -40,6 +40,7 @@ pub struct Lane {
 pub struct CoreSite {
     pub team: Team,
     pub position: [f32; 3],
+    pub hero_spawn: [f32; 3],
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,13 +60,24 @@ impl Terrain {
             .then_some(point.with_y(center.y + half.y))
     }
     pub fn core_position(&self, team: Team) -> Vec3 {
-        Vec3::from_array(
-            self.cores
-                .iter()
-                .find(|core| core.team == team)
-                .expect("the map needs one core per team")
-                .position,
-        )
+        Vec3::from_array(self.core(team).position)
+    }
+
+    pub fn hero_spawn(&self, team: Team) -> Vec3 {
+        Vec3::from_array(self.core(team).hero_spawn)
+    }
+
+    pub(crate) fn spawn_heading(&self, team: Team) -> Vec3 {
+        (self.core_position(team.opponent()) - self.hero_spawn(team))
+            .with_y(0.0)
+            .normalize_or_zero()
+    }
+
+    fn core(&self, team: Team) -> &CoreSite {
+        self.cores
+            .iter()
+            .find(|core| core.team == team)
+            .expect("the map needs one core per team")
     }
 
     pub fn lane_route(&self, lane: usize, team: Team) -> impl Iterator<Item = Vec3> + '_ {

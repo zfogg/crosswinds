@@ -22,7 +22,10 @@
         cooldown_seconds: 12.0,
         deck: (center: (0.0, 1.2, 0.0), size: (2.8, 2.4, 2.8)),
     ),
-    cores: [(team: Tide, position: (-15.0, 0.0, 0.0)), (team: Gale, position: (15.0, 0.0, 0.0))],
+    cores: [
+        (team: Tide, position: (-15.0, 0.0, 0.0), hero_spawn: (-8.0, 1.0, 0.0)),
+        (team: Gale, position: (15.0, 0.0, 0.0), hero_spawn: (8.0, 1.0, 0.0)),
+    ],
     towers: [
         (team: Tide, line: Outer, lane: Some("west_lane"), position: (-5.6, 0.0, -8.25)),
         (team: Tide, line: Outer, lane: Some("squall_lane"), position: (-5.6, 0.0, 1.2)),

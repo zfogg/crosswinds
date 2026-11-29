@@ -25,6 +25,13 @@ impl Default for ShoulderLook {
 }
 
 impl ShoulderLook {
+    pub(crate) fn for_spawn(facing: [f32; 3]) -> Self {
+        Self {
+            yaw: (-facing[0]).atan2(-facing[2]),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn heading(&self) -> Quat {
         Quat::from_rotation_y(self.yaw)
     }

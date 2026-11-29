@@ -60,6 +60,7 @@ fn main() {
     let settings = settings::ClientSettings::load();
     let game = MatchState::new(HeroId::Sable);
     let previous = positions(&game);
+    let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     App::new()
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
@@ -82,7 +83,7 @@ fn main() {
         .insert_resource(Game(game))
         .insert_resource(previous)
         .init_resource::<PlayerInput>()
-        .init_resource::<ShoulderLook>()
+        .insert_resource(look)
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
         .add_systems(
@@ -193,7 +194,7 @@ fn setup(
         PlayerCollider,
         RigidBody::Kinematic,
         Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
-        Transform::from_xyz(-8.0, 1.0, 0.0),
+        Transform::from_translation(Vec3::from_array(terrain.hero_spawn(Team::Tide).to_array())),
     ));
     commands.spawn((
         Text::new("CROSSWINDS // GALE REACH"),

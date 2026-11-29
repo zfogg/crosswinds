@@ -252,7 +252,7 @@ fn menu_input(
         Action::Title => Screen::Title,
         Action::Play(hero) => {
             game.0 = MatchState::new(hero);
-            *look = ShoulderLook::default();
+            *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
             *previous = positions(&game.0);
             Screen::Playing
         }
@@ -265,7 +265,7 @@ fn menu_input(
         Action::Display(_) => return,
         Action::Rematch => {
             game.0.apply_command(MatchCommand::Rematch);
-            *look = ShoulderLook::default();
+            *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
             *previous = positions(&game.0);
             Screen::Playing
         }
