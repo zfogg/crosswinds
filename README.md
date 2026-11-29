@@ -29,6 +29,8 @@ Use the minimap to find the marked junctions between High Road, Stormway, and Lo
 
 Minions march their permanent lanes and trade blows with enemy waves. Damage an enemy hero near their wave and those minions turn on you. Leave their chase range and they return to the lane.
 
+Mana regenerates while you’re alive. Return to your team’s core to recover health.
+
 Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
 
 Casts lock the aim direction or ground target when their windup starts. You can move while casting. A cast spends mana and starts its cooldown when it releases. Dying or losing a valid ground target during the windup cancels the cast for free. Recovery briefly blocks another attack or cast.

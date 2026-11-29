@@ -21,10 +21,6 @@ impl Bot {
         self.navigation.planned_points()
     }
 
-    pub(crate) fn is_retreating(&self) -> bool {
-        self.retreating
-    }
-
     pub(crate) fn decide(
         &mut self,
         time: f32,

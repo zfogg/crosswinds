@@ -51,6 +51,31 @@ fn level_up_grants_a_skill_point() {
 }
 
 #[test]
+fn both_heroes_regenerate_mana_and_only_heal_at_their_own_core() {
+    let map = common::arena();
+    let mut state = MatchState::on_map(HeroId::Sable, map);
+    state.hero.position = map.core_position(Team::Gale) + Vec3::Y;
+    state.enemy.position = map.core_position(Team::Gale) + Vec3::Y;
+    state.hero.health -= 20.0;
+    state.enemy.health -= 20.0;
+    state.hero.mana = 0.0;
+    state.enemy.mana = 0.0;
+    state.tick(0.5);
+    assert_eq!(state.hero.health, state.hero.definition.health - 20.0);
+    assert_eq!(state.enemy.health, state.enemy.definition.health);
+    assert_eq!(state.hero.mana, 4.0);
+    assert_eq!(state.enemy.mana, 4.0);
+
+    state.hero.position = map.core_position(Team::Tide) + Vec3::Y;
+    state.tick(0.25);
+    assert_eq!(state.hero.health, state.hero.definition.health - 8.5);
+    state.hero.health = 0.0;
+    state.tick(0.5);
+    assert_eq!(state.hero.health, 0.0);
+    assert_eq!(state.hero.mana, 6.0);
+}
+
+#[test]
 fn every_hero_kit_has_distinct_costs() {
     for hero in HeroDefinition::roster() {
         assert_eq!(hero.abilities.len(), 4);

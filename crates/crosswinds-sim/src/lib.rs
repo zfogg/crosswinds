@@ -26,6 +26,7 @@ mod navigation;
 mod projectiles;
 mod terrain;
 mod towers;
+mod vitals;
 mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
@@ -398,25 +399,9 @@ impl MatchState {
             return;
         }
         self.time += dt;
-        self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
-        self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
-        self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
-        self.enemy.attack_cooldown = (self.enemy.attack_cooldown - dt).max(0.0);
-        for state in &mut self.hero.ability_states {
-            state.cooldown = (state.cooldown - dt).max(0.0);
+        for hero in [&mut self.hero, &mut self.enemy] {
+            hero.tick_vitals(dt, self.map.core_position(hero.team) + Vec3::Y);
         }
-        self.hero.statuses.retain_mut(|status| match status {
-            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
-                *remaining -= dt;
-                *remaining > 0.0
-            }
-        });
-        self.enemy.statuses.retain_mut(|status| match status {
-            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
-                *remaining -= dt;
-                *remaining > 0.0
-            }
-        });
         self.anchor.update(
             dt,
             self.map,
@@ -802,10 +787,6 @@ impl MatchState {
                 }
             }
             bot::Order::Wait => {}
-        }
-        let home = map.core_position(self.enemy.team) + Vec3::Y;
-        if self.bot.is_retreating() && self.enemy.position.distance_squared(home) < 2.0 * 2.0 {
-            self.enemy.health = (self.enemy.health + 46.0 * dt).min(self.enemy.definition.health);
         }
     }
 
