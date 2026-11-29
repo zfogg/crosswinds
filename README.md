@@ -22,7 +22,7 @@ Set `window_mode` in `assets/settings.ron` for startup, or switch live with F9, 
 
 Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
 
-In the current arena, click the window to capture the mouse and aim with the centered reticle. Escape releases the mouse. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover.
+Choose Play offline, then pick Brann, Sable, or Ione. In the arena, click to capture the mouse and aim with the centered reticle. Escape pauses or resumes the match. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 
 Stand inside Gale Reach’s storm anchor ring for two seconds without an enemy hero to open the middle shortcut. Both teams can cross for 18 seconds. When it closes, units on the crossing can finish, and approaching minions reroute via the bypass. The anchor takes 12 seconds to recharge.
 

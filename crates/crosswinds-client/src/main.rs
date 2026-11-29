@@ -2,12 +2,14 @@ use avian3d::prelude::*;
 use bevy::{input::InputSystems, prelude::*};
 use crosswinds_sim::{
     CORE_RADIUS, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, MatchCommand,
-    MatchState, Team, Terrain,
+    MatchOutcome, MatchState, Team, Terrain,
 };
 
+mod menu;
 mod reticle;
 mod settings;
 mod shoulder;
+use menu::Screen;
 use shoulder::ShoulderLook;
 
 #[derive(Resource)]
@@ -37,6 +39,8 @@ struct PlayerCollider;
 struct CameraRig;
 #[derive(Component)]
 struct HudText;
+#[derive(Component)]
+struct MatchHud;
 
 fn main() {
     let settings = settings::ClientSettings::load();
@@ -49,6 +53,7 @@ fn main() {
                 ..default()
             }),
             PhysicsPlugins::default(),
+            menu::MatchMenu,
         ))
         .insert_resource(settings)
         .insert_resource(Game(game))
@@ -61,7 +66,8 @@ fn main() {
             PreUpdate,
             (shoulder::update_look, sample_input)
                 .chain()
-                .after(InputSystems),
+                .after(InputSystems)
+                .run_if(in_state(Screen::Playing)),
         )
         .add_systems(
             Update,
@@ -77,7 +83,9 @@ fn main() {
             Update,
             (settings::select_display_mode, settings::apply_display_mode).chain(),
         )
-        .add_systems(FixedUpdate, tick)
+        .add_systems(OnEnter(Screen::Playing), show_match_hud)
+        .add_systems(OnExit(Screen::Playing), hide_match_hud)
+        .add_systems(FixedUpdate, tick.run_if(in_state(Screen::Playing)))
         .run();
 }
 
@@ -167,6 +175,8 @@ fn setup(
     }
     commands.spawn((
         Text::new("CROSSWINDS // GALE REACH"),
+        MatchHud,
+        Visibility::Hidden,
         TextFont {
             font_size: bevy::text::FontSize::Px(22.0),
             ..default()
@@ -180,8 +190,10 @@ fn setup(
         },
     ));
     commands.spawn((
-        Text::new("Loading match telemetry..."),
+        Text::new(""),
         HudText,
+        MatchHud,
+        Visibility::Hidden,
         TextFont {
             font_size: bevy::text::FontSize::Px(16.0),
             ..default()
@@ -266,9 +278,14 @@ fn tick(
     mut input: ResMut<PlayerInput>,
     mut previous: ResMut<PreviousPositions>,
     mut collider: Query<&mut Transform, With<PlayerCollider>>,
+    mut screen: ResMut<NextState<Screen>>,
 ) {
     *previous = positions(&game.0);
     game.0.tick(time.delta_secs());
+    if game.0.outcome != MatchOutcome::InProgress {
+        screen.set(Screen::Results);
+        return;
+    }
     game.0.apply_command(MatchCommand::Move {
         direction: input.movement.to_array(),
     });
@@ -277,6 +294,18 @@ fn tick(
     }
     if let Ok(mut transform) = collider.single_mut() {
         transform.translation = Vec3::from_array(game.0.hero.position.to_array());
+    }
+}
+
+fn show_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
+    for mut visibility in &mut hud {
+        *visibility = Visibility::Visible;
+    }
+}
+
+fn hide_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
+    for mut visibility in &mut hud {
+        *visibility = Visibility::Hidden;
     }
 }
 
