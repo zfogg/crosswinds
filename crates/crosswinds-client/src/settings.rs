@@ -2,7 +2,7 @@ use bevy::{
     prelude::*,
     window::{
         Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
-        VideoModeSelection, WindowMode, WindowResolution,
+        VideoModeSelection, WindowMode, WindowPosition, WindowResolution,
     },
 };
 use crosswinds_sim::{DisplayMode, PlayerSettings};
@@ -50,6 +50,7 @@ impl ClientSettings {
     pub(crate) fn window(&self) -> Window {
         Window {
             title: "Crosswinds — Gale Reach".into(),
+            position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
             present_mode: if self.0.vsync {
                 PresentMode::AutoVsync

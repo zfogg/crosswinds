@@ -1,13 +1,20 @@
 use avian3d::prelude::*;
-use bevy::{input::InputSystems, prelude::*};
+use bevy::{
+    input::InputSystems,
+    pbr::{DistanceFog, FogFalloff},
+    post_process::bloom::Bloom,
+    prelude::*,
+};
 use crosswinds_sim::{
-    CORE_RADIUS, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, MatchCommand,
-    MatchOutcome, MatchState, Team, Terrain,
+    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, MatchCommand, MatchOutcome,
+    MatchState, Team, Terrain,
 };
 
+mod avatar;
 mod fireball;
 mod menu;
 mod reticle;
+mod scenery;
 mod settings;
 mod shoulder;
 use menu::Screen;
@@ -60,6 +67,12 @@ fn main() {
             fireball::Fireballs,
         ))
         .insert_resource(settings)
+        .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
+        .insert_resource(GlobalAmbientLight {
+            color: Color::srgb(0.64, 0.80, 0.98),
+            brightness: 200.0,
+            ..default()
+        })
         .insert_resource(Game(game))
         .insert_resource(previous)
         .init_resource::<PlayerInput>()
@@ -81,6 +94,8 @@ fn main() {
                 present_bridge,
                 present_zones,
                 present_towers,
+                avatar::animate_joints,
+                scenery::animate_cores,
                 update_hud,
                 reticle::update_reticle,
             ),
@@ -103,20 +118,34 @@ fn setup(
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        Bloom {
+            intensity: 0.11,
+            ..Bloom::NATURAL
+        },
+        DistanceFog {
+            color: Color::srgb(0.15, 0.25, 0.31),
+            falloff: FogFalloff::Linear {
+                start: 22.0,
+                end: 67.0,
+            },
+            ..default()
+        },
         Transform::from_xyz(-8.0, 12.0, 13.0).looking_at(Vec3::new(-8.0, 0.0, 0.0), Vec3::Y),
     ));
     commands.spawn((
         DirectionalLight {
-            illuminance: 18_000.0,
+            color: Color::srgb(1.0, 0.82, 0.66),
+            illuminance: 13_500.0,
             shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    let island = materials.add(Color::srgb(0.07, 0.16, 0.22));
-    let cover = materials.add(Color::srgb(0.23, 0.29, 0.32));
+    let island = materials.add(Color::srgb(0.13, 0.22, 0.25));
+    let cover = materials.add(Color::srgb(0.20, 0.28, 0.30));
     let terrain = Terrain::gale_reach();
     spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
+    scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
     for (solid, material) in std::iter::once((&terrain.ground, &island))
         .chain(terrain.cover.iter().map(|solid| (solid, &cover)))
     {
@@ -129,7 +158,7 @@ fn setup(
             Transform::from_translation(Vec3::from_array(solid.center)),
         ));
     }
-    let lane = materials.add(Color::srgb(0.12, 0.28, 0.34));
+    let lane = materials.add(Color::srgb(0.30, 0.40, 0.40));
     for i in 0..terrain.lanes.len() {
         let route: Vec<_> = terrain
             .lane_route(i, Team::Tide)
@@ -146,40 +175,13 @@ fn setup(
             ));
         }
     }
-    let hero_mat = materials.add(Color::srgb(0.05, 0.65, 0.9));
-    commands.spawn((
-        Actor::Player,
-        Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))),
-        MeshMaterial3d(hero_mat),
-        Transform::from_xyz(-8.0, 1.0, 0.0),
-    ));
+    avatar::spawn_avatars(&mut commands, &mut meshes, &mut materials);
     commands.spawn((
         PlayerCollider,
         RigidBody::Kinematic,
         Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
         Transform::from_xyz(-8.0, 1.0, 0.0),
     ));
-    let enemy_mat = materials.add(Color::srgb(0.9, 0.18, 0.25));
-    commands.spawn((
-        Actor::Enemy,
-        Mesh3d(meshes.add(Capsule3d::new(0.65, 1.4))),
-        MeshMaterial3d(enemy_mat),
-        Transform::from_xyz(8.0, 1.0, 0.0),
-    ));
-    // Hero silhouettes are data-driven: adding a hero to the simulation roster automatically
-    // gives the client a readable selection marker without another hard-coded branch.
-    for (index, hero) in crosswinds_sim::HeroDefinition::roster().iter().enumerate() {
-        let color = match hero.id {
-            HeroId::Brann => Color::srgb(0.85, 0.45, 0.12),
-            HeroId::Sable => Color::srgb(0.05, 0.65, 0.9),
-            HeroId::Ione => Color::srgb(0.55, 0.25, 0.95),
-        };
-        commands.spawn((
-            Mesh3d(meshes.add(Cylinder::new(0.45, 0.12))),
-            MeshMaterial3d(materials.add(color)),
-            Transform::from_xyz(-8.0 + index as f32 * 3.0, 0.08, -9.0),
-        ));
-    }
     commands.spawn((
         Text::new("CROSSWINDS // GALE REACH"),
         MatchHud,
@@ -320,21 +322,36 @@ fn present_actors(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
-    mut actors: Query<(&Actor, &mut Transform)>,
+    mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
     mut camera: Query<&mut Transform, (With<CameraRig>, Without<Actor>)>,
 ) {
     let current = positions(&game.0);
     let alpha = time.overstep_fraction();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
-    for (actor, mut transform) in &mut actors {
+    for (actor, avatar, mut transform, mut visibility) in &mut actors {
+        let state = match actor {
+            Actor::Player => &game.0.hero,
+            Actor::Enemy => &game.0.enemy,
+        };
+        visibility.set_if_neq(if avatar.0 == state.definition.id && state.health > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
         transform.translation = match actor {
             Actor::Player => {
                 let windup = game.0.attack_windup_fraction().unwrap_or(0.0);
                 transform.rotation = look.heading() * Quat::from_rotation_z(-windup * 0.35);
                 hero
             }
-            Actor::Enemy => enemy,
+            Actor::Enemy => {
+                let facing = (hero - enemy).with_y(0.0);
+                if facing.length_squared() > 0.001 {
+                    transform.look_to(facing, Vec3::Y);
+                }
+                enemy
+            }
         };
     }
     if let Ok(mut transform) = camera.single_mut() {
@@ -350,19 +367,6 @@ fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
     for unit in game.0.minions() {
         let position = Vec3::from_array(unit.position.to_array());
         gizmos.sphere(position, MINION_RADIUS, team_color(unit.team));
-    }
-    for (team, health) in [
-        (Team::Tide, game.0.tide_core),
-        (Team::Gale, game.0.gale_core),
-    ] {
-        if health > 0.0 {
-            let position = Vec3::from_array(Terrain::gale_reach().core_position(team).to_array());
-            gizmos.sphere(
-                position + Vec3::Y * CORE_RADIUS,
-                CORE_RADIUS,
-                team_color(team),
-            );
-        }
     }
 }
 
