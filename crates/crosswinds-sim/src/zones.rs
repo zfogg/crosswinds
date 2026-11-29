@@ -6,6 +6,15 @@ pub enum ZoneKind {
     Storm,
 }
 
+impl ZoneKind {
+    pub(crate) fn radius(self, power: f32) -> f32 {
+        match self {
+            Self::GroundSlow => 2.7 * power.sqrt(),
+            Self::Storm => 3.2 * power.sqrt(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct PlacedZone {
     pub center: Vec3,
@@ -18,13 +27,13 @@ pub struct PlacedZone {
 
 impl PlacedZone {
     pub(crate) fn new(kind: ZoneKind, center: Vec3, power: f32) -> Self {
-        let (remaining, radius, damage) = match kind {
-            ZoneKind::GroundSlow => (3.0, 2.7 * power.sqrt(), 0.0),
-            ZoneKind::Storm => (4.0, 3.2 * power.sqrt(), 32.0 * power),
+        let (remaining, damage) = match kind {
+            ZoneKind::GroundSlow => (3.0, 0.0),
+            ZoneKind::Storm => (4.0, 32.0 * power),
         };
         Self {
             center,
-            radius,
+            radius: kind.radius(power),
             remaining,
             kind,
             until_pulse: 0.0,

@@ -61,9 +61,10 @@ pub struct TowerSite {
 }
 
 impl Terrain {
-    pub(crate) fn ground_point(&self, point: Vec3) -> Option<Vec3> {
+    pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
         self.decks()
             .iter()
+            .chain(shortcut.then(|| self.shortcut()))
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| *height <= point.y + 0.16)
             .max_by(f32::total_cmp)

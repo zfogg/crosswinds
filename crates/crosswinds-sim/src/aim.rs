@@ -22,3 +22,10 @@ pub struct AimContact {
     pub point: Vec3,
     pub target: Option<TargetVitals>,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct PlacementPreview {
+    pub center: Vec3,
+    pub radius: f32,
+    pub ready: bool,
+}

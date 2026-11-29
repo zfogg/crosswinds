@@ -21,7 +21,7 @@ mod projectiles;
 mod terrain;
 mod towers;
 mod zones;
-pub use aim::{AimContact, TargetKind, TargetVitals};
+pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
@@ -65,6 +65,15 @@ pub enum AbilityId {
     IoneGroundSlow,
     IoneShield,
     IoneStormZone,
+}
+
+impl AbilityId {
+    pub fn uses_ground_target(self) -> bool {
+        matches!(
+            self,
+            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -987,6 +996,53 @@ impl MatchState {
         true
     }
 
+    pub fn preview_placement(&self, ability: AbilityId, aim: Vec3) -> Option<PlacementPreview> {
+        if !ability.uses_ground_target() {
+            return None;
+        }
+        let (definition, state) = self
+            .hero
+            .abilities()
+            .find(|(definition, _)| definition.id == ability)?;
+        let rank = state
+            .rank
+            .checked_sub(1)
+            .and_then(|index| definition.ranks.get(index));
+        let (center, reachable) = self.placement_contact(ability, aim)?;
+        let power = rank.map_or(1.0, |rank| rank.power);
+        let radius = match ability {
+            AbilityId::IoneGroundSlow => ZoneKind::GroundSlow.radius(power),
+            AbilityId::IoneStormZone => ZoneKind::Storm.radius(power),
+            _ => 0.42,
+        };
+        Some(PlacementPreview {
+            center,
+            radius,
+            ready: reachable
+                && rank.is_some()
+                && self.hero.is_alive()
+                && self.hero.mana >= definition.mana
+                && state.cooldown <= 0.0,
+        })
+    }
+
+    fn placement_contact(&self, ability: AbilityId, aim: Vec3) -> Option<(Vec3, bool)> {
+        let bridge = self.shortcut_active();
+        let center = self.map.ground_point(aim, bridge)?;
+        let in_range = center.distance_squared(self.hero.position) <= 16.5 * 16.5;
+        let clear = ability == AbilityId::IoneArcingOrb
+            || self
+                .map
+                .sphere_cast_in_match(
+                    self.hero.position.to_array(),
+                    (center + Vec3::Y * 0.2).to_array(),
+                    0.05,
+                    bridge,
+                )
+                .is_none();
+        Some((center, in_range && clear))
+    }
+
     pub fn cast(&mut self, ability: AbilityId) -> bool {
         let first_event = self.events.len();
         let Some(index) = self.hero.ability_index(ability) else {
@@ -1009,30 +1065,12 @@ impl MatchState {
             self.events.push(SimEvent::NotEnoughMana);
             return false;
         }
-        let placed = matches!(
-            ability,
-            AbilityId::IoneArcingOrb | AbilityId::IoneGroundSlow | AbilityId::IoneStormZone
-        );
         let mut center = Vec3::ZERO;
-        if placed {
-            let map = self.map;
+        if ability.uses_ground_target() {
             let aim = self
                 .aim_position
                 .unwrap_or(self.hero.position + self.aim_direction * 12.0);
-            let point = map
-                .ground_point(aim)
-                .filter(|point| point.distance_squared(self.hero.position) <= 16.5 * 16.5)
-                .filter(|point| {
-                    ability == AbilityId::IoneArcingOrb
-                        || map
-                            .sphere_cast(
-                                self.hero.position.to_array(),
-                                (*point + Vec3::Y * 0.2).to_array(),
-                                0.05,
-                            )
-                            .is_none()
-                });
-            let Some(point) = point else {
+            let Some((point, true)) = self.placement_contact(ability, aim) else {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 return false;
             };

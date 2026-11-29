@@ -6,8 +6,8 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HERO_RESPAWN_SECONDS, HeroId, MatchCommand,
-    MatchOutcome, MatchState, Team, Terrain,
+    AbilityId, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HERO_RESPAWN_SECONDS, HeroId,
+    MatchCommand, MatchOutcome, MatchState, Team, Terrain,
 };
 
 mod avatar;
@@ -34,6 +34,8 @@ struct PlayerInput {
     movement: Vec3,
     facing: Vec3,
     pending: Vec<MatchCommand>,
+    held_ground_slots: [bool; 4],
+    placement: Option<AbilityId>,
 }
 
 #[derive(Resource)]
@@ -105,6 +107,7 @@ fn main() {
                 present_actors,
                 present_bridge,
                 present_zones,
+                present_placement.run_if(in_state(Screen::Playing)),
                 present_towers,
                 avatar::animate_joints,
                 scenery::animate_cores,
@@ -243,6 +246,8 @@ fn sample_input(
     if !look.captured {
         if look.hud_cursor {
             input.movement = Vec3::ZERO;
+            input.held_ground_slots = [false; 4];
+            input.placement = None;
         } else {
             *input = PlayerInput::default();
         }
@@ -261,8 +266,28 @@ fn sample_input(
         [KeyCode::Digit2, KeyCode::Numpad2],
         [KeyCode::Digit3, KeyCode::Numpad3],
         [KeyCode::Digit4, KeyCode::Numpad4],
-    ]
-    .map(|slot| keys.any_just_pressed(slot));
+    ];
+    input.placement = None;
+    let mut casts = [None; 4];
+    for (index, (slot, ability)) in slots
+        .into_iter()
+        .zip(&game.0.hero.definition.abilities)
+        .enumerate()
+    {
+        let id = ability.id;
+        let pressed = keys.any_just_pressed(slot);
+        if !id.uses_ground_target() {
+            casts[index] = pressed.then_some(id);
+            continue;
+        }
+        input.held_ground_slots[index] |= pressed;
+        if input.held_ground_slots[index] && !keys.any_pressed(slot) {
+            input.held_ground_slots[index] = false;
+            casts[index] = Some(id);
+        } else if input.held_ground_slots[index] {
+            input.placement = Some(id);
+        }
+    }
     let upgrades = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
     for (key, ability) in upgrades.into_iter().zip(&game.0.hero.definition.abilities) {
         if keys.just_pressed(key) {
@@ -273,7 +298,7 @@ fn sample_input(
     }
     let mouse_attack = mouse.just_pressed(MouseButton::Left);
     let keyboard_attack = keys.just_pressed(KeyCode::Space);
-    if !mouse_attack && !keyboard_attack && !slots.contains(&true) {
+    if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
         return;
     }
 
@@ -284,13 +309,47 @@ fn sample_input(
     if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
     }
-    for (pressed, ability) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
-        if pressed {
-            input.pending.push(MatchCommand::Cast {
-                ability: ability.id,
-            });
-        }
+    for ability in casts.into_iter().flatten() {
+        input.pending.push(MatchCommand::Cast { ability });
     }
+}
+
+fn present_placement(
+    game: Res<Game>,
+    input: Res<PlayerInput>,
+    look: Res<ShoulderLook>,
+    mut gizmos: Gizmos,
+) {
+    let Some(ability) = input.placement.filter(|_| look.captured) else {
+        return;
+    };
+    let aim = aim_at_reticle(&game.0, &look).point;
+    let Some(preview) = game.0.preview_placement(ability, aim) else {
+        return;
+    };
+    let center = Vec3::from_array(preview.center.to_array());
+    let tint = if preview.ready {
+        Color::srgb(0.52, 0.89, 1.0)
+    } else {
+        Color::srgb(0.99, 0.41, 0.24)
+    };
+    let bridge = game.0.shortcut_active();
+    let terrain = Terrain::gale_reach();
+    let mut last = None;
+    for index in 0..=48 {
+        let angle = index as f32 * std::f32::consts::TAU / 48.0;
+        let point = center + Vec3::new(angle.cos(), 0.0, angle.sin()) * preview.radius;
+        let from = point + Vec3::Y * 0.85;
+        let end = point - Vec3::Y * 0.85;
+        let hit = terrain
+            .sphere_cast_in_match(from.to_array(), end.to_array(), 0.01, bridge)
+            .map(|fraction| from.lerp(end, fraction) + Vec3::Y * 0.04);
+        if let (Some(start), Some(end)) = (last, hit) {
+            gizmos.line(start, end, tint);
+        }
+        last = hit;
+    }
+    gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, tint);
 }
 
 fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
@@ -606,6 +665,42 @@ mod input_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn ground_skill_waits_for_release_while_the_preview_is_held() {
+        let mut app = App::new();
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        app.insert_resource(look)
+            .insert_resource(Game(MatchState::new(HeroId::Ione)))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit2);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.placement, Some(AbilityId::IoneGroundSlow));
+        assert!(input.pending.is_empty());
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Digit2);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.placement, None);
+        assert!(matches!(
+            input.pending.as_slice(),
+            [
+                MatchCommand::AimAt { .. },
+                MatchCommand::Cast {
+                    ability: AbilityId::IoneGroundSlow
+                }
+            ]
+        ));
+    }
 
     #[test]
     fn focused_match_accepts_first_click_and_both_number_rows() {

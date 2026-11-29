@@ -51,6 +51,10 @@ fn storm_has_repeated_pulses_and_releases_targets_that_leave() {
 fn obstructed_ground_placement_does_not_spend_mana() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     game.hero.position.z = -2.6;
+    let blocked = game
+        .preview_placement(AbilityId::IoneGroundSlow, Vec3::new(0.0, 0.0, -2.6))
+        .unwrap();
+    assert!(!blocked.ready);
     assert!(game.apply_command(MatchCommand::AimAt {
         point: [0.0, 0.0, -2.6]
     }));
@@ -62,4 +66,20 @@ fn obstructed_ground_placement_does_not_spend_mana() {
         game.events
             .contains(&SimEvent::InvalidPlacement(AbilityId::IoneGroundSlow))
     );
+}
+
+#[test]
+fn a_valid_preview_matches_the_spawned_zone() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let aim = Vec3::new(-4.0, 0.0, 1.0);
+    let skill = AbilityId::IoneGroundSlow;
+    let preview = game.preview_placement(skill, aim).unwrap();
+    assert!(preview.ready);
+    assert!(game.apply_command(MatchCommand::AimAt {
+        point: aim.to_array()
+    }));
+    assert!(game.cast(skill));
+    assert_eq!(game.zones()[0].center, preview.center);
+    assert_eq!(game.zones()[0].radius, preview.radius);
+    assert!(!game.preview_placement(skill, aim).unwrap().ready);
 }
