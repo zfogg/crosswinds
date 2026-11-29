@@ -106,7 +106,10 @@ fn main() {
             Update,
             (settings::select_display_mode, settings::apply_display_mode).chain(),
         )
-        .add_systems(OnEnter(Screen::Playing), show_match_hud)
+        .add_systems(
+            OnEnter(Screen::Playing),
+            (show_match_hud, shoulder::capture_cursor),
+        )
         .add_systems(OnExit(Screen::Playing), hide_match_hud)
         .add_systems(
             FixedUpdate,
@@ -231,6 +234,10 @@ fn sample_input(
     game: Res<Game>,
     mut input: ResMut<PlayerInput>,
 ) {
+    if !look.captured {
+        *input = PlayerInput::default();
+        return;
+    }
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
     input.movement = look.heading()
         * Vec3::new(
@@ -239,11 +246,12 @@ fn sample_input(
             pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
         );
     let slots = [
-        KeyCode::Digit1,
-        KeyCode::Digit2,
-        KeyCode::Digit3,
-        KeyCode::Digit4,
-    ];
+        [KeyCode::Digit1, KeyCode::Numpad1],
+        [KeyCode::Digit2, KeyCode::Numpad2],
+        [KeyCode::Digit3, KeyCode::Numpad3],
+        [KeyCode::Digit4, KeyCode::Numpad4],
+    ]
+    .map(|slot| keys.any_just_pressed(slot));
     let upgrades = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
     for (key, ability) in upgrades.into_iter().zip(&game.0.hero.definition.abilities) {
         if keys.just_pressed(key) {
@@ -252,9 +260,9 @@ fn sample_input(
             });
         }
     }
-    let mouse_attack = look.attack_ready && mouse.just_pressed(MouseButton::Left);
+    let mouse_attack = mouse.just_pressed(MouseButton::Left);
     let keyboard_attack = keys.just_pressed(KeyCode::Space);
-    if !mouse_attack && !keyboard_attack && !slots.iter().any(|&key| keys.just_pressed(key)) {
+    if !mouse_attack && !keyboard_attack && !slots.contains(&true) {
         return;
     }
 
@@ -271,8 +279,8 @@ fn sample_input(
     if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
     }
-    for (key, ability) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
-        if keys.just_pressed(key) {
+    for (pressed, ability) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
+        if pressed {
             input.pending.push(MatchCommand::Cast {
                 ability: ability.id,
             });
@@ -570,4 +578,78 @@ fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
         game.0.gale_core,
         abilities
     );
+}
+
+#[cfg(test)]
+mod input_tests {
+    use std::time::Duration;
+
+    use bevy::{
+        input::{
+            ButtonState, InputPlugin,
+            keyboard::{Key, KeyboardInput},
+            mouse::MouseButtonInput,
+        },
+        time::TimeUpdateStrategy,
+        window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    };
+
+    use super::*;
+
+    #[test]
+    fn focused_match_accepts_first_click_and_both_number_rows() {
+        let game = MatchState::new(HeroId::Sable);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, InputPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                17,
+            )))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<ShoulderLook>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<NextState<Screen>>()
+            .add_systems(
+                PreUpdate,
+                (shoulder::update_look, sample_input)
+                    .chain()
+                    .after(InputSystems),
+            )
+            .add_systems(FixedUpdate, tick);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), CursorOptions::default(), PrimaryWindow))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+            CursorGrabMode::Locked
+        );
+
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window,
+        });
+        for (key_code, label) in [(KeyCode::Digit1, "1"), (KeyCode::Numpad2, "2")] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(label.into()),
+                state: ButtonState::Pressed,
+                text: Some(label.into()),
+                repeat: false,
+                window,
+            });
+        }
+        app.update();
+        let game = &app.world().resource::<Game>().0;
+        assert!(game.attack_windup_fraction().is_some());
+        assert!(
+            game.hero
+                .abilities()
+                .take(2)
+                .all(|(_, state)| state.cooldown > 0.0)
+        );
+    }
 }

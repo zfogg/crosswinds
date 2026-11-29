@@ -12,7 +12,6 @@ pub(crate) struct ShoulderLook {
     yaw: f32,
     pitch: f32,
     pub(crate) captured: bool,
-    pub(crate) attack_ready: bool,
 }
 
 impl Default for ShoulderLook {
@@ -21,7 +20,6 @@ impl Default for ShoulderLook {
             yaw: -std::f32::consts::FRAC_PI_2,
             pitch: -0.16,
             captured: false,
-            attack_ready: false,
         }
     }
 }
@@ -44,9 +42,30 @@ impl ShoulderLook {
     }
 }
 
+pub(crate) fn capture_cursor(
+    mut window: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut look: ResMut<ShoulderLook>,
+) {
+    if let Ok((window, mut cursor)) = window.single_mut() {
+        look.captured = window.focused;
+        set_cursor_capture(&mut cursor, look.captured);
+    }
+}
+
+pub(crate) fn set_cursor_capture(cursor: &mut CursorOptions, captured: bool) {
+    let grab = if captured {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != grab || cursor.visible == captured {
+        cursor.grab_mode = grab;
+        cursor.visible = !captured;
+    }
+}
+
 pub(crate) fn update_look(
     keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     settings: Res<ClientSettings>,
     mut window: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
@@ -56,23 +75,10 @@ pub(crate) fn update_look(
         return;
     };
     let was_captured = look.captured;
-    if !window.focused || keys.just_pressed(KeyCode::Escape) {
-        look.captured = false;
-    } else if mouse.just_pressed(MouseButton::Left) {
-        look.captured = true;
-    }
-    look.attack_ready = look.captured && was_captured;
-    let grab = if look.captured {
-        CursorGrabMode::Locked
-    } else {
-        CursorGrabMode::None
-    };
-    if cursor.grab_mode != grab || cursor.visible == look.captured {
-        cursor.grab_mode = grab;
-        cursor.visible = !look.captured;
-    }
+    look.captured = window.focused && !keys.just_pressed(KeyCode::Escape);
+    set_cursor_capture(&mut cursor, look.captured);
 
-    if look.attack_ready {
+    if was_captured && look.captured {
         let (sensitivity, invert_y) = settings.mouse_look();
         let scale = 0.0025 * sensitivity;
         let vertical = if invert_y { -1.0 } else { 1.0 };

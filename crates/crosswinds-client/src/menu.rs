@@ -1,12 +1,13 @@
 use bevy::{
     prelude::*,
     text::FontSize,
-    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow},
 };
 use crosswinds_sim::{DisplayMode, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
 use crate::{
     Game, PlayerInput, PreviousPositions, ShoulderLook, positions, settings::ClientSettings,
+    shoulder,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
@@ -78,10 +79,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             actions.push((Action::Resume, "Esc", "Resume match".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             actions.push((Action::Heroes, "H", "Hero select".into()));
-            (
-                "Match paused",
-                "Click the arena after resuming to capture the mouse.",
-            )
+            ("Match paused", "Mouse aim resumes with the match.")
         }
         Screen::TitleSettings | Screen::PauseSettings => {
             for (mode, key, label) in [
@@ -212,11 +210,9 @@ fn suspend_controls(
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     look.captured = false;
-    look.attack_ready = false;
     *input = PlayerInput::default();
     if let Ok(mut cursor) = cursor.single_mut() {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
+        shoulder::set_cursor_capture(&mut cursor, false);
     }
 }
 
