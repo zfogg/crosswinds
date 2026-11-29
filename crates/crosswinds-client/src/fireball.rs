@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::{PROJECTILE_RADIUS, ProjectileImpact, SimEvent, Team};
+use crosswinds_sim::{AttackOutcome, PROJECTILE_RADIUS, ProjectileImpact, SimEvent, Team};
 
 use crate::{Game, menu::Screen, tick};
 
@@ -34,6 +34,7 @@ struct FireballAssets {
     sphere: Handle<Mesh>,
     core: Handle<StandardMaterial>,
     mantle: [Handle<StandardMaterial>; 2],
+    cover_flash: Handle<StandardMaterial>,
 }
 
 #[derive(Default, Resource)]
@@ -82,10 +83,15 @@ fn load_fireballs(
         Color::srgba(1.0, 0.20, 0.025, 0.42),
         LinearRgba::rgb(3.2, 0.21, 0.04),
     ));
+    let cover_flash = materials.add(flame(
+        Color::srgba(0.64, 0.81, 0.94, 0.45),
+        LinearRgba::rgb(0.75, 1.50, 2.40),
+    ));
     commands.insert_resource(FireballAssets {
         sphere: meshes.add(Sphere::new(1.0)),
         core,
         mantle: [tide, gale],
+        cover_flash,
     });
 }
 
@@ -259,29 +265,56 @@ fn present_impacts(
         if age < 0.0 {
             return true;
         }
-        if age >= FLASH_SECONDS {
+        let duration = match impact.hit.outcome {
+            AttackOutcome::Hit => FLASH_SECONDS,
+            AttackOutcome::Blocked => 0.18,
+            AttackOutcome::Missed => 0.12,
+        };
+        if age >= duration {
             if let Some(flash) = impact.flash {
                 commands.entity(flash).despawn();
             }
             return false;
         }
-        let point = impact.hit.center + impact.hit.direction * PROJECTILE_RADIUS;
-        let phase = age / FLASH_SECONDS;
-        let radius = (0.08 + 0.85 * phase) * (1.0 - phase);
-        let pose = Transform::from_translation(Vec3::from_array(point.to_array()))
-            .with_scale(Vec3::splat(radius));
+        let center = Vec3::from_array(impact.hit.center.to_array());
+        let direction = Vec3::from_array(impact.hit.direction.to_array());
+        let phase = age / duration;
+        let mantle = &assets.mantle[usize::from(impact.hit.team == Team::Gale)];
+        let (pose, material) = match impact.hit.outcome {
+            AttackOutcome::Hit => {
+                let radius = (0.08 + 0.85 * phase) * (1.0 - phase);
+                (
+                    Transform::from_translation(center + direction * PROJECTILE_RADIUS)
+                        .with_scale(Vec3::splat(radius)),
+                    mantle,
+                )
+            }
+            AttackOutcome::Blocked => {
+                let radius = (0.09 + 1.1 * phase) * (1.0 - phase);
+                (
+                    Transform::from_translation(center - direction * phase * 0.18)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, direction))
+                        .with_scale(Vec3::new(radius, radius, 0.21 * radius)),
+                    &assets.cover_flash,
+                )
+            }
+            AttackOutcome::Missed => (
+                Transform::from_translation(center + direction * phase * 0.12)
+                    .with_scale(Vec3::splat(0.08 * (1.0 - phase))),
+                mantle,
+            ),
+        };
         if let Some(flash) = impact.flash {
             if let Ok(mut transform) = flashes.get_mut(flash) {
                 *transform = pose;
             }
         } else {
-            let material = assets.mantle[usize::from(impact.hit.team == Team::Gale)].clone();
             impact.flash = Some(
                 commands
                     .spawn((
                         ImpactFlash,
                         Mesh3d(assets.sphere.clone()),
-                        MeshMaterial3d(material),
+                        MeshMaterial3d(material.clone()),
                         pose,
                     ))
                     .id(),
