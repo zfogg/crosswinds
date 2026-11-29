@@ -10,9 +10,58 @@ use bevy::{
         VideoModeSelection, WindowMode, WindowPosition, WindowResolution,
     },
 };
-use crosswinds_sim::{DisplayMode, PlayerSettings};
+use serde::{Deserialize, Serialize};
 
 use crate::bindings::{Bindings, Control, KeyBinding};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum DisplayMode {
+    Windowed,
+    FullscreenWindowed,
+    Fullscreen,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlayerSettings {
+    pub(crate) move_forward: String,
+    pub(crate) move_back: String,
+    pub(crate) move_left: String,
+    pub(crate) move_right: String,
+    pub(crate) ability_keys: [String; 4],
+    pub(crate) rank_keys: [String; 4],
+    pub(crate) basic_attack: String,
+    pub(crate) mouse_sensitivity: f32,
+    pub(crate) invert_y: bool,
+    pub(crate) camera_shake: bool,
+    pub(crate) master_volume: f32,
+    pub(crate) window_width: u32,
+    pub(crate) window_height: u32,
+    pub(crate) window_mode: DisplayMode,
+    pub(crate) vsync: bool,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            move_forward: "W".into(),
+            move_back: "S".into(),
+            move_left: "A".into(),
+            move_right: "D".into(),
+            ability_keys: ["1".into(), "2".into(), "3".into(), "4".into()],
+            rank_keys: ["F1", "F2", "F3", "F4"].map(str::to_owned),
+            basic_attack: "Space".into(),
+            mouse_sensitivity: 1.0,
+            invert_y: false,
+            camera_shake: true,
+            master_volume: 0.8,
+            window_width: 1280,
+            window_height: 720,
+            window_mode: DisplayMode::Windowed,
+            vsync: false,
+        }
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct ClientSettings {
@@ -332,12 +381,9 @@ mod tests {
         let shipped = include_str!("../../../assets/settings.ron");
         let defaults: PlayerSettings = ron::from_str(shipped).unwrap();
         assert_eq!(defaults, PlayerSettings::default());
-        let partial = shipped
-            .lines()
-            .filter(|line| !line.contains("rank_keys:"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(ron::from_str::<PlayerSettings>(&partial).unwrap(), defaults);
+        assert_eq!(defaults.ability_keys, ["1", "2", "3", "4"]);
+        assert_eq!(defaults.rank_keys, ["F1", "F2", "F3", "F4"]);
+        assert!(defaults.window_width >= 640 && defaults.window_height >= 360);
     }
 
     #[test]

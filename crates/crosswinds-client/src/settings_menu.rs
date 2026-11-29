@@ -1,14 +1,12 @@
+use crate::{
+    bindings::{ALL, Control, KeyBinding},
+    menu::Screen,
+    settings::{ClientSettings, DisplayMode},
+};
 use bevy::{
     prelude::*,
     text::FontSize,
     window::{Monitor, PrimaryMonitor},
-};
-use crosswinds_sim::DisplayMode;
-
-use crate::{
-    bindings::{ALL, Control, KeyBinding},
-    menu::Screen,
-    settings::ClientSettings,
 };
 
 pub(crate) struct SettingsMenu;

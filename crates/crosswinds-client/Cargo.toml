@@ -7,6 +7,7 @@ edition.workspace = true
 bevy.workspace = true
 crosswinds-sim.workspace = true
 ron.workspace = true
+serde.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { version = "29.0.3", default-features = false, features = ["dx12"] }

@@ -1,5 +1,6 @@
 use bevy::prelude::*;
-use crosswinds_sim::PlayerSettings;
+
+use crate::settings::PlayerSettings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {

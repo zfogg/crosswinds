@@ -1,8 +1,8 @@
 mod common;
 
 use crosswinds_sim::{
-    AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, PlayerSettings,
-    SimEvent, StatusEffect, Team, TowerLine,
+    AbilityId, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
+    StatusEffect, Team, TowerLine,
 };
 use glam::Vec3;
 
@@ -288,11 +288,4 @@ fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
     assert!(state.towers()[tower].health < health);
     assert_eq!(state.gale_core, 1000.0);
     assert_eq!(state.tide_core, 1000.0);
-}
-
-#[test]
-fn default_settings_are_remappable_and_window_safe() {
-    let settings = PlayerSettings::default();
-    assert_eq!(settings.ability_keys, ["1", "2", "3", "4"]);
-    assert!(settings.window_width >= 640 && settings.window_height >= 360);
 }

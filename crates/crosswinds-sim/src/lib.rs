@@ -116,60 +116,6 @@ pub enum MatchOutcome {
     GaleVictory,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub enum DisplayMode {
-    Windowed,
-    FullscreenWindowed,
-    Fullscreen,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct PlayerSettings {
-    pub move_forward: String,
-    pub move_back: String,
-    pub move_left: String,
-    pub move_right: String,
-    pub ability_keys: [String; 4],
-    #[serde(default = "default_rank_keys")]
-    pub rank_keys: [String; 4],
-    pub basic_attack: String,
-    pub mouse_sensitivity: f32,
-    pub invert_y: bool,
-    pub camera_shake: bool,
-    pub master_volume: f32,
-    pub window_width: u32,
-    pub window_height: u32,
-    pub window_mode: DisplayMode,
-    pub vsync: bool,
-}
-
-impl Default for PlayerSettings {
-    fn default() -> Self {
-        Self {
-            move_forward: "W".into(),
-            move_back: "S".into(),
-            move_left: "A".into(),
-            move_right: "D".into(),
-            ability_keys: ["1".into(), "2".into(), "3".into(), "4".into()],
-            rank_keys: default_rank_keys(),
-            basic_attack: "Space".into(),
-            mouse_sensitivity: 1.0,
-            invert_y: false,
-            camera_shake: true,
-            master_volume: 0.8,
-            window_width: 1280,
-            window_height: 720,
-            window_mode: DisplayMode::Windowed,
-            vsync: false,
-        }
-    }
-}
-
-fn default_rank_keys() -> [String; 4] {
-    ["F1", "F2", "F3", "F4"].map(str::to_owned)
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HeroDefinition {
     pub id: HeroId,
