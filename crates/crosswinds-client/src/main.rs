@@ -120,7 +120,7 @@ fn main() {
         .add_systems(
             Update,
             (
-                present_actors,
+                present_actors.after(shoulder::apply_shake),
                 present_camera,
                 present_shockwaves,
                 cast_visual::present.run_if(in_state(Screen::Playing)),
@@ -350,6 +350,7 @@ fn present_actors(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
+    camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
     mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
     mut standing_rotations: Local<[Quat; 2]>,
 ) {
@@ -361,15 +362,23 @@ fn present_actors(
         .as_secs_f32();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
+    let close_to_hero = camera.single().is_ok_and(|camera| {
+        camera
+            .translation
+            .distance_squared(hero + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
+            < 1.15_f32.powi(2)
+    });
     for (actor, avatar, mut transform, mut visibility) in &mut actors {
         let (state, index, position) = match actor {
             Actor::Player => (&game.0.hero, 0, hero),
             Actor::Enemy => (&game.0.enemy, 1, enemy),
         };
-        visibility.set_if_neq(if avatar.0 == state.definition.id {
-            Visibility::Inherited
-        } else {
+        let hide_avatar =
+            avatar.0 != state.definition.id || (close_to_hero && matches!(actor, Actor::Player));
+        visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
+        } else {
+            Visibility::Inherited
         });
         if avatar.0 != state.definition.id {
             continue;
@@ -595,6 +604,69 @@ mod input_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_stormway_wall_pulls_the_camera_in_without_blocking_the_view_with_the_hero() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let near_wall = Vec3::new(-8.0, 1.0, 1.75);
+        game.hero.position = near_wall.to_array().into();
+        let pivot = near_wall + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
+        let mut app = App::new();
+        app.insert_resource(State::new(Screen::Playing))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .insert_resource(ShoulderLook::for_spawn(Vec3::Z.to_array()))
+            .add_systems(Update, (present_camera, present_actors).chain());
+        let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
+        let player = app
+            .world_mut()
+            .spawn((
+                Actor::Player,
+                avatar::Avatar(HeroId::Sable),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+            ))
+            .id();
+        let enemy = app
+            .world_mut()
+            .spawn((
+                Actor::Enemy,
+                avatar::Avatar(HeroId::Sable),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+            ))
+            .id();
+        app.update();
+        let near_camera = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(pivot.distance(near_camera) < 1.0, "camera at {near_camera}");
+        assert!(
+            Terrain::gale_reach()
+                .sphere_cast(pivot.to_array(), near_camera.to_array(), 0.22)
+                .is_none()
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(enemy),
+            Some(&Visibility::Inherited)
+        );
+
+        *app.world_mut().resource_mut::<ShoulderLook>() =
+            ShoulderLook::for_spawn(Vec3::NEG_Z.to_array());
+        app.update();
+        let clear_camera = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(
+            pivot.distance(clear_camera) > 4.5,
+            "camera at {clear_camera}"
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Inherited)
+        );
+    }
 
     #[test]
     fn respawn_starts_a_new_interpolation_sample_at_spawn() {

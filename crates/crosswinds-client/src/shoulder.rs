@@ -7,6 +7,8 @@ use crosswinds_sim::{Combatant, SimEvent, Terrain};
 
 use crate::{CameraRig, Game, settings::ClientSettings};
 
+pub(crate) const CAMERA_FOCUS_HEIGHT: f32 = 0.78;
+
 #[derive(Default, Resource)]
 pub(crate) struct CameraShake {
     at: f32,
@@ -117,7 +119,7 @@ impl ShoulderLook {
     pub(crate) fn camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
         let heading = self.heading();
         let rotation = heading * Quat::from_rotation_x(self.pitch);
-        let focus = hero + Vec3::Y * 0.78;
+        let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
         let boom = heading * Vec3::X * 0.88 + rotation * Vec3::Z * 4.6;
         let desired = focus + boom;
         let clearance = Terrain::gale_reach()
@@ -185,5 +187,32 @@ pub(crate) fn update_look(
         let vertical = if invert_y { -1.0 } else { 1.0 };
         look.yaw = (look.yaw - motion.delta.x * scale).rem_euclid(std::f32::consts::TAU);
         look.pitch = (look.pitch - motion.delta.y * scale * vertical).clamp(-1.15, 0.9);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shoulder_boom_stays_clear_on_both_aqueduct_ramps() {
+        let map = Terrain::gale_reach();
+        for mirror in [-1.0, 1.0] {
+            let start = Vec3::new(-52.493 * mirror, 6.0, -98.534 * mirror);
+            let end = Vec3::new(-61.507 * mirror, 5.0, -100.466 * mirror);
+            for facing in [end - start, start - end] {
+                let look = ShoulderLook::for_spawn(facing.to_array());
+                for progress in [0.2, 0.5, 0.8] {
+                    let hero = start.lerp(end, progress) + Vec3::Y;
+                    let pivot = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
+                    let camera = look.camera(hero, false);
+                    assert!(pivot.distance(camera.translation) > 4.5);
+                    assert!(
+                        map.sphere_cast(pivot.to_array(), camera.translation.to_array(), 0.22)
+                            .is_none()
+                    );
+                }
+            }
+        }
     }
 }
