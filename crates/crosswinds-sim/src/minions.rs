@@ -475,7 +475,7 @@ impl Waves {
 
 #[cfg(test)]
 mod tests {
-    use crate::{HeroId, MatchState, test_arena};
+    use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 
     use super::*;
 
@@ -512,6 +512,56 @@ mod tests {
             game.tick(dt);
         }
         assert_eq!(game.minions().len(), 24);
+    }
+
+    #[test]
+    fn opening_the_shortcut_preserves_mirrored_travel_to_the_first_wave_fights() {
+        let map = Terrain::gale_reach();
+        let engagement_ticks = |anchor| {
+            let mut game = MatchState::new(HeroId::Sable);
+            game.anchor = anchor;
+            // Keep the hero bot out of the test so it cannot delay one of the waves.
+            game.enemy.health = 0.0;
+            game.enemy.respawn_at = Some(f32::INFINITY);
+            let mut first_strikes = vec![[None; 2]; map.lanes.len()];
+            for tick in 1..=MATCH_TICK_HZ * 150 {
+                game.step([]);
+                for event in &game.events {
+                    let SimEvent::Damage(hit) = event else {
+                        continue;
+                    };
+                    if let Combatant::Minion { team, id } = hit.source
+                        && matches!(hit.target, Combatant::Minion { .. })
+                        && let Some(unit) = game.minion(id)
+                    {
+                        let side = usize::from(team == Team::Gale);
+                        first_strikes[unit.lane][side].get_or_insert(tick);
+                    }
+                }
+                if first_strikes.iter().flatten().all(Option::is_some) {
+                    break;
+                }
+            }
+            assert_eq!(game.anchor.is_open(), anchor.is_open());
+            first_strikes
+                .into_iter()
+                .zip(&map.lanes)
+                .map(|([tide, gale], lane)| {
+                    let tide = tide.unwrap_or_else(|| panic!("Tide did not reach {}", lane.name));
+                    let gale = gale.unwrap_or_else(|| panic!("Gale did not reach {}", lane.name));
+                    assert!(
+                        tide.abs_diff(gale) <= 1,
+                        "{} first strikes were at ticks {tide} and {gale}",
+                        lane.name
+                    );
+                    [tide, gale]
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let closed = engagement_ticks(AnchorState::Cooling { remaining: 180.0 });
+        let open = engagement_ticks(AnchorState::Open { remaining: 180.0 });
+        assert_eq!(open, closed);
     }
 
     #[test]
