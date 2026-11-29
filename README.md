@@ -43,6 +43,12 @@ Gale Reach's static environment is embedded from `assets/maps/gale_reach.glb`. R
 uv run --python 3.13 --with bpy==5.3.0 python assets/maps/build_gale_reach.py
 ```
 
+The hero models share their body dimensions with the hitboxes in `assets/heroes/roster.ron`. Regenerate the articulated models with the same Blender module.
+
+```text
+uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_heroes.py
+```
+
 The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.
 
 This repository starts with the design. [Issue #1](https://github.com/zfogg/crosswinds/issues/1) describes the playable V2 and the groundwork for multiplayer in V3.

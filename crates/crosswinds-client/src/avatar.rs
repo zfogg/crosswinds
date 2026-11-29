@@ -1,14 +1,53 @@
-use bevy::{ecs::hierarchy::ChildSpawnerCommands, prelude::*};
-use crosswinds_sim::{AbilityId, HeroId};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfMaterialName, prelude::*,
+    world_serialization::WorldInstanceReady,
+};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
 
 use crate::{Actor, Game, PreviousPositions};
+
+pub(crate) struct HeroArt;
+
+const MODELS: [(HeroId, &str, &[u8]); 3] = [
+    (
+        HeroId::Brann,
+        "heroes/brann.glb",
+        include_bytes!("../../../assets/heroes/brann.glb"),
+    ),
+    (
+        HeroId::Sable,
+        "heroes/sable.glb",
+        include_bytes!("../../../assets/heroes/sable.glb"),
+    ),
+    (
+        HeroId::Ione,
+        "heroes/ione.glb",
+        include_bytes!("../../../assets/heroes/ione.glb"),
+    ),
+];
+
+impl Plugin for HeroArt {
+    fn build(&self, app: &mut App) {
+        let registry = app.world().resource::<EmbeddedAssetRegistry>();
+        for (_, path, bytes) in MODELS {
+            registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
+        }
+        app.add_systems(Startup, spawn_avatars);
+    }
+}
 
 #[derive(Component)]
 pub(crate) struct Avatar(pub HeroId);
 
 #[derive(Component)]
 pub(crate) struct Joint {
-    anchor: Vec3,
+    owner: Entity,
+    rest: Quat,
     side: f32,
     kind: Motion,
 }
@@ -19,364 +58,121 @@ enum Motion {
     Mantle,
 }
 
-struct Geometry {
-    beveled: Handle<Mesh>,
-    plate: Handle<Mesh>,
-    point: Handle<Mesh>,
-}
-
-struct Palette {
-    coat: Handle<StandardMaterial>,
-    trim: Handle<StandardMaterial>,
-    leather: Handle<StandardMaterial>,
-    steel: Handle<StandardMaterial>,
-    light: Handle<StandardMaterial>,
-}
-
-pub(crate) fn spawn_avatars(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let geometry = Geometry {
-        beveled: meshes.add(Sphere::new(0.5).mesh().ico(1).expect("valid icosphere")),
-        plate: meshes.add(Cuboid::from_size(Vec3::ONE)),
-        point: meshes.add(Cone {
-            radius: 0.5,
-            height: 1.0,
-        }),
-    };
-    let leather = materials.add(Color::srgb(0.075, 0.085, 0.09));
-    let steel = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.25, 0.34, 0.39),
-        metallic: 0.55,
-        perceptual_roughness: 0.43,
-        ..default()
-    });
-    for (id, gale, coat, trim) in [
-        (HeroId::Brann, false, [0.15, 0.33, 0.37], [0.83, 0.58, 0.23]),
-        (HeroId::Sable, false, [0.13, 0.44, 0.45], [0.66, 0.77, 0.51]),
-        (HeroId::Ione, false, [0.32, 0.20, 0.46], [0.74, 0.67, 0.96]),
-        (HeroId::Sable, true, [0.48, 0.16, 0.11], [0.98, 0.56, 0.28]),
-    ] {
-        let rgb = |[r, g, b]: [f32; 3]| Color::srgb(r, g, b);
-        let palette = Palette {
-            coat: materials.add(rgb(coat)),
-            trim: materials.add(StandardMaterial {
-                base_color: rgb(trim),
-                metallic: 0.33,
-                perceptual_roughness: 0.50,
-                ..default()
-            }),
-            leather: leather.clone(),
-            steel: steel.clone(),
-            light: materials.add(StandardMaterial {
-                base_color: rgb(trim),
-                emissive: LinearRgba::rgb(trim[0] * 1.8, trim[1] * 1.8, trim[2] * 1.8),
-                ..default()
-            }),
+impl Motion {
+    fn from_node(name: &str) -> Option<(Self, f32)> {
+        let (joint, side) = name.split_once('.')?;
+        let side = match side {
+            "-1" => -1.0,
+            "1" => 1.0,
+            _ => return None,
         };
+        let motion = match joint {
+            "Leg" => Self::Leg,
+            "Arm" => Self::Arm,
+            "Mantle" => Self::Mantle,
+            _ => return None,
+        };
+        Some((motion, side))
+    }
+}
+
+fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Game>) {
+    for hero in HeroDefinition::roster() {
+        let (_, path, _) = MODELS
+            .iter()
+            .find(|model| model.0 == hero.id)
+            .expect("roster hero must have an embedded model");
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("embedded://{path}")));
         commands
             .spawn((
-                if gale { Actor::Enemy } else { Actor::Player },
-                Avatar(id),
-                Transform::from_xyz(if gale { 8.0 } else { -8.0 }, 1.0, 0.0),
+                Avatar(hero.id),
+                Actor::Player,
+                WorldAssetRoot(scene.clone()),
+                Transform::IDENTITY,
                 Visibility::Hidden,
             ))
-            .with_children(|root| sculpt(root, &geometry, &palette, id));
+            .observe(bind_scene);
+        if hero.id == game.0.enemy.definition.id {
+            commands
+                .spawn((
+                    Avatar(hero.id),
+                    Actor::Enemy,
+                    WorldAssetRoot(scene),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                ))
+                .observe(bind_scene);
+        }
     }
 }
 
-fn part(
-    parent: &mut ChildSpawnerCommands,
-    mesh: &Handle<Mesh>,
-    material: &Handle<StandardMaterial>,
-    position: Vec3,
-    size: Vec3,
-    rotation: Quat,
+fn bind_scene(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    actors: Query<(&Actor, &Avatar)>,
+    nodes: Query<(&Name, &Transform)>,
+    surfaces: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    parent.spawn((
-        Mesh3d(mesh.clone()),
-        MeshMaterial3d(material.clone()),
-        Transform::from_translation(position)
-            .with_scale(size)
-            .with_rotation(rotation),
-    ));
-}
-
-fn rod(
-    parent: &mut ChildSpawnerCommands,
-    geo: &Geometry,
-    material: &Handle<StandardMaterial>,
-    ends: [Vec3; 2],
-    width: f32,
-) {
-    let delta = ends[1] - ends[0];
-    part(
-        parent,
-        &geo.plate,
-        material,
-        ends[0].lerp(ends[1], 0.5),
-        Vec3::new(width, delta.length(), width),
-        Quat::from_rotation_arc(Vec3::Y, delta.normalize()),
-    );
-}
-
-fn sculpt(root: &mut ChildSpawnerCommands, geo: &Geometry, pal: &Palette, hero: HeroId) {
-    let crosswinds_sim::HeroSilhouette {
-        width,
-        helmet_y: chin,
-        depth,
-    } = crosswinds_sim::HeroSilhouette::for_hero(hero);
-    let v = Vec3::new;
-    let fixed = Quat::IDENTITY;
-    part(
-        root,
-        &geo.beveled,
-        &pal.coat,
-        v(0.0, 0.30, 0.0),
-        v(width, 0.83, depth),
-        fixed,
-    );
-    part(
-        root,
-        &geo.beveled,
-        &pal.leather,
-        v(0.0, -0.06, 0.0),
-        v(width * 0.78, 0.30, depth),
-        fixed,
-    );
-    part(
-        root,
-        &geo.plate,
-        &pal.trim,
-        v(0.0, 0.03, -depth * 0.32),
-        v(width * 0.72, 0.085, 0.12),
-        fixed,
-    );
-    let helmet = if hero == HeroId::Brann {
-        &pal.steel
-    } else {
-        &pal.coat
+    let Ok((actor, avatar)) = actors.get(ready.entity) else {
+        return;
     };
-    part(
-        root,
-        &geo.beveled,
-        helmet,
-        v(0.0, chin, 0.0),
-        v(0.40, 0.46, 0.39),
-        fixed,
-    );
-    part(
-        root,
-        &geo.plate,
-        &pal.light,
-        v(0.0, chin + 0.01, -0.17),
-        v(0.23, 0.043, 0.075),
-        fixed,
-    );
-    part(
-        root,
-        &geo.plate,
-        &pal.trim,
-        v(0.0, 0.45, -depth * 0.49),
-        v(0.11, 0.11, 0.06),
-        Quat::from_rotation_z(0.785),
-    );
-
-    for side in [-1.0, 1.0] {
-        let leg_anchor = v(side * width * 0.21, -0.12, 0.0);
-        root.spawn((
-            Joint {
-                anchor: leg_anchor,
+    let mut joints = 0;
+    let mut recolored = HashMap::new();
+    for entity in children.iter_descendants(ready.entity) {
+        if let Ok((name, transform)) = nodes.get(entity)
+            && let Some((kind, side)) = Motion::from_node(name.as_str())
+        {
+            commands.entity(entity).insert(Joint {
+                owner: ready.entity,
+                rest: transform.rotation,
                 side,
-                kind: Motion::Leg,
-            },
-            Transform::from_translation(leg_anchor),
-            Visibility::Inherited,
-        ))
-        .with_children(|leg| {
-            let thickness = width * 0.30;
-            part(
-                leg,
-                &geo.beveled,
-                &pal.leather,
-                v(0.0, -0.31, 0.0),
-                v(thickness, 0.72, thickness),
-                fixed,
-            );
-            part(
-                leg,
-                &geo.plate,
-                &pal.steel,
-                v(0.0, -0.72, -0.06),
-                v(thickness, 0.20, 0.34),
-                fixed,
-            );
-            part(
-                leg,
-                &geo.beveled,
-                &pal.trim,
-                v(0.0, -0.38, -0.08),
-                v(thickness, 0.25, 0.14),
-                fixed,
-            );
-        });
-
-        let arm_anchor = v(side * (width * 0.45 + 0.075), 0.56, 0.0);
-        root.spawn((
-            Joint {
-                anchor: arm_anchor,
-                side,
-                kind: Motion::Arm,
-            },
-            Transform::from_translation(arm_anchor),
-            Visibility::Inherited,
-        ))
-        .with_children(|arm| {
-            let plating = if hero == HeroId::Brann { 0.39 } else { 0.24 };
-            part(
-                arm,
-                &geo.beveled,
-                &pal.trim,
-                Vec3::ZERO,
-                v(plating, 0.28, 0.33),
-                fixed,
-            );
-            part(
-                arm,
-                &geo.beveled,
-                &pal.coat,
-                v(side * 0.07, -0.27, -0.02),
-                v(0.20, 0.59, 0.23),
-                Quat::from_rotation_z(side * 0.20),
-            );
-            part(
-                arm,
-                &geo.plate,
-                &pal.steel,
-                v(side * 0.10, -0.48, -0.03),
-                v(0.19, 0.19, 0.21),
-                fixed,
-            );
-            if side > 0.0 {
-                weapon(arm, geo, pal, hero);
-            }
-        });
+                kind,
+            });
+            joints += 1;
+        }
+        if matches!(actor, Actor::Enemy)
+            && let Ok((handle, name)) = surfaces.get(entity)
+            && let Some(material) = gale_material(&mut materials, &mut recolored, handle, &name.0)
+        {
+            commands.entity(entity).insert(MeshMaterial3d(material));
+        }
     }
 
-    if hero != HeroId::Brann {
-        for side in [-1.0, 1.0] {
-            let anchor = v(side * (width * 0.22), 0.58, depth * 0.46);
-            root.spawn((
-                Joint {
-                    anchor,
-                    side,
-                    kind: Motion::Mantle,
-                },
-                Transform::from_translation(anchor),
-                Visibility::Inherited,
-            ))
-            .with_children(|mantle| {
-                let length = if hero == HeroId::Ione { 1.30 } else { 0.78 };
-                part(
-                    mantle,
-                    &geo.plate,
-                    &pal.coat,
-                    v(side * 0.04, -length * 0.45, 0.09),
-                    v(0.24, length, 0.07),
-                    Quat::from_rotation_z(side * 0.15) * Quat::from_rotation_x(-0.14),
-                );
-            });
-        }
+    let expected = if avatar.0 == HeroId::Brann { 4 } else { 6 };
+    if joints != expected {
+        error!(hero = ?avatar.0, joints, expected, "hero model has an incomplete animation rig");
+    } else {
+        debug!(hero = ?avatar.0, joints, "hero animation rig is ready");
     }
 }
 
-fn weapon(root: &mut ChildSpawnerCommands, geo: &Geometry, pal: &Palette, hero: HeroId) {
-    let v = Vec3::new;
-    let x = 0.13;
-    let z = -0.09;
-    match hero {
-        HeroId::Brann => {
-            rod(root, geo, &pal.steel, [v(x, -0.87, z), v(x, 0.45, z)], 0.08);
-            rod(
-                root,
-                geo,
-                &pal.trim,
-                [v(x - 0.25, 0.28, z), v(x + 0.25, 0.28, z)],
-                0.09,
-            );
-            for side in [-1.0, 1.0] {
-                let elbow = v(x + side * 0.29, -0.92, z);
-                let tip = v(x + side * 0.55, -0.69, z);
-                rod(root, geo, &pal.steel, [v(x, -0.77, z), elbow], 0.14);
-                rod(root, geo, &pal.steel, [elbow, tip], 0.13);
-                part(
-                    root,
-                    &geo.point,
-                    &pal.trim,
-                    tip,
-                    v(0.29, 0.28, 0.22),
-                    Quat::from_rotation_z(-side * 0.42),
-                );
-            }
-        }
-        HeroId::Sable => {
-            let bow = [
-                v(x, -0.92, z + 0.1),
-                v(x, -0.77, z - 0.18),
-                v(x, -0.46, z - 0.24),
-                v(x, -0.19, z - 0.18),
-                v(x, -0.04, z + 0.1),
-            ];
-            for edge in bow.windows(2) {
-                rod(root, geo, &pal.trim, [edge[0], edge[1]], 0.062);
-            }
-            rod(root, geo, &pal.steel, [bow[0], bow[4]], 0.022);
-            part(
-                root,
-                &geo.beveled,
-                &pal.light,
-                bow[2],
-                v(0.15, 0.14, 0.17),
-                Quat::IDENTITY,
-            );
-        }
-        HeroId::Ione => {
-            rod(
-                root,
-                geo,
-                &pal.steel,
-                [v(x, -1.38, z), v(x, 0.72, z)],
-                0.065,
-            );
-            let crown = v(x, 0.85, z);
-            part(
-                root,
-                &geo.beveled,
-                &pal.light,
-                crown,
-                v(0.23, 0.39, 0.23),
-                Quat::from_rotation_z(0.28),
-            );
-            for side in [-1.0, 1.0] {
-                rod(
-                    root,
-                    geo,
-                    &pal.trim,
-                    [v(x, 0.59, z), v(x + side * 0.19, 0.85, z)],
-                    0.05,
-                );
-                rod(
-                    root,
-                    geo,
-                    &pal.trim,
-                    [v(x + side * 0.19, 0.85, z), v(x + side * 0.08, 1.08, z)],
-                    0.05,
-                );
-            }
-        }
+fn gale_material(
+    materials: &mut Assets<StandardMaterial>,
+    cache: &mut HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
+    source: &MeshMaterial3d<StandardMaterial>,
+    name: &str,
+) -> Option<Handle<StandardMaterial>> {
+    let color = match name {
+        "fabric" => Color::srgb(0.62, 0.22, 0.13),
+        "seam" => Color::srgb(0.30, 0.091, 0.058),
+        "trim" => Color::srgb(0.91, 0.59, 0.29),
+        "rune" => Color::srgb(1.0, 0.32, 0.10),
+        _ => return None,
+    };
+    let id = source.0.id();
+    if let Some(handle) = cache.get(&id) {
+        return Some(handle.clone());
     }
+    let mut material = materials.get(id)?.clone();
+    material.base_color = color;
+    if name == "rune" {
+        material.emissive = LinearRgba::rgb(2.0, 0.20, 0.048);
+    }
+    let handle = materials.add(material);
+    cache.insert(id, handle.clone());
+    Some(handle)
 }
 
 pub(crate) fn animate_joints(
@@ -384,7 +180,7 @@ pub(crate) fn animate_joints(
     fixed: Res<Time<Fixed>>,
     previous: Res<PreviousPositions>,
     avatars: Query<&Actor, With<Avatar>>,
-    mut joints: Query<(&ChildOf, &Joint, &mut Transform), Without<Avatar>>,
+    mut joints: Query<(&Joint, &mut Transform), Without<Avatar>>,
 ) {
     let seconds_before_tick = fixed
         .timestep()
@@ -397,8 +193,8 @@ pub(crate) fn animate_joints(
         now.enemy.distance(previous.enemy),
     ];
     let cast = game.0.cast_view(seconds_before_tick);
-    for (parent, joint, mut transform) in &mut joints {
-        let Ok(actor) = avatars.get(parent.parent()) else {
+    for (joint, mut transform) in &mut joints {
+        let Ok(actor) = avatars.get(joint.owner) else {
             continue;
         };
         let (travel, attack) = match actor {
@@ -430,7 +226,32 @@ pub(crate) fn animate_joints(
                 Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
             }
         };
-        transform.translation = joint.anchor;
-        transform.rotation = turn;
+        transform.rotation = joint.rest * turn;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gale_tint_does_not_change_the_tide_model_material() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let tide = Color::srgb(0.24, 0.60, 0.43);
+        let source = MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: tide,
+            ..default()
+        }));
+        let mut cache = HashMap::new();
+        let gale = gale_material(&mut materials, &mut cache, &source, "fabric").unwrap();
+        assert_eq!(materials.get(source.0.id()).unwrap().base_color, tide);
+        assert_eq!(
+            materials.get(gale.id()).unwrap().base_color,
+            Color::srgb(0.62, 0.22, 0.13)
+        );
+        assert_eq!(
+            gale_material(&mut materials, &mut cache, &source, "fabric"),
+            Some(gale)
+        );
     }
 }

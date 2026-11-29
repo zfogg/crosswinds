@@ -173,6 +173,7 @@ impl Default for PlayerSettings {
 pub struct HeroDefinition {
     pub id: HeroId,
     pub name: String,
+    pub silhouette: HeroSilhouette,
     pub health: f32,
     pub mana: f32,
     pub attack_range: f32,

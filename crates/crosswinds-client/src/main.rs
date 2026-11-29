@@ -74,6 +74,7 @@ fn main() {
                 ..default()
             }),
             scenery::GaleReachArt,
+            avatar::HeroArt,
             menu::MatchMenu,
             settings_menu::SettingsMenu,
             hud::CombatHud,
@@ -194,7 +195,6 @@ fn setup(
             .with_rotation(Quat::from_array(shortcut.rotation.to_array())),
         Visibility::Hidden,
     ));
-    avatar::spawn_avatars(&mut commands, &mut meshes, &mut materials);
 }
 
 fn sample_input(

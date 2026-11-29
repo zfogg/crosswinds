@@ -3,10 +3,11 @@ use parry3d::{
     math::Vector,
     shape::{Ball, Cuboid, Cylinder},
 };
+use serde::{Deserialize, Serialize};
 
-use crate::{Combatant, HeroId, PROJECTILE_RADIUS, terrain::cast_fraction};
+use crate::{Combatant, HeroDefinition, HeroId, PROJECTILE_RADIUS, terrain::cast_fraction};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct HeroSilhouette {
     pub width: f32,
     pub helmet_y: f32,
@@ -15,16 +16,11 @@ pub struct HeroSilhouette {
 
 impl HeroSilhouette {
     pub fn for_hero(hero: HeroId) -> Self {
-        let (width, helmet_y, depth) = match hero {
-            HeroId::Brann => (0.83, 0.86, 0.53),
-            HeroId::Sable => (0.56, 0.82, 0.38),
-            HeroId::Ione => (0.59, 0.98, 0.41),
-        };
-        Self {
-            width,
-            helmet_y,
-            depth,
-        }
+        HeroDefinition::roster()
+            .iter()
+            .find(|definition| definition.id == hero)
+            .expect("hero has a roster entry")
+            .silhouette
     }
 }
 
