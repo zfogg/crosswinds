@@ -7,9 +7,17 @@ use crosswinds_sim::{
 use glam::Vec3;
 
 #[test]
-fn roster_has_three_distinct_roles() {
+fn roster_has_unique_ids_and_includes_the_three_launch_roles() {
     let roster = HeroDefinition::roster();
-    assert_eq!(roster.len(), 3);
+    for (index, hero) in roster.iter().enumerate() {
+        assert!(
+            !roster[..index]
+                .iter()
+                .any(|previous| previous.id == hero.id),
+            "duplicate hero ID {:?}",
+            hero.id
+        );
+    }
     assert!(
         roster
             .iter()
