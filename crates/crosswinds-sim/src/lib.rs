@@ -64,7 +64,7 @@ pub enum MatchCommand {
     Aim { direction: [f32; 3] },
     BasicAttack,
     Cast { ability: AbilityId },
-    SpendSkillPoint,
+    RankUp { ability: AbilityId },
     Rematch,
 }
 
@@ -129,7 +129,28 @@ pub struct HeroDefinition {
     pub attack_range: f32,
     pub attack_damage: f32,
     pub attack_windup: f32,
-    pub abilities: Vec<(AbilityId, f32)>,
+    pub abilities: Vec<AbilityDefinition>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AbilityDefinition {
+    pub id: AbilityId,
+    pub name: String,
+    pub mana: f32,
+    pub ranks: Vec<AbilityRank>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct AbilityRank {
+    pub level: u32,
+    pub power: f32,
+    pub cooldown: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AbilityState {
+    pub rank: usize,
+    pub cooldown: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -143,7 +164,7 @@ pub struct HeroState {
     pub xp: f32,
     pub skill_points: u32,
     pub attack_cooldown: f32,
-    pub ability_cooldown: f32,
+    ability_states: Vec<AbilityState>,
     pub statuses: Vec<StatusEffect>,
 }
 
@@ -156,6 +177,8 @@ pub enum SimEvent {
     AttackMissed,
     AttackBlocked,
     AbilityCast,
+    AbilityRanked(AbilityId),
+    AbilityLocked(AbilityId),
     NotEnoughMana,
     LevelUp,
     AnchorOpened,
@@ -223,6 +246,7 @@ impl MatchState {
             hero: HeroState {
                 health: definition.health,
                 mana: definition.mana,
+                ability_states: initial_ability_states(&definition),
                 definition,
                 team: Team::Tide,
                 position: Vec3::new(-8.0, 1.0, 0.0),
@@ -230,12 +254,12 @@ impl MatchState {
                 xp: 0.0,
                 skill_points: 0,
                 attack_cooldown: 0.0,
-                ability_cooldown: 0.0,
                 statuses: Vec::new(),
             },
             enemy: HeroState {
                 health: enemy_definition.health,
                 mana: enemy_definition.mana,
+                ability_states: initial_ability_states(&enemy_definition),
                 definition: enemy_definition,
                 team: Team::Gale,
                 position: Vec3::new(8.0, 1.0, 0.0),
@@ -243,7 +267,6 @@ impl MatchState {
                 xp: 0.0,
                 skill_points: 0,
                 attack_cooldown: 0.0,
-                ability_cooldown: 0.0,
                 statuses: Vec::new(),
             },
             anchor: AnchorState::Ready,
@@ -267,7 +290,9 @@ impl MatchState {
         self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
         self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
         self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
-        self.hero.ability_cooldown = (self.hero.ability_cooldown - dt).max(0.0);
+        for state in &mut self.hero.ability_states {
+            state.cooldown = (state.cooldown - dt).max(0.0);
+        }
         self.hero.statuses.retain_mut(|status| match status {
             StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
                 *remaining -= dt;
@@ -573,14 +598,7 @@ impl MatchState {
             }
             MatchCommand::BasicAttack => self.attack(),
             MatchCommand::Cast { ability } => self.cast(ability),
-            MatchCommand::SpendSkillPoint => {
-                if self.hero.skill_points > 0 {
-                    self.hero.skill_points -= 1;
-                    true
-                } else {
-                    false
-                }
-            }
+            MatchCommand::RankUp { ability } => self.rank_up(ability),
             MatchCommand::Rematch => {
                 *self = Self::new(self.hero.definition.id);
                 true
@@ -588,25 +606,47 @@ impl MatchState {
         }
     }
 
-    pub fn cast(&mut self, ability: AbilityId) -> bool {
-        if self.hero.ability_cooldown > 0.0 {
-            return false;
-        }
-        let Some((_, cost)) = self
-            .hero
-            .definition
-            .abilities
-            .iter()
-            .find(|(id, _)| *id == ability)
-        else {
+    fn rank_up(&mut self, ability: AbilityId) -> bool {
+        let Some(index) = self.hero.ability_index(ability) else {
             return false;
         };
-        if self.hero.mana < *cost {
+        let state = &mut self.hero.ability_states[index];
+        let Some(next) = self.hero.definition.abilities[index].ranks.get(state.rank) else {
+            return false;
+        };
+        if self.hero.skill_points == 0 || self.hero.level < next.level {
+            return false;
+        }
+        self.hero.skill_points -= 1;
+        state.rank += 1;
+        self.events.push(SimEvent::AbilityRanked(ability));
+        true
+    }
+
+    pub fn cast(&mut self, ability: AbilityId) -> bool {
+        let Some(index) = self.hero.ability_index(ability) else {
+            return false;
+        };
+        let definition = &self.hero.definition.abilities[index];
+        let state = &mut self.hero.ability_states[index];
+        let Some(rank) = state
+            .rank
+            .checked_sub(1)
+            .and_then(|rank| definition.ranks.get(rank))
+        else {
+            self.events.push(SimEvent::AbilityLocked(ability));
+            return false;
+        };
+        if state.cooldown > 0.0 || self.hero.health <= 0.0 {
+            return false;
+        }
+        if self.hero.mana < definition.mana {
             self.events.push(SimEvent::NotEnoughMana);
             return false;
         }
-        self.hero.mana -= *cost;
-        self.hero.ability_cooldown = 4.0;
+        self.hero.mana -= definition.mana;
+        state.cooldown = rank.cooldown;
+        let power = rank.power;
         match ability {
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let aim = Vec3::new(self.aim_direction.x, 0.0, self.aim_direction.z);
@@ -618,7 +658,7 @@ impl MatchState {
                 };
                 self.hero.position = Terrain::gale_reach().move_capsule(
                     self.hero.position,
-                    direction * 3.0,
+                    direction * 3.0 * power,
                     false,
                     self.anchor.is_open(),
                 );
@@ -626,7 +666,7 @@ impl MatchState {
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {
                 self.hero.statuses.push(StatusEffect::Shield {
-                    amount: self.hero.definition.health * 0.18,
+                    amount: self.hero.definition.health * 0.18 * power,
                     remaining: 2.5,
                 });
                 self.events.push(SimEvent::ShieldApplied);
@@ -634,7 +674,7 @@ impl MatchState {
             AbilityId::SableSnaringLine | AbilityId::IoneGroundSlow => {
                 self.enemy.statuses.push(StatusEffect::Slowed {
                     multiplier: 0.45,
-                    remaining: 3.0,
+                    remaining: 3.0 * power,
                 });
                 self.events.push(SimEvent::ZoneCreated);
             }
@@ -642,7 +682,7 @@ impl MatchState {
                 if self.hero.position.distance(self.enemy.position)
                     <= self.hero.definition.attack_range + 4.0
                 {
-                    self.enemy.health -= self.hero.definition.attack_damage * 2.2;
+                    self.enemy.health -= self.hero.definition.attack_damage * 2.2 * power;
                 }
                 self.events.push(SimEvent::ZoneCreated);
             }
@@ -660,4 +700,27 @@ impl MatchState {
             self.events.push(SimEvent::LevelUp);
         }
     }
+}
+
+impl HeroState {
+    fn ability_index(&self, ability: AbilityId) -> Option<usize> {
+        self.definition
+            .abilities
+            .iter()
+            .position(|definition| definition.id == ability)
+    }
+
+    pub fn abilities(&self) -> impl Iterator<Item = (&AbilityDefinition, &AbilityState)> {
+        self.definition.abilities.iter().zip(&self.ability_states)
+    }
+}
+
+fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
+    hero.abilities
+        .iter()
+        .map(|ability| AbilityState {
+            rank: usize::from(ability.ranks.first().is_some_and(|rank| rank.level <= 1)),
+            cooldown: 0.0,
+        })
+        .collect()
 }

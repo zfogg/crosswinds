@@ -26,6 +26,8 @@ In the current arena, click the window to capture the mouse and aim with the cen
 
 Stand inside Gale Reach’s storm anchor ring for two seconds without an enemy hero to open the middle shortcut. Both teams can cross for 18 seconds. When it closes, units on the crossing can finish, and approaching minions reroute via the bypass. The anchor takes 12 seconds to recharge.
 
+Use 1–4 to cast abilities and F1–F4 to spend a skill point on the matching slot. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6. Each slot has its own cooldown and shows its rank in the HUD.
+
 The `crosswinds-sim` crate is intentionally window-free and owns match state, vitals, combat commands, XP, cores, waves, and the anchor clock. The Bevy client is a presentation shell over that model, leaving a clean seam for a future authoritative `crosswinds-server`.
 
 The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.

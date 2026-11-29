@@ -28,7 +28,7 @@ fn roster_has_three_distinct_roles() {
 fn ability_rejects_without_mana_and_casts_with_mana() {
     let mut state = MatchState::new(HeroId::Ione);
     state.hero.mana = 0.0;
-    assert!(!state.cast(AbilityId::IoneStormZone));
+    assert!(!state.cast(AbilityId::IoneShield));
     assert!(state.events.contains(&SimEvent::NotEnoughMana));
     state.hero.mana = 100.0;
     assert!(state.cast(AbilityId::IoneShield));
@@ -47,16 +47,23 @@ fn level_up_grants_a_skill_point() {
 fn every_hero_kit_has_distinct_costs() {
     for hero in HeroDefinition::roster() {
         assert_eq!(hero.abilities.len(), 4);
-        for (index, &(ability, cost)) in hero.abilities.iter().enumerate() {
+        for (index, ability) in hero.abilities.iter().enumerate() {
+            let cost = ability.mana;
             assert!(cost.is_finite() && cost > 0.0);
             assert!(
                 hero.abilities[..index]
                     .iter()
-                    .all(|&(other, other_cost)| other != ability && other_cost != cost)
+                    .all(|other| other.id != ability.id && other.mana != cost)
             );
             let mut state = MatchState::new(hero.id);
             let before = state.hero.mana;
-            assert!(state.cast(ability));
+            if ability.ranks[0].level > 1 {
+                state.grant_xp(1500.0);
+                assert!(state.apply_command(MatchCommand::RankUp {
+                    ability: ability.id
+                }));
+            }
+            assert!(state.cast(ability.id));
             assert_eq!(state.hero.mana, before - cost);
         }
     }

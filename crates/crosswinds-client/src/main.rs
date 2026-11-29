@@ -216,6 +216,14 @@ fn sample_input(
         KeyCode::Digit3,
         KeyCode::Digit4,
     ];
+    let upgrades = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
+    for (key, ability) in upgrades.into_iter().zip(&game.0.hero.definition.abilities) {
+        if keys.just_pressed(key) {
+            input.pending.push(MatchCommand::RankUp {
+                ability: ability.id,
+            });
+        }
+    }
     let mouse_attack = look.attack_ready && mouse.just_pressed(MouseButton::Left);
     let keyboard_attack = keys.just_pressed(KeyCode::Space);
     if !mouse_attack && !keyboard_attack && !slots.iter().any(|&key| keys.just_pressed(key)) {
@@ -236,9 +244,11 @@ fn sample_input(
     if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
     }
-    for (key, &(ability, _)) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
+    for (key, ability) in slots.into_iter().zip(&game.0.hero.definition.abilities) {
         if keys.just_pressed(key) {
-            input.pending.push(MatchCommand::Cast { ability });
+            input.pending.push(MatchCommand::Cast {
+                ability: ability.id,
+            });
         }
     }
 }
@@ -375,8 +385,26 @@ fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
         AnchorState::Open { .. } => "OPEN",
         AnchorState::Cooling { .. } => "COOLDOWN",
     };
+    let abilities = hero
+        .abilities()
+        .enumerate()
+        .map(|(i, (ability, state))| {
+            let status = if state.rank == 0 {
+                ability
+                    .ranks
+                    .first()
+                    .map_or_else(|| "locked".to_owned(), |rank| format!("Lv {}", rank.level))
+            } else if state.cooldown > 0.0 {
+                format!("R{} · {:.1}s", state.rank, state.cooldown)
+            } else {
+                format!("R{}", state.rank)
+            };
+            format!("[{}] {} {}", i + 1, ability.name, status)
+        })
+        .collect::<Vec<_>>()
+        .join("    ");
     **label = format!(
-        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  CD {:.1}s  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}  [WASD] move [LMB] attack [1-4] abilities",
+        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}\n{}\n[WASD] move  [LMB] attack  [1–4] cast  [F1–F4] upgrade",
         hero.definition.name,
         hero.health,
         hero.definition.health,
@@ -384,10 +412,10 @@ fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
         hero.definition.mana,
         hero.level,
         hero.skill_points,
-        hero.ability_cooldown,
         anchor,
         game.0.anchor.seconds_remaining(),
         game.0.tide_core,
-        game.0.gale_core
+        game.0.gale_core,
+        abilities
     );
 }
