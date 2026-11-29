@@ -20,10 +20,12 @@ PALETTE = {
     "basalt": ((0.092, 0.137, 0.16), 0.08, 0.86),
     "slate": ((0.19, 0.26, 0.31), 0.12, 0.81),
     "high stone": ((0.29, 0.37, 0.43), 0.1, 0.80),
+    "aqueduct trim": ((0.39, 0.51, 0.57), 0.12, 0.72),
     "causeway": ((0.33, 0.30, 0.24), 0.04, 0.90),
     "sandstone": ((0.52, 0.43, 0.28), 0.09, 0.86),
     "dock wood": ((0.26, 0.145, 0.087), 0.04, 0.88),
     "pale wood": ((0.38, 0.23, 0.13), 0.05, 0.85),
+    "red cedar": ((0.41, 0.17, 0.094), 0.03, 0.89),
     "bronze": ((0.53, 0.30, 0.12), 0.68, 0.42),
     "verdigris": ((0.11, 0.32, 0.30), 0.52, 0.55),
     "signal glass": ((0.19, 0.76, 0.83), 0.18, 0.31),
@@ -132,21 +134,76 @@ def cliff_spur(start, end, width, thickness, index):
             geometry(material, top, [points[i] for i in (a, b, b + 8, a + 8)], [(0, 1, 2, 3)])
 
 
-def cover(center, size, index):
+def cover(center, size):
     width, height, depth = size
-    kind = "dock wood" if 8 <= index <= 11 else "slate"
-    trim = "pale wood" if kind == "dock wood" else "high stone"
-    box(center, size, kind)
+    box(center, size, "slate")
     for side in (-1, 1):
         for y in (-0.42, 0.43):
             box(center + UP * (height * y) + SOUTH * (side * (depth * 0.5 - 0.01)),
                 (width * 0.96, 0.16, 0.03), "bronze")
         for col in (-0.28, 0.28):
             box(center + EAST * (col * width) + SOUTH * (side * depth * 0.5),
-                (0.13, height * 0.69, 0.04), trim)
-        if kind != "dock wood":
-            box(center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
-                (0.34, 0.13, 0.045), "verdigris")
+                (0.13, height * 0.69, 0.04), "high stone")
+        box(center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
+            (0.34, 0.13, 0.045), "verdigris")
+
+
+def aqueduct_pier(center, size, rng):
+    width, height, depth = size
+    base = center - UP * (height * 0.5)
+    box(center, size, "basalt")
+    for row in range(7):
+        level = (row + 0.5) * height / 7
+        joints = [-0.49, -0.13, 0.25, 0.49] if row % 2 else [-0.49, -0.30, 0.07, 0.49]
+        for face in (-1, 1):
+            for column, (a, b) in enumerate(zip(joints, joints[1:])):
+                material = "aqueduct trim" if (column + row) % 4 == 0 else "high stone"
+                point = base + UP * level + EAST * (width * (a + b) * 0.5)
+                point += SOUTH * (face * (depth * 0.5 - 0.012))
+                box(point, ((b - a) * width - 0.055, height / 7 - 0.047, 0.038), material)
+    top = base + UP * height
+    box(top - UP * 0.05, (width, 0.16, depth), "aqueduct trim")
+    # The ruined sides expose the bronze water trough.
+    box(top + UP * 0.13, (width * 0.78, 0.14, depth * 0.43), "bronze")
+    for side in (-1, 1):
+        rise = rng.uniform(0.64, 1.33)
+        foot = top + EAST * (width * side * 0.29)
+        tip = foot + UP * rise
+        beam(foot, tip, 0.37, depth * 0.73, "slate")
+        box(tip, (0.48, 0.13, depth * 0.78), "aqueduct trim")
+        box(tip + UP * 0.09, (0.20, 0.11, 0.22), "signal glass")
+
+
+def warehouse_wall(center, size):
+    width, height, depth = size
+    base = center - UP * (height * 0.5)
+    box(center, size, "dock wood")
+    for face in (-1, 1):
+        wall = base + SOUTH * (face * (depth * 0.5 - 0.014))
+        for board in range(12):
+            y = height * (board + 0.5) / 12
+            material = "red cedar" if board % 3 else "pale wood"
+            box(wall + UP * y, (width * 0.97, height / 12 - 0.027, 0.051), material)
+        for post in (-0.45, -0.25, 0.25, 0.45):
+            box(wall + UP * (height * 0.5) + EAST * (post * width),
+                (0.15, height * 0.93, 0.095), "dock wood")
+        for door in (-1, 1):
+            middle = wall + EAST * (door * width * 0.12)
+            box(middle + UP * (height * 0.39), (width * 0.21, height * 0.72, 0.078), "dock wood")
+            beam(middle + UP * 0.19 - EAST * (width * door * 0.10),
+                 middle + UP * (height * 0.70) + EAST * (width * door * 0.10),
+                 0.089, 0.092, "verdigris")
+            box(middle + UP * (height * 0.43) - EAST * (door * width * 0.07),
+                (0.10, 0.17, 0.11), "bronze")
+        box(wall + UP * (height * 0.84), (width * 0.66, 0.09, 0.10), "bronze")
+    ridge = base + UP * (height + 0.50)
+    for side in (-1, 1):
+        eave = base + UP * height + SOUTH * (side * depth * 0.5)
+        slope = (ridge - eave).normalized()
+        box((ridge + eave) * 0.5, (width, 0.11, (ridge - eave).length),
+            "verdigris", (EAST, slope.cross(EAST), slope))
+    beam(ridge - EAST * (width * 0.5), ridge + EAST * (width * 0.5),
+         0.13, 0.13, "bronze")
 
 
 def bell_court(foot_a, foot_b):
@@ -180,6 +237,7 @@ def bell_court(foot_a, foot_b):
     lathe(bell, profile, "bronze")
     lathe(bell, [(0.15, 0.88), (0.24, 0.82)], "verdigris")
     beam(bell + UP * 1.18, crown + UP * 0.22, 0.12, 0.12, "verdigris")
+    compass_rose(Vector((midpoint.x, 0.085, midpoint.z)))
 
 
 def dock_crane(center, size):
@@ -249,19 +307,15 @@ def build():
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
     assert len(solids) == 22, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
-        cover(center, size, index)
+        if index < 4:
+            aqueduct_pier(center, size, rng)
+        elif 8 <= index <= 11:
+            warehouse_wall(center, size)
+        else:
+            cover(center, size)
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
     for index in (8, 9):
         dock_crane(*solids[index])
-    for center, size in solids[:4]:
-        top = center + UP * (size[1] * 0.5)
-        # Ruined aqueduct piers end at different heights, with exposed gilt channels.
-        for side in (-1, 1):
-            height = rng.uniform(0.7, 1.5)
-            end = top + EAST * (size[0] * side * 0.29) + UP * height
-            beam(end - UP * height, end, 0.51, 0.62, "slate")
-            box(end, (0.64, 0.12, 0.68), "bronze")
-            box(end + UP * 0.12, (0.12, 0.18, 0.12), "signal glass")
 
     materials = {}
     for name, (color, metal, roughness) in PALETTE.items():
