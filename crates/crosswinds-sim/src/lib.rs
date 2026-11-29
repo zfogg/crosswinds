@@ -131,6 +131,8 @@ pub struct PlayerSettings {
     pub move_left: String,
     pub move_right: String,
     pub ability_keys: [String; 4],
+    #[serde(default = "default_rank_keys")]
+    pub rank_keys: [String; 4],
     pub basic_attack: String,
     pub mouse_sensitivity: f32,
     pub invert_y: bool,
@@ -150,6 +152,7 @@ impl Default for PlayerSettings {
             move_left: "A".into(),
             move_right: "D".into(),
             ability_keys: ["1".into(), "2".into(), "3".into(), "4".into()],
+            rank_keys: default_rank_keys(),
             basic_attack: "Space".into(),
             mouse_sensitivity: 1.0,
             invert_y: false,
@@ -161,6 +164,10 @@ impl Default for PlayerSettings {
             vsync: false,
         }
     }
+}
+
+fn default_rank_keys() -> [String; 4] {
+    ["F1", "F2", "F3", "F4"].map(str::to_owned)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

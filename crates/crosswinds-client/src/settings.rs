@@ -291,6 +291,8 @@ mod tests {
             KeyBinding::from_key(KeyCode::KeyS).unwrap(),
         );
         assert_eq!(settings.bindings().get(Control::Back).label(), "1");
+        settings.rebind(Control::Rank(0), KeyBinding::from_key(KeyCode::F3).unwrap());
+        assert_eq!(settings.bindings().get(Control::Rank(2)).label(), "F1");
         settings.change(|values| {
             values.invert_y = true;
             values.camera_shake = false;
@@ -327,9 +329,15 @@ mod tests {
 
     #[test]
     fn shipped_settings_match_defaults() {
-        let defaults: PlayerSettings =
-            ron::from_str(include_str!("../../../assets/settings.ron")).unwrap();
+        let shipped = include_str!("../../../assets/settings.ron");
+        let defaults: PlayerSettings = ron::from_str(shipped).unwrap();
         assert_eq!(defaults, PlayerSettings::default());
+        let partial = shipped
+            .lines()
+            .filter(|line| !line.contains("rank_keys:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(ron::from_str::<PlayerSettings>(&partial).unwrap(), defaults);
     }
 
     #[test]

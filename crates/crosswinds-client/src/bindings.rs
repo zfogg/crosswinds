@@ -9,9 +9,10 @@ pub(crate) enum Control {
     Right,
     Attack,
     Ability(usize),
+    Rank(usize),
 }
 
-pub(crate) const ALL: [Control; 9] = [
+pub(crate) const ALL: [Control; 13] = [
     Control::Forward,
     Control::Back,
     Control::Left,
@@ -21,6 +22,10 @@ pub(crate) const ALL: [Control; 9] = [
     Control::Ability(1),
     Control::Ability(2),
     Control::Ability(3),
+    Control::Rank(0),
+    Control::Rank(1),
+    Control::Rank(2),
+    Control::Rank(3),
 ];
 
 impl Control {
@@ -32,6 +37,7 @@ impl Control {
             Self::Right => "Move right".into(),
             Self::Attack => "Basic attack".into(),
             Self::Ability(slot) => format!("Ability {}", slot + 1),
+            Self::Rank(slot) => format!("Rank ability {}", slot + 1),
         }
     }
 
@@ -43,6 +49,7 @@ impl Control {
             Self::Right => &values.move_right,
             Self::Attack => &values.basic_attack,
             Self::Ability(slot) => &values.ability_keys[slot],
+            Self::Rank(slot) => &values.rank_keys[slot],
         }
     }
 
@@ -54,6 +61,7 @@ impl Control {
             Self::Right => &mut values.move_right,
             Self::Attack => &mut values.basic_attack,
             Self::Ability(slot) => &mut values.ability_keys[slot],
+            Self::Rank(slot) => &mut values.rank_keys[slot],
         }
     }
 }
@@ -166,6 +174,12 @@ const OPTIONS: &[KeyBinding] = {
         KeyBinding("7", Digit7, Some(Numpad7)),
         KeyBinding("8", Digit8, Some(Numpad8)),
         KeyBinding("9", Digit9, Some(Numpad9)),
+        KeyBinding("F1", F1, None),
+        KeyBinding("F2", F2, None),
+        KeyBinding("F3", F3, None),
+        KeyBinding("F4", F4, None),
+        KeyBinding("F5", F5, None),
+        KeyBinding("F12", F12, None),
         KeyBinding("Up", ArrowUp, None),
         KeyBinding("Down", ArrowDown, None),
         KeyBinding("Left", ArrowLeft, None),

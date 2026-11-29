@@ -24,6 +24,7 @@ enum Readout {
     Summary,
     Vitals,
     Ability(usize),
+    RankBinding(usize),
 }
 
 #[derive(Component, Clone, Copy)]
@@ -152,7 +153,8 @@ fn spawn(mut commands: Commands) {
                             ))
                             .with_children(|button| {
                                 button.spawn((
-                                    Text::new(format!("+ Rank  F{}", index + 1)),
+                                    Readout::RankBinding(index),
+                                    Text::default(),
                                     font(11.0),
                                     TextColor(TEXT),
                                 ));
@@ -289,6 +291,12 @@ fn refresh(
                             definition.name
                         )
                     })
+            }
+            Readout::RankBinding(slot) => {
+                format!(
+                    "+ Rank  {}",
+                    settings.bindings().get(Control::Rank(slot)).label()
+                )
             }
         };
         if **text != updated {

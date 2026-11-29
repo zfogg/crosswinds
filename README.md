@@ -13,7 +13,7 @@ cargo run -p crosswinds-client
 cargo test --workspace
 ```
 
-Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and ability keys. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
+Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.
 - F10 selects `FullscreenWindowed`, a maximized window with a native title bar and borders. The client renders at the resulting physical client-area size.
@@ -31,7 +31,7 @@ Minions march their permanent lanes and trade blows with enemy waves. Damage an 
 
 Mana regenerates while you’re alive. Return to your team’s core to recover health.
 
-Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
+Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot by default. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
 
 Casts lock the aim direction or ground target when their windup starts. You can move while casting. A cast spends mana and starts its cooldown when it releases. Dying or losing a valid ground target during the windup cancels the cast for free. Recovery briefly blocks another attack or cast.
 

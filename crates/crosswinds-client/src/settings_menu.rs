@@ -96,7 +96,11 @@ fn button(
             action,
             BackgroundColor(BASE),
             Node {
-                min_height: Val::Px(31.0),
+                min_height: Val::Px(if matches!(action, Action::Bind(_)) {
+                    26.0
+                } else {
+                    31.0
+                }),
                 width,
                 padding: UiRect::horizontal(Val::Px(6.0)),
                 align_items: AlignItems::Center,

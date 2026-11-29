@@ -245,9 +245,8 @@ fn sample_input(
             input.placement = Some(id);
         }
     }
-    let upgrades = [KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4];
-    for (key, ability) in upgrades.into_iter().zip(&game.0.hero.definition.abilities) {
-        if keys.just_pressed(key) {
+    for (slot, ability) in game.0.hero.definition.abilities.iter().enumerate() {
+        if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
             });
@@ -610,7 +609,7 @@ mod input_tests {
     }
 
     #[test]
-    fn match_input_uses_rebound_movement_and_ability_keys() {
+    fn match_input_uses_rebound_movement_cast_and_rank_keys() {
         let mut app = App::new();
         let mut look = ShoulderLook::default();
         look.captured = true;
@@ -623,6 +622,10 @@ mod input_tests {
             Control::Ability(0),
             bindings::KeyBinding::from_key(KeyCode::KeyQ).unwrap(),
         );
+        settings.rebind(
+            Control::Rank(1),
+            bindings::KeyBinding::from_key(KeyCode::F5).unwrap(),
+        );
         app.insert_resource(look)
             .insert_resource(settings)
             .insert_resource(Game(MatchState::new(HeroId::Sable)))
@@ -633,6 +636,9 @@ mod input_tests {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::KeyE);
         keys.press(KeyCode::KeyQ);
+        keys.press(KeyCode::F5);
+        keys.press(KeyCode::F2);
+        keys.press(KeyCode::F3);
         app.update();
         let input = app.world().resource::<PlayerInput>();
         assert!(input.movement.x > 0.99);
@@ -642,6 +648,18 @@ mod input_tests {
                 ability: AbilityId::SablePiercingShot
             }
         )));
+        let upgrades: Vec<_> = input
+            .pending
+            .iter()
+            .filter_map(|command| match *command {
+                MatchCommand::RankUp { ability } => Some(ability),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            upgrades,
+            [AbilityId::SableSidestep, AbilityId::SableSnaringLine]
+        );
     }
 
     #[test]
