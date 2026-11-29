@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import bpy
+import bmesh
 from mathutils import Vector
 
 
@@ -18,6 +19,8 @@ SOUTH = Vector((0, 0, 1))
 
 PALETTE = {
     "basalt": ((0.092, 0.137, 0.16), 0.08, 0.86),
+    "wet basalt": ((0.049, 0.086, 0.104), 0.15, 0.68),
+    "basalt strata": ((0.163, 0.219, 0.242), 0.08, 0.86),
     "slate": ((0.19, 0.26, 0.31), 0.12, 0.81),
     "high stone": ((0.29, 0.37, 0.43), 0.1, 0.80),
     "aqueduct trim": ((0.39, 0.51, 0.57), 0.12, 0.72),
@@ -161,6 +164,26 @@ def cover(center, size):
                 (0.13, height * 0.69, 0.04), "high stone")
         box(center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
             (0.34, 0.13, 0.045), "verdigris")
+
+
+def basalt_outcrop(center, size, profile):
+    """Export the same convex rock profile that Avian uses for collision."""
+    mirror = -1 if center.x > 0 else 1
+    rock = bmesh.new()
+    for (x, y, z) in profile:
+        rock.verts.new(center + Vector((x * size[0] * mirror, y * size[1], z * size[2] * mirror)))
+    bmesh.ops.convex_hull(rock, input=list(rock.verts))
+    bmesh.ops.recalc_face_normals(rock, faces=list(rock.faces))
+    for face in rock.faces:
+        points = [vertex.co for vertex in face.verts]
+        if face.normal.y >= 0.65:
+            material = "slate" if abs(face.normal.x) < 0.38 else "basalt strata"
+        elif face.calc_center_median().y < -2.0:
+            material = "wet basalt"
+        else:
+            material = "basalt"
+        geometry(material, center, points, [tuple(range(len(points)))])
+    rock.free()
 
 
 def aqueduct_pier(center, size, rng):
@@ -417,8 +440,9 @@ def build():
                 cliff_spur(start, end, float(width), float(thickness), count)
             count += 1
 
+    cover_pattern = r"center: (\([^)]+\)), size: (\([^)]+\))"
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
-              re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
+              re.findall(cover_pattern, section("cover", "outcrops"))]
     assert len(solids) == 44, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
@@ -438,6 +462,11 @@ def build():
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
     for index in (24, 25):
         dock_crane(*solids[index])
+    outcrops = SOURCE.split("    outcrops:", 1)[1].split("    lanes:", 1)[0]
+    profile_rows = re.search(r"profile:\s*(\[[^\]]+\])", outcrops)[1]
+    profile = ast.literal_eval(profile_rows)
+    for center, size in re.findall(cover_pattern, outcrops):
+        basalt_outcrop(Vector(ast.literal_eval(center)), ast.literal_eval(size), profile)
 
     materials = {}
     for name, (color, metal, roughness) in PALETTE.items():

@@ -89,6 +89,23 @@ impl TerrainQueries {
                 COVER,
             );
         }
+        for placement in &map.outcrops.placements {
+            let center = Vec3::from_array(placement.center);
+            let mut scale = Vec3::from_array(placement.size);
+            if center.x > 0.0 {
+                scale.x = -scale.x;
+                scale.z = -scale.z;
+            }
+            let points: Vec<_> = map
+                .outcrops
+                .profile
+                .iter()
+                .map(|point| Vec3::from_array(*point) * scale)
+                .collect();
+            let collider =
+                Collider::convex_hull(&points).expect("rock profile must enclose a volume");
+            insert(center, Quat::IDENTITY, collider, COVER);
+        }
         let anchor = map.anchor();
         insert(
             Vec3::from_array(anchor.position),

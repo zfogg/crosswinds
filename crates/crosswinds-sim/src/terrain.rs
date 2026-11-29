@@ -31,6 +31,12 @@ pub struct TerrainBox {
     pub size: [f32; 3],
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RockOutcrops {
+    pub profile: Vec<[f32; 3]>,
+    pub placements: Vec<TerrainBox>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Terrain {
     pub bounds: [f32; 2],
@@ -46,6 +52,8 @@ pub struct Terrain {
     #[serde(skip)]
     queries: OnceLock<TerrainQueries>,
     cover: Vec<TerrainBox>,
+    #[serde(default)]
+    pub(crate) outcrops: RockOutcrops,
     pub lanes: Vec<Lane>,
     pub connections: Vec<Vec<[f32; 3]>>,
     pub cores: Vec<CoreSite>,
@@ -434,6 +442,24 @@ mod tests {
                     .collect();
                 assert_eq!(actual, expected, "at {point}");
             }
+        }
+    }
+
+    #[test]
+    fn rock_spires_stop_shots_at_the_convex_mesh() {
+        let map = Terrain::gale_reach();
+        for side in [-1.0, 1.0] {
+            let center = Vec3::new(side * 10.0, 2.0, side * -115.0);
+            let cast_down = |point: Vec3| {
+                map.sphere_cast(
+                    (point + Vec3::Y * 9.0).to_array(),
+                    point.to_array(),
+                    crate::PROJECTILE_RADIUS,
+                )
+            };
+            assert!(cast_down(center).is_some());
+            let empty_corner = center + Vec3::new(-side * 8.55, 0.0, -side * 7.2);
+            assert!(cast_down(empty_corner).is_none());
         }
     }
 
