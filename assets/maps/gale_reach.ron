@@ -7,10 +7,21 @@
     ],
     lanes: [
         (id: "west_lane", waypoints: [(-18.0, 0.0, -7.0), (18.0, 0.0, -7.0)]),
-        (id: "squall_lane", waypoints: [(-7.0, 0.0, 0.0), (7.0, 0.0, 0.0)]),
+        (
+            id: "squall_lane",
+            waypoints: [(-7.0, 0.0, 0.0), (7.0, 0.0, 0.0)],
+            bypass: Some([(-7.0, 0.0, 0.0), (-7.0, 0.0, 5.0), (7.0, 0.0, 5.0), (7.0, 0.0, 0.0)]),
+        ),
         (id: "east_lane", waypoints: [(-18.0, 0.0, 7.0), (18.0, 0.0, 7.0)]),
     ],
-    anchor: (position: (0.0, 0.0, 0.0), open_seconds: 18.0, closed_seconds: 12.0),
+    anchor: (
+        position: (-2.9, 0.0, 0.0),
+        radius: 1.65,
+        capture_seconds: 2.0,
+        open_seconds: 18.0,
+        cooldown_seconds: 12.0,
+        deck: (center: (0.0, 1.2, 0.0), size: (2.8, 2.4, 2.8)),
+    ),
     cores: [(team: Tide, position: (-15.0, 0.0, 0.0)), (team: Gale, position: (15.0, 0.0, 0.0))],
 )
 

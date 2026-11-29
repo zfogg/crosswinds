@@ -4,9 +4,11 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+mod anchor;
 mod minions;
 mod projectiles;
 mod terrain;
+pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction, unit_hit_fraction};
@@ -157,6 +159,8 @@ pub enum SimEvent {
     NotEnoughMana,
     LevelUp,
     AnchorOpened,
+    AnchorCaptured(Team),
+    AnchorClosed,
     Dash,
     ShieldApplied,
     ZoneCreated,
@@ -167,8 +171,7 @@ pub struct MatchState {
     pub time: f32,
     pub hero: HeroState,
     pub enemy: HeroState,
-    pub anchor_open: bool,
-    pub anchor_timer: f32,
+    pub anchor: AnchorState,
     pub events: Vec<SimEvent>,
     pub tide_core: f32,
     pub gale_core: f32,
@@ -243,8 +246,7 @@ impl MatchState {
                 ability_cooldown: 0.0,
                 statuses: Vec::new(),
             },
-            anchor_open: false,
-            anchor_timer: 12.0,
+            anchor: AnchorState::Ready,
             events: Vec::new(),
             tide_core: 1000.0,
             gale_core: 1000.0,
@@ -278,17 +280,20 @@ impl MatchState {
                 *remaining > 0.0
             }
         });
-        self.anchor_timer -= dt;
-        if self.anchor_timer <= 0.0 {
-            self.anchor_open = !self.anchor_open;
-            self.anchor_timer = if self.anchor_open { 18.0 } else { 12.0 };
-            self.events.push(SimEvent::AnchorOpened);
-        }
+        self.anchor.update(
+            dt,
+            &Terrain::gale_reach().anchor,
+            (self.hero.health > 0.0).then_some(self.hero.position),
+            (self.enemy.health > 0.0).then_some(self.enemy.position),
+            &mut self.events,
+        );
         self.waves
             .units
             .iter_mut()
             .for_each(|unit| unit.previous = unit.position);
-        let (tide_damage, gale_damage) = self.waves.tick(dt, Terrain::gale_reach());
+        let (tide_damage, gale_damage) =
+            self.waves
+                .tick(dt, Terrain::gale_reach(), self.anchor.is_open());
         self.tide_core = (self.tide_core - tide_damage).max(0.0);
         self.gale_core = (self.gale_core - gale_damage).max(0.0);
         let enemy_start = self.enemy.position;
@@ -298,6 +303,7 @@ impl MatchState {
                 self.enemy.position,
                 retreat.clamp_length_max(4.8 * dt),
                 true,
+                self.anchor.is_open(),
             );
             self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
         }
@@ -550,6 +556,7 @@ impl MatchState {
                         self.hero.position,
                         direction * 0.12,
                         true,
+                        self.anchor.is_open(),
                     );
                     true
                 } else {
@@ -609,8 +616,12 @@ impl MatchState {
                 } else {
                     forward
                 };
-                self.hero.position =
-                    Terrain::gale_reach().move_capsule(self.hero.position, direction * 3.0, false);
+                self.hero.position = Terrain::gale_reach().move_capsule(
+                    self.hero.position,
+                    direction * 3.0,
+                    false,
+                    self.anchor.is_open(),
+                );
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {

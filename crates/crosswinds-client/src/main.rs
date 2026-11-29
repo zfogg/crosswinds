@@ -68,6 +68,7 @@ fn main() {
             (
                 present_actors,
                 present_field,
+                present_bridge,
                 update_hud,
                 reticle::update_reticle,
             ),
@@ -331,11 +332,49 @@ fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
     }
 }
 
+fn present_bridge(game: Res<Game>, mut gizmos: Gizmos) {
+    let site = &Terrain::gale_reach().anchor;
+    let anchor = Vec3::from_array(site.position) + Vec3::Y * 0.075;
+    let open = game.0.anchor.is_open();
+    let color = if open {
+        Color::srgb(0.25, 0.85, 1.0)
+    } else {
+        Color::srgb(1.0, 0.65, 0.25)
+    };
+    let ring = |segment| {
+        let angle = segment as f32 * std::f32::consts::TAU / 24.0;
+        anchor + Vec3::new(angle.cos(), 0.0, angle.sin()) * site.radius
+    };
+    for i in 0..24 {
+        gizmos.line(ring(i), ring(i + 1), color);
+    }
+    let [x, _, z] = site.deck.center;
+    let [width, _, depth] = site.deck.size;
+    for i in 0..=8 {
+        if open || i == 0 || i == 8 {
+            let x = x + width * (i as f32 / 8.0 - 0.5);
+            gizmos.line(
+                Vec3::new(x, 0.09, z - depth * 0.5),
+                Vec3::new(x, 0.09, z + depth * 0.5),
+                color,
+            );
+        }
+    }
+}
+
 fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
     let Ok(mut label) = labels.single_mut() else {
         return;
     };
     let hero = &game.0.hero;
+    use crosswinds_sim::AnchorState;
+    let anchor = match game.0.anchor {
+        AnchorState::Ready => "CAPTURE",
+        AnchorState::Capturing { .. } => "CAPTURING",
+        AnchorState::Scheduled { .. } => "OPENING",
+        AnchorState::Open { .. } => "OPEN",
+        AnchorState::Cooling { .. } => "COOLDOWN",
+    };
     **label = format!(
         "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  CD {:.1}s  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}  [WASD] move [LMB] attack [1-4] abilities",
         hero.definition.name,
@@ -346,8 +385,8 @@ fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
         hero.level,
         hero.skill_points,
         hero.ability_cooldown,
-        if game.0.anchor_open { "OPEN" } else { "CLOSED" },
-        game.0.anchor_timer,
+        anchor,
+        game.0.anchor.seconds_remaining(),
         game.0.tide_core,
         game.0.gale_core
     );

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use crate::Team;
+use crate::{AnchorSite, Team};
 use glam::Vec3;
 use parry3d::{
     math::{Pose, Vector},
@@ -25,12 +25,14 @@ pub struct Terrain {
     pub cover: Vec<TerrainBox>,
     pub lanes: Vec<Lane>,
     pub cores: Vec<CoreSite>,
+    pub anchor: AnchorSite,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Lane {
     pub id: String,
     pub waypoints: Vec<[f32; 3]>,
+    pub bypass: Option<Vec<[f32; 3]>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,7 +53,21 @@ impl Terrain {
     }
 
     pub fn lane_route(&self, lane: usize, team: Team) -> impl Iterator<Item = Vec3> + '_ {
-        let points = &self.lanes[lane].waypoints;
+        self.routed_lane(lane, team, true)
+    }
+
+    pub(crate) fn routed_lane(
+        &self,
+        lane: usize,
+        team: Team,
+        bridge: bool,
+    ) -> impl Iterator<Item = Vec3> + '_ {
+        let lane = &self.lanes[lane];
+        let points = if bridge {
+            &lane.waypoints
+        } else {
+            lane.bypass.as_ref().unwrap_or(&lane.waypoints)
+        };
         let team_order = (0..points.len()).map(move |i| {
             if team == Team::Tide {
                 i
@@ -82,8 +98,23 @@ impl Terrain {
             .min_by(f32::total_cmp)
     }
 
-    pub(crate) fn move_capsule(&self, start: Vec3, step: Vec3, slide: bool) -> Vec3 {
+    pub(crate) fn on_bridge(&self, position: Vec3) -> bool {
+        let deck = &self.anchor.deck;
+        let delta = position - Vec3::from_array(deck.center);
+        let x = (delta.x.abs() - deck.size[0] * 0.5).max(0.0);
+        let z = (delta.z.abs() - deck.size[2] * 0.5).max(0.0);
+        x * x + z * z <= HERO_CAPSULE_RADIUS * HERO_CAPSULE_RADIUS
+    }
+
+    pub(crate) fn move_capsule(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+    ) -> Vec3 {
         let capsule = Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, HERO_CAPSULE_RADIUS);
+        let closed_gate = (!bridge_open && !self.on_bridge(start)).then_some(&self.anchor.deck);
         let floor = Vec3::from_array(self.ground.center);
         let extents = Vec3::from_array(self.ground.size) * 0.5;
         let floor_limit = |target: Vec3| {
@@ -109,6 +140,7 @@ impl Terrain {
             let hit = self
                 .cover
                 .iter()
+                .chain(closed_gate)
                 .filter_map(|solid| solid.cast(position, delta, &capsule))
                 .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact));
             let Some(hit) = hit else {

@@ -36,16 +36,6 @@ fn ability_rejects_without_mana_and_casts_with_mana() {
 }
 
 #[test]
-fn anchor_opens_on_fixed_tick() {
-    let mut state = MatchState::new(HeroId::Brann);
-    for _ in 0..120 {
-        state.tick(0.1);
-    }
-    assert!(state.anchor_open);
-    assert!(state.events.contains(&SimEvent::AnchorOpened));
-}
-
-#[test]
 fn level_up_grants_a_skill_point() {
     let mut state = MatchState::new(HeroId::Sable);
     state.grant_xp(100.0);
@@ -166,6 +156,15 @@ fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
 #[test]
 fn clearing_the_middle_lane_lets_allied_minions_damage_the_core() {
     let mut state = MatchState::new(HeroId::Brann);
+    let site = &crosswinds_sim::Terrain::gale_reach().anchor;
+    state.hero.position = glam::Vec3::from_array(site.position) + glam::Vec3::Y;
+    for _ in 0..180 {
+        state.tick(1.0 / 60.0);
+        if state.anchor.is_open() {
+            break;
+        }
+    }
+    assert!(state.anchor.is_open());
     state.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
     for _ in 0..60 * 30 {
         state.apply_command(MatchCommand::BasicAttack);
