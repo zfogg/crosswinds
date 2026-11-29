@@ -4,6 +4,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+mod aim;
 mod anchor;
 mod bot;
 mod brann;
@@ -20,6 +21,7 @@ mod projectiles;
 mod terrain;
 mod towers;
 mod zones;
+pub use aim::{AimContact, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
@@ -32,6 +34,7 @@ pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
+pub const CORE_MAX_HEALTH: f32 = 1000.0;
 
 #[cfg(test)]
 fn test_arena() -> &'static Terrain {
@@ -349,8 +352,8 @@ impl MatchState {
             },
             anchor: AnchorState::Ready,
             events: Vec::new(),
-            tide_core: 1000.0,
-            gale_core: 1000.0,
+            tide_core: CORE_MAX_HEALTH,
+            gale_core: CORE_MAX_HEALTH,
             outcome: MatchOutcome::InProgress,
             aim_direction: map.spawn_heading(Team::Tide),
             aim_position: None,
@@ -683,37 +686,72 @@ impl MatchState {
             || self.map.on_bridge(self.enemy.position)
     }
 
-    /// Returns the first terrain or enemy-hero point under the camera reticle.
-    /// Combat still launches a fresh sweep from the caster.
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
+        self.aim_contact(camera_origin, ray_end).point.to_array()
+    }
+
+    pub fn aim_contact(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> AimContact {
         let start = Vec3::from_array(camera_origin);
         let end = Vec3::from_array(ray_end);
-        let wall = self
+        let mut nearest = self
             .map
             .sphere_cast_in_match(camera_origin, ray_end, 0.01, self.shortcut_active())
             .unwrap_or(1.0);
-        let hero = self
-            .enemy
-            .swept_hit(self.hero.team, start, end, self.enemy.position, 1.0)
-            .unwrap_or(1.0);
+        let mut target = None;
+        let mut consider = |hit: Option<f32>, vitals: TargetVitals| {
+            if let Some(hit) = hit.filter(|&hit| hit < nearest) {
+                nearest = hit;
+                target = Some(vitals);
+            }
+        };
+        let contact = |body: &dyn CombatBody| {
+            body.swept_hit(self.hero.team, start, end, body.hurtbox().position, 1.0)
+        };
+        consider(
+            contact(&self.enemy),
+            TargetVitals {
+                kind: TargetKind::Hero,
+                health: self.enemy.health,
+                max_health: self.enemy.definition.health,
+            },
+        );
+        for unit in &self.waves.units {
+            consider(
+                contact(unit),
+                TargetVitals {
+                    kind: TargetKind::Minion,
+                    health: unit.health,
+                    max_health: minions::MAX_HEALTH,
+                },
+            );
+        }
+        for tower in &self.towers {
+            consider(
+                contact(tower),
+                TargetVitals {
+                    kind: TargetKind::Tower(tower.line),
+                    health: tower.health,
+                    max_health: towers::MAX_HEALTH,
+                },
+            );
+        }
         let core = self.enemy_core_center();
-        let minions = self
-            .waves
-            .units
-            .iter()
-            .filter_map(|unit| unit.swept_hit(self.hero.team, start, end, unit.position, 1.0));
-        let contact = minions
-            .chain(
-                self.towers
-                    .iter()
-                    .filter(|tower| tower.team != self.hero.team && tower.health > 0.0)
-                    .filter_map(|tower| {
-                        tower.swept_hit(self.hero.team, start, end, tower.position, 1.0)
-                    }),
-            )
-            .chain(unit_hit_fraction(start, end, core, core, CORE_RADIUS))
-            .fold(wall.min(hero), f32::min);
-        start.lerp(end, contact).to_array()
+        if self.gale_core > 0.0 {
+            consider(
+                unit_hit_fraction(start, end, core, core, CORE_RADIUS),
+                TargetVitals {
+                    kind: TargetKind::Core {
+                        protected: self.core_is_protected(self.hero.team.opponent()),
+                    },
+                    health: self.gale_core,
+                    max_health: CORE_MAX_HEALTH,
+                },
+            );
+        }
+        AimContact {
+            point: start.lerp(end, nearest),
+            target,
+        }
     }
 
     fn move_or_farm_bot(&mut self, dt: f32) {
@@ -936,16 +974,13 @@ impl MatchState {
     }
 
     fn rank_up(&mut self, ability: AbilityId) -> bool {
+        if !self.hero.can_rank_up(ability) {
+            return false;
+        }
         let Some(index) = self.hero.ability_index(ability) else {
             return false;
         };
         let state = &mut self.hero.ability_states[index];
-        let Some(next) = self.hero.definition.abilities[index].ranks.get(state.rank) else {
-            return false;
-        };
-        if self.hero.skill_points == 0 || self.hero.level < next.level {
-            return false;
-        }
         self.hero.skill_points -= 1;
         state.rank += 1;
         self.events.push(SimEvent::AbilityRanked(ability));
@@ -1102,8 +1137,8 @@ impl MatchState {
 
     pub fn grant_xp(&mut self, amount: f32) {
         self.hero.xp += amount;
-        while self.hero.xp >= self.hero.level as f32 * 100.0 {
-            self.hero.xp -= self.hero.level as f32 * 100.0;
+        while self.hero.xp >= self.hero.xp_goal() {
+            self.hero.xp -= self.hero.xp_goal();
             self.hero.level += 1;
             self.hero.skill_points += 1;
             self.events.push(SimEvent::LevelUp);
@@ -1153,6 +1188,20 @@ impl CombatBody for HeroState {
 }
 
 impl HeroState {
+    pub fn xp_goal(&self) -> f32 {
+        self.level as f32 * 100.0
+    }
+
+    pub fn can_rank_up(&self, id: AbilityId) -> bool {
+        self.skill_points > 0
+            && self.abilities().any(|(ability, state)| {
+                ability.id == id
+                    && ability
+                        .ranks
+                        .get(state.rank)
+                        .is_some_and(|rank| self.level >= rank.level)
+            })
+    }
     pub fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
         if !self.is_alive() || self.attack_cooldown <= 0.0 {
             return 0.0;

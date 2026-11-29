@@ -10,6 +10,7 @@ const ATTACK_CADENCE: f32 = 0.80;
 const AGGRO_RANGE: f32 = 6.0;
 const AGGRO_SECONDS: f32 = 4.0;
 pub const MINION_RADIUS: f32 = 0.45;
+pub(crate) const MAX_HEALTH: f32 = 90.0;
 pub const CORE_RADIUS: f32 = 1.15;
 
 #[derive(Debug)]
@@ -180,7 +181,7 @@ impl Waves {
                         },
                         previous: position,
                         team,
-                        health: 90.0,
+                        health: MAX_HEALTH,
                         lane,
                         waypoint: 1,
                         attack_cooldown: 0.0,

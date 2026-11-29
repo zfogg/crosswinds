@@ -82,9 +82,9 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(16.0),
-                bottom: Val::Px(75.0),
+                bottom: Val::Px(12.0),
                 width: Val::Px(214.0),
-                max_width: Val::Percent(35.0),
+                max_width: Val::Percent(30.0),
                 padding: UiRect::all(Val::Px(5.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),

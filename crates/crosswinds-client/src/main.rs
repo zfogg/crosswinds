@@ -13,6 +13,7 @@ use crosswinds_sim::{
 mod avatar;
 mod deaths;
 mod fireball;
+mod hud;
 mod menu;
 mod minimap;
 mod minion_visual;
@@ -51,8 +52,6 @@ struct PlayerCollider;
 #[derive(Component)]
 struct CameraRig;
 #[derive(Component)]
-struct HudText;
-#[derive(Component)]
 struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
@@ -72,6 +71,7 @@ fn main() {
             }),
             PhysicsPlugins::default(),
             menu::MatchMenu,
+            hud::CombatHud,
             minimap::Minimap,
             fireball::Fireballs,
             deaths::DeathFeedback,
@@ -106,7 +106,6 @@ fn main() {
                 present_towers,
                 avatar::animate_joints,
                 scenery::animate_cores,
-                update_hud,
                 reticle::update_reticle,
             ),
         )
@@ -230,39 +229,6 @@ fn setup(
         Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
         Transform::from_translation(Vec3::from_array(terrain.hero_spawn(Team::Tide).to_array())),
     ));
-    commands.spawn((
-        Text::new("CROSSWINDS // GALE REACH"),
-        MatchHud,
-        Visibility::Hidden,
-        TextFont {
-            font_size: bevy::text::FontSize::Px(22.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.7, 0.9, 1.0)),
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(18.0),
-            left: Val::Px(24.0),
-            ..default()
-        },
-    ));
-    commands.spawn((
-        Text::new(""),
-        HudText,
-        MatchHud,
-        Visibility::Hidden,
-        TextFont {
-            font_size: bevy::text::FontSize::Px(16.0),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        Node {
-            position_type: PositionType::Absolute,
-            bottom: Val::Px(22.0),
-            left: Val::Px(24.0),
-            ..default()
-        },
-    ));
 }
 
 fn sample_input(
@@ -273,7 +239,11 @@ fn sample_input(
     mut input: ResMut<PlayerInput>,
 ) {
     if !look.captured {
-        *input = PlayerInput::default();
+        if look.hud_cursor {
+            input.movement = Vec3::ZERO;
+        } else {
+            *input = PlayerInput::default();
+        }
         return;
     }
     let pressed = |key| f32::from(u8::from(keys.pressed(key)));
@@ -305,15 +275,9 @@ fn sample_input(
         return;
     }
 
-    let origin = Vec3::from_array(game.0.hero.position.to_array());
-    let camera = look.camera(origin, game.0.shortcut_active());
-    let forward = *camera.forward();
-    let target = Vec3::from_array(game.0.aim_point(
-        camera.translation.to_array(),
-        (camera.translation + forward * 55.0).to_array(),
-    ));
+    let target = aim_at_reticle(&game.0, &look);
     input.pending.push(MatchCommand::AimAt {
-        point: target.to_array(),
+        point: target.point.to_array(),
     });
     if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
@@ -325,6 +289,15 @@ fn sample_input(
             });
         }
     }
+}
+
+fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
+    let origin = Vec3::from_array(game.hero.position.to_array());
+    let camera = look.camera(origin, game.shortcut_active());
+    game.aim_contact(
+        camera.translation.to_array(),
+        (camera.translation + *camera.forward() * 55.0).to_array(),
+    )
 }
 
 fn positions(game: &MatchState) -> PreviousPositions {
@@ -614,62 +587,6 @@ fn present_bridge(
             Visibility::Hidden
         });
     }
-}
-
-fn update_hud(mut labels: Query<&mut Text, With<HudText>>, game: Res<Game>) {
-    let Ok(mut label) = labels.single_mut() else {
-        return;
-    };
-    let hero = &game.0.hero;
-    use crosswinds_sim::AnchorState;
-    let anchor = match game.0.anchor {
-        AnchorState::Ready => "CAPTURE",
-        AnchorState::Capturing { .. } => "CAPTURING",
-        AnchorState::Scheduled { .. } => "OPENING",
-        AnchorState::Open { .. } => "OPEN",
-        AnchorState::Cooling { .. } => "COOLDOWN",
-    };
-    let abilities = hero
-        .abilities()
-        .enumerate()
-        .map(|(i, (ability, state))| {
-            let status = if state.rank == 0 {
-                ability
-                    .ranks
-                    .first()
-                    .map_or_else(|| "locked".to_owned(), |rank| format!("Lv {}", rank.level))
-            } else if state.cooldown > 0.0 {
-                format!("R{} · {:.1}s", state.rank, state.cooldown)
-            } else {
-                format!("R{}", state.rank)
-            };
-            format!("[{}] {} {}", i + 1, ability.name, status)
-        })
-        .collect::<Vec<_>>()
-        .join("    ");
-    let controls = if hero.health <= 0.0 {
-        format!(
-            "Respawning in {:.1}s",
-            hero.respawn_time_remaining(game.0.time)
-        )
-    } else {
-        "[WASD] move  [LMB] attack  [1-4] cast  [F1-F4] upgrade".into()
-    };
-    **label = format!(
-        "{}  HP {:03.0}/{:03.0}  MANA {:03.0}/{:03.0}  LVL {} (+{})  ANCHOR {} {:.1}s  CORES {:03.0}/{:03.0}\n{}\n{controls}",
-        hero.definition.name,
-        hero.health,
-        hero.definition.health,
-        hero.mana,
-        hero.definition.mana,
-        hero.level,
-        hero.skill_points,
-        anchor,
-        game.0.anchor.seconds_remaining(),
-        game.0.tide_core,
-        game.0.gale_core,
-        abilities
-    );
 }
 
 #[cfg(test)]

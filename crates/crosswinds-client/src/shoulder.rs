@@ -12,6 +12,7 @@ pub(crate) struct ShoulderLook {
     yaw: f32,
     pitch: f32,
     pub(crate) captured: bool,
+    pub(crate) hud_cursor: bool,
 }
 
 impl Default for ShoulderLook {
@@ -20,6 +21,7 @@ impl Default for ShoulderLook {
             yaw: -std::f32::consts::FRAC_PI_2,
             pitch: -0.16,
             captured: false,
+            hud_cursor: false,
         }
     }
 }
@@ -94,7 +96,8 @@ pub(crate) fn update_look(
         return;
     };
     let was_captured = look.captured;
-    look.captured = window.focused && !keys.just_pressed(KeyCode::Escape);
+    look.hud_cursor = window.focused && keys.pressed(KeyCode::Tab);
+    look.captured = window.focused && !look.hud_cursor && !keys.just_pressed(KeyCode::Escape);
     if look.captured && (!was_captured || window.physical_cursor_position().is_none()) {
         center_cursor(&mut window);
     }

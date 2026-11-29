@@ -1,5 +1,21 @@
 mod common;
 
+#[test]
+fn target_health_is_reported_for_the_first_visible_contact() {
+    let mut game =
+        crosswinds_sim::MatchState::on_map(crosswinds_sim::HeroId::Sable, common::arena());
+    let from = [-8.0, 1.0, -2.6];
+    let end = [1.0, 1.0, -2.6];
+    game.enemy.position = glam::Vec3::new(0.0, 1.0, -2.6);
+    assert!(game.aim_contact(from, end).target.is_none());
+    game.enemy.position.x = -6.0;
+    game.enemy.health = 185.0;
+    let visible = game.aim_contact(from, end).target.unwrap();
+    assert!(matches!(visible.kind, crosswinds_sim::TargetKind::Hero));
+    assert_eq!(visible.health, 185.0);
+    assert_eq!(visible.max_health, game.enemy.definition.health);
+}
+
 use crosswinds_sim::{HeroId, MatchCommand, MatchState, SimEvent};
 use glam::Vec3;
 

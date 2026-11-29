@@ -8,7 +8,7 @@ use crate::{
 };
 
 pub const TOWER_RADIUS: f32 = 0.9;
-const HEALTH: f32 = 240.0;
+pub(crate) const MAX_HEALTH: f32 = 240.0;
 const DAMAGE: f32 = 32.0;
 const COOLDOWN: f32 = 1.1;
 const CHARGE: f32 = 0.32;
@@ -84,7 +84,7 @@ impl Tower {
             team: site.team,
             line: site.line,
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
-            health: HEALTH,
+            health: MAX_HEALTH,
             cooldown: 0.0,
             charging: None,
         }
