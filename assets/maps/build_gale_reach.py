@@ -1,0 +1,266 @@
+"""Export the Gale Reach environment from its authoritative RON layout."""
+
+import ast
+import math
+import random
+import re
+from pathlib import Path
+
+import bpy
+from mathutils import Vector
+
+
+HERE = Path(__file__).resolve().parent
+SOURCE = (HERE / "gale_reach.ron").read_text(encoding="utf-8")
+UP = Vector((0, 1, 0))
+EAST = Vector((1, 0, 0))
+SOUTH = Vector((0, 0, 1))
+
+PALETTE = {
+    "basalt": ((0.092, 0.137, 0.16), 0.08, 0.86),
+    "slate": ((0.19, 0.26, 0.31), 0.12, 0.81),
+    "high stone": ((0.29, 0.37, 0.43), 0.1, 0.80),
+    "causeway": ((0.33, 0.30, 0.24), 0.04, 0.90),
+    "sandstone": ((0.52, 0.43, 0.28), 0.09, 0.86),
+    "dock wood": ((0.26, 0.145, 0.087), 0.04, 0.88),
+    "pale wood": ((0.38, 0.23, 0.13), 0.05, 0.85),
+    "bronze": ((0.53, 0.30, 0.12), 0.68, 0.42),
+    "verdigris": ((0.11, 0.32, 0.30), 0.52, 0.55),
+    "signal glass": ((0.19, 0.76, 0.83), 0.18, 0.31),
+}
+
+# Split batches into chunks so Bevy can cull distant scenery independently.
+batches = {}
+
+
+def section(name, next_name):
+    return SOURCE.split(f"    {name}: [", 1)[1].split(f"    {next_name}:", 1)[0]
+
+
+def geometry(title, center, vertices, faces):
+    chunk = (math.floor(center.x / 26), math.floor(center.z / 26), title)
+    points, polygons = batches.setdefault(chunk, ([], []))
+    offset = len(points)
+    # Blender's glTF exporter converts Z-up to the game's Y-up convention.
+    points.extend((point.x, -point.z, point.y) for point in vertices)
+    polygons.extend(tuple(index + offset for index in face) for face in faces)
+
+
+def box(center, size, material, axes=(EAST, UP, SOUTH)):
+    center = Vector(center)
+    x, y, z = (axis * extent * 0.5 for axis, extent in zip(axes, size))
+    points = [
+        center - x - y - z, center + x - y - z,
+        center + x + y - z, center - x + y - z,
+        center - x - y + z, center + x - y + z,
+        center + x + y + z, center - x + y + z,
+    ]
+    geometry(material, center, points, [
+        (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+        (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5),
+    ])
+
+
+def beam(start, end, width, depth, material):
+    direction = (end - start).normalized()
+    guide = EAST if abs(direction.dot(UP)) > 0.9 else UP
+    side = guide.cross(direction).normalized()
+    box((start + end) * 0.5, (width, depth, (end - start).length),
+        material, (side, direction.cross(side), direction))
+
+
+def lathe(center, profile, material, sides=28):
+    points = []
+    for height, radius in profile:
+        for side in range(sides):
+            angle = math.tau * side / sides
+            points.append(center + Vector((radius * math.cos(angle), height, radius * math.sin(angle))))
+    faces = []
+    for ring in range(len(profile) - 1):
+        for side in range(sides):
+            next_side = (side + 1) % sides
+            faces.append((ring * sides + side, (ring + 1) * sides + side,
+                          (ring + 1) * sides + next_side, ring * sides + next_side))
+    geometry(material, center, points, faces)
+
+
+def deck(start, end, width, thickness, palette, decorate, lift):
+    forward = (end - start).normalized()
+    across = UP.cross(forward).normalized()
+    normal = forward.cross(across)
+    axes = (across, normal, forward)
+    length = (end - start).length
+    top = (start + end) * 0.5 + UP * lift
+    surface, trim = palette
+    box(top - normal * (thickness * 0.5), (width, thickness, length), surface, axes)
+    if not decorate:
+        return
+    # Shallow relief and contraction joints follow the deck's actual slope.
+    accent = "verdigris" if surface == "high stone" else "bronze"
+    for side in (-1, 1):
+        box(top + across * (width * 0.44 * side) + normal * 0.008,
+            (0.12, 0.016, length * 0.94), accent, axes)
+    count = max(2, int(length / (0.82 if surface == "dock wood" else 1.65)))
+    span = length * 0.83
+    for index in range(count):
+        at = (index + 0.5) * span / count - span * 0.5
+        for side in (-1, 1):
+            center = top + forward * at + across * (width * side * 0.18) + normal * 0.009
+            tint = trim if (index + (side == 1)) % 4 != 0 else surface
+            box(center, (width * 0.32, 0.018, span / count - 0.046), tint, axes)
+
+
+def cover(center, size, index):
+    width, height, depth = size
+    kind = "dock wood" if 8 <= index <= 11 else "slate"
+    trim = "pale wood" if kind == "dock wood" else "high stone"
+    box(center, size, kind)
+    for side in (-1, 1):
+        for y in (-0.42, 0.43):
+            box(center + UP * (height * y) + SOUTH * (side * (depth * 0.5 - 0.01)),
+                (width * 0.96, 0.16, 0.03), "bronze")
+        for col in (-0.28, 0.28):
+            box(center + EAST * (col * width) + SOUTH * (side * depth * 0.5),
+                (0.13, height * 0.69, 0.04), trim)
+        if kind != "dock wood":
+            box(center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
+                (0.34, 0.13, 0.045), "verdigris")
+
+
+def bell_court(foot_a, foot_b):
+    axis = (foot_b - foot_a).normalized()
+    midpoint = (foot_a + foot_b) * 0.5
+    span = (foot_b - foot_a).length * 0.5
+    normal = axis.cross(UP).normalized()
+    for side in (-1, 1):
+        foot = midpoint + axis * span * side
+        box(foot + UP * 0.14, (1.06, 0.28, 1.02), "bronze")
+    rise = 2.75
+    count = 17
+    step = math.pi / count
+    for i in range(count):
+        a, b = i * step + 0.013, (i + 1) * step - 0.013
+        points = []
+        for side in (-1, 1):
+            for angle, rad in ((a, 0.0), (b, 0.0), (b, 0.38), (a, 0.38)):
+                points.append(midpoint + axis * (math.cos(angle) * (span + rad))
+                              + UP * (math.sin(angle) * (rise + rad))
+                              + normal * (0.41 * side))
+        geometry("sandstone" if i % 4 == 0 else "high stone", midpoint, points, [
+            (0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1),
+            (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0),
+        ])
+    crown = midpoint + UP * rise
+    bell = crown - UP * 1.32
+    profile = [(0.0, 0.82), (0.0, 0.94), (0.12, 0.94), (0.2, 0.79),
+               (0.5, 0.62), (1.0, 0.46), (1.18, 0.28), (1.24, 0.10),
+               (1.18, 0.06), (1.08, 0.22), (0.55, 0.44), (0.15, 0.70), (0.0, 0.82)]
+    lathe(bell, profile, "bronze")
+    lathe(bell, [(0.15, 0.88), (0.24, 0.82)], "verdigris")
+    beam(bell + UP * 1.18, crown + UP * 0.22, 0.12, 0.12, "verdigris")
+
+
+def dock_crane(center, size):
+    top = center + UP * (size[1] * 0.5)
+    direction = EAST if center.x > 0 else -EAST
+    mast = top + UP * 3.2
+    peak = mast + direction * 3.3
+    beam(top, mast, 0.39, 0.39, "verdigris")
+    beam(mast, peak, 0.35, 0.31, "dock wood")
+    beam(top + UP * 1.55, mast + direction * 1.75, 0.17, 0.18, "bronze")
+    beam(peak, peak - UP * 0.59, 0.045, 0.045, "bronze")
+    box(peak - UP * 0.63, (0.24, 0.19, 0.23), "signal glass")
+
+
+def compass_rose(center):
+    lathe(center, [(0.004, 2.44), (0.004, 2.35)], "bronze", 48)
+    lathe(center, [(0.004, 1.59), (0.004, 1.53)], "verdigris", 48)
+    for direction in range(8):
+        angle = direction * math.pi / 4
+        forward = Vector((math.cos(angle), 0.0, math.sin(angle)))
+        side = UP.cross(forward)
+        tip = center + forward * (2.24 if direction % 2 == 0 else 1.42)
+        geometry("bronze" if direction % 2 == 0 else "slate", center, [
+            center + side * 0.26,
+            tip,
+            center - side * 0.26,
+            center - forward * 0.68,
+        ], [(0, 3, 2, 1)])
+
+
+def build():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    rng = random.Random(18490)
+    paths = {
+        "High Road": ("high stone", "slate"),
+        "Stormway": ("causeway", "sandstone"),
+        "Low Docks": ("dock wood", "pale wood"),
+    }
+    # Order overlapping surfaces at junctions to keep coplanar faces from flickering.
+    lifts = {"High Road": 0.017, "Stormway": 0.053, "Low Docks": 0.002}
+    label = ""
+    count = 0
+    for line in section("surfaces", "cover").splitlines():
+        if "//" in line:
+            label = line.split("//", 1)[1].strip()
+            count = 0
+        match = re.search(r"start: (\([^)]+\)), end: (\([^)]+\)), width: ([\d.]+), thickness: ([\d.]+)", line)
+        if match:
+            a, b, width, thickness = match.groups()
+            start, end = Vector(ast.literal_eval(a)), Vector(ast.literal_eval(b))
+            style = paths.get(label, ("basalt", "slate"))
+            decorate = label in paths and count < 12
+            lift = lifts.get(label, 0.0)
+            if label in paths and not decorate:
+                lift += 0.022
+            if label.startswith("Twin headlands"):
+                lift = 0.102
+                compass_rose(start.lerp(end, 0.72) + UP * (lift + 0.01))
+            deck(start, end, float(width), float(thickness), style, decorate, lift)
+            count += 1
+
+    solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
+              re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
+    assert len(solids) == 18, "Review the landmarks when changing Gale Reach's cover layout"
+    for index, (center, size) in enumerate(solids):
+        cover(center, size, index)
+    bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
+    for index in (8, 9):
+        dock_crane(*solids[index])
+    for center, size in solids[:4]:
+        top = center + UP * (size[1] * 0.5)
+        # Ruined aqueduct piers end at different heights, with exposed gilt channels.
+        for side in (-1, 1):
+            height = rng.uniform(0.7, 1.5)
+            end = top + EAST * (size[0] * side * 0.29) + UP * height
+            beam(end - UP * height, end, 0.51, 0.62, "slate")
+            box(end, (0.64, 0.12, 0.68), "bronze")
+            box(end + UP * 0.12, (0.12, 0.18, 0.12), "signal glass")
+
+    materials = {}
+    for name, (color, metal, roughness) in PALETTE.items():
+        material = bpy.data.materials.new(name)
+        material.use_nodes = True
+        material.diffuse_color = (*color, 1.0)
+        shader = material.node_tree.nodes.get("Principled BSDF")
+        shader.inputs["Base Color"].default_value = (*color, 1)
+        shader.inputs["Metallic"].default_value = metal
+        shader.inputs["Roughness"].default_value = roughness
+        if name == "signal glass":
+            shader.inputs["Emission Color"].default_value = (*color, 1)
+            shader.inputs["Emission Strength"].default_value = 2.3
+        materials[name] = material
+    for (x, z, title), (vertices, faces) in sorted(batches.items()):
+        name = f"{title} {x:+d} {z:+d}"
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        mesh.materials.append(materials[title])
+        bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
+    bpy.context.scene.name = "Gale Reach"
+    bpy.ops.export_scene.gltf(filepath=str(HERE / "gale_reach.glb"), export_format="GLB",
+                             export_cameras=False, export_lights=False)
+
+
+if __name__ == "__main__":
+    build()

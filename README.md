@@ -37,6 +37,12 @@ The `crosswinds-sim` crate is window-free and owns match state, combat, waves, t
 
 In a match, F6 shows combat hitboxes, F7 shows the camera and attack aim rays, and F8 shows lane paths, junctions, and the bot's planned route.
 
+Gale Reach's static environment is embedded from `assets/maps/gale_reach.glb`. Regenerate it after editing the terrain or cover in `gale_reach.ron`. The exporter uses Blender's Python module.
+
+```text
+uv run --python 3.13 --with bpy==5.3.0 python assets/maps/build_gale_reach.py
+```
+
 The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.
 
 This repository starts with the design. [Issue #1](https://github.com/zfogg/crosswinds/issues/1) describes the playable V2 and the groundwork for multiplayer in V3.

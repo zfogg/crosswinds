@@ -73,6 +73,7 @@ fn main() {
                 primary_window: Some(settings.window()),
                 ..default()
             }),
+            scenery::GaleReachArt,
             menu::MatchMenu,
             settings_menu::SettingsMenu,
             hud::CombatHud,
@@ -176,8 +177,6 @@ fn setup(
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    let island = materials.add(Color::srgb(0.13, 0.22, 0.25));
-    let cover = materials.add(Color::srgb(0.20, 0.28, 0.30));
     spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
     scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
     let shortcut = terrain.shortcut();
@@ -195,46 +194,6 @@ fn setup(
             .with_rotation(Quat::from_array(shortcut.rotation.to_array())),
         Visibility::Hidden,
     ));
-    for deck in terrain.decks() {
-        let [width, height, depth] = deck.size.to_array();
-        commands.spawn((
-            Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
-            MeshMaterial3d(island.clone()),
-            Transform::from_translation(Vec3::from_array(deck.center.to_array()))
-                .with_rotation(Quat::from_array(deck.rotation.to_array())),
-        ));
-    }
-    for solid in terrain.cover() {
-        let [width, height, depth] = solid.size;
-        commands.spawn((
-            Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
-            MeshMaterial3d(cover.clone()),
-            Transform::from_translation(Vec3::from_array(solid.center)),
-        ));
-    }
-    let lanes = [
-        materials.add(Color::srgb(0.27, 0.32, 0.43)),
-        materials.add(Color::srgb(0.41, 0.39, 0.29)),
-        materials.add(Color::srgb(0.41, 0.26, 0.17)),
-    ];
-    for (i, lane) in lanes.iter().enumerate() {
-        let route: Vec<_> = terrain
-            .lane_route(i, Team::Tide)
-            .map(|point| Vec3::from_array(point.to_array()))
-            .collect();
-        for edge in route.windows(2) {
-            let delta = edge[1] - edge[0];
-            let center = edge[0].lerp(edge[1], 0.5) + Vec3::Y * 0.03;
-            let forward = delta.normalize_or_zero();
-            let side = forward.cross(Vec3::Y).normalize_or_zero();
-            let rotation = Quat::from_mat3(&Mat3::from_cols(forward, side.cross(forward), side));
-            commands.spawn((
-                Mesh3d(meshes.add(Cuboid::new(delta.length(), 0.035, 2.4))),
-                MeshMaterial3d(lane.clone()),
-                Transform::from_translation(center).with_rotation(rotation),
-            ));
-        }
-    }
     avatar::spawn_avatars(&mut commands, &mut meshes, &mut materials);
 }
 
