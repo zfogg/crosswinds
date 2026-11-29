@@ -36,7 +36,7 @@ pub(crate) fn body_contact(
     origin: Vec3,
     delta: Vec3,
 ) -> Option<f32> {
-    let yaw = Quat::from_rotation_y((-direction.x).atan2(-direction.z));
+    let yaw = hit_shape_rotation(direction);
     let ray = RelativeSweep {
         from: yaw.conjugate() * origin,
         step: yaw.conjugate() * delta,
@@ -44,10 +44,113 @@ pub(crate) fn body_contact(
     if ray.from.length_squared() > 4.0 && ray.from.length() > ray.step.length() + 2.0 {
         return None;
     }
+    let mut closest: Option<f32> = None;
+    visit_hit_shapes(actor, |shape| {
+        if let Some(hit) = ray.contact(shape) {
+            closest = Some(closest.map_or(hit, |previous| previous.min(hit)));
+        }
+    });
+    closest
+}
+
+pub fn hit_shape_rotation(direction: Vec3) -> Quat {
+    Quat::from_rotation_y((-direction.x).atan2(-direction.z))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HitShape {
+    Ellipsoid {
+        center: Vec3,
+        size: Vec3,
+    },
+    Box {
+        center: Vec3,
+        rotation: Quat,
+        size: Vec3,
+    },
+    Cylinder {
+        center: Vec3,
+        radius: f32,
+        height: f32,
+    },
+}
+
+pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
+    use HitShape::{Box, Cylinder, Ellipsoid};
+    let v = Vec3::new;
     match actor {
-        Combatant::Hero { hero, .. } => ray.hero(hero),
-        Combatant::Minion { .. } => ray.minion(),
-        Combatant::Tower { .. } => ray.tower(),
+        Combatant::Hero { hero, .. } => {
+            let HeroSilhouette {
+                width,
+                helmet_y,
+                depth,
+            } = HeroSilhouette::for_hero(hero);
+            for (center, size) in [
+                (v(0.0, 0.30, 0.0), v(width, 0.83, depth)),
+                (v(0.0, -0.06, 0.0), v(width * 0.78, 0.30, depth)),
+                (v(0.0, helmet_y, 0.0), v(0.40, 0.46, 0.39)),
+            ] {
+                visit(Ellipsoid { center, size });
+            }
+            for side in [-1.0, 1.0] {
+                let shoulder = side * (width * 0.45 + 0.075);
+                let armor = if hero == HeroId::Brann { 0.39 } else { 0.24 };
+                let leg = side * width * 0.21;
+                let thickness = width * 0.30;
+                for (center, size) in [
+                    (v(shoulder, 0.56, 0.0), v(armor, 0.28, 0.33)),
+                    (v(shoulder + side * 0.07, 0.29, -0.02), v(0.20, 0.59, 0.23)),
+                    (v(leg, -0.43, 0.0), v(thickness, 0.72, thickness)),
+                ] {
+                    visit(Ellipsoid { center, size });
+                }
+                visit(Box {
+                    center: v(leg, -0.84, -0.06),
+                    size: v(thickness, 0.20, 0.34),
+                    rotation: Quat::IDENTITY,
+                });
+            }
+        }
+        Combatant::Minion { .. } => {
+            let lift = MINION_MODEL_LIFT;
+            visit(Ellipsoid {
+                center: Vec3::Y * lift,
+                size: v(0.53, 0.44, 0.67),
+            });
+            for (center, size) in [
+                (v(0.0, lift + 0.04, -0.29), v(0.20, 0.20, 0.17)),
+                (v(-0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
+                (v(0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
+            ] {
+                visit(Box {
+                    center,
+                    size,
+                    rotation: Quat::IDENTITY,
+                });
+            }
+        }
+        Combatant::Tower { .. } => {
+            let y = crate::TOWER_RADIUS;
+            for (height_at, radius, height) in
+                [(0.125, 0.70, 0.25), (1.15, 0.58, 0.12), (0.29, 0.58, 0.12)]
+            {
+                visit(Cylinder {
+                    center: Vec3::Y * (height_at - y),
+                    radius,
+                    height,
+                });
+            }
+            visit(Box {
+                center: Vec3::Y * (0.68 - y),
+                size: v(0.58, 0.95, 0.58),
+                rotation: Quat::IDENTITY,
+            });
+            visit(Box {
+                center: Vec3::Y * (1.46 - y),
+                size: Vec3::splat(0.43),
+                rotation: Quat::from_euler(glam::EulerRot::XYZ, 0.58, 0.78, 0.0),
+            });
+        }
     }
 }
 
@@ -86,85 +189,36 @@ impl RelativeSweep {
         )
     }
 
-    fn cylinder(self, center_y: f32, radius: f32, height: f32) -> Option<f32> {
+    fn cylinder(self, center: Vec3, radius: f32, height: f32) -> Option<f32> {
         cast_fraction(
             self.from,
             self.step,
             &Ball::new(PROJECTILE_RADIUS),
-            Vec3::Y * center_y,
+            center,
             &Cylinder::new(height * 0.5, radius),
         )
     }
 
-    fn hero(self, hero: HeroId) -> Option<f32> {
-        let HeroSilhouette {
-            width,
-            helmet_y,
-            depth,
-        } = HeroSilhouette::for_hero(hero);
-        let v = Vec3::new;
-        let trunk = [
-            self.ellipsoid(v(0.0, 0.30, 0.0), v(width, 0.83, depth)),
-            self.ellipsoid(v(0.0, -0.06, 0.0), v(width * 0.78, 0.30, depth)),
-            self.ellipsoid(v(0.0, helmet_y, 0.0), v(0.40, 0.46, 0.39)),
-        ];
-        let limbs = [-1.0, 1.0].into_iter().flat_map(|side| {
-            let shoulder = side * (width * 0.45 + 0.075);
-            let armor = if hero == HeroId::Brann { 0.39 } else { 0.24 };
-            let leg = side * width * 0.21;
-            let thickness = width * 0.30;
-            [
-                self.ellipsoid(v(shoulder, 0.56, 0.0), v(armor, 0.28, 0.33)),
-                self.ellipsoid(v(shoulder + side * 0.07, 0.29, -0.02), v(0.20, 0.59, 0.23)),
-                self.ellipsoid(v(leg, -0.43, 0.0), v(thickness, 0.72, thickness)),
-                self.box_part(v(leg, -0.84, -0.06), v(thickness, 0.20, 0.34)),
-            ]
-        });
-        trunk
-            .into_iter()
-            .chain(limbs)
-            .flatten()
-            .min_by(f32::total_cmp)
-    }
-
-    fn minion(self) -> Option<f32> {
-        let lift = MINION_MODEL_LIFT;
-        let v = Vec3::new;
-        [
-            self.ellipsoid(v(0.0, lift, 0.0), v(0.53, 0.44, 0.67)),
-            self.box_part(v(0.0, lift + 0.04, -0.29), v(0.20, 0.20, 0.17)),
-            self.box_part(v(-0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
-            self.box_part(v(0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by(f32::total_cmp)
-    }
-
-    fn tower(self) -> Option<f32> {
-        let y = crate::TOWER_RADIUS;
-        [
-            self.cylinder(0.125 - y, 0.70, 0.25),
-            self.box_part(Vec3::Y * (0.68 - y), Vec3::new(0.58, 0.95, 0.58)),
-            self.cylinder(1.15 - y, 0.58, 0.12),
-            self.cylinder(0.29 - y, 0.58, 0.12),
-            Self {
-                from: self.from - Vec3::Y * (1.46 - y),
-                ..self
+    fn contact(self, shape: HitShape) -> Option<f32> {
+        match shape {
+            HitShape::Ellipsoid { center, size } => self.ellipsoid(center, size),
+            HitShape::Box {
+                center,
+                size,
+                rotation,
+            } => {
+                let inverse = rotation.conjugate();
+                Self {
+                    from: inverse * (self.from - center),
+                    step: inverse * self.step,
+                }
+                .box_part(Vec3::ZERO, size)
             }
-            .rotated(Quat::from_euler(glam::EulerRot::XYZ, 0.58, 0.78, 0.0))
-            .box_part(Vec3::ZERO, Vec3::splat(0.43)),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by(f32::total_cmp)
-    }
-
-    fn rotated(self, rotation: Quat) -> Self {
-        let inverse = rotation.conjugate();
-        Self {
-            from: inverse * self.from,
-            step: inverse * self.step,
+            HitShape::Cylinder {
+                center,
+                radius,
+                height,
+            } => self.cylinder(center, radius, height),
         }
     }
 }

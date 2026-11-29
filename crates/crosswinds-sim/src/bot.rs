@@ -17,6 +17,10 @@ pub(crate) enum Order {
 }
 
 impl Bot {
+    pub(crate) fn planned_points(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.navigation.planned_points()
+    }
+
     pub(crate) fn is_retreating(&self) -> bool {
         self.retreating
     }

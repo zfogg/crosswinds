@@ -18,6 +18,12 @@ struct Path {
 }
 
 impl Navigator {
+    pub(crate) fn planned_points(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.plan
+            .iter()
+            .flat_map(|path| path.points.iter().copied())
+    }
+
     pub(crate) fn heading(
         &mut self,
         map: &Terrain,

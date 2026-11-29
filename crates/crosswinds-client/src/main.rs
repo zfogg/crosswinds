@@ -12,6 +12,7 @@ mod avatar;
 mod bindings;
 mod cast_visual;
 mod deaths;
+mod debug_view;
 mod fireball;
 mod hud;
 mod impacts;
@@ -79,6 +80,7 @@ fn main() {
             minimap::Minimap,
             fireball::Fireballs,
             deaths::DeathFeedback,
+            debug_view::DebugViews,
             minion_visual::MinionVisuals,
         ))
         .insert_resource(settings)

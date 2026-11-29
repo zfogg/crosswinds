@@ -18,7 +18,9 @@ mod decks;
 mod hit_geometry;
 pub use combat_body::{CombatBody, Combatant, Damage, Death, Hurtbox};
 pub use decks::Deck;
-pub use hit_geometry::{HeroSilhouette, MINION_MODEL_LIFT};
+pub use hit_geometry::{
+    HeroSilhouette, HitShape, MINION_MODEL_LIFT, hit_shape_rotation, visit_hit_shapes,
+};
 mod minions;
 mod navigation;
 mod projectiles;
@@ -680,6 +682,10 @@ impl MatchState {
 
     pub fn minions(&self) -> &[Minion] {
         &self.waves.units
+    }
+
+    pub fn bot_route(&self) -> impl Iterator<Item = Vec3> + '_ {
+        std::iter::once(self.enemy.position).chain(self.bot.planned_points())
     }
 
     pub fn towers(&self) -> &[Tower] {

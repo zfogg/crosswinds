@@ -35,6 +35,8 @@ Casts lock the aim direction or ground target when their windup starts. You can 
 
 The `crosswinds-sim` crate is window-free and owns match state, combat, waves, terrain collision, and the anchor clock. Avian spatial queries run in the simulation for capsule sweeps, terrain hits, and anchor capture. The client renders the simulation's positions and outcomes.
 
+In a match, F6 shows combat hitboxes, F7 shows the camera and attack aim rays, and F8 shows lane paths, junctions, and the bot's planned route.
+
 The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.
 
 This repository starts with the design. [Issue #1](https://github.com/zfogg/crosswinds/issues/1) describes the playable V2 and the groundwork for multiplayer in V3.
