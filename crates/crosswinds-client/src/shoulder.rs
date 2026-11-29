@@ -43,18 +43,30 @@ impl ShoulderLook {
 }
 
 pub(crate) fn capture_cursor(
-    mut window: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
 ) {
-    if let Ok((window, mut cursor)) = window.single_mut() {
+    if let Ok((mut window, mut cursor)) = window.single_mut() {
         look.captured = window.focused;
+        if look.captured {
+            center_cursor(&mut window);
+        }
         set_cursor_capture(&mut cursor, look.captured);
     }
 }
 
+fn center_cursor(window: &mut Window) {
+    let size = window.resolution.physical_size();
+    window.set_physical_cursor_position(Some(size.as_dvec2() * 0.5));
+}
+
 pub(crate) fn set_cursor_capture(cursor: &mut CursorOptions, captured: bool) {
     let grab = if captured {
-        CursorGrabMode::Locked
+        if cfg!(windows) {
+            CursorGrabMode::Confined
+        } else {
+            CursorGrabMode::Locked
+        }
     } else {
         CursorGrabMode::None
     };
@@ -68,14 +80,17 @@ pub(crate) fn update_look(
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     settings: Res<ClientSettings>,
-    mut window: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
 ) {
-    let Ok((window, mut cursor)) = window.single_mut() else {
+    let Ok((mut window, mut cursor)) = window.single_mut() else {
         return;
     };
     let was_captured = look.captured;
     look.captured = window.focused && !keys.just_pressed(KeyCode::Escape);
+    if look.captured && (!was_captured || window.physical_cursor_position().is_none()) {
+        center_cursor(&mut window);
+    }
     set_cursor_capture(&mut cursor, look.captured);
 
     if was_captured && look.captured {

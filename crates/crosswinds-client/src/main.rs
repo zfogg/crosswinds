@@ -619,12 +619,28 @@ mod input_tests {
             .add_systems(FixedUpdate, tick);
         let window = app
             .world_mut()
-            .spawn((Window::default(), CursorOptions::default(), PrimaryWindow))
+            .spawn((
+                Window {
+                    resolution: (1280, 720).into(),
+                    ..default()
+                },
+                CursorOptions::default(),
+                PrimaryWindow,
+            ))
             .id();
         app.update();
+        let game_window = app.world().get::<Window>(window).unwrap();
+        assert_eq!(
+            game_window.physical_cursor_position(),
+            Some(Vec2::new(640.0, 360.0))
+        );
         assert_eq!(
             app.world().get::<CursorOptions>(window).unwrap().grab_mode,
-            CursorGrabMode::Locked
+            if cfg!(windows) {
+                CursorGrabMode::Confined
+            } else {
+                CursorGrabMode::Locked
+            }
         );
 
         app.world_mut().write_message(MouseButtonInput {
@@ -650,6 +666,30 @@ mod input_tests {
                 .abilities()
                 .take(2)
                 .all(|(_, state)| state.cooldown > 0.0)
+        );
+
+        {
+            let mut game_window = app.world_mut().get_mut::<Window>(window).unwrap();
+            game_window.focused = false;
+            game_window.set_physical_cursor_position(None);
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<Window>(window)
+                .unwrap()
+                .physical_cursor_position()
+                .is_none()
+        );
+        assert!(app.world().get::<CursorOptions>(window).unwrap().visible);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<Window>(window)
+                .unwrap()
+                .physical_cursor_position(),
+            Some(Vec2::new(640.0, 360.0))
         );
     }
 }
