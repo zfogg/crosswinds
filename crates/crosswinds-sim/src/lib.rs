@@ -773,9 +773,9 @@ impl MatchState {
             self.time,
             map,
             self.anchor,
-            &self.enemy,
-            &self.hero,
+            [&self.enemy, &self.hero],
             &self.waves.units,
+            &self.towers,
         );
         let team = self.enemy.team;
         match order {

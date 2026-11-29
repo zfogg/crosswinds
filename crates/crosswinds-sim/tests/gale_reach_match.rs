@@ -1,6 +1,6 @@
 use crosswinds_sim::{
-    AbilityId, Combatant, HeroId, MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome,
-    MatchState, SimEvent, Team, Terrain, TowerLine,
+    AbilityId, CORE_MAX_HEALTH, Combatant, HeroId, MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand,
+    MatchOutcome, MatchState, SimEvent, Team, Terrain, TowerLine,
 };
 use glam::Vec3;
 
@@ -192,4 +192,39 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
     assert_eq!(game.hero.position, spawn);
     assert!(game.core_is_protected(Team::Gale));
     assert!(game.minions().is_empty());
+}
+
+#[test]
+fn the_bot_can_win_an_unanswered_gale_reach_push() {
+    let mut game = MatchState::new(HeroId::Sable);
+    let mut opened_bridge = false;
+    let mut damaged_tower = false;
+    for _ in 0..MATCH_TICK_HZ * 360 {
+        game.step([]);
+        opened_bridge |= game.events.contains(&SimEvent::AnchorCaptured(Team::Gale));
+        damaged_tower |= game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
+                    && matches!(hit.target, Combatant::Tower { team: Team::Tide }))
+        });
+        if game.tide_core < CORE_MAX_HEALTH {
+            assert!(!game.core_is_protected(Team::Tide));
+        }
+        if game.outcome != MatchOutcome::InProgress {
+            break;
+        }
+    }
+    assert!(opened_bridge);
+    assert!(damaged_tower);
+    assert_eq!(game.outcome, MatchOutcome::GaleVictory);
+    let map = Terrain::gale_reach();
+    assert!(map.towers.iter().zip(game.towers()).all(|(site, tower)| {
+        site.team != Team::Tide
+            || (site.line != TowerLine::CoreGuard && site.lane.as_deref() != Some("stormway"))
+            || tower.health == 0.0
+    }));
+    game.step([MatchCommand::Rematch]);
+    assert_eq!(game.tide_core, CORE_MAX_HEALTH);
+    assert!(game.core_is_protected(Team::Tide));
+    assert_eq!(game.outcome, MatchOutcome::InProgress);
 }

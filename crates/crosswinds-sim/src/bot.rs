@@ -1,7 +1,7 @@
 use glam::Vec3;
 
 use crate::{
-    AnchorState, HeroState, Minion, Team, Terrain,
+    AnchorState, CORE_RADIUS, HeroState, Minion, TOWER_RADIUS, Team, Terrain, Tower, TowerLine,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -9,6 +9,7 @@ use crate::{
 #[derive(Default, Debug)]
 pub(crate) struct Bot {
     retreating: bool,
+    opening_finished: bool,
     next_decision: f32,
     player_sample: Option<(f32, Vec3)>,
     navigation: Navigator,
@@ -30,9 +31,9 @@ impl Bot {
         time: f32,
         map: &Terrain,
         anchor: AnchorState,
-        bot: &HeroState,
-        player: &HeroState,
+        [bot, player]: [&HeroState; 2],
         minions: &[Minion],
+        towers: &[Tower],
     ) -> Order {
         let previous = self.player_sample.replace((time, player.position));
         let dt = previous.map_or(0.0, |(at, _)| time - at);
@@ -53,6 +54,10 @@ impl Bot {
             );
         }
         let shrine = Vec3::from_array(map.anchor().position) + Vec3::Y;
+        self.opening_finished |= matches!(
+            anchor,
+            AnchorState::Scheduled { .. } | AnchorState::Open { .. }
+        );
         let contest = matches!(
             anchor,
             AnchorState::Capturing {
@@ -81,30 +86,79 @@ impl Bot {
             )
             .is_none()
         };
+        let secure_anchor = !self.opening_finished
+            && matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. });
         let farm = minions
             .iter()
-            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| {
+                !secure_anchor
+                    && unit.team != bot.team
+                    && unit.health > 0.0
+                    && bot.position.distance_squared(unit.position) <= 13.0_f32.powi(2)
+                    && visible(unit.position)
+            })
             .min_by(|a, b| {
                 bot.position
                     .distance_squared(a.position)
                     .total_cmp(&bot.position.distance_squared(b.position))
             });
-        let target = (player.health > 0.0 && player_distance <= 9.0 && visible(player.position))
-            .then(|| {
-                let delta = previous.map_or(Vec3::ZERO, |(_, last)| player.position - last);
-                (player.position, tracked_velocity(delta, dt))
+        let defending_team = bot.team.opponent();
+        let middle_lane = map.lanes.get(map.lanes.len() / 2);
+        let next_tower = towers
+            .iter()
+            .zip(&map.towers)
+            .filter_map(|(tower, site)| {
+                if tower.team != defending_team || tower.health <= 0.0 {
+                    return None;
+                }
+                let priority = match tower.line {
+                    TowerLine::CoreGuard => 3,
+                    _ if site.lane.as_deref() != middle_lane.map(|lane| lane.id.as_str()) => {
+                        return None;
+                    }
+                    TowerLine::Outer => 0,
+                    TowerLine::Middle => 1,
+                    TowerLine::Inner => 2,
+                };
+                Some((priority, tower.position))
             })
-            .or_else(|| {
-                farm.filter(|unit| {
-                    !matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. })
-                        && bot.position.distance(unit.position) <= 13.0
-                        && visible(unit.position)
-                })
-                .map(|unit| {
-                    let delta = unit.position - unit.previous_position();
-                    (unit.position, tracked_velocity(delta, dt))
+            .min_by(|(a, a_pos), (b, b_pos)| {
+                a.cmp(b).then_with(|| {
+                    bot.position
+                        .distance_squared(*a_pos)
+                        .total_cmp(&bot.position.distance_squared(*b_pos))
                 })
             });
+        let (siege, ground_height) = next_tower.map_or_else(
+            || {
+                (
+                    map.core_position(defending_team) + Vec3::Y * CORE_RADIUS,
+                    CORE_RADIUS,
+                )
+            },
+            |(_, position)| (position, TOWER_RADIUS),
+        );
+        let attacking_base = next_tower.is_none_or(|(priority, _)| priority == 3);
+        let siege_target = (!secure_anchor
+            && bot.position.distance_squared(siege)
+                <= (bot.definition.attack_range - 0.75).powi(2)
+            && visible(siege))
+        .then_some((siege, Vec3::ZERO));
+        let target = (player.health > 0.0
+            && (!attacking_base || player.attack_cooldown > 0.0)
+            && player_distance <= 9.0
+            && visible(player.position))
+        .then(|| {
+            let delta = previous.map_or(Vec3::ZERO, |(_, last)| player.position - last);
+            (player.position, tracked_velocity(delta, dt))
+        })
+        .or(siege_target)
+        .or_else(|| {
+            farm.map(|unit| {
+                let delta = unit.position - unit.previous_position();
+                (unit.position, tracked_velocity(delta, dt))
+            })
+        });
         if let Some((point, velocity)) = target {
             if time >= self.next_decision && bot.attack_cooldown <= 0.0 {
                 self.next_decision = time + 1.25;
@@ -127,12 +181,10 @@ impl Bot {
             }
             return Order::Wait;
         }
-        let destination = if matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. }) {
+        let destination = if secure_anchor {
             shrine
         } else {
-            farm.map_or(shrine, |unit| {
-                unit.position + Vec3::Y * (1.0 - crate::MINION_RADIUS)
-            })
+            siege + Vec3::Y * (1.0 - ground_height)
         };
         Order::Move(
             self.navigation
