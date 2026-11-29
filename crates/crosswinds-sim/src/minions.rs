@@ -9,7 +9,7 @@ use crate::{
 const WAVE_INTERVAL: f32 = 12.0;
 const MINION_SPAWN_SPACING: f32 = 0.75;
 const MARCH_SPACING: f32 = MINION_RADIUS * 2.0 + 0.10;
-const ENGAGEMENT_CELL_SIZE: f32 = 2.0;
+const WAVE_ENGAGEMENT_RANGE: f32 = 2.0;
 const MINION_SPEED: f32 = 2.7;
 const REACH: f32 = 1.2;
 const ATTACK_WINDUP: f32 = 0.21;
@@ -88,17 +88,17 @@ impl Minion {
         self.turn(self.position - self.previous);
     }
 
-    fn can_chase(&self, map: &Terrain, hero: Vec3) -> bool {
+    fn can_chase(&self, map: &Terrain, target: Vec3, ground_offset: f32) -> bool {
         if map
-            .sphere_cast(self.position.to_array(), hero.to_array(), 0.03)
+            .sphere_cast(self.position.to_array(), target.to_array(), 0.03)
             .is_some()
         {
             return false;
         }
-        let feet = hero - Vec3::Y * (1.0 - MINION_RADIUS);
+        let destination = target - Vec3::Y * (ground_offset - MINION_RADIUS);
         // A clear line of sight can still cross an open gap or a different lane elevation.
-        map.move_minion(self.position, feet - self.position, false)
-            .distance_squared(feet)
+        map.move_minion(self.position, destination - self.position, false)
+            .distance_squared(destination)
             <= CHASE_FOOTING_TOLERANCE.powi(2)
     }
 
@@ -197,7 +197,7 @@ impl Waves {
                 && unit.is_alive()
                 && unit.position.distance_squared(damage.position) <= DEFEND_RANGE.powi(2)
                 && unit.position.distance_squared(attacker_position) <= AGGRO_RANGE.powi(2)
-                && unit.can_chase(map, attacker_position)
+                && unit.can_chase(map, attacker_position, 1.0)
             {
                 unit.focus = Some(HeroFocus {
                     team: attacker,
@@ -254,7 +254,7 @@ impl Waves {
             }
         }
 
-        let cell = |position: Vec3| (position.xz() / ENGAGEMENT_CELL_SIZE).floor().as_ivec2();
+        let cell = |position: Vec3| (position.xz() / WAVE_ENGAGEMENT_RANGE).floor().as_ivec2();
         let mut grid: HashMap<_, Vec<usize>> = HashMap::new();
         for (index, unit) in self.units.iter_mut().enumerate() {
             unit.previous = unit.position;
@@ -322,7 +322,7 @@ impl Waves {
                 if !within_leash {
                     return None;
                 }
-                let reachable = unit.can_chase(map, body.position);
+                let reachable = unit.can_chase(map, body.position, 1.0);
                 focus.unseen_for = if reachable {
                     0.0
                 } else {
@@ -363,10 +363,16 @@ impl Waves {
             } else {
                 nearby()
                     .filter(|other| {
-                        in_reach(Hurtbox {
+                        let body = Hurtbox {
                             position: other.previous,
                             ..other.hurtbox()
-                        })
+                        };
+                        body.team != unit.team
+                            && (in_reach(body)
+                                || (other.lane == unit.lane
+                                    && unit.position.distance_squared(body.position)
+                                        <= WAVE_ENGAGEMENT_RANGE.powi(2)
+                                    && unit.can_chase(map, body.position, MINION_RADIUS)))
                     })
                     .min_by(|a, b| {
                         unit.position
@@ -396,6 +402,10 @@ impl Waves {
                     .filter(|body| in_reach(*body))
                     .map(|body| (kind, body.position))
             });
+            let wave_chase = target
+                .filter(|target| in_range.is_none() && matches!(target, WaveTarget::Minion(_)))
+                .and_then(body_at)
+                .map(|body| body.position);
             let attack = unit.attack.filter(|(kind, _)| match (kind, focus) {
                 (WaveTarget::Hero(locked), Some((focus, _))) => *locked == focus.team,
                 (WaveTarget::Hero(_), None) | (_, Some(_)) => false,
@@ -462,6 +472,8 @@ impl Waves {
                 if let Some(position) = position {
                     unit.steer(map, position, dt);
                 }
+            } else if let Some(position) = wave_chase {
+                unit.steer(map, position, dt);
             } else if let Some(rally) = unit.rally {
                 if unit.position.distance_squared(rally) <= 0.08 * 0.08 {
                     unit.rally = None;
@@ -507,6 +519,34 @@ mod tests {
     use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 
     use super::*;
+
+    #[test]
+    fn same_lane_minions_close_on_an_offset_wave_before_striking() {
+        let map = test_arena();
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        waves.tick(2.0, map, &mut [], &mut events, &mut []);
+        waves.units.retain(|unit| unit.lane == 1);
+        let start = Vec3::new(0.0, MINION_RADIUS, 0.0);
+        let offset = Vec3::new(0.0, MINION_RADIUS, 1.8);
+        waves.units[0].position = start;
+        waves.units[1].position = offset;
+
+        waves.tick(1.0 / 60.0, map, &mut [], &mut events, &mut []);
+        assert!(waves.units[0].position.z > start.z);
+        assert!(waves.units[1].position.z < offset.z);
+        assert!(events.is_empty(), "approaching is outside the strike reach");
+
+        for _ in 0..40 {
+            waves.tick(1.0 / 60.0, map, &mut [], &mut events, &mut []);
+        }
+        assert!(
+            waves
+                .units
+                .iter()
+                .all(|unit| unit.health < map.minion_health)
+        );
+    }
 
     #[test]
     fn gale_reach_deploys_three_spaced_minions_per_lane_on_a_shared_cadence() {
