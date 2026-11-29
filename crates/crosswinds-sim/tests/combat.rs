@@ -16,7 +16,7 @@ fn target_health_is_reported_for_the_first_visible_contact() {
     assert_eq!(visible.max_health, game.enemy.definition.health);
 }
 
-use crosswinds_sim::{HeroId, MatchCommand, MatchState, SimEvent};
+use crosswinds_sim::{AttackOutcome, HeroId, MatchCommand, MatchState, SimEvent};
 use glam::Vec3;
 
 #[test]
@@ -37,7 +37,7 @@ fn melee_damage_lands_once_at_the_end_of_windup() {
     let after = before - game.hero.definition.attack_damage;
     assert_eq!(game.enemy.health, after);
     assert!(game.events.contains(&SimEvent::AttackReleased));
-    assert!(game.events.contains(&SimEvent::AttackHit));
+    assert!(common::resolved(&game, AttackOutcome::Hit));
     game.tick(1.0 / 60.0);
     assert_eq!(game.enemy.health, after);
 }
@@ -51,7 +51,7 @@ fn melee_target_can_leave_range_during_windup() {
     game.enemy.position += Vec3::X * 3.0;
     game.tick(game.hero.definition.attack_windup);
     assert_eq!(game.enemy.health, before);
-    assert!(game.events.contains(&SimEvent::AttackMissed));
+    assert!(common::resolved(&game, AttackOutcome::Missed));
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn ranged_bolt_crossing_an_enemy_between_samples_hits() {
         game.enemy.health,
         before - game.hero.definition.attack_damage
     );
-    assert!(game.events.contains(&SimEvent::AttackHit));
+    assert!(common::resolved(&game, AttackOutcome::Hit));
 }
 
 #[test]
@@ -89,6 +89,7 @@ fn ranged_impact_keeps_the_terminal_contact_step_for_rendering() {
         })
         .expect("a hit exposes the terminal sweep");
     assert!(hit.stopped);
+    assert_eq!(hit.outcome, AttackOutcome::Hit);
     assert_eq!(hit.from, game.hero.position);
     assert!(hit.center.x > game.enemy.position.x - 0.4);
     assert!(hit.center.x < game.enemy.position.x);
@@ -107,7 +108,41 @@ fn cover_stops_a_bolt_before_it_reaches_a_hero_in_the_same_sweep() {
     game.tick(0.5);
     assert_eq!(game.enemy.health, before);
     assert_eq!(game.bolt_positions().count(), 0);
-    assert!(game.events.contains(&SimEvent::AttackBlocked));
+    assert!(common::resolved(&game, AttackOutcome::Blocked));
+    assert!(game.events.iter().any(|event| {
+        matches!(event, SimEvent::ProjectileImpact(impact) if impact.outcome == AttackOutcome::Blocked)
+    }));
+}
+
+#[test]
+fn a_ranged_miss_keeps_its_last_step_and_expires_at_its_range_limit() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    let start = Vec3::new(-15.0, 1.0, 0.0);
+    game.hero.position = start;
+    assert!(game.apply_command(MatchCommand::Aim {
+        direction: Vec3::Z.to_array()
+    }));
+    assert!(game.apply_command(MatchCommand::BasicAttack));
+    game.tick(game.hero.definition.attack_windup);
+    game.tick(0.75);
+    let miss = game
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SimEvent::ProjectileImpact(impact) if impact.outcome == AttackOutcome::Missed => {
+                Some(impact)
+            }
+            _ => None,
+        })
+        .expect("a missed bolt should expose its final step");
+    assert!(miss.stopped);
+    assert_eq!(miss.from, start);
+    assert_eq!(
+        miss.center,
+        start + Vec3::Z * game.hero.definition.attack_range
+    );
+    assert!((miss.tick_fraction - 0.80).abs() < 0.0001);
+    assert!(common::resolved(&game, AttackOutcome::Missed));
 }
 
 #[test]
@@ -123,7 +158,7 @@ fn a_hero_in_front_of_cover_is_hit_before_the_wall() {
         game.enemy.health,
         before - game.hero.definition.attack_damage
     );
-    assert!(game.events.contains(&SimEvent::AttackHit));
+    assert!(common::resolved(&game, AttackOutcome::Hit));
 }
 
 #[test]
@@ -144,5 +179,5 @@ fn a_clear_camera_ray_cannot_shoot_around_cover_from_the_hero_origin() {
     game.tick(game.hero.definition.attack_windup);
     game.tick(0.5);
     assert_eq!(game.enemy.health, health);
-    assert!(game.events.contains(&SimEvent::AttackBlocked));
+    assert!(common::resolved(&game, AttackOutcome::Blocked));
 }

@@ -9,6 +9,30 @@ pub enum Combatant {
     Tower { team: Team },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttackOutcome {
+    Hit,
+    Blocked,
+    Missed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttackResolution {
+    pub source: Combatant,
+    pub outcome: AttackOutcome,
+    pub position: Vec3,
+}
+
+impl AttackResolution {
+    pub(crate) fn event(source: Combatant, outcome: AttackOutcome, position: Vec3) -> SimEvent {
+        SimEvent::AttackResolved(Self {
+            source,
+            outcome,
+            position,
+        })
+    }
+}
+
 impl Combatant {
     pub fn team(self) -> Team {
         match self {

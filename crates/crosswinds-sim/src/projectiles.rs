@@ -1,7 +1,10 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
 
-use crate::{CombatBody, Combatant, HeroState, Team, terrain::cast_fraction};
+use crate::{
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team,
+    terrain::cast_fraction,
+};
 
 pub const BOLT_RADIUS: f32 = 0.096;
 
@@ -56,24 +59,30 @@ pub struct ProjectileImpact {
     pub team: Team,
     pub tick_fraction: f32,
     pub stopped: bool,
+    pub outcome: AttackOutcome,
 }
 
 impl Bolt {
-    pub(crate) fn contact(
+    pub(crate) fn resolve(
         &self,
+        events: &mut Vec<SimEvent>,
         end: Vec3,
         contact: f32,
         step_fraction: f32,
+        outcome: AttackOutcome,
         stopped: bool,
-    ) -> ProjectileImpact {
-        ProjectileImpact {
+    ) {
+        let center = self.position.lerp(end, contact);
+        events.push(SimEvent::ProjectileImpact(ProjectileImpact {
             from: self.position,
-            center: self.position.lerp(end, contact),
+            center,
             direction: self.direction,
             team: self.team,
             tick_fraction: contact * step_fraction,
             stopped,
-        }
+            outcome,
+        }));
+        events.push(AttackResolution::event(self.source, outcome, center));
     }
 
     pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {

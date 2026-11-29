@@ -1,6 +1,14 @@
 use std::sync::LazyLock;
 
-use crosswinds_sim::Terrain;
+use crosswinds_sim::{AttackOutcome, CombatBody, MatchState, SimEvent, Terrain};
+
+#[allow(dead_code)]
+pub fn resolved(game: &MatchState, outcome: AttackOutcome) -> bool {
+    game.events.iter().any(|event| {
+        matches!(event, SimEvent::AttackResolved(result)
+            if result.source == game.hero.combatant() && result.outcome == outcome)
+    })
+}
 
 #[allow(dead_code)]
 pub fn release(game: &mut crosswinds_sim::MatchState, ability: crosswinds_sim::AbilityId) {

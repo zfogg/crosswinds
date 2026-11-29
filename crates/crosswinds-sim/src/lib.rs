@@ -17,7 +17,9 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
-pub use combat_body::{CombatBody, Combatant, Damage, Death, Hurtbox};
+pub use combat_body::{
+    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
+};
 pub use commands::MatchCommand;
 pub use decks::Deck;
 pub use hit_geometry::{
@@ -220,12 +222,10 @@ pub enum SimEvent {
     HeroRespawned(Team),
     Damage(Damage),
     ProjectileImpact(ProjectileImpact),
-    AttackHit,
+    AttackResolved(AttackResolution),
     AttackStarted,
     AttackCanceled,
     AttackReleased,
-    AttackMissed,
-    AttackBlocked,
     AbilityStarted(AbilityId),
     AbilityReleased(AbilityId),
     AbilityCanceled(AbilityId),
@@ -501,6 +501,8 @@ impl MatchState {
             self.bolts.push(Bolt::basic(attacker, direction));
             return;
         }
+        let origin = attacker.position;
+        let killer = attacker.combatant();
 
         let minions = self
             .waves
@@ -536,21 +538,20 @@ impl MatchState {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((target, position, _)) = target {
-            if self
-                .map
-                .sphere_cast_in_match(
-                    attacker.position.to_array(),
-                    position.to_array(),
-                    0.02,
-                    shortcut_active,
-                )
-                .is_some()
-            {
-                self.events.push(SimEvent::AttackBlocked);
+            if let Some(contact) = self.map.sphere_cast_in_match(
+                origin.to_array(),
+                position.to_array(),
+                0.02,
+                shortcut_active,
+            ) {
+                self.events.push(AttackResolution::event(
+                    killer,
+                    AttackOutcome::Blocked,
+                    origin.lerp(position, contact),
+                ));
                 return;
             }
             let damage = attacker.definition.attack_damage;
-            let killer = attacker.combatant();
             match target {
                 BasicTarget::Hero => defender.receive_hit(killer, damage, &mut self.events),
                 BasicTarget::Minion(i) => {
@@ -561,7 +562,11 @@ impl MatchState {
                 }
                 BasicTarget::Core => {
                     if self.core_is_protected(team.opponent()) {
-                        self.events.push(SimEvent::AttackBlocked);
+                        self.events.push(AttackResolution::event(
+                            killer,
+                            AttackOutcome::Blocked,
+                            position,
+                        ));
                         return;
                     }
                     let health = if team == Team::Tide {
@@ -572,9 +577,17 @@ impl MatchState {
                     *health = (*health - damage).max(0.0);
                 }
             }
-            self.events.push(SimEvent::AttackHit);
+            self.events.push(AttackResolution::event(
+                killer,
+                AttackOutcome::Hit,
+                position,
+            ));
         } else {
-            self.events.push(SimEvent::AttackMissed);
+            self.events.push(AttackResolution::event(
+                killer,
+                AttackOutcome::Missed,
+                origin,
+            ));
         }
     }
 
@@ -617,13 +630,21 @@ impl MatchState {
         let killer = self.hero.combatant();
         if self.enemy.is_alive() && reaches(self.enemy.hurtbox()) {
             self.enemy.receive_hit(killer, damage, &mut self.events);
-            self.events.push(SimEvent::AttackHit);
+            self.events.push(AttackResolution::event(
+                killer,
+                AttackOutcome::Hit,
+                self.enemy.position,
+            ));
         }
         for unit in self.waves.units.iter_mut().filter(|unit| {
             unit.team != self.hero.team && unit.is_alive() && reaches(unit.hurtbox())
         }) {
             unit.receive_hit(killer, damage, &mut self.events);
-            self.events.push(SimEvent::AttackHit);
+            self.events.push(AttackResolution::event(
+                killer,
+                AttackOutcome::Hit,
+                unit.position,
+            ));
         }
     }
 
@@ -854,8 +875,7 @@ impl MatchState {
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some(wall) = wall.filter(|wall| target.is_none_or(|hit| *wall <= hit.0)) {
-                self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, wall, fraction, true)));
-                self.events.push(SimEvent::AttackBlocked);
+                bolt.resolve(&mut self.events, end, wall, fraction, AttackOutcome::Blocked, true);
                 return false;
             }
             let Some((contact, target)) = target else { break; };
@@ -892,8 +912,7 @@ impl MatchState {
                     BasicTarget::Tower(i) => self.towers[i].receive_hit(bolt.source, bolt.damage, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
-                            self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, contact, fraction, true)));
-                            self.events.push(SimEvent::AttackBlocked);
+                            bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true);
                             return false;
                         }
                         let health = match target_team {
@@ -903,11 +922,17 @@ impl MatchState {
                         *health = (*health - bolt.damage).max(0.0);
                     }
                 }
-                self.events.push(SimEvent::ProjectileImpact(bolt.contact(end, contact, fraction, !continues)));
-                self.events.push(SimEvent::AttackHit);
+                bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Hit, !continues);
                 if !continues {
                     return false;
                 }
+            }
+            bolt.remaining -= distance;
+            if bolt.remaining <= 0.0 {
+                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
+                    bolt.resolve(&mut self.events, end, 1.0, fraction, AttackOutcome::Missed, true);
+                }
+                return false;
             }
             bolt.previous = bolt.position;
             bolt.position = end;
@@ -915,13 +940,6 @@ impl MatchState {
             if let Some(direction) = velocity.try_normalize() {
                 bolt.direction = direction;
                 bolt.speed = velocity.length();
-            }
-            bolt.remaining -= distance;
-            if bolt.remaining <= 0.0 {
-                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
-                    self.events.push(SimEvent::AttackMissed);
-                }
-                return false;
             }
             true
         });

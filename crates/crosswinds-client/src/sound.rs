@@ -2,7 +2,7 @@ use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
 };
-use crosswinds_sim::{Combatant, SimEvent};
+use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
@@ -79,12 +79,12 @@ pub(crate) fn play(
         return;
     }
     let mut gains = [0.0_f32; CUE_COUNT];
+    let player = game.0.hero.combatant();
+    let position = Vec3::from_array(game.0.hero.position.to_array());
     for event in &game.0.events {
         let (index, gain) = match event {
             SimEvent::AttackReleased => (0, 0.50),
-            SimEvent::AttackHit => (1, 0.58),
-            SimEvent::AttackMissed => (2, 0.20),
-            SimEvent::AttackBlocked => (3, 0.35),
+            SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
             SimEvent::AbilityReleased(_) => (4, 0.60),
             SimEvent::AbilityStarted(_) => (10, 0.40),
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
@@ -92,7 +92,10 @@ pub(crate) fn play(
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
             SimEvent::Death(death) => match death.victim {
                 Combatant::Hero { .. } => (7, 0.70),
-                Combatant::Minion { .. } => (8, 0.32),
+                Combatant::Minion { .. } => {
+                    let distance = (death.position - game.0.hero.position).length();
+                    (8, 0.32 * (1.0 - distance / 16.0).max(0.0))
+                }
                 Combatant::Tower { .. } => continue,
             },
             SimEvent::Damage(hit) if matches!(hit.source, Combatant::Minion { .. }) => {
@@ -113,11 +116,52 @@ pub(crate) fn play(
     }
 }
 
+fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (usize, f32) {
+    let (index, gain) = match attack.outcome {
+        AttackOutcome::Hit => (1, 0.58),
+        AttackOutcome::Missed => (2, 0.20),
+        AttackOutcome::Blocked => (3, 0.35),
+    };
+    if attack.source == player {
+        return (index, gain);
+    }
+    let distance = position.distance(Vec3::from_array(attack.position.to_array()));
+    let nearby = (1.0 - distance / 16.0).max(0.0);
+    let background = if attack.outcome == AttackOutcome::Missed {
+        0.0
+    } else {
+        0.65 * nearby
+    };
+    (index, gain * background)
+}
+
 #[cfg(test)]
 mod tests {
     use bevy::audio::Decodable;
 
     use super::*;
+
+    #[test]
+    fn combat_cues_distinguish_our_shots_from_nearby_and_distant_impacts() {
+        let game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        let player = game.hero.combatant();
+        let enemy = game.enemy.combatant();
+        let mut attack = AttackResolution {
+            source: player,
+            outcome: AttackOutcome::Missed,
+            position: crosswinds_sim::Terrain::gale_reach().core_position(game.enemy.team),
+        };
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (2, 0.20));
+        attack.source = enemy;
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (2, 0.0));
+        attack.outcome = AttackOutcome::Hit;
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (1, 0.0));
+        let near = Vec3::from_array(attack.position.to_array()) + Vec3::X;
+        let (cue, gain) = attack_cue(attack, player, near);
+        assert_eq!(cue, 1);
+        assert!((0.0..0.58).contains(&gain));
+        assert!(gain > 0.0);
+    }
 
     #[test]
     fn shipped_cues_decode_without_an_asset_directory() {

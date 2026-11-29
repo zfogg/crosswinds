@@ -1,8 +1,8 @@
 use glam::Vec3;
 
 use crate::{
-    CombatBody, Combatant, HERO_CAPSULE_RADIUS, SimEvent, Terrain, combat_body::Hurtbox,
-    terrain::cast_fraction,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HERO_CAPSULE_RADIUS, SimEvent, Terrain,
+    combat_body::Hurtbox, terrain::cast_fraction,
 };
 use parry3d::shape::Ball;
 
@@ -63,7 +63,11 @@ impl Shockwave {
             );
             enemy.receive_hit(self.caster, 90.0 * self.power, events);
             self.hit_hero = true;
-            events.push(SimEvent::AttackHit);
+            events.push(AttackResolution::event(
+                self.caster,
+                AttackOutcome::Hit,
+                enemy.position,
+            ));
         }
         for unit in minions {
             if unit.is_alive() && !self.hit_minions.contains(&unit.id) && can_reach(unit.hurtbox())
@@ -71,7 +75,11 @@ impl Shockwave {
                 unit.position = map.move_minion(unit.position, knockback(unit.position), false);
                 unit.receive_hit(self.caster, 90.0 * self.power, events);
                 self.hit_minions.push(unit.id);
-                events.push(SimEvent::AttackHit);
+                events.push(AttackResolution::event(
+                    self.caster,
+                    AttackOutcome::Hit,
+                    unit.position,
+                ));
             }
         }
     }

@@ -1,6 +1,8 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect, Team};
+use crosswinds_sim::{
+    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, StatusEffect, Team,
+};
 use glam::Vec3;
 
 #[test]
@@ -33,7 +35,7 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
     common::release(&mut game, AbilityId::SableSnaringLine);
     assert!(game.enemy.statuses.is_empty());
     game.tick(0.4);
-    assert!(game.events.contains(&SimEvent::AttackBlocked));
+    assert!(common::resolved(&game, AttackOutcome::Blocked));
     assert!(game.enemy.statuses.is_empty());
 
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
