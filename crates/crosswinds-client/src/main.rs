@@ -447,6 +447,24 @@ fn present_towers(game: Res<Game>, mut visuals: Query<(&TowerVisual, &mut Visibi
 }
 
 fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
+    for wave in game.0.shockwaves() {
+        let center = Vec3::from_array(wave.origin.to_array()).with_y(0.12);
+        let intensity = 1.0 - wave.radius / wave.max_radius;
+        let bright = Color::srgba(1.0, 0.72, 0.34, 0.45 + 0.55 * intensity);
+        let trace = Color::srgba(1.0, 0.28, 0.07, 0.55 * intensity);
+        for (radius, color) in [
+            (wave.radius, bright),
+            ((wave.radius - 0.40).max(0.0), trace),
+        ] {
+            let contour = |segment: usize| {
+                let angle = segment as f32 * std::f32::consts::TAU / 40.0;
+                center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius
+            };
+            for segment in 0..40 {
+                gizmos.line(contour(segment), contour(segment + 1), color);
+            }
+        }
+    }
     for zone in game.0.zones() {
         let center = Vec3::from_array(zone.center.to_array()) + Vec3::Y * 0.09;
         let storm = zone.kind == crosswinds_sim::ZoneKind::Storm;

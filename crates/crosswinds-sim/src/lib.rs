@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 mod anchor;
 mod bot;
+mod brann;
+pub use brann::Shockwave;
 mod combat_body;
 pub use combat_body::{CombatBody, Hurtbox};
 mod minions;
@@ -198,6 +200,7 @@ pub enum SimEvent {
     Dash,
     ShieldApplied,
     ZoneCreated,
+    ShockwaveReleased,
 }
 
 #[derive(Debug)]
@@ -213,6 +216,7 @@ pub struct MatchState {
     pub aim_direction: Vec3,
     aim_position: Option<Vec3>,
     zones: Vec<PlacedZone>,
+    shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
     pending_attack: Option<AttackWindup>,
     bot_attack: Option<AttackWindup>,
@@ -319,6 +323,7 @@ impl MatchState {
             aim_direction: Vec3::X,
             aim_position: None,
             zones: Vec::new(),
+            shockwaves: Vec::new(),
             bolts: Vec::new(),
             pending_attack: None,
             bot_attack: None,
@@ -386,6 +391,7 @@ impl MatchState {
         self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
         self.advance_zones(dt);
+        self.advance_shockwaves(dt);
         self.advance_attack(dt);
         for tower in &mut self.towers {
             let hero = if tower.team == self.hero.team {
@@ -533,6 +539,46 @@ impl MatchState {
 
     pub fn zones(&self) -> &[PlacedZone] {
         &self.zones
+    }
+
+    pub fn shockwaves(&self) -> &[Shockwave] {
+        &self.shockwaves
+    }
+
+    fn advance_shockwaves(&mut self, dt: f32) {
+        self.shockwaves.retain_mut(|wave| {
+            let hits = wave.step(
+                dt,
+                Terrain::gale_reach(),
+                self.anchor.is_open(),
+                self.hero.team,
+                &mut self.enemy,
+                &mut self.waves.units,
+            );
+            self.events
+                .extend(std::iter::repeat_n(SimEvent::AttackHit, hits));
+            wave.radius < wave.max_radius
+        });
+    }
+
+    fn strike_hostile_units(&mut self, damage: f32, reaches: impl Fn(Hurtbox) -> bool) {
+        if self.enemy.is_alive() && reaches(self.enemy.hurtbox()) {
+            self.enemy.take_damage(damage);
+            self.events.push(SimEvent::AttackHit);
+        }
+        for unit in self.waves.units.iter_mut().filter(|unit| {
+            unit.team != self.hero.team && unit.is_alive() && reaches(unit.hurtbox())
+        }) {
+            unit.take_damage(damage);
+            self.events.push(SimEvent::AttackHit);
+        }
+    }
+
+    fn planar_aim(&self) -> Vec3 {
+        self.aim_direction
+            .with_y(0.0)
+            .try_normalize()
+            .unwrap_or(Vec3::X)
     }
 
     fn advance_zones(&mut self, dt: f32) {
@@ -903,20 +949,36 @@ impl MatchState {
         let power = rank.power;
         match ability {
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
-                let aim = Vec3::new(self.aim_direction.x, 0.0, self.aim_direction.z);
-                let forward = aim.try_normalize().unwrap_or(Vec3::X);
+                let forward = self.planar_aim();
                 let direction = if ability == AbilityId::SableSidestep {
                     forward.cross(Vec3::Y)
                 } else {
                     forward
                 };
-                self.hero.position = Terrain::gale_reach().move_capsule(
-                    self.hero.position,
-                    direction * 3.0 * power,
-                    false,
-                    self.anchor.is_open(),
-                );
+                let map = Terrain::gale_reach();
+                let start = self.hero.position;
+                let end =
+                    map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
+                self.hero.position = end;
+                if ability == AbilityId::BrannShoulderCharge {
+                    self.strike_hostile_units(45.0 * power, |target| {
+                        brann::charge_hits(map, start, end, target)
+                    });
+                }
                 self.events.push(SimEvent::Dash);
+            }
+            AbilityId::BrannAnchorSweep => {
+                let map = Terrain::gale_reach();
+                let origin = self.hero.position;
+                let aim = self.planar_aim();
+                self.strike_hostile_units(76.0 * power, |target| {
+                    brann::sweep_hits(map, origin, aim, target)
+                });
+            }
+            AbilityId::BrannShockwave => {
+                self.shockwaves
+                    .push(Shockwave::new(self.hero.position, power));
+                self.events.push(SimEvent::ShockwaveReleased);
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {
                 self.hero.statuses.push(StatusEffect::Shield {
@@ -960,14 +1022,6 @@ impl MatchState {
                     ZoneKind::GroundSlow
                 };
                 self.zones.push(PlacedZone::new(kind, center, power));
-                self.events.push(SimEvent::ZoneCreated);
-            }
-            _ => {
-                if self.hero.position.distance(self.enemy.position)
-                    <= self.hero.definition.attack_range + 4.0
-                {
-                    self.enemy.health -= self.hero.definition.attack_damage * 2.2 * power;
-                }
                 self.events.push(SimEvent::ZoneCreated);
             }
         }

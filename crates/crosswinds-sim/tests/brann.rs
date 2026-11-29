@@ -1,0 +1,51 @@
+use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState};
+use glam::Vec3;
+
+#[test]
+fn charge_hits_along_the_dash_but_cannot_reach_through_cover() {
+    let mut clear = MatchState::new(HeroId::Brann);
+    clear.enemy.position = clear.hero.position + Vec3::X * 2.5;
+    let health = clear.enemy.health;
+    assert!(clear.cast(AbilityId::BrannShoulderCharge));
+    assert_eq!(clear.enemy.health, health - 45.0);
+
+    let mut covered = MatchState::new(HeroId::Brann);
+    covered.hero.position = Vec3::new(-6.0, 1.0, -2.6);
+    covered.enemy.position = Vec3::new(-3.2, 1.0, -2.6);
+    assert!(covered.cast(AbilityId::BrannShoulderCharge));
+    assert_eq!(covered.enemy.health, health);
+    assert!(covered.hero.position.x < -5.1);
+}
+
+#[test]
+fn anchor_sweep_hits_in_front_and_misses_behind() {
+    let mut front = MatchState::new(HeroId::Brann);
+    front.enemy.position = front.hero.position + Vec3::new(2.0, 0.0, 1.0);
+    let health = front.enemy.health;
+    assert!(front.cast(AbilityId::BrannAnchorSweep));
+    assert_eq!(front.enemy.health, health - 76.0);
+
+    let mut back = MatchState::new(HeroId::Brann);
+    back.enemy.position = back.hero.position - Vec3::X * 2.0;
+    assert!(back.cast(AbilityId::BrannAnchorSweep));
+    assert_eq!(back.enemy.health, health);
+}
+
+#[test]
+fn shockwave_travels_hits_once_and_cannot_push_a_target_through_a_wall() {
+    let mut game = MatchState::new(HeroId::Brann);
+    game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
+    game.enemy.position = Vec3::new(-5.4, 1.0, -2.6);
+    game.grant_xp(1500.0);
+    let shockwave = AbilityId::BrannShockwave;
+    assert!(game.apply_command(MatchCommand::RankUp { ability: shockwave }));
+    assert!(game.cast(shockwave));
+    let health = game.enemy.health;
+    game.tick(0.05);
+    assert_eq!(game.enemy.health, health);
+    game.tick(0.2);
+    assert_eq!(game.enemy.health, health - 90.0);
+    assert!(game.enemy.position.x > -5.4 && game.enemy.position.x < -5.1);
+    game.tick(0.2);
+    assert_eq!(game.enemy.health, health - 90.0);
+}
