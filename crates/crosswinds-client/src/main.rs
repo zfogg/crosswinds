@@ -5,7 +5,8 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchOutcome, MatchState, Team, Terrain,
+    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
+    Team, Terrain,
 };
 
 mod avatar;
@@ -288,6 +289,15 @@ fn tick(
 ) {
     *previous = positions(&game.0);
     game.0.tick(time.delta_secs());
+    for event in &game.0.events {
+        if let SimEvent::HeroRespawned(team) = event {
+            if *team == game.0.hero.team {
+                previous.hero = Vec3::from_array(game.0.hero.position.to_array());
+            } else {
+                previous.enemy = Vec3::from_array(game.0.enemy.position.to_array());
+            }
+        }
+    }
     if game.0.outcome != MatchOutcome::InProgress {
         screen.set(Screen::Results);
         return;
@@ -579,6 +589,34 @@ mod input_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn respawn_starts_a_new_interpolation_sample_at_spawn() {
+        let map = Terrain::gale_reach();
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::Y;
+        game.hero.health = 0.0;
+        let mut time = Time::<Fixed>::from_hz(60.0);
+        time.advance_by(Duration::from_secs(1));
+        let mut app = App::new();
+        app.insert_resource(time)
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<PlayerInput>()
+            .init_resource::<NextState<Screen>>()
+            .add_systems(FixedUpdate, tick);
+        app.world_mut().run_schedule(FixedUpdate);
+        assert_eq!(app.world().resource::<PreviousPositions>().hero, Vec3::Y);
+        for _ in 0..3 {
+            app.world_mut().run_schedule(FixedUpdate);
+        }
+        let spawn = Vec3::from_array(map.hero_spawn(Team::Tide).to_array());
+        assert_eq!(
+            app.world().resource::<Game>().0.hero.position.to_array(),
+            spawn.to_array()
+        );
+        assert_eq!(app.world().resource::<PreviousPositions>().hero, spawn);
+    }
 
     #[test]
     fn match_input_uses_rebound_movement_and_ability_keys() {

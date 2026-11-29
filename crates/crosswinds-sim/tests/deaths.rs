@@ -53,9 +53,13 @@ fn killing_blow_is_attributed_once_before_the_hero_respawns() {
                 .any(|event| matches!(event, SimEvent::Death(_)))
         );
     }
-    for _ in 0..100 {
-        game.tick(DT);
-    }
+    let respawns = (0..100)
+        .filter(|_| {
+            game.tick(DT);
+            game.events.contains(&SimEvent::HeroRespawned(Team::Gale))
+        })
+        .count();
+    assert_eq!(respawns, 1);
     assert_eq!(game.enemy.health, game.enemy.definition.health);
 }
 

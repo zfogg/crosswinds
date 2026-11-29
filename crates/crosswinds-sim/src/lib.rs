@@ -227,6 +227,7 @@ pub struct HeroState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
     Death(Death),
+    HeroRespawned(Team),
     Damage(Damage),
     ProjectileImpact(ProjectileImpact),
     AttackHit,
@@ -455,9 +456,14 @@ impl MatchState {
         {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.bot = bot::Bot::default();
+            self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
-        self.hero
-            .update_respawn(self.time, map.hero_spawn(self.hero.team));
+        if self
+            .hero
+            .update_respawn(self.time, map.hero_spawn(self.hero.team))
+        {
+            self.events.push(SimEvent::HeroRespawned(self.hero.team));
+        }
         self.outcome = if self.gale_core <= 0.0 {
             MatchOutcome::TideVictory
         } else if self.tide_core <= 0.0 {
