@@ -1,7 +1,7 @@
 use bevy::{prelude::*, text::FontSize};
 use crosswinds_sim::{Combatant, SimEvent, Terrain};
 
-use crate::{CameraRig, Game, menu::Screen, tick};
+use crate::{CameraRig, Game, menu::Screen, presentation_time, tick, tick_event_time};
 
 pub(crate) struct DamageReadouts;
 
@@ -31,7 +31,7 @@ struct FloatingDamage {
 
 const LIFETIME: f32 = 0.68;
 
-fn spawn(mut commands: Commands, game: Res<Game>) {
+fn spawn(mut commands: Commands, game: Res<Game>, fixed: Res<Time<Fixed>>) {
     let game = &game.0;
     let player_team = game.hero.team;
     for (index, event) in game.events.iter().enumerate() {
@@ -63,7 +63,7 @@ fn spawn(mut commands: Commands, game: Res<Game>) {
         commands.spawn((
             FloatingDamage {
                 point: Vec3::from_array(hit.position.to_array()) + Vec3::Y * lift,
-                at: game.time,
+                at: tick_event_time(game.time, fixed.timestep().as_secs_f32(), hit.tick_fraction),
                 offset: (index % 5) as f32 * 7.0 - 14.0,
                 color,
             },
@@ -110,11 +110,7 @@ fn present(
     let Some(viewport) = camera.logical_viewport_size() else {
         return;
     };
-    let time = game.0.time
-        - fixed
-            .timestep()
-            .saturating_sub(fixed.overstep())
-            .as_secs_f32();
+    let time = presentation_time(game.0.time, &fixed);
     for (entity, hit, mut node, mut color, mut visible) in &mut readouts {
         let age = time - hit.at;
         if age >= LIFETIME {

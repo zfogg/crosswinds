@@ -107,6 +107,15 @@ fn ranged_impact_keeps_the_terminal_contact_step_for_rendering() {
     assert!(hit.center.x > game.enemy.position.x - 0.4);
     assert!(hit.center.x < game.enemy.position.x);
     assert!((0.0..1.0).contains(&hit.tick_fraction));
+    let damage = game
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SimEvent::Damage(damage) => Some(damage),
+            _ => None,
+        })
+        .expect("the contact damages the enemy");
+    assert_eq!(damage.tick_fraction, hit.tick_fraction);
     assert_eq!(game.bolt_positions().count(), 0);
 }
 

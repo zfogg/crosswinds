@@ -8,10 +8,13 @@ use crate::{
     Game,
     deaths::{DeathLog, MINION_FALL_SECONDS},
     menu::Screen,
-    tick,
+    presentation_time, tick, tick_event_time,
 };
 
 pub(crate) struct MinionVisuals;
+
+const HIT_SECONDS: f32 = 0.22;
+const SLASH_SECONDS: f32 = 0.15;
 
 impl Plugin for MinionVisuals {
     fn build(&self, app: &mut App) {
@@ -70,8 +73,18 @@ struct MinionSlash;
 
 #[derive(Default)]
 struct CombatCue {
-    hit: Option<f32>,
+    hits: Vec<f32>,
     swing: Option<(f32, bool)>,
+}
+
+impl CombatCue {
+    fn latest_visible_hit(&self, time: f32) -> Option<f32> {
+        self.hits
+            .iter()
+            .copied()
+            .filter(|&at| at <= time)
+            .max_by(f32::total_cmp)
+    }
 }
 
 #[derive(Resource, Default)]
@@ -168,11 +181,7 @@ fn present_minions(
     mut models: Query<(Entity, &mut MinionModel, &mut Transform)>,
 ) {
     let units = game.0.minions();
-    let time = game.0.time
-        - fixed
-            .timestep()
-            .saturating_sub(fixed.overstep())
-            .as_secs_f32();
+    let time = presentation_time(game.0.time, &fixed);
     let mut missing: bevy::platform::collections::HashMap<_, _> =
         units.iter().map(|unit| (unit.id(), unit)).collect();
     let position = |unit: &crosswinds_sim::Minion| {
@@ -285,13 +294,15 @@ fn clear_hits(game: Res<Game>, mut hits: ResMut<MinionCombatCues>) {
     }
 }
 
-fn record_hits(game: Res<Game>, mut hits: ResMut<MinionCombatCues>) {
+fn record_hits(game: Res<Game>, fixed: Res<Time<Fixed>>, mut hits: ResMut<MinionCombatCues>) {
     let now = game.0.time;
+    let dt = fixed.timestep().as_secs_f32();
     hits.0.retain(|_, cue| {
-        [cue.hit, cue.swing.map(|(at, _)| at)]
-            .into_iter()
-            .flatten()
-            .any(|at| now - at < 0.28)
+        cue.hits.retain(|at| now - at < HIT_SECONDS + dt);
+        !cue.hits.is_empty()
+            || cue
+                .swing
+                .is_some_and(|(at, _)| now - at < SLASH_SECONDS + dt)
     });
     for event in &game.0.events {
         match *event {
@@ -300,7 +311,11 @@ fn record_hits(game: Res<Game>, mut hits: ResMut<MinionCombatCues>) {
             }
             SimEvent::Damage(damage) if damage.amount > 0.0 => {
                 if let Combatant::Minion { id, .. } = damage.target {
-                    hits.0.entry(id).or_default().hit = Some(now);
+                    hits.0.entry(id).or_default().hits.push(tick_event_time(
+                        now,
+                        dt,
+                        damage.tick_fraction,
+                    ));
                 }
             }
             _ => {}
@@ -320,10 +335,11 @@ fn animate_combat(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
+    let time = game.0.time - before_tick;
     for (mut model, children) in &mut models {
         let pulse = |at: Option<f32>, duration: f32| {
             at.map_or(0.0, |at| {
-                let age = game.0.time - before_tick - at;
+                let age = time - at;
                 if age < 0.0 {
                     0.0
                 } else {
@@ -332,9 +348,12 @@ fn animate_combat(
             })
         };
         let cue = hits.0.get(&model.id);
-        let hit = pulse(cue.and_then(|cue| cue.hit), 0.22);
+        let hit = pulse(
+            cue.and_then(|cue| cue.latest_visible_hit(time)),
+            HIT_SECONDS,
+        );
         let swing = cue.and_then(|cue| cue.swing);
-        let released = pulse(swing.map(|(at, _)| at), 0.15);
+        let released = pulse(swing.map(|(at, _)| at), SLASH_SECONDS);
         let landed = swing.is_some_and(|(_, landed)| landed);
         let contact = if landed { released } else { 0.0 };
         let unit = game.0.minion(model.id);
@@ -427,5 +446,21 @@ fn animate_combat(
                 pose.scale = Vec3::splat(1.0 + 0.75 * bracing + 0.35 * contact);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upcoming_impact_does_not_hide_a_visible_hit_reaction() {
+        let cue = CombatCue {
+            hits: vec![1.0, 1.09, 1.07],
+            swing: Some((1.08, true)),
+        };
+        assert_eq!(cue.latest_visible_hit(1.05), Some(1.0));
+        assert_eq!(cue.latest_visible_hit(1.08), Some(1.07));
+        assert_eq!(cue.latest_visible_hit(1.10), Some(1.09));
     }
 }

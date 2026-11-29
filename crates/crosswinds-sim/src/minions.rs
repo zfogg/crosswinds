@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|event| matches!(event, SimEvent::Damage(_)))
+                .filter(|event| matches!(event, SimEvent::Damage(hit) if hit.tick_fraction == 1.0))
                 .count(),
             2
         );
@@ -664,6 +664,7 @@ mod tests {
                 target: state.enemy.combatant(),
                 position: state.enemy.position,
                 amount: 20.0,
+                tick_fraction: 1.0,
             },
             state.hero.position,
         );
@@ -713,6 +714,7 @@ mod tests {
             target: state.enemy.combatant(),
             position: state.enemy.position,
             amount: 20.0,
+            tick_fraction: 1.0,
         };
         waves.defend_hero(map, hit, Vec3::new(-12.0, 1.0, 2.6));
         assert_eq!(waves.units[0].focused_hero(), None);

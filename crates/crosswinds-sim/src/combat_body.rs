@@ -54,6 +54,8 @@ pub struct Damage {
     pub target: Combatant,
     pub position: Vec3,
     pub amount: f32,
+    /// Fraction of the fixed step when the hit made contact.
+    pub tick_fraction: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +76,16 @@ pub trait CombatBody {
     }
 
     fn receive_hit(&mut self, killer: Combatant, amount: f32, events: &mut Vec<SimEvent>) {
+        self.receive_hit_at(killer, amount, 1.0, events);
+    }
+
+    fn receive_hit_at(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        tick_fraction: f32,
+        events: &mut Vec<SimEvent>,
+    ) {
         if !self.is_alive() {
             return;
         }
@@ -82,6 +94,7 @@ pub trait CombatBody {
             target: self.combatant(),
             position: self.hurtbox().position,
             amount: self.take_damage(amount),
+            tick_fraction,
         };
         events.push(SimEvent::Damage(damage));
         if !self.is_alive() {

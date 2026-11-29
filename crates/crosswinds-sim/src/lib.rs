@@ -918,10 +918,11 @@ impl MatchState {
                 return false;
             }
             let Some((contact, target)) = target else { break; };
+            let tick_fraction = contact * fraction;
             let mut continues = false;
                 match target {
                     BasicTarget::Hero => {
-                        opponent.receive_hit(bolt.source, bolt.damage, &mut self.events);
+                        opponent.receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_hero, .. } => {
                                 *hit_hero = true;
@@ -936,7 +937,7 @@ impl MatchState {
                     }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
-                        unit.receive_hit(bolt.source, bolt.damage, &mut self.events);
+                        unit.receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_minions, .. } => {
                                 hit_minions.push(unit.id);
@@ -948,7 +949,7 @@ impl MatchState {
                             BoltEffect::Stop => {}
                         }
                     }
-                    BasicTarget::Tower(i) => self.towers[i].receive_hit(bolt.source, bolt.damage, &mut self.events),
+                    BasicTarget::Tower(i) => self.towers[i].receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
                             bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true);

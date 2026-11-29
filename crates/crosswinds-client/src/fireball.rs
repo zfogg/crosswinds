@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use crosswinds_sim::{AttackOutcome, PROJECTILE_RADIUS, ProjectileImpact, SimEvent, Team};
 
-use crate::{Game, menu::Screen, tick};
+use crate::{Game, menu::Screen, presentation_time, tick, tick_event_time};
 
 #[derive(Component)]
 struct Fireball(Team);
@@ -224,10 +224,6 @@ fn animate_flames(
     }
 }
 
-fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
-    match_time - fixed.timestep().as_secs_f32() + fixed.overstep().as_secs_f32()
-}
-
 fn record_impacts(game: Res<Game>, fixed: Res<Time<Fixed>>, mut impacts: ResMut<Impacts>) {
     let dt = fixed.timestep().as_secs_f32();
     let start = game.0.time - dt;
@@ -236,7 +232,7 @@ fn record_impacts(game: Res<Game>, fixed: Res<Time<Fixed>>, mut impacts: ResMut<
             impacts.0.push(TimedImpact {
                 hit,
                 start,
-                time: start + hit.tick_fraction * dt,
+                time: tick_event_time(game.0.time, dt, hit.tick_fraction),
                 flash: None,
             });
         }

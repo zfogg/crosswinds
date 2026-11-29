@@ -287,6 +287,18 @@ fn positions(game: &MatchState) -> PreviousPositions {
     }
 }
 
+fn tick_event_time(match_time: f32, timestep: f32, tick_fraction: f32) -> f32 {
+    match_time - timestep * (1.0 - tick_fraction)
+}
+
+fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
+    match_time
+        - fixed
+            .timestep()
+            .saturating_sub(fixed.overstep())
+            .as_secs_f32()
+}
+
 fn tick(
     time: Res<Time<Fixed>>,
     mut game: ResMut<Game>,
