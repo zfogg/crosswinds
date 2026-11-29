@@ -77,6 +77,8 @@ type ModelParts<'w, 's> = Query<
         Has<MinionStriker>,
         Option<&'static MinionSpark>,
         Has<MinionHull>,
+        Option<&'static MinionEye>,
+        &'static mut MeshMaterial3d<StandardMaterial>,
     ),
 >;
 
@@ -256,8 +258,6 @@ fn animate_combat(
     assets: Res<MinionAssets>,
     models: Query<(&MinionModel, &Children)>,
     mut parts: ModelParts,
-    mut hulls: Query<&mut MeshMaterial3d<StandardMaterial>, With<MinionHull>>,
-    mut eyes: Query<(&MinionEye, &mut MeshMaterial3d<StandardMaterial>), Without<MinionHull>>,
 ) {
     let before_tick = fixed
         .timestep()
@@ -289,7 +289,8 @@ fn animate_combat(
         let recoil = hit * (hit * std::f32::consts::TAU).cos();
         let alert = unit.is_some_and(|unit| unit.focused_hero().is_some());
         for child in children.iter() {
-            let Ok((mut pose, mut visibility, fin, striker, spark, hull)) = parts.get_mut(child)
+            let Ok((mut pose, mut visibility, fin, striker, spark, hull, eye, mut material)) =
+                parts.get_mut(child)
             else {
                 continue;
             };
@@ -327,8 +328,16 @@ fn animate_combat(
                     Vec3::new(0.055 * recoil, 0.085 * recoil, 0.10 * hit - 0.13 * thrust);
                 pose.rotation = Quat::from_rotation_x(0.32 * bracing - 0.22 * thrust)
                     * Quat::from_rotation_z(0.42 * recoil);
+                let wanted = if hit > 0.15 {
+                    &assets.hot_armor
+                } else {
+                    &assets.armor
+                };
+                if material.0 != *wanted {
+                    material.0 = wanted.clone();
+                }
             }
-            if let Ok((eye, mut material)) = eyes.get_mut(child) {
+            if let Some(eye) = eye {
                 let wanted = if alert {
                     &assets.alarm
                 } else {
@@ -338,16 +347,6 @@ fn animate_combat(
                     material.0 = wanted.clone();
                 }
                 pose.scale = Vec3::splat(1.0 + 0.75 * bracing + 0.35 * contact);
-            }
-            if let Ok(mut material) = hulls.get_mut(child) {
-                let wanted = if hit > 0.15 {
-                    &assets.hot_armor
-                } else {
-                    &assets.armor
-                };
-                if material.0 != *wanted {
-                    material.0 = wanted.clone();
-                }
             }
         }
     }
