@@ -172,8 +172,8 @@ fn setup(
         DistanceFog {
             color: Color::srgb(0.15, 0.25, 0.31),
             falloff: FogFalloff::Linear {
-                start: 34.0,
-                end: 117.0,
+                start: 65.0,
+                end: 190.0,
             },
             ..default()
         },
@@ -396,10 +396,9 @@ fn present_actors(
 }
 
 fn coast_camera(terrain: &Terrain) -> Transform {
-    let home = Vec3::from_array(terrain.core_position(Team::Tide).to_array());
-    let heading = (-home).normalize();
-    Transform::from_translation(home - heading * 13.0 + Vec3::new(0.0, 19.0, -18.0))
-        .looking_at(home + heading * 26.0, Vec3::Y)
+    let court = Vec3::from_array(terrain.anchor().position);
+    Transform::from_translation(court + Vec3::new(-39.0, 82.0, 72.0))
+        .looking_at(court + Vec3::new(10.0, 0.0, -8.0), Vec3::Y)
 }
 
 fn present_camera(

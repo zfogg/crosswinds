@@ -194,10 +194,10 @@ impl Terrain {
         self.shortcut()
             .height_at(position)
             .is_some_and(|height| (feet - height).abs() < 0.42)
-            && !self.decks().iter().any(|deck| {
-                deck.height_at(position)
-                    .is_some_and(|height| (feet - height).abs() < 0.42)
-            })
+            // Keep the bridge under a capsule until the entire footprint has a landing.
+            && self
+                .support_at(position, feet, HERO_CAPSULE_RADIUS, None)
+                .is_none()
     }
 
     pub(crate) fn move_capsule(
@@ -405,8 +405,10 @@ mod tests {
     #[test]
     fn the_outer_stormway_ledges_do_not_connect_to_other_lanes() {
         let map = Terrain::gale_reach();
-        for sign in [-1.0, 1.0] {
-            let start = Vec3::new(sign * 49.0, 1.0, sign * 13.0);
+        let mid = &map.lanes[1].waypoints;
+        for index in [2, mid.len() - 4] {
+            let start =
+                Vec3::from_array(mid[index]).lerp(Vec3::from_array(mid[index + 1]), 0.5) + Vec3::Y;
             for side in [-1.0, 1.0] {
                 let mut position = start;
                 for _ in 0..240 {
@@ -444,7 +446,7 @@ mod tests {
     #[test]
     fn gale_reach_routes_have_distinct_lengths_and_continuous_support() {
         let map = Terrain::gale_reach();
-        assert!(map.bounds[0] >= 175.0 && map.bounds[1] >= 140.0);
+        assert!(map.bounds[0] >= 420.0 && map.bounds[1] >= 350.0);
         let mut lengths = Vec::new();
         let mut blocked = Vec::new();
         for (index, lane) in map.lanes.iter().enumerate() {
@@ -488,7 +490,30 @@ mod tests {
             }
         }
         assert!(blocked.is_empty(), "{}", blocked.join("\n"));
-        assert!(lengths[1] >= 230.0, "{lengths:?}");
+        assert!(lengths[1] >= 355.0, "{lengths:?}");
+        let towers = crate::MatchState::new(crate::HeroId::Sable);
+        for lane in &map.lanes {
+            for team in [Team::Tide, Team::Gale] {
+                let line: Vec<_> = map
+                    .towers
+                    .iter()
+                    .zip(towers.towers())
+                    .filter(|(site, _)| site.team == team && site.lane.as_ref() == Some(&lane.id))
+                    .map(|(_, tower)| tower)
+                    .collect();
+                assert_eq!(line.len(), 3);
+                for pair in line.windows(2) {
+                    let gap = pair[0].position.distance(pair[1].position)
+                        - pair[0].attack_range()
+                        - pair[1].attack_range();
+                    assert!(
+                        gap >= 28.0,
+                        "{} has only {gap:.1}m between tower ranges",
+                        lane.name
+                    );
+                }
+            }
+        }
         for (lane, edge, direction) in [
             (0, 2, Vec3::Z),
             (0, 7, Vec3::NEG_Z),
@@ -499,7 +524,7 @@ mod tests {
             let side = Vec3::from_array(points[edge]).lerp(Vec3::from_array(points[edge + 1]), 0.5)
                 + Vec3::Y;
             let reached = map.move_capsule(side, direction * 45.0, false, false);
-            assert!(reached.distance(side) < 12.0, "{side} to {reached}");
+            assert!(reached.distance(side) < 16.0, "{side} to {reached}");
         }
     }
 

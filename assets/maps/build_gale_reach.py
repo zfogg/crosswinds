@@ -134,6 +134,21 @@ def cliff_spur(start, end, width, thickness, index):
             geometry(material, top, [points[i] for i in (a, b, b + 8, a + 8)], [(0, 1, 2, 3)])
 
 
+def pave_headland(start, end, width, lift):
+    top = start.lerp(end, 0.5) + UP * (lift + 0.01)
+    forward = (end - start).normalized()
+    across = UP.cross(forward).normalized()
+    axes = (across, UP, forward)
+    length = (end - start).length
+    for side in (-1, 1):
+        for fraction in (0.19, 0.31, 0.43):
+            path = top + across * (side * fraction * width)
+            box(path, (0.09, 0.018, length * 0.92), "slate", axes)
+            for row in range(-3, 4):
+                joint = path + forward * (row * length / 8)
+                box(joint, (0.85, 0.018, 0.07), "slate", axes)
+
+
 def cover(center, size):
     width, height, depth = size
     box(center, size, "slate")
@@ -295,6 +310,7 @@ def build():
                 lift += 0.022
             if label.startswith("Twin headlands"):
                 lift = 0.102
+                pave_headland(start, end, float(width), lift)
                 compass_rose(start.lerp(end, 0.72) + UP * (lift + 0.01))
             deck(start, end, float(width), float(thickness), style, decorate, lift)
             if label.startswith("Twin headlands") or (
@@ -305,7 +321,7 @@ def build():
 
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
-    assert len(solids) == 22, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 24, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
             aqueduct_pier(center, size, rng)

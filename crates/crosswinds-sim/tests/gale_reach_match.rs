@@ -48,7 +48,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         .collect();
     let core = map.core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
 
-    for _ in 0..60 * 210 {
+    for _ in 0..60 * 310 {
         let position = game.hero.position;
         if game.hero.health <= 0.0 {
             waypoint = 0;
