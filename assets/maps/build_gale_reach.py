@@ -408,7 +408,12 @@ def build():
                 dock_piles(start, end, float(width), float(thickness))
             outer_lane_cliff = label in {"High Road", "Low Docks"} and count in {1, 2, 3, 8, 9, 10}
             side_ramp_cliff = label == "Aqueduct side ramps" and count in {1, 2, 3, 4}
-            if label.startswith("Twin headlands") or outer_lane_cliff or side_ramp_cliff:
+            if label.startswith("Twin headlands") or outer_lane_cliff:
+                # Longer islands need several rock buttresses beneath the deck.
+                for bay, (lo, hi) in enumerate(((0.02, 0.35), (0.31, 0.69), (0.65, 0.98))):
+                    cliff_spur(start.lerp(end, lo), start.lerp(end, hi),
+                               float(width), float(thickness), count + bay)
+            elif side_ramp_cliff:
                 cliff_spur(start, end, float(width), float(thickness), count)
             count += 1
 

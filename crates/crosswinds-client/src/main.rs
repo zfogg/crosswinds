@@ -427,8 +427,8 @@ fn present_actors(
 
 fn coast_camera(terrain: &Terrain) -> Transform {
     let court = Vec3::from_array(terrain.anchor().position);
-    Transform::from_translation(court + Vec3::new(-39.0, 82.0, 72.0))
-        .looking_at(court + Vec3::new(10.0, 0.0, -8.0), Vec3::Y)
+    Transform::from_translation(court + Vec3::new(-57.0, 121.0, 105.0))
+        .looking_at(court + Vec3::new(15.0, 0.0, -18.0), Vec3::Y)
 }
 
 fn present_camera(
@@ -608,7 +608,7 @@ mod input_tests {
     #[test]
     fn a_stormway_wall_pulls_the_camera_in_without_blocking_the_view_with_the_hero() {
         let mut game = MatchState::new(HeroId::Sable);
-        let near_wall = Vec3::new(-8.0, 1.0, 1.75);
+        let near_wall = Vec3::new(-12.0, 1.0, 2.35);
         game.hero.position = near_wall.to_array().into();
         let pivot = near_wall + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
         let mut app = App::new();

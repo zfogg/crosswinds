@@ -198,8 +198,8 @@ mod tests {
     fn shoulder_boom_stays_clear_on_both_aqueduct_ramps() {
         let map = Terrain::gale_reach();
         for mirror in [-1.0, 1.0] {
-            let start = Vec3::new(-52.493 * mirror, 6.0, -98.534 * mirror);
-            let end = Vec3::new(-61.507 * mirror, 5.0, -100.466 * mirror);
+            let start = Vec3::new(-78.740 * mirror, 6.0, -157.654 * mirror);
+            let end = Vec3::new(-92.261 * mirror, 5.0, -160.746 * mirror);
             for facing in [end - start, start - end] {
                 let look = ShoulderLook::for_spawn(facing.to_array());
                 for progress in [0.2, 0.5, 0.8] {

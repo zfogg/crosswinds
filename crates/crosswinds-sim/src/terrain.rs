@@ -477,9 +477,31 @@ mod tests {
                 }
                 let distance = position.distance(start);
                 assert!(
-                    (4.0..12.0).contains(&distance),
+                    (5.0..17.0).contains(&distance),
                     "{start} reached {position}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_center_spans_have_no_direct_lane_exits() {
+        let map = Terrain::gale_reach();
+        for from in &map.lanes {
+            let center = from.waypoints.len() / 2;
+            let start = Vec3::from_array(from.waypoints[center]) + Vec3::Y;
+            for to in map.lanes.iter().filter(|other| other.id != from.id) {
+                let mid = to.waypoints.len() / 2;
+                for index in [mid - 1, mid + 1] {
+                    let destination = Vec3::from_array(to.waypoints[index]) + Vec3::Y;
+                    let reached = map.move_capsule(start, destination - start, false, false);
+                    assert!(
+                        reached.distance(destination) > 1.5,
+                        "{} crossed straight into {} at {reached}",
+                        from.name,
+                        to.name
+                    );
+                }
             }
         }
     }
@@ -490,9 +512,9 @@ mod tests {
         let bolt = |start: Vec3, end: Vec3| {
             map.sphere_cast(start.to_array(), end.to_array(), crate::PROJECTILE_RADIUS)
         };
-        assert!(bolt(Vec3::new(-21.0, 0.5, -14.7), Vec3::new(21.0, 0.5, 14.7)).is_none());
+        assert!(bolt(Vec3::new(-31.5, 0.5, -23.52), Vec3::new(31.5, 0.5, 23.52)).is_none());
         for mirror in [-1.0_f32, 1.0] {
-            let point = |x, y, z| Vec3::new(x * mirror, y, z * mirror);
+            let point = |x, y, z| Vec3::new(x * (1.5 * mirror), y, z * (1.6 * mirror));
             let high_road = point(9.0, 8.0, 13.68);
             let alcove = point(-11.518, 1.0, 20.204);
             assert!(bolt(high_road, alcove).is_some());
@@ -517,7 +539,7 @@ mod tests {
     fn high_road_side_ramps_offer_cover_until_the_outer_tower_corner() {
         let map = Terrain::gale_reach();
         for mirror in [-1.0_f32, 1.0] {
-            let point = |x, y, z| Vec3::new(x * mirror, y, z * mirror);
+            let point = |x, y, z| Vec3::new(x * (1.5 * mirror), y, z * (1.6 * mirror));
             let exposed_lane = point(-58.0, 6.2, -121.7);
             let lower_ramp = point(-79.0, 5.0, -119.0);
             let staging = point(-83.0, 5.0, -131.0);
@@ -530,7 +552,7 @@ mod tests {
                     "exposed shot from {from} to {to}"
                 );
             }
-            assert!(exit.distance(tower) < 3.0);
+            assert!(exit.distance(tower) < 4.6);
             assert!(
                 map.sphere_cast(exit.to_array(), tower.to_array(), crate::PROJECTILE_RADIUS)
                     .is_none()
@@ -542,7 +564,7 @@ mod tests {
     fn mooring_yards_have_hard_cover_and_room_to_circle_the_warehouse() {
         let map = Terrain::gale_reach();
         for mirror in [-1.0, 1.0] {
-            let point = |x, z| Vec3::new(x * mirror, -2.0, z * mirror);
+            let point = |x, z| Vec3::new(x * (1.5 * mirror), -2.0, z * (1.6 * mirror));
             let outside = point(-91.5, 61.2);
             let through = point(-77.5, 61.2);
             assert!(
@@ -564,7 +586,7 @@ mod tests {
             }
             let quay = route[1];
             let edge = map.move_capsule(quay, Vec3::Z * mirror * 9.0, false, false);
-            assert!((68.0..68.5).contains(&edge.z.abs()));
+            assert!((108.0..110.0).contains(&edge.z.abs()));
         }
     }
 
@@ -591,7 +613,7 @@ mod tests {
     #[test]
     fn gale_reach_routes_have_distinct_lengths_and_continuous_support() {
         let map = Terrain::gale_reach();
-        assert!(map.bounds[0] >= 420.0 && map.bounds[1] >= 350.0);
+        assert!(map.bounds[0] >= 630.0 && map.bounds[1] >= 570.0);
         let mut lengths = Vec::new();
         let mut blocked = Vec::new();
         for (index, lane) in map.lanes.iter().enumerate() {
@@ -635,7 +657,7 @@ mod tests {
             }
         }
         assert!(blocked.is_empty(), "{}", blocked.join("\n"));
-        assert!(lengths[1] >= 355.0, "{lengths:?}");
+        assert!(lengths[1] >= 545.0, "{lengths:?}");
         let towers = crate::MatchState::new(crate::HeroId::Sable);
         for lane in &map.lanes {
             for team in [Team::Tide, Team::Gale] {
@@ -652,7 +674,7 @@ mod tests {
                         - pair[0].attack_range()
                         - pair[1].attack_range();
                     assert!(
-                        gap >= 8.0,
+                        gap >= 24.0,
                         "{} has only {gap:.1}m between tower ranges",
                         lane.name
                     );
@@ -669,7 +691,7 @@ mod tests {
             let side = Vec3::from_array(points[edge]).lerp(Vec3::from_array(points[edge + 1]), 0.5)
                 + Vec3::Y;
             let reached = map.move_capsule(side, direction * 45.0, false, false);
-            assert!(reached.distance(side) < 16.0, "{side} to {reached}");
+            assert!(reached.distance(side) < 23.0, "{side} to {reached}");
         }
     }
 

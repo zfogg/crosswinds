@@ -147,7 +147,7 @@ fn bot_can_replan_to_the_anchor_from_the_middle_of_a_gale_reach_causeway() {
     let mut game = MatchState::new(HeroId::Sable);
     let [a, b] = [stormway.waypoints[8], stormway.waypoints[9]].map(Vec3::from_array);
     game.enemy.position = a.lerp(b, 0.5) + Vec3::Y;
-    for _ in 0..60 * 45 {
+    for _ in 0..60 * 70 {
         game.tick(DT);
         if game.anchor.is_open() {
             break;

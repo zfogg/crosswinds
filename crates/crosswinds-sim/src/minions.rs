@@ -524,7 +524,7 @@ mod tests {
             game.enemy.health = 0.0;
             game.enemy.respawn_at = Some(f32::INFINITY);
             let mut first_strikes = vec![[None; 2]; map.lanes.len()];
-            for tick in 1..=MATCH_TICK_HZ * 150 {
+            for tick in 1..=MATCH_TICK_HZ * 200 {
                 game.step([]);
                 for event in &game.events {
                     let SimEvent::Damage(hit) = event else {
@@ -559,8 +559,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let closed = engagement_ticks(AnchorState::Cooling { remaining: 180.0 });
-        let open = engagement_ticks(AnchorState::Open { remaining: 180.0 });
+        let closed = engagement_ticks(AnchorState::Cooling { remaining: 220.0 });
+        let open = engagement_ticks(AnchorState::Open { remaining: 220.0 });
         assert_eq!(open, closed);
     }
 
