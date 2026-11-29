@@ -157,6 +157,16 @@ fn main() {
         .run();
 }
 
+const COAST_FOG: FogFalloff = FogFalloff::Linear {
+    start: 170.0,
+    end: 390.0,
+};
+
+const MATCH_FOG: FogFalloff = FogFalloff::Linear {
+    start: 65.0,
+    end: 190.0,
+};
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -174,10 +184,7 @@ fn setup(
         },
         DistanceFog {
             color: Color::srgb(0.15, 0.25, 0.31),
-            falloff: FogFalloff::Linear {
-                start: 65.0,
-                end: 190.0,
-            },
+            falloff: COAST_FOG,
             ..default()
         },
         coast_camera(terrain),
@@ -437,11 +444,19 @@ fn present_camera(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
-    mut camera: Query<&mut Transform, With<CameraRig>>,
+    mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
 ) {
-    let Ok(mut transform) = camera.single_mut() else {
+    let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
     };
+    if screen.is_changed()
+        && let Some(mut fog) = fog
+    {
+        fog.falloff = match screen.get() {
+            Screen::Playing | Screen::Paused | Screen::PauseSettings | Screen::Results => MATCH_FOG,
+            _ => COAST_FOG,
+        };
+    }
     match screen.get() {
         Screen::Loading
         | Screen::LoadFailed
