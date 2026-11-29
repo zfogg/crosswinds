@@ -77,8 +77,8 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             actions.push((Action::Rematch, "R", "Play again".into()));
             actions.push((Action::Heroes, "H", "Hero select".into()));
             match game.0.outcome {
-                MatchOutcome::TideVictory => ("Tide wins", "Galeâ€™s core has fallen."),
-                MatchOutcome::GaleVictory => ("Gale wins", "Tideâ€™s core has fallen."),
+                MatchOutcome::TideVictory => ("Tide wins", "Gale's core has fallen."),
+                MatchOutcome::GaleVictory => ("Gale wins", "Tide's core has fallen."),
                 MatchOutcome::InProgress => return,
             }
         }
