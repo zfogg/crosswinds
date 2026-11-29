@@ -3,9 +3,85 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use crosswinds_sim::Terrain;
+use crosswinds_sim::{Combatant, SimEvent, Terrain};
 
-use crate::settings::ClientSettings;
+use crate::{CameraRig, Game, settings::ClientSettings};
+
+#[derive(Default, Resource)]
+pub(crate) struct CameraShake {
+    at: f32,
+    strength: f32,
+}
+
+pub(crate) fn clear_shake(mut shake: ResMut<CameraShake>) {
+    *shake = CameraShake::default();
+}
+
+pub(crate) fn record_shake(
+    game: Res<Game>,
+    settings: Res<ClientSettings>,
+    mut shake: ResMut<CameraShake>,
+) {
+    if !settings.values().camera_shake {
+        return;
+    }
+    let hero = game.0.hero.team;
+    let mut strength = 0.0_f32;
+    for event in &game.0.events {
+        if let SimEvent::Damage(hit) = event {
+            if matches!(hit.target, Combatant::Hero { team, .. } if team == hero) {
+                strength = strength.max(0.024 + hit.amount.min(100.0) * 0.00065);
+            } else if matches!(hit.source, Combatant::Hero { team, .. } if team == hero) {
+                strength = strength.max(0.012 + hit.amount.min(100.0) * 0.00031);
+            }
+        }
+    }
+    if strength > 0.0 {
+        *shake = CameraShake {
+            at: game.0.time,
+            strength,
+        };
+    }
+}
+
+pub(crate) fn apply_shake(
+    game: Res<Game>,
+    settings: Res<ClientSettings>,
+    fixed: Res<Time<Fixed>>,
+    shake: Res<CameraShake>,
+    mut camera: Query<&mut Transform, With<CameraRig>>,
+) {
+    if !settings.values().camera_shake || shake.strength == 0.0 {
+        return;
+    }
+    let drawn_at = game.0.time
+        - fixed
+            .timestep()
+            .saturating_sub(fixed.overstep())
+            .as_secs_f32();
+    let age = drawn_at - shake.at;
+    if !(0.0..0.20).contains(&age) {
+        return;
+    }
+    if let Ok(mut camera) = camera.single_mut() {
+        let decay = (1.0 - age / 0.20).powi(2) * shake.strength;
+        let offset = camera.rotation
+            * Vec3::new((age * 113.0).sin(), (age * 157.0).sin() * 0.46, 0.0)
+            * decay;
+        let to = camera.translation + offset;
+        if Terrain::gale_reach()
+            .sphere_cast_in_match(
+                camera.translation.to_array(),
+                to.to_array(),
+                0.11,
+                game.0.shortcut_active(),
+            )
+            .is_none()
+        {
+            camera.translation = to;
+        }
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct ShoulderLook {

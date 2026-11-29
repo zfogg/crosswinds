@@ -4,6 +4,7 @@
     move_left: "A",
     move_right: "D",
     ability_keys: ("1", "2", "3", "4"),
+    basic_attack: "Space",
     mouse_sensitivity: 1.0,
     invert_y: false,
     camera_shake: true,

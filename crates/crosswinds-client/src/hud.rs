@@ -1,7 +1,10 @@
 use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
 use crosswinds_sim::{AnchorState, MatchCommand, TargetKind, TowerLine};
 
-use crate::{Game, MatchHud, PlayerInput, menu::Screen, shoulder::ShoulderLook};
+use crate::{
+    Game, MatchHud, PlayerInput, bindings::Control, menu::Screen, settings::ClientSettings,
+    shoulder::ShoulderLook,
+};
 
 pub(crate) struct CombatHud;
 
@@ -208,6 +211,7 @@ fn spawn(mut commands: Commands) {
 
 fn refresh(
     game: Res<Game>,
+    settings: Res<ClientSettings>,
     mut labels: Query<(&Readout, &mut Text)>,
     mut meters: Query<(&Meter, &mut Node)>,
 ) {
@@ -269,7 +273,11 @@ fn refresh(
                         } else {
                             format!("R{}  {:.0} MP", state.rank, definition.mana)
                         };
-                        format!("{} {}\n{status}", slot + 1, definition.name)
+                        format!(
+                            "{} {}\n{status}",
+                            settings.bindings().get(Control::Ability(slot)).label(),
+                            definition.name
+                        )
                     })
             }
         };

@@ -13,13 +13,15 @@ cargo run -p crosswinds-client
 cargo test --workspace
 ```
 
-Set `window_mode` in `assets/settings.ron` for startup, or switch live with F9, F10, and F11. The shortcuts apply for the current session.
+Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and ability keys. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.
 - F10 selects `FullscreenWindowed`, a maximized window with a native title bar and borders. The client renders at the resulting physical client-area size.
 - F11 selects `Fullscreen`, exclusive fullscreen on the primary display without a title bar or borders. The client requests an exact match for `window_width` and `window_height` in physical pixels. If that size is unavailable, it logs a warning and keeps the current display mode.
 
 Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
+
+Settings are saved in your user configuration directory, under `Crosswinds/settings.ron`. Set `CROSSWINDS_SETTINGS` to use a different file for a playtest. The client reads `assets/settings.ron` for its starting defaults if there is no saved configuration.
 
 Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Escape pauses or resumes the match. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 

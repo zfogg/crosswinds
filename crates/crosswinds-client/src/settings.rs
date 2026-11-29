@@ -1,3 +1,8 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
 use bevy::{
     prelude::*,
     window::{
@@ -7,64 +12,99 @@ use bevy::{
 };
 use crosswinds_sim::{DisplayMode, PlayerSettings};
 
-#[derive(Default, Resource)]
-pub(crate) struct ClientSettings(PlayerSettings);
+use crate::bindings::{Bindings, Control, KeyBinding};
+
+#[derive(Resource)]
+pub(crate) struct ClientSettings {
+    values: PlayerSettings,
+    bindings: Bindings,
+    path: Option<PathBuf>,
+    dirty: bool,
+}
+
+impl Default for ClientSettings {
+    fn default() -> Self {
+        let values = PlayerSettings::default();
+        let bindings = Bindings::parse(&values).expect("default controls must be valid");
+        Self {
+            values,
+            bindings,
+            path: None,
+            dirty: false,
+        }
+    }
+}
 
 impl ClientSettings {
     pub(crate) fn set_display_mode(&mut self, mode: DisplayMode) {
-        self.0.window_mode = mode;
+        if self.values.window_mode != mode {
+            self.values.window_mode = mode;
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn master_volume(&self) -> f32 {
-        if self.0.master_volume.is_finite() {
-            self.0.master_volume.clamp(0.0, 1.0)
+        if self.values.master_volume.is_finite() {
+            self.values.master_volume.clamp(0.0, 1.0)
         } else {
             PlayerSettings::default().master_volume
         }
     }
 
     pub(crate) fn mouse_look(&self) -> (f32, bool) {
-        let sensitivity = self.0.mouse_sensitivity;
+        let sensitivity = self.values.mouse_sensitivity;
         let sensitivity = if sensitivity.is_finite() {
             sensitivity.clamp(0.05, 10.0)
         } else {
             1.0
         };
-        (sensitivity, self.0.invert_y)
+        (sensitivity, self.values.invert_y)
+    }
+
+    pub(crate) fn bindings(&self) -> Bindings {
+        self.bindings
+    }
+
+    pub(crate) fn rebind(&mut self, control: Control, key: KeyBinding) {
+        self.bindings.rebind(&mut self.values, control, key);
+        self.dirty = true;
+    }
+
+    pub(crate) fn values(&self) -> &PlayerSettings {
+        &self.values
+    }
+
+    pub(crate) fn change(&mut self, update: impl FnOnce(&mut PlayerSettings)) {
+        let mut updated = self.values.clone();
+        update(&mut updated);
+        if updated != self.values && valid(&updated) {
+            self.bindings = Bindings::parse(&updated).expect("settings validated");
+            self.values = updated;
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn load() -> Self {
-        let path = "assets/settings.ron";
-        let source = match std::fs::read_to_string(path) {
-            Ok(source) => source,
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("Could not read {path}: {error}. Using default display settings.");
-                }
-                return Self(PlayerSettings::default());
-            }
-        };
-        match ron::from_str::<PlayerSettings>(&source) {
-            Ok(settings) if settings.window_width > 0 && settings.window_height > 0 => {
-                Self(settings)
-            }
-            Ok(_) => {
-                eprintln!("Window dimensions in {path} must be positive. Using defaults.");
-                Self(PlayerSettings::default())
-            }
-            Err(error) => {
-                eprintln!("Could not parse {path}: {error}. Using default display settings.");
-                Self(PlayerSettings::default())
-            }
+        let path = settings_path();
+        let local = path.as_deref().and_then(read_settings);
+        let values = local
+            .or_else(|| read_settings(Path::new("assets/settings.ron")))
+            .unwrap_or_default();
+        let bindings = Bindings::parse(&values).expect("read_settings validates bindings");
+        Self {
+            values,
+            bindings,
+            path,
+            dirty: false,
         }
     }
 
     pub(crate) fn window(&self) -> Window {
         Window {
-            title: "Crosswinds — Gale Reach".into(),
+            title: "Crosswinds â€” Gale Reach".into(),
             position: WindowPosition::Centered(MonitorSelection::Primary),
-            resolution: WindowResolution::new(self.0.window_width, self.0.window_height),
-            present_mode: if self.0.vsync {
+            resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
+            present_mode: if self.values.vsync {
                 PresentMode::AutoVsync
             } else {
                 PresentMode::AutoNoVsync
@@ -72,6 +112,83 @@ impl ClientSettings {
             ..default()
         }
     }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CROSSWINDS_SETTINGS") {
+        return Some(PathBuf::from(path));
+    }
+
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    base.map(|base| base.join("Crosswinds").join("settings.ron"))
+}
+
+fn read_settings(path: &Path) -> Option<PlayerSettings> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                warn!("Could not read {}: {error}", path.display());
+            }
+            return None;
+        }
+    };
+    match ron::from_str::<PlayerSettings>(&source) {
+        Ok(settings) if valid(&settings) => Some(settings),
+        Ok(_) => {
+            warn!("Ignoring invalid settings in {}", path.display());
+            None
+        }
+        Err(error) => {
+            warn!("Could not parse {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+fn valid(settings: &PlayerSettings) -> bool {
+    settings.window_width > 0
+        && settings.window_height > 0
+        && settings.mouse_sensitivity.is_finite()
+        && (0.05..=10.0).contains(&settings.mouse_sensitivity)
+        && settings.master_volume.is_finite()
+        && (0.0..=1.0).contains(&settings.master_volume)
+        && Bindings::parse(settings).is_some()
+}
+
+fn save_settings(path: &Path, values: &PlayerSettings) -> io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let text = ron::ser::to_string_pretty(values, ron::ser::PrettyConfig::default())
+        .map_err(io::Error::other)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+pub(crate) fn flush(mut settings: ResMut<ClientSettings>) {
+    if !settings.dirty {
+        return;
+    }
+    if let Some(path) = settings.path.as_deref()
+        && let Err(error) = save_settings(path, &settings.values)
+    {
+        warn!("Could not save {}: {error}", path.display());
+    }
+    settings.dirty = false;
 }
 
 fn exact_mode(modes: &[VideoMode], size: UVec2) -> Option<VideoMode> {
@@ -101,25 +218,36 @@ pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut handled: Local<Option<DisplayMode>>,
+    mut handled: Local<Option<(DisplayMode, UVec2)>>,
 ) {
-    let requested = settings.0.window_mode;
-    if *handled == Some(requested) {
-        return;
-    }
+    let requested = settings.values.window_mode;
+    let size = UVec2::new(settings.values.window_width, settings.values.window_height);
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
+    let present_mode = if settings.values.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    };
+    if window.present_mode != present_mode {
+        window.present_mode = present_mode;
+    }
+    if *handled == Some((requested, size)) {
+        return;
+    }
     match requested {
         DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
             set_windowed_mode(&mut window, requested == DisplayMode::FullscreenWindowed);
+            if requested == DisplayMode::Windowed {
+                window.resolution.set_physical_resolution(size.x, size.y);
+            }
         }
         DisplayMode::Fullscreen => {
             // Winit publishes monitor video modes after it starts.
             let Ok(monitor) = monitors.single() else {
                 return;
             };
-            let size = UVec2::new(settings.0.window_width, settings.0.window_height);
             if let Some(mode) = exact_mode(&monitor.video_modes, size) {
                 window.decorations = false;
                 window.mode = WindowMode::Fullscreen(
@@ -134,7 +262,7 @@ pub(crate) fn apply_display_mode(
             }
         }
     }
-    *handled = Some(requested);
+    *handled = Some((requested, size));
 }
 
 fn set_windowed_mode(window: &mut Window, maximized: bool) {
@@ -146,6 +274,38 @@ fn set_windowed_mode(window: &mut Window, maximized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remapped_controls_and_other_preferences_round_trip() {
+        let path = std::env::temp_dir().join(format!(
+            "crosswinds-test-settings-{}.ron",
+            std::process::id()
+        ));
+        let mut settings = ClientSettings::default();
+        settings.rebind(
+            Control::Forward,
+            KeyBinding::from_key(KeyCode::ArrowUp).unwrap(),
+        );
+        settings.rebind(
+            Control::Ability(0),
+            KeyBinding::from_key(KeyCode::KeyS).unwrap(),
+        );
+        assert_eq!(settings.bindings().get(Control::Back).label(), "1");
+        settings.change(|values| {
+            values.invert_y = true;
+            values.camera_shake = false;
+            values.master_volume = 0.43;
+            values.mouse_sensitivity = 1.3;
+            values.vsync = true;
+            values.window_mode = DisplayMode::FullscreenWindowed;
+        });
+        save_settings(&path, settings.values()).unwrap();
+        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        settings.set_display_mode(DisplayMode::Windowed);
+        save_settings(&path, settings.values()).unwrap();
+        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn fullscreen_requires_an_exact_display_mode() {

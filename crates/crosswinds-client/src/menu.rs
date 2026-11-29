@@ -3,12 +3,9 @@ use bevy::{
     text::FontSize,
     window::{CursorOptions, PrimaryWindow},
 };
-use crosswinds_sim::{DisplayMode, HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
+use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
-use crate::{
-    Game, PlayerInput, PreviousPositions, ShoulderLook, positions, settings::ClientSettings,
-    shoulder,
-};
+use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, positions, shoulder};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
@@ -31,8 +28,6 @@ enum Action {
     Resume,
     Rematch,
     Settings,
-    SettingsBack,
-    Display(DisplayMode),
 }
 
 #[derive(Component)]
@@ -44,19 +39,15 @@ impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
             .add_systems(OnEnter(Screen::Title), show_menu)
-            .add_systems(OnEnter(Screen::TitleSettings), show_menu)
             .add_systems(OnEnter(Screen::Heroes), show_menu)
             .add_systems(OnEnter(Screen::Paused), show_menu)
-            .add_systems(OnEnter(Screen::PauseSettings), show_menu)
             .add_systems(OnEnter(Screen::Results), show_menu)
             .add_systems(OnExit(Screen::Title), clear_menu)
-            .add_systems(OnExit(Screen::TitleSettings), clear_menu)
             .add_systems(OnExit(Screen::Heroes), clear_menu)
             .add_systems(OnExit(Screen::Paused), clear_menu)
-            .add_systems(OnExit(Screen::PauseSettings), clear_menu)
             .add_systems(OnExit(Screen::Results), clear_menu)
             .add_systems(OnExit(Screen::Playing), suspend_controls)
-            .add_systems(Update, (menu_input, display_mode_buttons));
+            .add_systems(Update, menu_input);
     }
 }
 
@@ -81,27 +72,13 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             actions.push((Action::Heroes, "H", "Hero select".into()));
             ("Match paused", "Mouse aim resumes with the match.")
         }
-        Screen::TitleSettings | Screen::PauseSettings => {
-            for (mode, key, label) in [
-                (DisplayMode::Windowed, "F9", "Windowed"),
-                (
-                    DisplayMode::FullscreenWindowed,
-                    "F10",
-                    "Fullscreen windowed",
-                ),
-                (DisplayMode::Fullscreen, "F11", "Exclusive fullscreen"),
-            ] {
-                actions.push((Action::Display(mode), key, label.into()));
-            }
-            actions.push((Action::SettingsBack, "Esc", "Back".into()));
-            ("Display settings", "Changes take effect immediately.")
-        }
+        Screen::TitleSettings | Screen::PauseSettings => return,
         Screen::Results => {
             actions.push((Action::Rematch, "R", "Play again".into()));
             actions.push((Action::Heroes, "H", "Hero select".into()));
             match game.0.outcome {
-                MatchOutcome::TideVictory => ("Tide wins", "Gale’s core has fallen."),
-                MatchOutcome::GaleVictory => ("Gale wins", "Tide’s core has fallen."),
+                MatchOutcome::TideVictory => ("Tide wins", "Galeâ€™s core has fallen."),
+                MatchOutcome::GaleVictory => ("Gale wins", "Tideâ€™s core has fallen."),
                 MatchOutcome::InProgress => return,
             }
         }
@@ -260,9 +237,6 @@ fn menu_input(
         Action::Resume => Screen::Playing,
         Action::Settings if *screen.get() == Screen::Paused => Screen::PauseSettings,
         Action::Settings => Screen::TitleSettings,
-        Action::SettingsBack if *screen.get() == Screen::PauseSettings => Screen::Paused,
-        Action::SettingsBack => Screen::Title,
-        Action::Display(_) => return,
         Action::Rematch => {
             game.0.apply_command(MatchCommand::Rematch);
             *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
@@ -273,25 +247,12 @@ fn menu_input(
     next.set(destination);
 }
 
-fn display_mode_buttons(
-    mut settings: ResMut<ClientSettings>,
-    buttons: Query<(&Interaction, &Action), Changed<Interaction>>,
-) {
-    for (&interaction, &action) in &buttons {
-        if let (Interaction::Pressed, Action::Display(mode)) = (interaction, action) {
-            settings.set_display_mode(mode);
-        }
-    }
-}
-
 fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action> {
     let pressed = |key| keys.just_pressed(key);
     match screen {
         Screen::Title | Screen::Paused if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
-        Screen::TitleSettings | Screen::PauseSettings => {
-            pressed(KeyCode::Escape).then_some(Action::SettingsBack)
-        }
+        Screen::TitleSettings | Screen::PauseSettings => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
         Screen::Heroes => [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
             .into_iter()
@@ -314,13 +275,13 @@ mod tests {
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
         app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_resource::<ClientSettings>()
+            .init_resource::<crate::settings::ClientSettings>()
             .insert_resource(positions(&initial))
             .insert_resource(Game(initial))
             .init_resource::<ShoulderLook>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
-            .add_plugins(MatchMenu)
+            .add_plugins((MatchMenu, crate::settings_menu::SettingsMenu))
             .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)));
         app.update();
         let press = |app: &mut App, key| {

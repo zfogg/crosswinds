@@ -11,6 +11,7 @@ use crosswinds_sim::{
 };
 
 mod avatar;
+mod bindings;
 mod deaths;
 mod fireball;
 mod hud;
@@ -21,8 +22,10 @@ mod minion_visual;
 mod reticle;
 mod scenery;
 mod settings;
+mod settings_menu;
 mod shoulder;
 mod sound;
+use bindings::Control;
 use menu::Screen;
 use shoulder::ShoulderLook;
 
@@ -74,6 +77,7 @@ fn main() {
             }),
             PhysicsPlugins::default(),
             menu::MatchMenu,
+            settings_menu::SettingsMenu,
             hud::CombatHud,
             impacts::DamageReadouts,
             minimap::Minimap,
@@ -91,6 +95,7 @@ fn main() {
         .insert_resource(Game(game))
         .insert_resource(previous)
         .init_resource::<PlayerInput>()
+        .init_resource::<shoulder::CameraShake>()
         .insert_resource(look)
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
@@ -112,20 +117,28 @@ fn main() {
                 avatar::animate_joints,
                 scenery::animate_cores,
                 reticle::update_reticle,
+                shoulder::apply_shake
+                    .after(present_actors)
+                    .run_if(in_state(Screen::Playing)),
             ),
         )
         .add_systems(
             Update,
             (settings::select_display_mode, settings::apply_display_mode).chain(),
         )
+        .add_systems(Last, settings::flush)
         .add_systems(
             OnEnter(Screen::Playing),
-            (show_match_hud, shoulder::capture_cursor),
+            (
+                show_match_hud,
+                shoulder::capture_cursor,
+                shoulder::clear_shake,
+            ),
         )
         .add_systems(OnExit(Screen::Playing), hide_match_hud)
         .add_systems(
             FixedUpdate,
-            (tick, sound::play)
+            (tick, (sound::play, shoulder::record_shake))
                 .chain()
                 .run_if(in_state(Screen::Playing)),
         )
@@ -241,6 +254,7 @@ fn sample_input(
     mouse: Res<ButtonInput<MouseButton>>,
     look: Res<ShoulderLook>,
     game: Res<Game>,
+    settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
 ) {
     if !look.captured {
@@ -253,35 +267,35 @@ fn sample_input(
         }
         return;
     }
-    let pressed = |key| f32::from(u8::from(keys.pressed(key)));
+    let bindings = settings.bindings();
+    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(&keys)));
     input.facing = look.heading() * Vec3::NEG_Z;
     input.movement = look.heading()
         * Vec3::new(
-            pressed(KeyCode::KeyD) - pressed(KeyCode::KeyA),
+            pressed(Control::Right) - pressed(Control::Left),
             0.0,
-            pressed(KeyCode::KeyS) - pressed(KeyCode::KeyW),
+            pressed(Control::Back) - pressed(Control::Forward),
         );
-    let slots = [
-        [KeyCode::Digit1, KeyCode::Numpad1],
-        [KeyCode::Digit2, KeyCode::Numpad2],
-        [KeyCode::Digit3, KeyCode::Numpad3],
-        [KeyCode::Digit4, KeyCode::Numpad4],
-    ];
     input.placement = None;
     let mut casts = [None; 4];
-    for (index, (slot, ability)) in slots
-        .into_iter()
-        .zip(&game.0.hero.definition.abilities)
+    for (index, ability) in game
+        .0
+        .hero
+        .definition
+        .abilities
+        .iter()
+        .take(casts.len())
         .enumerate()
     {
+        let slot = bindings.get(Control::Ability(index));
         let id = ability.id;
-        let pressed = keys.any_just_pressed(slot);
+        let pressed = slot.just_pressed(&keys);
         if !id.uses_ground_target() {
             casts[index] = pressed.then_some(id);
             continue;
         }
         input.held_ground_slots[index] |= pressed;
-        if input.held_ground_slots[index] && !keys.any_pressed(slot) {
+        if input.held_ground_slots[index] && !slot.pressed(&keys) {
             input.held_ground_slots[index] = false;
             casts[index] = Some(id);
         } else if input.held_ground_slots[index] {
@@ -297,7 +311,7 @@ fn sample_input(
         }
     }
     let mouse_attack = mouse.just_pressed(MouseButton::Left);
-    let keyboard_attack = keys.just_pressed(KeyCode::Space);
+    let keyboard_attack = bindings.get(Control::Attack).just_pressed(&keys);
     if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
         return;
     }
@@ -667,12 +681,48 @@ mod input_tests {
     use super::*;
 
     #[test]
+    fn match_input_uses_rebound_movement_and_ability_keys() {
+        let mut app = App::new();
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        let mut settings = settings::ClientSettings::default();
+        settings.rebind(
+            Control::Forward,
+            bindings::KeyBinding::from_key(KeyCode::KeyE).unwrap(),
+        );
+        settings.rebind(
+            Control::Ability(0),
+            bindings::KeyBinding::from_key(KeyCode::KeyQ).unwrap(),
+        );
+        app.insert_resource(look)
+            .insert_resource(settings)
+            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::KeyE);
+        keys.press(KeyCode::KeyQ);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert!(input.movement.x > 0.99);
+        assert!(input.pending.iter().any(|command| matches!(
+            command,
+            MatchCommand::Cast {
+                ability: AbilityId::SablePiercingShot
+            }
+        )));
+    }
+
+    #[test]
     fn ground_skill_waits_for_release_while_the_preview_is_held() {
         let mut app = App::new();
         let mut look = ShoulderLook::default();
         look.captured = true;
         app.insert_resource(look)
             .insert_resource(Game(MatchState::new(HeroId::Ione)))
+            .init_resource::<settings::ClientSettings>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
