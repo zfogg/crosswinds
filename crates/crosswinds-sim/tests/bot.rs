@@ -1,6 +1,6 @@
 mod common;
 
-use crosswinds_sim::{AnchorState, HeroId, MatchState};
+use crosswinds_sim::{AnchorState, Combatant, HeroId, MatchState, SimEvent, Team};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
@@ -38,7 +38,11 @@ fn bot_attacks_the_wave_when_the_player_is_out_of_range() {
     game.anchor = AnchorState::Cooling { remaining: 20.0 };
     let farmed = (0..60 * 14).any(|_| {
         game.tick(DT);
-        game.enemy.attack_cooldown > 0.0
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+            if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
+            && matches!(hit.target, Combatant::Minion { team: Team::Tide, .. }))
+        })
     });
     assert_eq!(game.hero.health, game.hero.definition.health);
     assert!(farmed);

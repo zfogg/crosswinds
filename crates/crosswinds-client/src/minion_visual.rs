@@ -1,17 +1,25 @@
-use bevy::prelude::*;
-use crosswinds_sim::{MINION_MODEL_LIFT, Team};
+use bevy::{platform::collections::HashMap, prelude::*};
+use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, SimEvent, Team};
 
 use crate::{
     Game,
     deaths::{DeathLog, MINION_FALL_SECONDS},
+    menu::Screen,
+    tick,
 };
 
 pub(crate) struct MinionVisuals;
 
 impl Plugin for MinionVisuals {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, build_assets)
-            .add_systems(Update, present_minions);
+        app.init_resource::<MinionHits>()
+            .add_systems(Startup, build_assets)
+            .add_systems(OnEnter(Screen::Playing), clear_hits)
+            .add_systems(
+                FixedUpdate,
+                record_hits.after(tick).run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(Update, (present_minions, animate_combat).chain());
     }
 }
 
@@ -21,6 +29,7 @@ struct MinionAssets {
     fin: Handle<Mesh>,
     crystal: Handle<Mesh>,
     armor: Handle<StandardMaterial>,
+    hot_armor: Handle<StandardMaterial>,
     brass: Handle<StandardMaterial>,
     lenses: [Handle<StandardMaterial>; 2],
 }
@@ -30,6 +39,15 @@ struct MinionModel {
     id: u32,
     fall_rotation: Option<Quat>,
 }
+
+#[derive(Component)]
+struct MinionHull;
+
+#[derive(Component)]
+struct MinionFin(f32);
+
+#[derive(Resource, Default)]
+struct MinionHits(HashMap<u32, f32>);
 
 fn build_assets(
     mut commands: Commands,
@@ -46,6 +64,11 @@ fn build_assets(
         fin: meshes.add(Cuboid::new(0.24, 0.09, 0.32)),
         crystal: meshes.add(Cuboid::new(0.17, 0.17, 0.17)),
         armor: materials.add(Color::srgb(0.23, 0.33, 0.36)),
+        hot_armor: materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.55, 0.34),
+            emissive: LinearRgba::rgb(1.25, 0.28, 0.09),
+            ..default()
+        }),
         brass: materials.add(StandardMaterial {
             base_color: Color::srgb(0.59, 0.37, 0.19),
             metallic: 0.6,
@@ -117,6 +140,7 @@ fn present_minions(
             ))
             .with_children(|body| {
                 body.spawn((
+                    MinionHull,
                     Mesh3d(assets.hull.clone()),
                     MeshMaterial3d(assets.armor.clone()),
                     Transform::from_scale(Vec3::new(0.53, 0.44, 0.67)),
@@ -129,6 +153,7 @@ fn present_minions(
                 ));
                 for side in [-1.0, 1.0] {
                     body.spawn((
+                        MinionFin(side),
                         Mesh3d(assets.fin.clone()),
                         MeshMaterial3d(assets.brass.clone()),
                         Transform::from_xyz(side * 0.27, 0.02, 0.08)
@@ -136,5 +161,72 @@ fn present_minions(
                     ));
                 }
             });
+    }
+}
+
+fn clear_hits(game: Res<Game>, mut hits: ResMut<MinionHits>) {
+    if game.0.time == 0.0 {
+        hits.0.clear();
+    }
+}
+
+fn record_hits(game: Res<Game>, mut hits: ResMut<MinionHits>) {
+    hits.0.retain(|_, at| game.0.time - *at < 0.24);
+    for event in &game.0.events {
+        if let SimEvent::Damage(damage) = event
+            && damage.amount > 0.0
+            && let Combatant::Minion { id, .. } = damage.target
+        {
+            hits.0.insert(id, game.0.time);
+        }
+    }
+}
+
+fn animate_combat(
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    hits: Res<MinionHits>,
+    assets: Res<MinionAssets>,
+    models: Query<(&MinionModel, &Children)>,
+    mut fins: Query<(&MinionFin, &mut Transform)>,
+    mut hulls: Query<&mut MeshMaterial3d<StandardMaterial>, With<MinionHull>>,
+) {
+    let before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    for (model, children) in &models {
+        let attack = game
+            .0
+            .minions()
+            .iter()
+            .find(|unit| unit.id() == model.id)
+            .map_or(0.0, |unit| unit.attack_pose(before_tick));
+        let hit = hits.0.get(&model.id).map_or(0.0, |at| {
+            let age = game.0.time - before_tick - *at;
+            if age < 0.0 {
+                0.0
+            } else {
+                (1.0 - age / 0.19).clamp(0.0, 1.0)
+            }
+        });
+        for child in children.iter() {
+            if let Ok((fin, mut pose)) = fins.get_mut(child) {
+                let side = fin.0;
+                pose.rotation = Quat::from_rotation_z(side * (-0.28 + attack * 0.75 + hit * 0.23))
+                    * Quat::from_rotation_y(-side * attack * 0.9);
+                pose.translation.z = 0.08 - attack * 0.14;
+            }
+            if let Ok(mut material) = hulls.get_mut(child) {
+                let wanted = if hit > 0.15 {
+                    &assets.hot_armor
+                } else {
+                    &assets.armor
+                };
+                if material.0 != *wanted {
+                    material.0 = wanted.clone();
+                }
+            }
+        }
     }
 }

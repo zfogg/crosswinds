@@ -4,7 +4,7 @@ use crosswinds_sim::{Combatant, SimEvent};
 use crate::{Game, settings::ClientSettings};
 
 #[derive(Resource)]
-pub(crate) struct CombatSounds([Handle<AudioSource>; 9]);
+pub(crate) struct CombatSounds([Handle<AudioSource>; 10]);
 
 pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
     let mut cue = |bytes: &'static [u8]| {
@@ -22,6 +22,7 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/anchor.ogg")),
         cue(include_bytes!("../../../assets/audio/hero-fall.ogg")),
         cue(include_bytes!("../../../assets/audio/minion-break.ogg")),
+        cue(include_bytes!("../../../assets/audio/minion-strike.ogg")),
     ]));
 }
 
@@ -35,7 +36,7 @@ pub(crate) fn play(
     if master == 0.0 {
         return;
     }
-    let mut played = [false; 9];
+    let mut played = [false; 10];
     for event in &game.0.events {
         let (index, gain) = match event {
             SimEvent::AttackReleased => (0, 0.50),
@@ -50,6 +51,13 @@ pub(crate) fn play(
                 Combatant::Minion { .. } => (8, 0.32),
                 Combatant::Tower { .. } => continue,
             },
+            SimEvent::Damage(hit) if matches!(hit.source, Combatant::Minion { .. }) => {
+                let distance = hit.position.distance(game.0.hero.position);
+                if distance > 10.0 {
+                    continue;
+                }
+                (9, 0.44 * (1.0 - distance / 10.0))
+            }
             _ => continue,
         };
         if !std::mem::replace(&mut played[index], true) {

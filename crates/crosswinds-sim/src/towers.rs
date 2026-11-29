@@ -48,8 +48,10 @@ impl CombatBody for Tower {
         self.health > 0.0
     }
 
-    fn take_damage(&mut self, amount: f32) {
+    fn take_damage(&mut self, amount: f32) -> f32 {
+        let previous = self.health;
         self.health = (self.health - amount).max(0.0);
+        previous - self.health
     }
 }
 

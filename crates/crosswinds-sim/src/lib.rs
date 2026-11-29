@@ -11,7 +11,7 @@ pub use brann::Shockwave;
 mod combat_body;
 mod decks;
 mod hit_geometry;
-pub use combat_body::{CombatBody, Combatant, Death, Hurtbox};
+pub use combat_body::{CombatBody, Combatant, Damage, Death, Hurtbox};
 pub use decks::Deck;
 pub use hit_geometry::{HeroSilhouette, MINION_MODEL_LIFT};
 mod minions;
@@ -202,6 +202,7 @@ pub struct HeroState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
     Death(Death),
+    Damage(Damage),
     ProjectileImpact(ProjectileImpact),
     AttackHit,
     AttackStarted,
@@ -445,6 +446,7 @@ impl MatchState {
             })
             .count();
         self.grant_xp(nearby_defeats as f32 * 24.0);
+        self.defend_attacked_heroes(0);
         self.waves.units.retain(|unit| unit.health > 0.0);
         let defeated_enemy = !self.enemy.is_alive() && self.enemy.respawn_at.is_none();
         let map = self.map;
@@ -951,6 +953,7 @@ impl MatchState {
     }
 
     pub fn cast(&mut self, ability: AbilityId) -> bool {
+        let first_event = self.events.len();
         let Some(index) = self.hero.ability_index(ability) else {
             return false;
         };
@@ -1085,7 +1088,16 @@ impl MatchState {
             }
         }
         self.events.push(SimEvent::AbilityCast);
+        self.defend_attacked_heroes(first_event);
         true
+    }
+
+    fn defend_attacked_heroes(&mut self, first_event: usize) {
+        for event in &self.events[first_event..] {
+            if let SimEvent::Damage(damage) = *event {
+                self.waves.defend_hero(damage);
+            }
+        }
     }
 
     pub fn grant_xp(&mut self, amount: f32) {
@@ -1123,7 +1135,8 @@ impl CombatBody for HeroState {
         self.health > 0.0
     }
 
-    fn take_damage(&mut self, mut damage: f32) {
+    fn take_damage(&mut self, mut damage: f32) -> f32 {
+        let previous = self.health;
         for status in &mut self.statuses {
             if let StatusEffect::Shield { amount, .. } = status {
                 let absorbed = amount.min(damage);
@@ -1135,6 +1148,7 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
+        previous - self.health
     }
 }
 

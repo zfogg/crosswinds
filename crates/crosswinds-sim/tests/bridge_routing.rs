@@ -1,4 +1,6 @@
-use crosswinds_sim::{AnchorState, HeroId, MatchCommand, MatchState, SimEvent, Team, Terrain};
+use crosswinds_sim::{
+    AnchorState, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team, Terrain,
+};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
@@ -71,4 +73,33 @@ fn the_main_waves_keep_the_same_permanent_routes_with_the_shortcut_open() {
     };
     assert_eq!(positions(&closed), positions(&open));
     assert_eq!(closed.minions().len(), 6);
+}
+
+#[test]
+fn opposite_waves_meet_on_each_of_the_three_elevations() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.anchor = AnchorState::Cooling { remaining: 90.0 };
+    let mut engagements = [false; 3];
+    for _ in 0..60 * 42 {
+        game.tick(DT);
+        for event in &game.events {
+            if let SimEvent::Damage(hit) = event
+                && matches!(hit.source, Combatant::Minion { .. })
+                && matches!(hit.target, Combatant::Minion { .. })
+            {
+                let lane = if hit.position.y > 5.0 {
+                    0
+                } else if hit.position.y < -1.0 {
+                    2
+                } else {
+                    1
+                };
+                engagements[lane] = true;
+            }
+        }
+        if engagements == [true; 3] {
+            break;
+        }
+    }
+    assert_eq!(engagements, [true; 3]);
 }

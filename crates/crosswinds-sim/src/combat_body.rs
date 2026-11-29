@@ -24,6 +24,14 @@ pub struct Death {
     pub position: Vec3,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Damage {
+    pub source: Combatant,
+    pub target: Combatant,
+    pub position: Vec3,
+    pub amount: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Hurtbox {
     pub position: Vec3,
@@ -35,7 +43,7 @@ pub trait CombatBody {
     fn combatant(&self) -> Combatant;
     fn hurtbox(&self) -> Hurtbox;
     fn is_alive(&self) -> bool;
-    fn take_damage(&mut self, amount: f32);
+    fn take_damage(&mut self, amount: f32) -> f32;
 
     fn facing(&self) -> Vec3 {
         Vec3::NEG_Z
@@ -45,12 +53,18 @@ pub trait CombatBody {
         if !self.is_alive() {
             return;
         }
-        self.take_damage(amount);
+        let damage = Damage {
+            source: killer,
+            target: self.combatant(),
+            position: self.hurtbox().position,
+            amount: self.take_damage(amount),
+        };
+        events.push(SimEvent::Damage(damage));
         if !self.is_alive() {
             events.push(SimEvent::Death(Death {
                 killer,
-                victim: self.combatant(),
-                position: self.hurtbox().position,
+                victim: damage.target,
+                position: damage.position,
             }));
         }
     }
