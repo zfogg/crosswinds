@@ -424,6 +424,35 @@ mod tests {
     }
 
     #[test]
+    fn stormway_ruins_screen_the_alcoves_and_leave_the_main_shooting_lane_open() {
+        let map = Terrain::gale_reach();
+        let bolt = |start: Vec3, end: Vec3| {
+            map.sphere_cast(start.to_array(), end.to_array(), crate::PROJECTILE_RADIUS)
+        };
+        assert!(bolt(Vec3::new(-21.0, 0.5, -14.7), Vec3::new(21.0, 0.5, 14.7)).is_none());
+        for mirror in [-1.0_f32, 1.0] {
+            let point = |x, y, z| Vec3::new(x * mirror, y, z * mirror);
+            let high_road = point(9.0, 8.0, 13.68);
+            let alcove = point(-11.518, 1.0, 20.204);
+            assert!(bolt(high_road, alcove).is_some());
+
+            let corner = point(-8.0, 1.0, 3.0);
+            let exposed = point(-8.0, 1.0, -5.0);
+            assert!(bolt(exposed, corner).is_some());
+            let route = [
+                corner,
+                point(-5.5, 1.0, 3.0),
+                point(-5.5, 1.0, -5.0),
+                exposed,
+            ];
+            for edge in route.windows(2) {
+                let reached = map.move_capsule(edge[0], edge[1] - edge[0], false, false);
+                assert!(reached.distance(edge[1]) < 0.05, "blocked at {reached}");
+            }
+        }
+    }
+
+    #[test]
     fn high_road_side_ramps_offer_cover_until_the_outer_tower_corner() {
         let map = Terrain::gale_reach();
         for mirror in [-1.0_f32, 1.0] {

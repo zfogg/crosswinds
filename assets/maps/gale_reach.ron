@@ -227,6 +227,16 @@
         (center: (62.000, 6.750, 118.400), size: (2.400, 4.000, 6.100)),
         (center: (-78.100, 6.150, -134.000), size: (2.500, 4.300, 4.000)),
         (center: (78.100, 6.150, 134.000), size: (2.500, 4.300, 4.000)),
+        // Ruined Stormway buttresses frame the open wave path.
+        (center: (-8.000, 1.300, -1.000), size: (1.65, 2.6, 4.0)),
+        (center: (8.000, 1.300, 1.000), size: (1.65, 2.6, 4.0)),
+        (center: (-16.000, 1.450, -17.000), size: (2.4, 2.9, 3.3)),
+        (center: (16.000, 1.450, 17.000), size: (2.4, 2.9, 3.3)),
+        (center: (-34.000, 1.600, -17.200), size: (2.0, 3.2, 3.0)),
+        (center: (34.000, 1.600, 17.200), size: (2.0, 3.2, 3.0)),
+        // The alcoves stay clear along their approach and screen fire from above.
+        (center: (-7.750, 2.100, 19.850), size: (1.5, 4.2, 4.0)),
+        (center: (7.750, 2.100, -19.850), size: (1.5, 4.2, 4.0)),
     ],
     lanes: [
         (id: "high_road", name: "High Road", waypoints: [

@@ -322,6 +322,25 @@ def bell_court(foot_a, foot_b):
     compass_rose(Vector((midpoint.x, 0.085, midpoint.z)))
 
 
+def court_buttress(center, size):
+    width, height, depth = size
+    box(center - UP * 0.06, (width, height - 0.12, depth), "causeway")
+    for side in (-1, 1):
+        face = center + EAST * (side * (width * 0.5 - 0.018))
+        for row in range(5):
+            y = height * ((row + 0.5) / 5 - 0.5)
+            for stone in (-1, 0, 1):
+                at = face + UP * y + SOUTH * (stone * depth / 3)
+                material = "sandstone" if (row + stone) % 4 == 0 else "high stone"
+                box(at, (0.055, height / 5 - 0.045, depth / 3 - 0.065), material)
+        band = face + UP * (height * 0.29)
+        box(band, (0.065, 0.10, depth * 0.90), "bronze")
+    cap = center + UP * (height * 0.5 - 0.061)
+    for span in (-0.32, 0.0, 0.32):
+        stone = cap + SOUTH * (span * depth)
+        box(stone, (width * (0.95 - abs(span) * 0.16), 0.12, depth * 0.29), "sandstone")
+
+
 def dock_crane(center, size):
     top = center + UP * (size[1] * 0.5)
     direction = EAST if center.x > 0 else -EAST
@@ -395,7 +414,7 @@ def build():
 
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
-    assert len(solids) == 36, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 44, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
             aqueduct_pier(center, size, rng)
@@ -407,6 +426,8 @@ def build():
             cargo_stack(center, size)
         elif 32 <= index <= 35:
             aqueduct_screen(center, size)
+        elif 36 <= index <= 43:
+            court_buttress(center, size)
         else:
             cover(center, size)
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
