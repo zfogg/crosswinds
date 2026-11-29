@@ -3,8 +3,10 @@ use crosswinds_sim::{Combatant, SimEvent};
 
 use crate::{Game, settings::ClientSettings};
 
+const CUE_COUNT: usize = 12;
+
 #[derive(Resource)]
-pub(crate) struct CombatSounds([Handle<AudioSource>; 10]);
+pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
 
 pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
     let mut cue = |bytes: &'static [u8]| {
@@ -23,6 +25,8 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/hero-fall.ogg")),
         cue(include_bytes!("../../../assets/audio/minion-break.ogg")),
         cue(include_bytes!("../../../assets/audio/minion-strike.ogg")),
+        cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
+        cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
     ]));
 }
 
@@ -36,14 +40,16 @@ pub(crate) fn play(
     if master == 0.0 {
         return;
     }
-    let mut played = [false; 10];
+    let mut played = [false; CUE_COUNT];
     for event in &game.0.events {
         let (index, gain) = match event {
             SimEvent::AttackReleased => (0, 0.50),
             SimEvent::AttackHit => (1, 0.58),
             SimEvent::AttackMissed => (2, 0.20),
             SimEvent::AttackBlocked => (3, 0.35),
-            SimEvent::AbilityCast => (4, 0.60),
+            SimEvent::AbilityReleased(_) => (4, 0.60),
+            SimEvent::AbilityStarted(_) => (10, 0.40),
+            SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
             SimEvent::Death(death) => match death.victim {

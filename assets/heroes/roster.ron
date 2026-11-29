@@ -8,10 +8,10 @@
         attack_damage: 55.0,
         attack_windup: 0.28,
         abilities: [
-            (id: BrannShoulderCharge, name: "Charge", mana: 35.0, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
-            (id: BrannGuardStance, name: "Guard", mana: 50.0, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
-            (id: BrannAnchorSweep, name: "Sweep", mana: 65.0, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
-            (id: BrannShockwave, name: "Shockwave", mana: 110.0, ranks: [(level: 6, power: 1.00, cooldown: 22.0), (level: 9, power: 1.25, cooldown: 21.5), (level: 12, power: 1.50, cooldown: 21.0)]),
+            (id: BrannShoulderCharge, name: "Charge", mana: 35.0, windup: 0.16, recovery: 0.20, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
+            (id: BrannGuardStance, name: "Guard", mana: 50.0, windup: 0.07, recovery: 0.11, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
+            (id: BrannAnchorSweep, name: "Sweep", mana: 65.0, windup: 0.31, recovery: 0.23, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
+            (id: BrannShockwave, name: "Shockwave", mana: 110.0, windup: 0.46, recovery: 0.31, ranks: [(level: 6, power: 1.00, cooldown: 22.0), (level: 9, power: 1.25, cooldown: 21.5), (level: 12, power: 1.50, cooldown: 21.0)]),
         ],
     ),
     (
@@ -23,10 +23,10 @@
         attack_damage: 42.0,
         attack_windup: 0.13,
         abilities: [
-            (id: SablePiercingShot, name: "Piercing Shot", mana: 40.0, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
-            (id: SableSidestep, name: "Sidestep", mana: 30.0, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
-            (id: SableSnaringLine, name: "Snaring Line", mana: 55.0, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
-            (id: SableVolley, name: "Volley", mana: 100.0, ranks: [(level: 6, power: 1.00, cooldown: 20.0), (level: 9, power: 1.25, cooldown: 19.5), (level: 12, power: 1.50, cooldown: 19.0)]),
+            (id: SablePiercingShot, name: "Piercing Shot", mana: 40.0, windup: 0.18, recovery: 0.18, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
+            (id: SableSidestep, name: "Sidestep", mana: 30.0, windup: 0.05, recovery: 0.13, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
+            (id: SableSnaringLine, name: "Snaring Line", mana: 55.0, windup: 0.21, recovery: 0.18, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
+            (id: SableVolley, name: "Volley", mana: 100.0, windup: 0.35, recovery: 0.26, ranks: [(level: 6, power: 1.00, cooldown: 20.0), (level: 9, power: 1.25, cooldown: 19.5), (level: 12, power: 1.50, cooldown: 19.0)]),
         ],
     ),
     (
@@ -38,10 +38,10 @@
         attack_damage: 38.0,
         attack_windup: 0.18,
         abilities: [
-            (id: IoneArcingOrb, name: "Arcing Orb", mana: 55.0, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
-            (id: IoneGroundSlow, name: "Ground Slow", mana: 75.0, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
-            (id: IoneShield, name: "Shield", mana: 45.0, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
-            (id: IoneStormZone, name: "Storm Zone", mana: 125.0, ranks: [(level: 6, power: 1.00, cooldown: 25.0), (level: 9, power: 1.25, cooldown: 24.5), (level: 12, power: 1.50, cooldown: 24.0)]),
+            (id: IoneArcingOrb, name: "Arcing Orb", mana: 55.0, windup: 0.23, recovery: 0.19, ranks: [(level: 1, power: 1.00, cooldown: 5.0), (level: 2, power: 1.25, cooldown: 4.5), (level: 4, power: 1.50, cooldown: 4.0)]),
+            (id: IoneGroundSlow, name: "Ground Slow", mana: 75.0, windup: 0.25, recovery: 0.21, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
+            (id: IoneShield, name: "Shield", mana: 45.0, windup: 0.07, recovery: 0.12, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
+            (id: IoneStormZone, name: "Storm Zone", mana: 125.0, windup: 0.47, recovery: 0.30, ranks: [(level: 6, power: 1.00, cooldown: 25.0), (level: 9, power: 1.25, cooldown: 24.5), (level: 12, power: 1.50, cooldown: 24.0)]),
         ],
     ),
 ]

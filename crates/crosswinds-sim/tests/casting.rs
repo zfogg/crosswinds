@@ -1,0 +1,120 @@
+mod common;
+
+use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
+use glam::Vec3;
+
+const DT: f32 = 1.0 / 60.0;
+
+fn cooldown(game: &MatchState, id: AbilityId) -> f32 {
+    game.hero
+        .abilities()
+        .find(|(definition, _)| definition.id == id)
+        .unwrap()
+        .1
+        .cooldown
+}
+
+#[test]
+fn cast_locks_aim_but_releases_from_the_current_origin() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    let ability = AbilityId::SablePiercingShot;
+    let mana = game.hero.mana;
+    assert!(game.apply_command(MatchCommand::Cast { ability }));
+    assert!(game.events.contains(&SimEvent::AbilityStarted(ability)));
+    assert_eq!(game.hero.mana, mana);
+    assert_eq!(cooldown(&game, ability), 0.0);
+    assert!(game.cast_view(0.0).unwrap().windup);
+    assert!(!game.apply_command(MatchCommand::BasicAttack));
+    assert!(!game.cast(AbilityId::SableSidestep));
+
+    assert!(game.apply_command(MatchCommand::Aim {
+        direction: Vec3::Z.to_array(),
+    }));
+    assert!(game.apply_command(MatchCommand::Move {
+        direction: Vec3::Z.to_array(),
+    }));
+    let origin = game.hero.position;
+    for _ in 0..9 {
+        game.tick(DT);
+        assert!(game.projectile_frames().next().is_none());
+    }
+    for _ in 0..3 {
+        game.tick(DT);
+        if game.events.contains(&SimEvent::AbilityReleased(ability)) {
+            break;
+        }
+    }
+    assert!(game.events.contains(&SimEvent::AbilityReleased(ability)));
+    let shot = game.projectile_frames().next().unwrap();
+    assert_eq!(shot.direction, Vec3::X.to_array());
+    assert_eq!(shot.position[2], origin.z);
+    assert_eq!(game.hero.mana, mana - 40.0);
+    assert_eq!(cooldown(&game, ability), 5.0);
+    assert!(!game.cast_view(0.0).unwrap().windup);
+    assert!(!game.apply_command(MatchCommand::BasicAttack));
+    assert!(!game.cast(AbilityId::SableSidestep));
+
+    for _ in 0..12 {
+        game.tick(DT);
+    }
+    assert!(game.cast_view(0.0).is_none());
+    assert!(!game.cast(ability));
+    assert!(game.cast(AbilityId::SableSidestep));
+}
+
+#[test]
+fn death_during_windup_cancels_without_cost_or_cooldown() {
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
+    let ability = AbilityId::BrannGuardStance;
+    let mana = game.hero.mana;
+    assert!(game.cast(ability));
+    game.hero.health = 0.0;
+    game.tick(DT);
+    assert!(game.events.contains(&SimEvent::AbilityCanceled(ability)));
+    assert!(game.cast_view(0.0).is_none());
+    assert_eq!(game.hero.mana, mana);
+    assert_eq!(cooldown(&game, ability), 0.0);
+    assert!(game.hero.statuses.is_empty());
+}
+
+#[test]
+fn a_locked_placement_that_goes_behind_cover_cancels_for_free() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let ability = AbilityId::IoneGroundSlow;
+    game.hero.position = Vec3::new(-8.0, 1.0, -0.5);
+    let aim = Vec3::new(0.0, 0.0, -0.5);
+    assert!(game.apply_command(MatchCommand::AimAt {
+        point: aim.to_array()
+    }));
+    assert!(game.cast(ability));
+    game.hero.position.z = -4.4;
+    let mana = game.hero.mana;
+    for _ in 0..20 {
+        game.tick(DT);
+        if game.events.contains(&SimEvent::AbilityCanceled(ability)) {
+            break;
+        }
+    }
+    assert!(game.events.contains(&SimEvent::InvalidPlacement(ability)));
+    assert!(game.events.contains(&SimEvent::AbilityCanceled(ability)));
+    assert_eq!(game.hero.mana, mana);
+    assert_eq!(cooldown(&game, ability), 0.0);
+    assert!(game.zones().is_empty());
+}
+
+#[test]
+fn movement_commands_respect_slow_without_canceling_a_cast() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let ability = AbilityId::IoneShield;
+    game.hero.statuses.push(StatusEffect::Slowed {
+        multiplier: 0.5,
+        remaining: 1.0,
+    });
+    let start = game.hero.position;
+    assert!(game.cast(ability));
+    assert!(game.apply_command(MatchCommand::Move {
+        direction: Vec3::X.to_array()
+    }));
+    assert!((game.hero.position.x - start.x - 0.06).abs() < 1e-4);
+    assert!(game.cast_view(0.0).unwrap().windup);
+}

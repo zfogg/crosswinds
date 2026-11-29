@@ -9,6 +9,9 @@ mod anchor;
 mod bot;
 mod brann;
 pub use brann::Shockwave;
+mod casting;
+use casting::AbilityAction;
+pub use casting::CastView;
 mod combat_body;
 mod decks;
 mod hit_geometry;
@@ -180,6 +183,8 @@ pub struct AbilityDefinition {
     pub id: AbilityId,
     pub name: String,
     pub mana: f32,
+    pub windup: f32,
+    pub recovery: f32,
     pub ranks: Vec<AbilityRank>,
 }
 
@@ -224,7 +229,9 @@ pub enum SimEvent {
     AttackReleased,
     AttackMissed,
     AttackBlocked,
-    AbilityCast,
+    AbilityStarted(AbilityId),
+    AbilityReleased(AbilityId),
+    AbilityCanceled(AbilityId),
     AbilityRanked(AbilityId),
     AbilityLocked(AbilityId),
     InvalidPlacement(AbilityId),
@@ -256,6 +263,7 @@ pub struct MatchState {
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
     pending_attack: Option<AttackWindup>,
+    ability_action: Option<AbilityAction>,
     bot_attack: Option<AttackWindup>,
     bot: bot::Bot,
     waves: Waves,
@@ -372,6 +380,7 @@ impl MatchState {
             shockwaves: Vec::new(),
             bolts: Vec::new(),
             pending_attack: None,
+            ability_action: None,
             bot_attack: None,
             bot: bot::Bot::default(),
             waves: Waves::default(),
@@ -430,6 +439,7 @@ impl MatchState {
         self.advance_zones(dt);
         self.advance_shockwaves(dt);
         self.advance_attack(dt);
+        self.advance_cast();
         for tower in &mut self.towers {
             let hero = if tower.team == self.hero.team {
                 &self.enemy
@@ -482,6 +492,9 @@ impl MatchState {
     }
 
     pub fn attack(&mut self) -> bool {
+        if self.outcome != MatchOutcome::InProgress || self.ability_action.is_some() {
+            return false;
+        }
         if !AttackWindup::begin(&mut self.hero, &mut self.pending_attack, self.aim_direction) {
             return false;
         }
@@ -622,13 +635,6 @@ impl MatchState {
             unit.receive_hit(killer, damage, &mut self.events);
             self.events.push(SimEvent::AttackHit);
         }
-    }
-
-    fn planar_aim(&self) -> Vec3 {
-        self.aim_direction
-            .with_y(0.0)
-            .try_normalize()
-            .unwrap_or(Vec3::X)
     }
 
     fn advance_zones(&mut self, dt: f32) {
@@ -945,7 +951,7 @@ impl MatchState {
                 {
                     self.hero.position = self.map.move_capsule(
                         self.hero.position,
-                        direction * 0.12,
+                        direction * (0.12 * self.hero.speed_multiplier()),
                         true,
                         self.anchor.is_open(),
                     );
@@ -997,175 +1003,6 @@ impl MatchState {
         self.hero.skill_points -= 1;
         state.rank += 1;
         self.events.push(SimEvent::AbilityRanked(ability));
-        true
-    }
-
-    pub fn preview_placement(&self, ability: AbilityId, aim: Vec3) -> Option<PlacementPreview> {
-        if !ability.uses_ground_target() {
-            return None;
-        }
-        let (definition, state) = self
-            .hero
-            .abilities()
-            .find(|(definition, _)| definition.id == ability)?;
-        let rank = state
-            .rank
-            .checked_sub(1)
-            .and_then(|index| definition.ranks.get(index));
-        let (center, reachable) = self.placement_contact(ability, aim)?;
-        let power = rank.map_or(1.0, |rank| rank.power);
-        let radius = match ability {
-            AbilityId::IoneGroundSlow => ZoneKind::GroundSlow.radius(power),
-            AbilityId::IoneStormZone => ZoneKind::Storm.radius(power),
-            _ => 0.42,
-        };
-        Some(PlacementPreview {
-            center,
-            radius,
-            ready: reachable
-                && rank.is_some()
-                && self.hero.is_alive()
-                && self.hero.mana >= definition.mana
-                && state.cooldown <= 0.0,
-        })
-    }
-
-    fn placement_contact(&self, ability: AbilityId, aim: Vec3) -> Option<(Vec3, bool)> {
-        let bridge = self.shortcut_active();
-        let center = self.map.ground_point(aim, bridge)?;
-        let in_range = center.distance_squared(self.hero.position) <= 16.5 * 16.5;
-        let clear = ability == AbilityId::IoneArcingOrb
-            || self
-                .map
-                .sphere_cast_in_match(
-                    self.hero.position.to_array(),
-                    (center + Vec3::Y * 0.2).to_array(),
-                    0.05,
-                    bridge,
-                )
-                .is_none();
-        Some((center, in_range && clear))
-    }
-
-    pub fn cast(&mut self, ability: AbilityId) -> bool {
-        let first_event = self.events.len();
-        let Some(index) = self.hero.ability_index(ability) else {
-            return false;
-        };
-        let definition = &self.hero.definition.abilities[index];
-        let state = &self.hero.ability_states[index];
-        let Some(rank) = state
-            .rank
-            .checked_sub(1)
-            .and_then(|rank| definition.ranks.get(rank))
-        else {
-            self.events.push(SimEvent::AbilityLocked(ability));
-            return false;
-        };
-        if state.cooldown > 0.0 || self.hero.health <= 0.0 {
-            return false;
-        }
-        if self.hero.mana < definition.mana {
-            self.events.push(SimEvent::NotEnoughMana);
-            return false;
-        }
-        let mut center = Vec3::ZERO;
-        if ability.uses_ground_target() {
-            let aim = self
-                .aim_position
-                .unwrap_or(self.hero.position + self.aim_direction * 12.0);
-            let Some((point, true)) = self.placement_contact(ability, aim) else {
-                self.events.push(SimEvent::InvalidPlacement(ability));
-                return false;
-            };
-            center = point;
-        }
-        self.hero.mana -= definition.mana;
-        self.hero.ability_states[index].cooldown = rank.cooldown;
-        let power = rank.power;
-        match ability {
-            AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
-                let forward = self.planar_aim();
-                let direction = if ability == AbilityId::SableSidestep {
-                    forward.cross(Vec3::Y)
-                } else {
-                    forward
-                };
-                let map = self.map;
-                let start = self.hero.position;
-                let end =
-                    map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
-                self.hero.position = end;
-                if ability == AbilityId::BrannShoulderCharge {
-                    self.strike_hostile_units(45.0 * power, |target| {
-                        brann::charge_hits(map, start, end, target)
-                    });
-                }
-                self.events.push(SimEvent::Dash);
-            }
-            AbilityId::BrannAnchorSweep => {
-                let map = self.map;
-                let origin = self.hero.position;
-                let aim = self.planar_aim();
-                self.strike_hostile_units(76.0 * power, |target| {
-                    brann::sweep_hits(map, origin, aim, target)
-                });
-            }
-            AbilityId::BrannShockwave => {
-                self.shockwaves.push(Shockwave::new(
-                    self.hero.position,
-                    power,
-                    self.hero.combatant(),
-                ));
-                self.events.push(SimEvent::ShockwaveReleased);
-            }
-            AbilityId::BrannGuardStance | AbilityId::IoneShield => {
-                self.hero.statuses.push(StatusEffect::Shield {
-                    amount: self.hero.definition.health * 0.18 * power,
-                    remaining: 2.5,
-                });
-                self.events.push(SimEvent::ShieldApplied);
-            }
-            AbilityId::SablePiercingShot => {
-                let mut bolt = Bolt::basic(&self.hero, self.aim_direction);
-                bolt.damage *= 1.65 * power;
-                bolt.speed = 38.0;
-                bolt.effect = BoltEffect::Pierce {
-                    hit_hero: false,
-                    hit_minions: Vec::new(),
-                };
-                self.bolts.push(bolt);
-            }
-            AbilityId::SableSnaringLine => {
-                let mut bolt = Bolt::basic(&self.hero, self.aim_direction);
-                bolt.damage *= 0.7 * power;
-                bolt.effect = BoltEffect::Snare(2.0 * power);
-                self.bolts.push(bolt);
-            }
-            AbilityId::SableVolley => {
-                for angle in [-0.24_f32, -0.12, 0.0, 0.12, 0.24] {
-                    let direction = glam::Quat::from_rotation_y(angle) * self.aim_direction;
-                    let mut bolt = Bolt::basic(&self.hero, direction);
-                    bolt.damage *= 0.85 * power;
-                    self.bolts.push(bolt);
-                }
-            }
-            AbilityId::IoneArcingOrb => {
-                self.bolts
-                    .push(Bolt::arcing_orb(&self.hero, center + Vec3::Y * 0.65, power));
-            }
-            AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
-                let kind = if ability == AbilityId::IoneStormZone {
-                    ZoneKind::Storm
-                } else {
-                    ZoneKind::GroundSlow
-                };
-                self.zones.push(PlacedZone::new(kind, center, power));
-                self.events.push(SimEvent::ZoneCreated);
-            }
-        }
-        self.events.push(SimEvent::AbilityCast);
-        self.defend_attacked_heroes(first_event);
         true
     }
 

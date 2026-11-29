@@ -13,7 +13,7 @@ fn piercing_shot_passes_through_a_minion_and_hits_a_hero_once() {
     game.hero.position = Vec3::new(6.0, 0.65, 0.0);
     game.enemy.position = Vec3::new(12.0, 0.65, 0.0);
     let health = game.enemy.health;
-    assert!(game.cast(AbilityId::SablePiercingShot));
+    common::release(&mut game, AbilityId::SablePiercingShot);
     for _ in 0..16 {
         game.tick(1.0 / 60.0);
     }
@@ -30,7 +30,7 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-8.0, 1.0, -2.6);
     game.enemy.position = Vec3::new(0.0, 1.0, -2.6);
-    assert!(game.cast(AbilityId::SableSnaringLine));
+    common::release(&mut game, AbilityId::SableSnaringLine);
     assert!(game.enemy.statuses.is_empty());
     game.tick(0.4);
     assert!(game.events.contains(&SimEvent::AttackBlocked));
@@ -38,7 +38,7 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
 
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.enemy.position = Vec3::new(0.0, 1.0, 0.0);
-    assert!(game.cast(AbilityId::SableSnaringLine));
+    common::release(&mut game, AbilityId::SableSnaringLine);
     game.tick(0.4);
     assert!(
         game.enemy
@@ -58,7 +58,7 @@ fn volley_releases_a_fan_around_the_aim_direction() {
     assert!(game.apply_command(MatchCommand::Aim {
         direction: Vec3::Z.to_array()
     }));
-    assert!(game.cast(AbilityId::SableVolley));
+    common::release(&mut game, AbilityId::SableVolley);
     let directions: Vec<_> = game
         .projectile_frames()
         .map(|frame| Vec3::from_array(frame.direction))

@@ -26,6 +26,7 @@ fn a_charge_uses_aim_and_stops_at_cover() {
     assert!(game.apply_command(MatchCommand::Cast {
         ability: AbilityId::BrannShoulderCharge,
     }));
+    common::wait_for_release(&mut game, AbilityId::BrannShoulderCharge);
     assert_eq!(game.hero.position.x, -4.0);
     assert!(game.hero.position.z > -5.0);
     assert!(game.hero.position.z <= -3.9 - HERO_CAPSULE_RADIUS);

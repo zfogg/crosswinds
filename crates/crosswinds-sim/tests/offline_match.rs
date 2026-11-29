@@ -34,8 +34,12 @@ fn ability_rejects_without_mana_and_casts_with_mana() {
     assert!(!state.cast(AbilityId::IoneShield));
     assert!(state.events.contains(&SimEvent::NotEnoughMana));
     state.hero.mana = 100.0;
-    assert!(state.cast(AbilityId::IoneShield));
-    assert!(state.events.contains(&SimEvent::AbilityCast));
+    common::release(&mut state, AbilityId::IoneShield);
+    assert!(
+        state
+            .events
+            .contains(&SimEvent::AbilityReleased(AbilityId::IoneShield))
+    );
 }
 
 #[test]
@@ -66,7 +70,7 @@ fn every_hero_kit_has_distinct_costs() {
                     ability: ability.id
                 }));
             }
-            assert!(state.cast(ability.id));
+            common::release(&mut state, ability.id);
             assert_eq!(state.hero.mana, before - cost);
         }
     }
@@ -75,7 +79,7 @@ fn every_hero_kit_has_distinct_costs() {
 #[test]
 fn ability_behaviors_create_reusable_statuses() {
     let mut state = MatchState::on_map(HeroId::Ione, common::arena());
-    assert!(state.cast(AbilityId::IoneShield));
+    common::release(&mut state, AbilityId::IoneShield);
     assert!(
         state
             .hero
@@ -88,7 +92,7 @@ fn ability_behaviors_create_reusable_statuses() {
     assert!(state.apply_command(MatchCommand::AimAt {
         point: state.enemy.position.to_array()
     }));
-    assert!(state.cast(AbilityId::IoneGroundSlow));
+    common::release(&mut state, AbilityId::IoneGroundSlow);
     state.tick(1.0 / 60.0);
     assert!(
         state

@@ -832,7 +832,21 @@ mod input_tests {
             state: ButtonState::Pressed,
             window,
         });
-        for (key_code, label) in [(KeyCode::Digit1, "1"), (KeyCode::Numpad2, "2")] {
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Game>()
+                .0
+                .attack_windup_fraction()
+                .is_some()
+        );
+        for (key_code, label, ability) in [
+            (KeyCode::Digit1, "1", AbilityId::SablePiercingShot),
+            (KeyCode::Numpad2, "2", AbilityId::SableSidestep),
+        ] {
+            for _ in 0..40 {
+                app.update();
+            }
             app.world_mut().write_message(KeyboardInput {
                 key_code,
                 logical_key: Key::Character(label.into()),
@@ -841,10 +855,15 @@ mod input_tests {
                 repeat: false,
                 window,
             });
+            app.update();
+            let view = app.world().resource::<Game>().0.cast_view(0.0).unwrap();
+            assert_eq!(view.ability, ability);
+            assert!(view.windup);
         }
-        app.update();
+        for _ in 0..25 {
+            app.update();
+        }
         let game = &app.world().resource::<Game>().0;
-        assert!(game.attack_windup_fraction().is_some());
         assert!(
             game.hero
                 .abilities()

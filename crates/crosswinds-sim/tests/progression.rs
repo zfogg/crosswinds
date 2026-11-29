@@ -20,8 +20,8 @@ fn upgrading_improves_shield_strength_and_cast_cooldown() {
     assert!(ranked.apply_command(MatchCommand::RankUp { ability: shield }));
     assert_eq!(ranked.hero.skill_points, 0);
     assert_eq!(rank(&ranked, shield), 2);
-    assert!(baseline.cast(shield));
-    assert!(ranked.cast(shield));
+    common::release(&mut baseline, shield);
+    common::release(&mut ranked, shield);
     let strength = |game: &MatchState| match game.hero.statuses[0] {
         StatusEffect::Shield { amount, .. } => amount,
         _ => panic!("the ability should apply a shield"),
@@ -54,7 +54,7 @@ fn rank_cap_and_level_gate_do_not_consume_points() {
     game.grant_xp(1400.0);
     assert!(game.apply_command(rank_volley));
     assert_eq!(rank(&game, volley), 1);
-    assert!(game.cast(volley));
+    common::release(&mut game, volley);
 
     let piercing = AbilityId::SablePiercingShot;
     let rank_piercing = MatchCommand::RankUp { ability: piercing };
@@ -69,10 +69,12 @@ fn rank_cap_and_level_gate_do_not_consume_points() {
 #[test]
 fn cooldown_only_blocks_the_slot_that_was_cast() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
-    assert!(game.cast(AbilityId::IoneShield));
+    common::release(&mut game, AbilityId::IoneShield);
     let mana = game.hero.mana;
     assert!(!game.cast(AbilityId::IoneShield));
     assert_eq!(game.hero.mana, mana);
+    game.tick(0.15);
+    assert!(!game.cast(AbilityId::IoneShield));
     assert!(game.cast(AbilityId::IoneArcingOrb));
 }
 
@@ -83,7 +85,7 @@ fn ranking_charge_increases_travel_distance_on_open_ground() {
     let mut ranked = MatchState::on_map(HeroId::Brann, common::arena());
     ranked.grant_xp(100.0);
     assert!(ranked.apply_command(MatchCommand::RankUp { ability: charge }));
-    assert!(baseline.cast(charge));
-    assert!(ranked.cast(charge));
+    common::release(&mut baseline, charge);
+    common::release(&mut ranked, charge);
     assert!(ranked.hero.position.x - baseline.hero.position.x > 0.7);
 }

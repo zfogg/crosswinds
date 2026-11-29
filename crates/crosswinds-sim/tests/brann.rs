@@ -8,13 +8,13 @@ fn charge_hits_along_the_dash_but_cannot_reach_through_cover() {
     let mut clear = MatchState::on_map(HeroId::Brann, common::arena());
     clear.enemy.position = clear.hero.position + Vec3::X * 2.5;
     let health = clear.enemy.health;
-    assert!(clear.cast(AbilityId::BrannShoulderCharge));
+    common::release(&mut clear, AbilityId::BrannShoulderCharge);
     assert_eq!(clear.enemy.health, health - 45.0);
 
     let mut covered = MatchState::on_map(HeroId::Brann, common::arena());
     covered.hero.position = Vec3::new(-6.0, 1.0, -2.6);
     covered.enemy.position = Vec3::new(-3.2, 1.0, -2.6);
-    assert!(covered.cast(AbilityId::BrannShoulderCharge));
+    common::release(&mut covered, AbilityId::BrannShoulderCharge);
     assert_eq!(covered.enemy.health, health);
     assert!(covered.hero.position.x < -5.1);
 }
@@ -24,12 +24,12 @@ fn anchor_sweep_hits_in_front_and_misses_behind() {
     let mut front = MatchState::on_map(HeroId::Brann, common::arena());
     front.enemy.position = front.hero.position + Vec3::new(2.0, 0.0, 1.0);
     let health = front.enemy.health;
-    assert!(front.cast(AbilityId::BrannAnchorSweep));
+    common::release(&mut front, AbilityId::BrannAnchorSweep);
     assert_eq!(front.enemy.health, health - 76.0);
 
     let mut back = MatchState::on_map(HeroId::Brann, common::arena());
     back.enemy.position = back.hero.position - Vec3::X * 2.0;
-    assert!(back.cast(AbilityId::BrannAnchorSweep));
+    common::release(&mut back, AbilityId::BrannAnchorSweep);
     assert_eq!(back.enemy.health, health);
 }
 
@@ -41,7 +41,7 @@ fn shockwave_travels_hits_once_and_cannot_push_a_target_through_a_wall() {
     game.grant_xp(1500.0);
     let shockwave = AbilityId::BrannShockwave;
     assert!(game.apply_command(MatchCommand::RankUp { ability: shockwave }));
-    assert!(game.cast(shockwave));
+    common::release(&mut game, shockwave);
     let health = game.enemy.health;
     game.tick(0.05);
     assert_eq!(game.enemy.health, health);

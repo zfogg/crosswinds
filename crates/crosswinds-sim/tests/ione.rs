@@ -10,7 +10,7 @@ fn orb_rises_then_falls_into_target() {
     assert!(game.apply_command(MatchCommand::AimAt {
         point: game.enemy.position.to_array()
     }));
-    assert!(game.cast(AbilityId::IoneArcingOrb));
+    common::release(&mut game, AbilityId::IoneArcingOrb);
     game.tick(0.25);
     let rising = game.projectile_frames().next().unwrap();
     assert!(rising.position[1] > 1.0 && rising.direction[1] > 0.0);
@@ -33,7 +33,7 @@ fn storm_has_repeated_pulses_and_releases_targets_that_leave() {
     assert!(game.apply_command(MatchCommand::AimAt {
         point: game.enemy.position.to_array()
     }));
-    assert!(game.cast(storm));
+    common::release(&mut game, storm);
     assert_eq!(game.zones()[0].kind, ZoneKind::Storm);
     let health = game.enemy.health;
     game.tick(0.1);
@@ -78,7 +78,7 @@ fn a_valid_preview_matches_the_spawned_zone() {
     assert!(game.apply_command(MatchCommand::AimAt {
         point: aim.to_array()
     }));
-    assert!(game.cast(skill));
+    common::release(&mut game, skill);
     assert_eq!(game.zones()[0].center, preview.center);
     assert_eq!(game.zones()[0].radius, preview.radius);
     assert!(!game.preview_placement(skill, aim).unwrap().ready);
