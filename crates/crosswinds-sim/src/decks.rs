@@ -1,4 +1,4 @@
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -57,5 +57,11 @@ impl Deck {
         let local = self.rotation.conjugate() * (point.with_y(height) - self.top);
         (local.x.abs() <= self.size.x * 0.5 + 0.0001 && local.z.abs() <= self.size.z * 0.5 + 0.0001)
             .then_some(height)
+    }
+
+    pub(crate) fn horizontal_bounds(&self) -> [Vec2; 2] {
+        let center = Vec2::new(self.top.x, self.top.z);
+        let extent = Vec2::new(self.extent_x, self.extent_z);
+        [center - extent, center + extent]
     }
 }

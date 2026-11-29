@@ -1,11 +1,14 @@
-use std::sync::{LazyLock, OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, OnceLock},
+};
 
 use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
     collision::{GroundedBody, TerrainQueries},
     decks::DeckSpec,
 };
-use glam::Vec3;
+use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
@@ -19,6 +22,7 @@ const SKIN: f32 = 0.015;
 const MAX_STEP_UP: f32 = 0.30;
 const MAX_STEP_DOWN: f32 = 0.42;
 const SUPPORT_SAMPLE: f32 = 0.24;
+const DECK_CELL_SIZE: f32 = 16.0;
 
 #[derive(Debug, Deserialize)]
 pub struct TerrainBox {
@@ -32,6 +36,8 @@ pub struct Terrain {
     surfaces: Vec<DeckSpec>,
     #[serde(skip)]
     decks: OnceLock<Vec<Deck>>,
+    #[serde(skip)]
+    deck_cells: OnceLock<HashMap<IVec2, Vec<usize>>>,
     #[serde(skip)]
     shortcut: OnceLock<Deck>,
     #[serde(skip)]
@@ -292,6 +298,33 @@ impl Terrain {
         last
     }
 
+    fn decks_at<'a>(
+        &'a self,
+        point: Vec3,
+        shortcut: Option<&'a Deck>,
+    ) -> impl Iterator<Item = &'a Deck> {
+        let cell = |point: Vec2| (point / DECK_CELL_SIZE).floor().as_ivec2();
+        let decks = self.decks();
+        let index = self.deck_cells.get_or_init(|| {
+            let mut bins: HashMap<_, Vec<usize>> = HashMap::new();
+            for (index, deck) in decks.iter().enumerate() {
+                let [min, max] = deck.horizontal_bounds().map(cell);
+                for z in min.y..=max.y {
+                    for x in min.x..=max.x {
+                        bins.entry(IVec2::new(x, z)).or_default().push(index);
+                    }
+                }
+            }
+            bins
+        });
+        index
+            .get(&cell(point.xz()))
+            .into_iter()
+            .flatten()
+            .map(|&index| &decks[index])
+            .chain(shortcut)
+    }
+
     fn support_at(
         &self,
         point: Vec3,
@@ -299,9 +332,7 @@ impl Terrain {
         radius: f32,
         shortcut: Option<&Deck>,
     ) -> Option<f32> {
-        self.decks()
-            .iter()
-            .chain(shortcut)
+        self.decks_at(point, shortcut)
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| (feet - MAX_STEP_DOWN..=feet + MAX_STEP_UP).contains(height))
             .filter(|&floor| {
@@ -309,10 +340,9 @@ impl Terrain {
                     || [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
                         .into_iter()
                         .all(|side| {
-                            self.decks()
-                                .iter()
-                                .chain(shortcut)
-                                .filter_map(|deck| deck.height_at(point + side * radius))
+                            let edge = point + side * radius;
+                            self.decks_at(edge, shortcut)
+                                .filter_map(|deck| deck.height_at(edge))
                                 .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
                         })
             })
@@ -375,6 +405,33 @@ mod tests {
         let reached = map.zone_reach(origin, Vec3::new(1.0, 0.0, 0.0), false);
         assert!(reached.x.abs() < 0.002);
         assert!((reached.y - 0.6).abs() < 0.002);
+    }
+
+    #[test]
+    fn indexed_deck_candidates_preserve_support_at_seams() {
+        let map = Terrain::gale_reach();
+        for deck in map.decks() {
+            let [min, max] = deck.horizontal_bounds();
+            for point in [
+                min,
+                max,
+                min.lerp(max, 0.5),
+                Vec2::new(min.x, max.y),
+                Vec2::new(max.x, min.y),
+            ] {
+                let point = Vec3::new(point.x, 0.0, point.y);
+                let expected: Vec<_> = map
+                    .decks()
+                    .iter()
+                    .filter_map(|deck| deck.height_at(point))
+                    .collect();
+                let actual: Vec<_> = map
+                    .decks_at(point, None)
+                    .filter_map(|deck| deck.height_at(point))
+                    .collect();
+                assert_eq!(actual, expected, "at {point}");
+            }
+        }
     }
 
     #[test]
