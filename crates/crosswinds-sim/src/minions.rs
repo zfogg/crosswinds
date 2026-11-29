@@ -22,6 +22,16 @@ pub struct Minion {
     attack_cooldown: f32,
 }
 
+impl Minion {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn previous_position(&self) -> Vec3 {
+        self.previous
+    }
+}
+
 impl CombatBody for Minion {
     fn hurtbox(&self) -> Hurtbox {
         Hurtbox {

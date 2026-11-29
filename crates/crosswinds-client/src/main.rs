@@ -6,13 +6,14 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, MatchCommand, MatchOutcome,
-    MatchState, Team, Terrain,
+    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MatchCommand, MatchOutcome, MatchState,
+    Team, Terrain,
 };
 
 mod avatar;
 mod fireball;
 mod menu;
+mod minion_visual;
 mod reticle;
 mod scenery;
 mod settings;
@@ -65,6 +66,7 @@ fn main() {
             PhysicsPlugins::default(),
             menu::MatchMenu,
             fireball::Fireballs,
+            minion_visual::MinionVisuals,
         ))
         .insert_resource(settings)
         .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
@@ -90,7 +92,6 @@ fn main() {
             Update,
             (
                 present_actors,
-                present_field,
                 present_bridge,
                 present_zones,
                 present_towers,
@@ -356,17 +357,6 @@ fn present_actors(
     }
     if let Ok(mut transform) = camera.single_mut() {
         *transform = look.camera(hero);
-    }
-}
-
-fn present_field(game: Res<Game>, mut gizmos: Gizmos) {
-    let team_color = |team| match team {
-        Team::Tide => Color::srgb(0.25, 0.85, 1.0),
-        Team::Gale => Color::srgb(1.0, 0.4, 0.25),
-    };
-    for unit in game.0.minions() {
-        let position = Vec3::from_array(unit.position.to_array());
-        gizmos.sphere(position, MINION_RADIUS, team_color(unit.team));
     }
 }
 
