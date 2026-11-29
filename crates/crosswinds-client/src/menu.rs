@@ -10,6 +10,8 @@ use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, positions, shoul
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
     #[default]
+    Loading,
+    LoadFailed,
     Title,
     TitleSettings,
     Heroes,
@@ -38,11 +40,14 @@ pub(crate) struct MatchMenu;
 impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
+            .add_systems(OnEnter(Screen::Loading), show_menu)
+            .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
             .add_systems(OnEnter(Screen::Heroes), show_menu)
             .add_systems(OnEnter(Screen::Paused), show_menu)
             .add_systems(OnEnter(Screen::Results), show_menu)
             .add_systems(OnExit(Screen::Title), clear_menu)
+            .add_systems(OnExit(Screen::Loading), clear_menu)
             .add_systems(OnExit(Screen::Heroes), clear_menu)
             .add_systems(OnExit(Screen::Paused), clear_menu)
             .add_systems(OnExit(Screen::Results), clear_menu)
@@ -54,6 +59,11 @@ impl Plugin for MatchMenu {
 fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
+        Screen::Loading => ("Crosswinds", "Loading Gale Reach"),
+        Screen::LoadFailed => (
+            "Crosswinds",
+            "Gale Reach could not load. Restart to try again.",
+        ),
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Play offline".to_owned()));
             actions.push((Action::Settings, "S", "Settings".into()));
@@ -86,6 +96,8 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
     };
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
         0.28
+    } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
+        1.0
     } else {
         0.78
     };
@@ -257,7 +269,9 @@ fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action
     match screen {
         Screen::Title | Screen::Paused if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
-        Screen::TitleSettings | Screen::PauseSettings => None,
+        Screen::Loading | Screen::LoadFailed | Screen::TitleSettings | Screen::PauseSettings => {
+            None
+        }
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
         Screen::Heroes => [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
             .into_iter()
@@ -276,6 +290,19 @@ mod tests {
     use bevy::state::app::StatesPlugin;
 
     #[test]
+    fn play_shortcuts_are_inactive_during_startup() {
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::Enter);
+        keys.press(KeyCode::Digit1);
+        assert!(keyboard_action(Screen::Loading, &keys).is_none());
+        assert!(keyboard_action(Screen::LoadFailed, &keys).is_none());
+        assert!(matches!(
+            keyboard_action(Screen::Title, &keys),
+            Some(Action::Heroes)
+        ));
+    }
+
+    #[test]
     fn keyboard_flows_through_hero_select_pause_results_and_rematch() {
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
@@ -288,6 +315,9 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .add_plugins((MatchMenu, crate::settings_menu::SettingsMenu))
             .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)));
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Title);
         app.update();
         let press = |app: &mut App, key| {
             app.world_mut()

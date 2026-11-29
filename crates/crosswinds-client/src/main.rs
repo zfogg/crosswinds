@@ -17,6 +17,7 @@ mod debug_view;
 mod fireball;
 mod hud;
 mod impacts;
+mod loading;
 mod menu;
 mod minimap;
 mod minion_visual;
@@ -82,6 +83,7 @@ fn main() {
             water::GaleWater,
             avatar::HeroArt,
             menu::MatchMenu,
+            loading::LoadGaleReach,
             settings_menu::SettingsMenu,
             hud::CombatHud,
             impacts::DamageReadouts,
@@ -410,7 +412,11 @@ fn present_camera(
         return;
     };
     match screen.get() {
-        Screen::Title | Screen::TitleSettings | Screen::Heroes => {
+        Screen::Loading
+        | Screen::LoadFailed
+        | Screen::Title
+        | Screen::TitleSettings
+        | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());
         }
         Screen::Playing | Screen::Results => {

@@ -7,7 +7,10 @@ use bevy::{
 };
 use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
 
-use crate::Game;
+use crate::{
+    Game,
+    loading::{InitialScene, scene_ready},
+};
 
 pub(crate) struct GaleReachArt;
 
@@ -25,12 +28,15 @@ impl Plugin for GaleReachArt {
 }
 
 fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.spawn((
-        Name::new("Gale Reach environment"),
-        WorldAssetRoot(
-            assets.load(GltfAssetLabel::Scene(0).from_asset("embedded://maps/gale_reach.glb")),
-        ),
-    ));
+    commands
+        .spawn((
+            Name::new("Gale Reach environment"),
+            WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("embedded://maps/gale_reach.glb")),
+            ),
+            InitialScene::default(),
+        ))
+        .observe(scene_ready);
 }
 
 #[derive(Component)]

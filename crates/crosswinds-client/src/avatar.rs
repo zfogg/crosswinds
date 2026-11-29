@@ -9,7 +9,10 @@ use bevy::{
 };
 use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
 
-use crate::{Actor, Game, PreviousPositions};
+use crate::{
+    Actor, Game, PreviousPositions,
+    loading::{InitialScene, scene_ready},
+};
 
 pub(crate) struct HeroArt;
 
@@ -88,20 +91,24 @@ fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Gam
                 Avatar(hero.id),
                 Actor::Player,
                 WorldAssetRoot(scene.clone()),
+                InitialScene::default(),
                 Transform::IDENTITY,
                 Visibility::Hidden,
             ))
-            .observe(bind_scene);
+            .observe(bind_scene)
+            .observe(scene_ready);
         if hero.id == game.0.enemy.definition.id {
             commands
                 .spawn((
                     Avatar(hero.id),
                     Actor::Enemy,
                     WorldAssetRoot(scene),
+                    InitialScene::default(),
                     Transform::IDENTITY,
                     Visibility::Hidden,
                 ))
-                .observe(bind_scene);
+                .observe(bind_scene)
+                .observe(scene_ready);
         }
     }
 }
