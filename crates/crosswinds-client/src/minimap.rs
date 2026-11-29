@@ -1,0 +1,225 @@
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    text::FontSize,
+};
+use crosswinds_sim::{Team, Terrain};
+
+use crate::{Game, MatchHud, menu::Screen};
+
+const WIDTH: u32 = 220;
+const HEIGHT: u32 = 170;
+
+type Ink = [u8; 4];
+const LANES: [Ink; 3] = [
+    [148, 179, 221, 255],
+    [212, 193, 138, 255],
+    [202, 135, 93, 255],
+];
+const LINKS: Ink = [83, 100, 108, 255];
+const PLAYER: Ink = [249, 241, 163, 255];
+
+pub(crate) struct Minimap;
+
+impl Plugin for Minimap {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn)
+            .add_systems(Update, refresh.run_if(in_state(Screen::Playing)));
+    }
+}
+
+#[derive(Resource)]
+struct MapImage {
+    texture: Handle<Image>,
+    lanes: Vec<u8>,
+}
+
+fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let map = Terrain::gale_reach();
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[13, 28, 39, 237],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::nearest();
+    let pixels = image.data.as_mut().expect("minimap pixels are allocated");
+    for connection in &map.connections {
+        for edge in connection.windows(2) {
+            line(
+                pixels,
+                project(map, edge[0]),
+                project(map, edge[1]),
+                1,
+                LINKS,
+            );
+        }
+    }
+    for (index, ink) in LANES.into_iter().enumerate() {
+        let mut previous = None;
+        for point in map.lane_route(index, Team::Tide) {
+            let point = project(map, point.to_array());
+            if let Some(start) = previous {
+                line(pixels, start, point, 2, ink);
+            }
+            previous = Some(point);
+        }
+    }
+    let lanes = pixels.clone();
+    let texture = images.add(image);
+    commands
+        .spawn((
+            MatchHud,
+            Visibility::Hidden,
+            BackgroundColor(Color::srgba(0.025, 0.055, 0.08, 0.96)),
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(16.0),
+                bottom: Val::Px(75.0),
+                width: Val::Px(214.0),
+                max_width: Val::Percent(35.0),
+                padding: UiRect::all(Val::Px(5.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(4.0),
+                ..default()
+            },
+        ))
+        .with_children(|hud| {
+            hud.spawn((
+                ImageNode::new(texture.clone()),
+                Node {
+                    width: Val::Percent(100.0),
+                    aspect_ratio: Some(WIDTH as f32 / HEIGHT as f32),
+                    ..default()
+                },
+            ));
+            hud.spawn(Node {
+                justify_content: JustifyContent::SpaceEvenly,
+                ..default()
+            })
+            .with_children(|legend| {
+                for (name, [r, g, b, _]) in ["High", "Storm", "Docks"].into_iter().zip(LANES) {
+                    legend.spawn((
+                        Text::new(name),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb_u8(r, g, b)),
+                    ));
+                }
+            });
+        });
+    commands.insert_resource(MapImage { texture, lanes });
+}
+
+fn refresh(
+    game: Res<Game>,
+    map_image: Res<MapImage>,
+    mut images: ResMut<Assets<Image>>,
+    mut last: Local<Option<f32>>,
+) {
+    let now = game.0.time;
+    if last.is_some_and(|previous| now >= previous && now - previous < 0.085) {
+        return;
+    }
+    *last = Some(now);
+    let Some(mut image) = images.get_mut(&map_image.texture) else {
+        return;
+    };
+    let Some(pixels) = image.data.as_mut() else {
+        return;
+    };
+    pixels.copy_from_slice(&map_image.lanes);
+    let map = Terrain::gale_reach();
+    if game.0.shortcut_active() {
+        let [a, b] = map
+            .shortcut_endpoints()
+            .map(|point| project(map, point.to_array()));
+        line(pixels, a, b, 1, [92, 226, 232, 255]);
+    }
+    for site in &map.cores {
+        dot(pixels, project(map, site.position), 5, team_ink(site.team));
+    }
+    for tower in game.0.towers().iter().filter(|tower| tower.health > 0.0) {
+        dot(
+            pixels,
+            project(map, tower.position.to_array()),
+            2,
+            team_ink(tower.team),
+        );
+    }
+    for unit in game.0.minions() {
+        dot(
+            pixels,
+            project(map, unit.position.to_array()),
+            1,
+            team_ink(unit.team),
+        );
+    }
+    let anchor = project(map, map.anchor.position);
+    dot(
+        pixels,
+        anchor,
+        3,
+        if game.0.anchor.is_open() {
+            [109, 233, 217, 255]
+        } else {
+            [246, 177, 82, 255]
+        },
+    );
+    if game.0.enemy.health > 0.0 {
+        let enemy = project(map, game.0.enemy.position.to_array());
+        dot(pixels, enemy, 3, [255, 235, 212, 255]);
+        dot(pixels, enemy, 2, team_ink(game.0.enemy.team));
+    }
+    if game.0.hero.health > 0.0 {
+        let hero = game.0.hero.position;
+        let at = project(map, hero.to_array());
+        let direction = project(map, (hero + game.0.hero.facing * 4.0).to_array());
+        line(pixels, at, direction, 1, PLAYER);
+        dot(pixels, at, 4, [7, 19, 22, 255]);
+        dot(pixels, at, 3, PLAYER);
+    }
+}
+
+fn team_ink(team: Team) -> Ink {
+    match team {
+        Team::Tide => [64, 210, 238, 255],
+        Team::Gale => [244, 107, 96, 255],
+    }
+}
+
+fn project(map: &Terrain, [x, _, z]: [f32; 3]) -> IVec2 {
+    let scale = Vec2::new(WIDTH as f32 - 14.0, HEIGHT as f32 - 14.0);
+    (Vec2::new(x / map.bounds[0], z / map.bounds[1]) * scale
+        + Vec2::new(WIDTH as f32, HEIGHT as f32) * 0.5)
+        .round()
+        .as_ivec2()
+}
+
+fn line(pixels: &mut [u8], start: IVec2, end: IVec2, radius: i32, color: Ink) {
+    let delta = end - start;
+    let steps = delta.x.abs().max(delta.y.abs()).max(1);
+    for step in 0..=steps {
+        dot(pixels, start + delta * step / steps, radius, color);
+    }
+}
+
+fn dot(pixels: &mut [u8], point: IVec2, radius: i32, color: Ink) {
+    for y in (point.y - radius).max(0)..=(point.y + radius).min(HEIGHT as i32 - 1) {
+        for x in (point.x - radius).max(0)..=(point.x + radius).min(WIDTH as i32 - 1) {
+            if point.distance_squared(IVec2::new(x, y)) <= radius * radius {
+                let offset = (y as usize * WIDTH as usize + x as usize) * 4;
+                pixels[offset..offset + 4].copy_from_slice(&color);
+            }
+        }
+    }
+}
