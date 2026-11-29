@@ -88,13 +88,7 @@ fn placement_ring(
     }
 }
 
-pub(crate) fn zone_ring(
-    gizmos: &mut Gizmos,
-    game: &MatchState,
-    center: Vec3,
-    radius: f32,
-    color: Color,
-) {
+fn zone_ring(gizmos: &mut Gizmos, game: &MatchState, center: Vec3, radius: f32, color: Color) {
     gizmos.linestrip(
         (0..=36).map(|segment| {
             let angle = segment as f32 * std::f32::consts::TAU / 36.0;
@@ -105,7 +99,7 @@ pub(crate) fn zone_ring(
     );
 }
 
-pub(crate) fn zone_marker(game: &MatchState, center: Vec3, edge: Vec3) -> Vec3 {
+fn zone_marker(game: &MatchState, center: Vec3, edge: Vec3) -> Vec3 {
     Vec3::from_array(game.zone_reach(center.to_array(), edge.to_array())) + Vec3::Y * 0.07
 }
 

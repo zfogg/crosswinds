@@ -30,6 +30,7 @@ mod shoulder;
 mod sound;
 mod storm_bridge;
 mod water;
+mod zone_visual;
 use bindings::Control;
 use menu::Screen;
 use shoulder::ShoulderLook;
@@ -93,6 +94,7 @@ fn main() {
             debug_view::DebugViews,
             minion_visual::MinionVisuals,
         ))
+        .add_plugins(zone_visual::ZoneVisuals)
         .insert_resource(settings)
         .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
         .insert_resource(GlobalAmbientLight {
@@ -119,7 +121,7 @@ fn main() {
             (
                 present_actors,
                 present_camera,
-                present_zones,
+                present_shockwaves,
                 cast_visual::present.run_if(in_state(Screen::Playing)),
                 present_towers,
                 avatar::animate_joints,
@@ -536,7 +538,7 @@ fn present_towers(
     }
 }
 
-fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
+fn present_shockwaves(game: Res<Game>, mut gizmos: Gizmos) {
     for wave in game.0.shockwaves() {
         let center = Vec3::from_array(wave.origin.to_array()) - Vec3::Y;
         let intensity = 1.0 - wave.radius / wave.max_radius;
@@ -550,27 +552,6 @@ fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
                     radius,
                     color,
                     game.0.shortcut_active(),
-                );
-            }
-        }
-    }
-    for zone in game.0.zones() {
-        let center = Vec3::from_array(zone.center.to_array());
-        let storm = zone.kind == crosswinds_sim::ZoneKind::Storm;
-        let tint = if storm {
-            Color::srgb(0.78, 0.45, 1.0)
-        } else {
-            Color::srgb(0.28, 0.90, 1.0)
-        };
-        cast_visual::zone_ring(&mut gizmos, &game.0, center, zone.radius, tint);
-        if storm {
-            let angle = game.0.time * 3.0;
-            for offset in [0.0, 2.1, 4.2] {
-                let spoke = Vec3::new((angle + offset).cos(), 0.0, (angle + offset).sin());
-                gizmos.line(
-                    cast_visual::zone_marker(&game.0, center, center + spoke * zone.radius * 0.35),
-                    cast_visual::zone_marker(&game.0, center, center + spoke * zone.radius),
-                    tint,
                 );
             }
         }
