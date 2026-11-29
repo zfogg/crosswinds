@@ -19,6 +19,7 @@ mod impacts;
 mod menu;
 mod minimap;
 mod minion_visual;
+mod renderer;
 mod reticle;
 mod scenery;
 mod settings;
@@ -68,10 +69,12 @@ fn main() {
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     App::new()
         .add_plugins((
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(settings.window()),
-                ..default()
-            }),
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(settings.window()),
+                    ..default()
+                })
+                .set(renderer::plugin()),
             scenery::GaleReachArt,
             storm_bridge::StormBridge,
             avatar::HeroArt,

@@ -49,6 +49,8 @@ The hero models share their body dimensions with the hitboxes in `assets/heroes/
 uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_heroes.py
 ```
 
-The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.
+The game uses stable Rust, Bevy 0.19 and Avian 0.7. Cargo builds the game and runs the tests.
+
+Crosswinds defaults to DX12 on Windows, Vulkan on Linux and Steam Deck, and Metal on macOS. Windows uses Vulkan when no hardware DX12 adapter is found. Set `WGPU_BACKEND=vulkan` in the game's environment to select Vulkan explicitly, including when a listed DX12 adapter fails to start. Bevy logs the selected adapter and backend at info level.
 
 This repository starts with the design. [Issue #1](https://github.com/zfogg/crosswinds/issues/1) describes the playable V2 and the groundwork for multiplayer in V3.
