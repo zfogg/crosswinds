@@ -259,7 +259,7 @@ mod tests {
             },
             position: Default::default(),
         };
-        for time in [1.0, 2.0, 2.0, 2.0] {
+        for time in [1.0, 2.0, 2.0, 2.0, 2.0] {
             log.add(death, time, time as f32);
             log.advance(time);
         }
@@ -268,8 +268,10 @@ mod tests {
         assert!(log.showing.as_ref().unwrap().0.contains("TRIPLE"));
         log.advance(7.3);
         assert!(log.showing.as_ref().unwrap().0.contains("QUADRA"));
+        log.advance(10.0);
+        assert!(log.showing.as_ref().unwrap().0.contains("PENTA"));
         log.advance(61.0);
-        assert_eq!(log.feed.len(), 3);
+        assert_eq!(log.feed.len(), 4);
         log.advance(62.0);
         assert!(log.feed.is_empty());
     }
