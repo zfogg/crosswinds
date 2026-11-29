@@ -82,7 +82,11 @@ fn ability_behaviors_create_reusable_statuses() {
     );
     state.tick(4.1);
     assert!(state.hero.statuses.is_empty());
+    assert!(state.apply_command(MatchCommand::AimAt {
+        point: state.enemy.position.to_array()
+    }));
     assert!(state.cast(AbilityId::IoneGroundSlow));
+    state.tick(1.0 / 60.0);
     assert!(
         state
             .enemy

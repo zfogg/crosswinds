@@ -12,6 +12,7 @@ pub(crate) struct Bolt {
     pub previous: Vec3,
     pub direction: Vec3,
     pub speed: f32,
+    pub gravity: f32,
     pub remaining: f32,
     pub damage: f32,
     pub effect: BoltEffect,
@@ -54,10 +55,24 @@ impl Bolt {
             previous: hero.position,
             direction,
             speed: 30.0,
+            gravity: 0.0,
             remaining: hero.definition.attack_range,
             damage: hero.definition.attack_damage,
             effect: BoltEffect::Stop,
         }
+    }
+
+    pub(crate) fn arcing_orb(hero: &HeroState, target: Vec3, power: f32) -> Self {
+        let offset = target - hero.position;
+        let duration = (offset.length() / 13.0).clamp(0.42, 1.25);
+        let gravity = 19.0;
+        let velocity = offset / duration + Vec3::Y * (gravity * duration * 0.5);
+        let mut bolt = Self::basic(hero, velocity.normalize_or_zero());
+        bolt.speed = velocity.length();
+        bolt.gravity = gravity;
+        bolt.remaining = 30.0;
+        bolt.damage *= 1.85 * power;
+        bolt
     }
 }
 

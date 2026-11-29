@@ -13,6 +13,7 @@ mod navigation;
 mod projectiles;
 mod terrain;
 mod towers;
+mod zones;
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
@@ -20,6 +21,7 @@ pub use projectiles::ProjectileFrame;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 pub use towers::{TOWER_RADIUS, Tower};
+pub use zones::{PlacedZone, ZoneKind};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum HeroId {
@@ -69,6 +71,7 @@ pub enum StatusEffect {
 pub enum MatchCommand {
     Move { direction: [f32; 3] },
     Aim { direction: [f32; 3] },
+    AimAt { point: [f32; 3] },
     BasicAttack,
     Cast { ability: AbilityId },
     RankUp { ability: AbilityId },
@@ -186,6 +189,7 @@ pub enum SimEvent {
     AbilityCast,
     AbilityRanked(AbilityId),
     AbilityLocked(AbilityId),
+    InvalidPlacement(AbilityId),
     NotEnoughMana,
     LevelUp,
     AnchorOpened,
@@ -207,6 +211,8 @@ pub struct MatchState {
     pub gale_core: f32,
     pub outcome: MatchOutcome,
     pub aim_direction: Vec3,
+    aim_position: Option<Vec3>,
+    zones: Vec<PlacedZone>,
     bolts: Vec<Bolt>,
     pending_attack: Option<AttackWindup>,
     bot_attack: Option<AttackWindup>,
@@ -311,6 +317,8 @@ impl MatchState {
             gale_core: 1000.0,
             outcome: MatchOutcome::InProgress,
             aim_direction: Vec3::X,
+            aim_position: None,
+            zones: Vec::new(),
             bolts: Vec::new(),
             pending_attack: None,
             bot_attack: None,
@@ -377,6 +385,7 @@ impl MatchState {
         let enemy_start = self.enemy.position;
         self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
+        self.advance_zones(dt);
         self.advance_attack(dt);
         for tower in &mut self.towers {
             let hero = if tower.team == self.hero.team {
@@ -522,6 +531,49 @@ impl MatchState {
         })
     }
 
+    pub fn zones(&self) -> &[PlacedZone] {
+        &self.zones
+    }
+
+    fn advance_zones(&mut self, dt: f32) {
+        self.zones.retain_mut(|zone| {
+            let active = dt.min(zone.remaining);
+            zone.remaining -= active;
+            zone.until_pulse -= active;
+            let mut pulses = 0;
+            while zone.until_pulse <= 0.0 {
+                zone.until_pulse += 0.5;
+                pulses += 1;
+            }
+            let map = Terrain::gale_reach();
+            let contained = |position: Vec3| {
+                zone.contains(position)
+                    && map.sphere_cast(
+                        (zone.center + Vec3::Y * 0.25).to_array(),
+                        position.to_array(),
+                        0.03,
+                    ).is_none()
+            };
+            for _ in 0..pulses {
+                if self.enemy.health > 0.0 && contained(self.enemy.position) {
+                    if zone.kind == ZoneKind::Storm {
+                        self.enemy.take_damage(zone.damage);
+                    } else if !self.enemy.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
+                        self.enemy.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
+                    }
+                }
+                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != self.hero.team && unit.is_alive() && contained(unit.position)) {
+                    if zone.kind == ZoneKind::Storm {
+                        unit.take_damage(zone.damage);
+                    } else {
+                        unit.slow_remaining = unit.slow_remaining.max(0.6);
+                    }
+                }
+            }
+            zone.remaining > 0.0
+        });
+    }
+
     pub fn minions(&self) -> &[Minion] {
         &self.waves.units
     }
@@ -603,14 +655,17 @@ impl MatchState {
     fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
         let map = Terrain::gale_reach();
         self.bolts.retain_mut(|bolt| {
-            let full_step = bolt.speed * dt;
+            let velocity = bolt.direction * bolt.speed;
+            let gravity = Vec3::NEG_Y * bolt.gravity;
+            let step = velocity * dt + gravity * (0.5 * dt * dt);
+            let full_step = step.length();
             let distance = full_step.min(bolt.remaining);
-            let end = bolt.position + bolt.direction * distance;
             let fraction = if full_step > 0.0 {
                 distance / full_step
             } else {
                 0.0
             };
+            let end = bolt.position + step * fraction;
             let target_team = bolt.team.opponent();
             let (opponent, start) = if target_team == self.enemy.team {
                 (&mut self.enemy, enemy_start)
@@ -713,6 +768,11 @@ impl MatchState {
             }
             bolt.previous = bolt.position;
             bolt.position = end;
+            let velocity = velocity + gravity * dt;
+            if let Some(direction) = velocity.try_normalize() {
+                bolt.direction = direction;
+                bolt.speed = velocity.length();
+            }
             bolt.remaining -= distance;
             if bolt.remaining <= 0.0 {
                 if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
@@ -746,10 +806,20 @@ impl MatchState {
             MatchCommand::Aim { direction } => {
                 if let Some(direction) = Vec3::from_array(direction).try_normalize() {
                     self.aim_direction = direction;
+                    self.aim_position = None;
                     true
                 } else {
                     false
                 }
+            }
+            MatchCommand::AimAt { point } => {
+                let position = Vec3::from_array(point);
+                let Some(direction) = (position - self.hero.position).try_normalize() else {
+                    return false;
+                };
+                self.aim_position = Some(position);
+                self.aim_direction = direction;
+                true
             }
             MatchCommand::BasicAttack => self.attack(),
             MatchCommand::Cast { ability } => self.cast(ability),
@@ -783,7 +853,7 @@ impl MatchState {
             return false;
         };
         let definition = &self.hero.definition.abilities[index];
-        let state = &mut self.hero.ability_states[index];
+        let state = &self.hero.ability_states[index];
         let Some(rank) = state
             .rank
             .checked_sub(1)
@@ -799,8 +869,37 @@ impl MatchState {
             self.events.push(SimEvent::NotEnoughMana);
             return false;
         }
+        let placed = matches!(
+            ability,
+            AbilityId::IoneArcingOrb | AbilityId::IoneGroundSlow | AbilityId::IoneStormZone
+        );
+        let mut center = Vec3::ZERO;
+        if placed {
+            let map = Terrain::gale_reach();
+            let aim = self
+                .aim_position
+                .unwrap_or(self.hero.position + self.aim_direction * 12.0);
+            let point = map
+                .ground_point(aim)
+                .filter(|point| point.distance_squared(self.hero.position) <= 16.5 * 16.5)
+                .filter(|point| {
+                    ability == AbilityId::IoneArcingOrb
+                        || map
+                            .sphere_cast(
+                                self.hero.position.to_array(),
+                                (*point + Vec3::Y * 0.2).to_array(),
+                                0.05,
+                            )
+                            .is_none()
+                });
+            let Some(point) = point else {
+                self.events.push(SimEvent::InvalidPlacement(ability));
+                return false;
+            };
+            center = point;
+        }
         self.hero.mana -= definition.mana;
-        state.cooldown = rank.cooldown;
+        self.hero.ability_states[index].cooldown = rank.cooldown;
         let power = rank.power;
         match ability {
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
@@ -850,11 +949,17 @@ impl MatchState {
                     self.bolts.push(bolt);
                 }
             }
-            AbilityId::IoneGroundSlow => {
-                self.enemy.statuses.push(StatusEffect::Slowed {
-                    multiplier: 0.45,
-                    remaining: 3.0 * power,
-                });
+            AbilityId::IoneArcingOrb => {
+                self.bolts
+                    .push(Bolt::arcing_orb(&self.hero, center + Vec3::Y * 0.65, power));
+            }
+            AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
+                let kind = if ability == AbilityId::IoneStormZone {
+                    ZoneKind::Storm
+                } else {
+                    ZoneKind::GroundSlow
+                };
+                self.zones.push(PlacedZone::new(kind, center, power));
                 self.events.push(SimEvent::ZoneCreated);
             }
             _ => {

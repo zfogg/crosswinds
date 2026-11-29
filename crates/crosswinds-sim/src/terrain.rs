@@ -49,6 +49,13 @@ pub struct TowerSite {
 }
 
 impl Terrain {
+    pub(crate) fn ground_point(&self, point: Vec3) -> Option<Vec3> {
+        let center = Vec3::from_array(self.ground.center);
+        let half = Vec3::from_array(self.ground.size) * 0.5;
+        let offset = point - center;
+        (offset.x.abs() <= half.x && offset.z.abs() <= half.z)
+            .then_some(point.with_y(center.y + half.y))
+    }
     pub fn core_position(&self, team: Team) -> Vec3 {
         Vec3::from_array(
             self.cores
