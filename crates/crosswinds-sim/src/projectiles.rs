@@ -15,6 +15,28 @@ pub(crate) struct Bolt {
     pub speed: f32,
     pub remaining: f32,
     pub damage: f32,
+    pub effect: BoltEffect,
+}
+
+#[derive(Default, Debug)]
+pub(crate) enum BoltEffect {
+    #[default]
+    Stop,
+    Pierce {
+        hit_hero: bool,
+        hit_minions: Vec<u32>,
+    },
+    Snare(f32),
+}
+
+impl BoltEffect {
+    pub fn can_hit_hero(&self) -> bool {
+        !matches!(self, Self::Pierce { hit_hero: true, .. })
+    }
+
+    pub fn can_hit_minion(&self, id: u32) -> bool {
+        !matches!(self, Self::Pierce { hit_minions, .. } if hit_minions.contains(&id))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +57,7 @@ impl Bolt {
             speed: 30.0,
             remaining: hero.definition.attack_range,
             damage: hero.definition.attack_damage,
+            effect: BoltEffect::Stop,
         }
     }
 }

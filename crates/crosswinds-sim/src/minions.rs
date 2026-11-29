@@ -10,6 +10,8 @@ pub const CORE_RADIUS: f32 = 1.15;
 
 #[derive(Debug)]
 pub struct Minion {
+    pub(crate) id: u32,
+    pub(crate) slow_remaining: f32,
     pub position: Vec3,
     pub team: Team,
     pub health: f32,
@@ -25,6 +27,7 @@ pub(crate) struct Waves {
     pub units: Vec<Minion>,
     until_next: f32,
     damage: Vec<f32>,
+    next_id: u32,
 }
 
 impl Default for Waves {
@@ -33,6 +36,7 @@ impl Default for Waves {
             units: Vec::new(),
             until_next: 2.0,
             damage: Vec::new(),
+            next_id: 0,
         }
     }
 }
@@ -46,6 +50,8 @@ impl Waves {
                 for team in [Team::Tide, Team::Gale] {
                     let position = map.core_position(team) + Vec3::Y * MINION_RADIUS;
                     self.units.push(Minion {
+                        id: self.next_id,
+                        slow_remaining: 0.0,
                         position,
                         previous: position,
                         team,
@@ -55,6 +61,7 @@ impl Waves {
                         bridge_route: bridge_open,
                         attack_cooldown: 0.0,
                     });
+                    self.next_id += 1;
                 }
             }
         }
@@ -74,6 +81,7 @@ impl Waves {
                     .then_some(j)
             });
             let unit = &mut self.units[i];
+            unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
             if map.lanes[unit.lane].bypass.is_some() {
                 let own_side =
@@ -101,7 +109,9 @@ impl Waves {
                 } else {
                     unit.position = map.move_capsule(
                         unit.position,
-                        delta.clamp_length_max(MINION_SPEED * dt),
+                        delta.clamp_length_max(
+                            MINION_SPEED * dt * if unit.slow_remaining > 0.0 { 0.45 } else { 1.0 },
+                        ),
                         true,
                         bridge_open,
                     );
@@ -136,6 +146,8 @@ mod tests {
         let position = Vec3::new(-0.5, MINION_RADIUS, 0.0);
         let mut waves = Waves {
             units: vec![Minion {
+                id: 0,
+                slow_remaining: 0.0,
                 position,
                 previous: position,
                 team: Team::Tide,
@@ -147,6 +159,7 @@ mod tests {
             }],
             until_next: 12.0,
             damage: Vec::new(),
+            next_id: 1,
         };
         for _ in 0..60 * 3 {
             waves.tick(1.0 / 60.0, map, false);

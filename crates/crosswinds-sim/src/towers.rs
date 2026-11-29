@@ -71,6 +71,7 @@ impl Tower {
             speed: 26.0,
             remaining: self.position.distance(target) + 0.6,
             damage: DAMAGE,
+            effect: Default::default(),
         })
     }
 }

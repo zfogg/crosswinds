@@ -15,7 +15,7 @@ pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 pub use projectiles::ProjectileFrame;
-use projectiles::{BOLT_RADIUS, Bolt, hero_hit_fraction, unit_hit_fraction};
+use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, hero_hit_fraction, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 pub use towers::{TOWER_RADIUS, Tower};
 
@@ -610,7 +610,8 @@ impl MatchState {
             };
             let opponent_end = start.lerp(opponent.position, fraction);
             let wall = map.sphere_cast(bolt.position.to_array(), end.to_array(), BOLT_RADIUS);
-            let hero = if opponent.health > 0.0 {
+            loop {
+            let hero = if opponent.health > 0.0 && bolt.effect.can_hit_hero() {
                 hero_hit_fraction(bolt.position, end, start, opponent_end)
             } else {
                 None
@@ -620,7 +621,7 @@ impl MatchState {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| unit.team == target_team && unit.health > 0.0)
+                .filter(|(_, unit)| unit.team == target_team && unit.health > 0.0 && bolt.effect.can_hit_minion(unit.id))
                 .filter_map(|(i, unit)| {
                     unit_hit_fraction(
                         bolt.position,
@@ -659,12 +660,36 @@ impl MatchState {
                 self.events.push(SimEvent::AttackBlocked);
                 return false;
             }
-            if let Some((_, target)) = target {
+            let Some((_, target)) = target else { break; };
+            let mut continues = false;
                 match target {
-                    BasicTarget::Hero => opponent.take_damage(bolt.damage),
+                    BasicTarget::Hero => {
+                        opponent.take_damage(bolt.damage);
+                        match &mut bolt.effect {
+                            BoltEffect::Pierce { hit_hero, .. } => {
+                                *hit_hero = true;
+                                continues = true;
+                            }
+                            BoltEffect::Snare(remaining) => opponent.statuses.push(StatusEffect::Slowed {
+                                multiplier: 0.45,
+                                remaining: *remaining,
+                            }),
+                            BoltEffect::Stop => {}
+                        }
+                    }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
                         unit.health = (unit.health - bolt.damage).max(0.0);
+                        match &mut bolt.effect {
+                            BoltEffect::Pierce { hit_minions, .. } => {
+                                hit_minions.push(unit.id);
+                                continues = true;
+                            }
+                            BoltEffect::Snare(remaining) => {
+                                unit.slow_remaining = unit.slow_remaining.max(*remaining);
+                            }
+                            BoltEffect::Stop => {}
+                        }
                     }
                     BasicTarget::Tower(i) => {
                         let tower = &mut self.towers[i];
@@ -679,13 +704,17 @@ impl MatchState {
                     }
                 }
                 self.events.push(SimEvent::AttackHit);
-                return false;
+                if !continues {
+                    return false;
+                }
             }
             bolt.previous = bolt.position;
             bolt.position = end;
             bolt.remaining -= distance;
             if bolt.remaining <= 0.0 {
-                self.events.push(SimEvent::AttackMissed);
+                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
+                    self.events.push(SimEvent::AttackMissed);
+                }
                 return false;
             }
             true
@@ -794,7 +823,31 @@ impl MatchState {
                 });
                 self.events.push(SimEvent::ShieldApplied);
             }
-            AbilityId::SableSnaringLine | AbilityId::IoneGroundSlow => {
+            AbilityId::SablePiercingShot => {
+                let mut bolt = Bolt::basic(&self.hero, self.aim_direction);
+                bolt.damage *= 1.65 * power;
+                bolt.speed = 38.0;
+                bolt.effect = BoltEffect::Pierce {
+                    hit_hero: false,
+                    hit_minions: Vec::new(),
+                };
+                self.bolts.push(bolt);
+            }
+            AbilityId::SableSnaringLine => {
+                let mut bolt = Bolt::basic(&self.hero, self.aim_direction);
+                bolt.damage *= 0.7 * power;
+                bolt.effect = BoltEffect::Snare(2.0 * power);
+                self.bolts.push(bolt);
+            }
+            AbilityId::SableVolley => {
+                for angle in [-0.24_f32, -0.12, 0.0, 0.12, 0.24] {
+                    let direction = glam::Quat::from_rotation_y(angle) * self.aim_direction;
+                    let mut bolt = Bolt::basic(&self.hero, direction);
+                    bolt.damage *= 0.85 * power;
+                    self.bolts.push(bolt);
+                }
+            }
+            AbilityId::IoneGroundSlow => {
                 self.enemy.statuses.push(StatusEffect::Slowed {
                     multiplier: 0.45,
                     remaining: 3.0 * power,
