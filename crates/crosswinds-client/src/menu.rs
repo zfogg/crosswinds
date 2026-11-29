@@ -33,6 +33,18 @@ enum Action {
     Settings,
 }
 
+const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
+    (KeyCode::Digit1, "1"),
+    (KeyCode::Digit2, "2"),
+    (KeyCode::Digit3, "3"),
+    (KeyCode::Digit4, "4"),
+    (KeyCode::Digit5, "5"),
+    (KeyCode::Digit6, "6"),
+    (KeyCode::Digit7, "7"),
+    (KeyCode::Digit8, "8"),
+    (KeyCode::Digit9, "9"),
+];
+
 #[derive(Component)]
 struct Overlay;
 
@@ -71,8 +83,9 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             ("Crosswinds", "Gale Reach / One player versus bots")
         }
         Screen::Heroes => {
-            for (key, hero) in ["1", "2", "3"].into_iter().zip(HeroDefinition::roster()) {
-                actions.push((Action::Play(hero.id), key, hero.name.clone()));
+            for (index, hero) in HeroDefinition::roster().iter().enumerate() {
+                let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
+                actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
             }
             actions.push((Action::Title, "Esc", "Back".into()));
             ("Choose a hero", "Lead Tide on Gale Reach.")
@@ -172,14 +185,16 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                                     ..default()
                                 },
                             ));
-                            row.spawn((
-                                Text::new(key),
-                                TextFont {
-                                    font_size: FontSize::Px(14.0),
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(0.65, 0.88, 0.95)),
-                            ));
+                            if !key.is_empty() {
+                                row.spawn((
+                                    Text::new(key),
+                                    TextFont {
+                                        font_size: FontSize::Px(14.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.65, 0.88, 0.95)),
+                                ));
+                            }
                         });
                 }
             });
@@ -280,10 +295,10 @@ fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action
             None
         }
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
-        Screen::Heroes => [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
+        Screen::Heroes => HERO_SHORTCUTS
             .into_iter()
             .zip(HeroDefinition::roster())
-            .find_map(|(key, hero)| pressed(key).then_some(Action::Play(hero.id))),
+            .find_map(|((key, _), hero)| pressed(key).then_some(Action::Play(hero.id))),
         Screen::Playing => pressed(KeyCode::Escape).then_some(Action::Pause),
         Screen::Paused if pressed(KeyCode::Escape) => Some(Action::Resume),
         Screen::Results if pressed(KeyCode::KeyR) => Some(Action::Rematch),
@@ -344,6 +359,27 @@ mod tests {
         assert_eq!(screen(&app), Screen::Title);
         press(&mut app, KeyCode::Enter);
         assert_eq!(screen(&app), Screen::Heroes);
+        let mut menu_actions = app.world_mut().query::<&Action>();
+        let hero_buttons: Vec<_> = menu_actions
+            .iter(app.world())
+            .filter_map(|action| match action {
+                Action::Play(hero) => Some(*hero),
+                _ => None,
+            })
+            .collect();
+        let roster = HeroDefinition::roster();
+        assert_eq!(hero_buttons.len(), roster.len());
+        for (index, hero) in roster.iter().enumerate() {
+            assert!(hero_buttons.contains(&hero.id));
+            if let Some(&(key, _)) = HERO_SHORTCUTS.get(index) {
+                let mut keys = ButtonInput::default();
+                keys.press(key);
+                assert!(matches!(
+                    keyboard_action(Screen::Heroes, &keys),
+                    Some(Action::Play(id)) if id == hero.id
+                ));
+            }
+        }
         press(&mut app, KeyCode::Digit1);
         assert_eq!(screen(&app), Screen::Playing);
         assert_eq!(
