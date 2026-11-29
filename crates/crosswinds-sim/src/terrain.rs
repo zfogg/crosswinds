@@ -424,6 +424,36 @@ mod tests {
     }
 
     #[test]
+    fn mooring_yards_have_hard_cover_and_room_to_circle_the_warehouse() {
+        let map = Terrain::gale_reach();
+        for mirror in [-1.0, 1.0] {
+            let point = |x, z| Vec3::new(x * mirror, -2.0, z * mirror);
+            let outside = point(-91.5, 61.2);
+            let through = point(-77.5, 61.2);
+            assert!(
+                map.sphere_cast(outside.to_array(), through.to_array(), 0.096)
+                    .is_some()
+            );
+            let stopped = map.move_capsule(outside, through - outside, false, false);
+            assert!(stopped.distance(through) > 10.0);
+
+            let route = [
+                point(-91.5, 54.5),
+                point(-91.5, 66.9),
+                point(-77.5, 66.9),
+                point(-77.5, 54.5),
+            ];
+            for edge in route.windows(2) {
+                let reached = map.move_capsule(edge[0], edge[1] - edge[0], false, false);
+                assert!(reached.distance(edge[1]) < 0.05, "blocked at {reached}");
+            }
+            let quay = route[1];
+            let edge = map.move_capsule(quay, Vec3::Z * mirror * 9.0, false, false);
+            assert!((68.0..68.5).contains(&edge.z.abs()));
+        }
+    }
+
+    #[test]
     fn the_shortcut_and_anchor_are_filtered_by_query_purpose() {
         let map = Terrain::gale_reach();
         let anchor = Vec3::from_array(map.anchor().position);

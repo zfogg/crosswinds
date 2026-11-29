@@ -189,10 +189,10 @@ def aqueduct_pier(center, size, rng):
         box(tip + UP * 0.09, (0.20, 0.11, 0.22), "signal glass")
 
 
-def warehouse_wall(center, size):
+def warehouse(center, size):
     width, height, depth = size
     base = center - UP * (height * 0.5)
-    box(center, size, "dock wood")
+    box(center - UP * 0.09, (width, height - 0.18, depth), "dock wood")
     for face in (-1, 1):
         wall = base + SOUTH * (face * (depth * 0.5 - 0.014))
         for board in range(12):
@@ -211,14 +211,62 @@ def warehouse_wall(center, size):
             box(middle + UP * (height * 0.43) - EAST * (door * width * 0.07),
                 (0.10, 0.17, 0.11), "bronze")
         box(wall + UP * (height * 0.84), (width * 0.66, 0.09, 0.10), "bronze")
-    ridge = base + UP * (height + 0.50)
+    for face in (-1, 1):
+        wall = base + EAST * (face * (width * 0.5 - 0.013))
+        for board in range(12):
+            y = height * (board + 0.5) / 12
+            material = "red cedar" if board % 3 else "pale wood"
+            box(wall + UP * y, (0.05, height / 12 - 0.027, depth * 0.97), material)
+        for post in (-0.43, 0.43):
+            box(wall + UP * (height * 0.5) + SOUTH * (post * depth),
+                (0.08, height * 0.93, 0.15), "dock wood")
+        shutter = wall + UP * (height * 0.67)
+        box(shutter, (0.07, 0.64, depth * 0.48), "slate")
+        for bar in (-0.18, 0.0, 0.18):
+            box(shutter + SOUTH * (bar * depth), (0.10, 0.66, 0.073), "bronze")
+    roof = base + UP * height
+    box(roof - UP * 0.12, (width, 0.16, depth), "verdigris")
+    for rib in range(1, 7):
+        at = (rib / 7 - 0.5) * width
+        box(roof - UP * 0.032 + EAST * at, (0.08, 0.064, depth * 0.96), "bronze")
     for side in (-1, 1):
-        eave = base + UP * height + SOUTH * (side * depth * 0.5)
-        slope = (ridge - eave).normalized()
-        box((ridge + eave) * 0.5, (width, 0.11, (ridge - eave).length),
-            "verdigris", (EAST, slope.cross(EAST), slope))
-    beam(ridge - EAST * (width * 0.5), ridge + EAST * (width * 0.5),
-         0.13, 0.13, "bronze")
+        eave = roof - UP * 0.20 + SOUTH * (side * (depth * 0.5 - 0.035))
+        box(eave, (width, 0.14, 0.07), "bronze")
+
+
+def mooring_post(center, size):
+    width, height, depth = size
+    box(center - UP * 0.12, (width, height - 0.24, depth), "dock wood")
+    for fraction in (-0.42, 0.02, 0.13, 0.37, 0.46):
+        stripe = center + UP * (fraction * height)
+        box(stripe, (width, 0.10, depth + 0.018),
+            "bronze" if fraction > 0.3 else "pale wood")
+    box(center + UP * (height * 0.44), (width * 0.65, height * 0.11, depth * 0.65), "signal glass")
+
+
+def dock_piles(start, end, width, thickness):
+    along = (end - start).normalized()
+    across = UP.cross(along)
+    span = (end - start).length
+    for fraction in (0.10, 0.29, 0.50, 0.71, 0.90):
+        across_deck = start + along * (fraction * span)
+        for side in (-1, 1):
+            top = across_deck + across * (side * (width * 0.5 - 0.55)) - UP * (thickness - 0.1)
+            foot = top - UP * 2.8
+            beam(foot, top, 0.55, 0.66, "dock wood")
+            box(top - UP * 0.32, (0.66, 0.16, 0.76), "bronze")
+
+
+def cargo_stack(center, size):
+    width, height, depth = size
+    box(center, size, "dock wood")
+    for face in (-1, 1):
+        front = center + SOUTH * (face * depth * 0.5)
+        for level in (-0.31, 0.0, 0.31):
+            box(front + UP * (height * level), (width * 0.95, height * 0.28, 0.035), "pale wood")
+        for brace in (-0.37, 0.37):
+            box(front + EAST * (width * brace), (0.10, height, 0.05), "bronze")
+        box(front + UP * 0.08, (width * 0.22, 0.11, 0.065), "verdigris")
 
 
 def bell_court(foot_a, foot_b):
@@ -290,9 +338,10 @@ def build():
         "High Road": ("high stone", "slate"),
         "Stormway": ("causeway", "sandstone"),
         "Low Docks": ("dock wood", "pale wood"),
+        "Mooring yards": ("dock wood", "pale wood"),
     }
     # Order overlapping surfaces at junctions to keep coplanar faces from flickering.
-    lifts = {"High Road": 0.017, "Stormway": 0.053, "Low Docks": 0.002}
+    lifts = {"High Road": 0.017, "Stormway": 0.053, "Low Docks": 0.002, "Mooring yards": 0.056}
     label = ""
     count = 0
     for line in section("surfaces", "cover").splitlines():
@@ -313,6 +362,8 @@ def build():
                 pave_headland(start, end, float(width), lift)
                 compass_rose(start.lerp(end, 0.72) + UP * (lift + 0.01))
             deck(start, end, float(width), float(thickness), style, decorate, lift)
+            if label == "Mooring yards":
+                dock_piles(start, end, float(width), float(thickness))
             if label.startswith("Twin headlands") or (
                 decorate and label in {"High Road", "Low Docks"} and count in {1, 2, 3, 8, 9, 10}
             ):
@@ -321,16 +372,20 @@ def build():
 
     solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
               re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", section("cover", "lanes"))]
-    assert len(solids) == 24, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 32, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
             aqueduct_pier(center, size, rng)
         elif 8 <= index <= 11:
-            warehouse_wall(center, size)
+            warehouse(center, size)
+        elif 24 <= index <= 27:
+            mooring_post(center, size)
+        elif 28 <= index <= 31:
+            cargo_stack(center, size)
         else:
             cover(center, size)
     bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
-    for index in (8, 9):
+    for index in (24, 25):
         dock_crane(*solids[index])
 
     materials = {}
