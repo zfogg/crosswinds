@@ -89,6 +89,25 @@ pub(crate) fn build_coast(
     }
 
     dress_routes(commands, meshes, map, &shard, &shale[0]);
+    if let Some(&court) = map
+        .lanes
+        .iter()
+        .find(|lane| lane.id == "stormway")
+        .and_then(|lane| lane.waypoints.get(lane.waypoints.len() / 2))
+    {
+        commands.spawn((
+            Name::new("Bell court reflected light"),
+            PointLight {
+                color: Color::srgb(0.70, 0.82, 1.0),
+                intensity: 54_000.0,
+                range: 21.0,
+                radius: 0.8,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(Vec3::from_array(court) + Vec3::Y * 4.5),
+        ));
+    }
 
     let pedestal = meshes.add(Cylinder::new(CORE_RADIUS, 0.28));
     let ward_shape = meshes.add(Sphere::new(1.0));
