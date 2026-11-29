@@ -363,6 +363,10 @@ impl MatchState {
     }
 
     pub fn tick(&mut self, dt: f32) {
+        self.tick_from(dt, self.hero.position);
+    }
+
+    fn tick_from(&mut self, dt: f32, player_start: Vec3) {
         self.events.clear();
         if self.outcome != MatchOutcome::InProgress {
             return;
@@ -393,7 +397,7 @@ impl MatchState {
         }
         let enemy_start = self.enemy.position;
         self.run_bot_commands(dt);
-        self.advance_bolts(dt, enemy_start);
+        self.advance_bolts(dt, player_start, enemy_start);
         self.advance_zones(dt);
         self.advance_shockwaves(dt);
         self.advance_basic_attack(self.hero.team, dt);
@@ -809,7 +813,7 @@ impl MatchState {
         }
     }
 
-    fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
+    fn advance_bolts(&mut self, dt: f32, player_start: Vec3, enemy_start: Vec3) {
         let map = self.map;
         let shortcut_active = self.shortcut_active();
         self.bolts.retain_mut(|bolt| {
@@ -830,8 +834,7 @@ impl MatchState {
             let (opponent, start) = if target_team == self.enemy.team {
                 (&mut self.enemy, enemy_start)
             } else {
-                let start = self.hero.position;
-                (&mut self.hero, start)
+                (&mut self.hero, player_start)
             };
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active);
             loop {

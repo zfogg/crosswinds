@@ -21,24 +21,27 @@ pub enum MatchCommand {
 }
 
 impl MatchState {
-    /// Advances one match tick, then consumes the player's input for the next tick.
-    /// Both phases leave their events available for presentation or replication.
+    /// Applies movement for the current tick, then queues attacks and casts for the next tick.
+    /// The tick and the input phase both leave events available for presentation or replication.
     /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
     pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
-        self.tick(MATCH_TICK_SECONDS);
+        let player_start = self.hero.position;
+        let mut deferred = Vec::new();
         let mut moved = false;
         for command in commands {
             match command {
                 MatchCommand::Move { .. } if moved => {}
                 MatchCommand::Move { .. } => moved = self.apply_command(command),
                 MatchCommand::Rematch => {
-                    self.apply_command(command);
+                    deferred.push(command);
                     break;
                 }
-                _ => {
-                    self.apply_command(command);
-                }
+                _ => deferred.push(command),
             }
+        }
+        self.tick_from(MATCH_TICK_SECONDS, player_start);
+        for command in deferred {
+            self.apply_command(command);
         }
     }
 

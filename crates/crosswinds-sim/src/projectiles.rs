@@ -218,6 +218,38 @@ pub(crate) fn unit_hit_fraction(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena};
+
+    #[test]
+    fn incoming_bolt_uses_the_players_movement_during_the_tick() {
+        let hero = HeroId::Ione;
+        let helmet_y = HeroSilhouette::for_hero(hero).helmet_y;
+        let run = |player_z, movement| {
+            let mut game = MatchState::on_map(hero, test_arena());
+            game.hero.position = Vec3::new(0.0, 1.0, player_z);
+            let mut bolt = Bolt::basic(&game.enemy, Vec3::X);
+            bolt.position = Vec3::new(-0.62, 1.0 + helmet_y, 0.0);
+            game.bolts.push(bolt);
+            game.step(movement);
+            game.events.into_iter().find_map(|event| match event {
+                SimEvent::ProjectileImpact(impact) => Some(impact),
+                _ => None,
+            })
+        };
+
+        let movement = |direction: Vec3| {
+            Some(MatchCommand::Move {
+                direction: direction.to_array(),
+            })
+        };
+        assert!(run(0.34, None).is_none());
+        let hit = run(0.34, movement(Vec3::NEG_Z))
+            .expect("the helmet intersects the incoming sweep during this tick");
+        assert_eq!(hit.outcome, AttackOutcome::Hit);
+        assert!((0.5..1.0).contains(&hit.tick_fraction));
+        assert_eq!(run(0.22, None).unwrap().outcome, AttackOutcome::Hit);
+        assert!(run(0.22, movement(Vec3::Z)).is_none());
+    }
 
     #[test]
     fn moving_target_crosses_between_ticks() {
