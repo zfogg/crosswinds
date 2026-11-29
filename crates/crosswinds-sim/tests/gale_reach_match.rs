@@ -1,0 +1,162 @@
+use crosswinds_sim::{
+    AbilityId, Combatant, HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Team, Terrain,
+    TowerLine,
+};
+use glam::Vec3;
+
+const DT: f32 = 1.0 / 60.0;
+
+#[test]
+fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
+    let map = Terrain::gale_reach();
+    let lane = map
+        .lanes
+        .iter()
+        .position(|lane| lane.id == "stormway")
+        .unwrap();
+    let shrine_path = map
+        .connections
+        .iter()
+        .find(|path| path.last() == Some(&map.anchor().position))
+        .unwrap();
+    let mut waypoints: Vec<_> = map.lane_route(lane, Team::Tide).skip(1).collect();
+    let shrine_entry = waypoints
+        .iter()
+        .position(|point| point.to_array() == shrine_path[0])
+        .unwrap();
+    let detour = shrine_path[1..]
+        .iter()
+        .chain(shrine_path[..shrine_path.len() - 1].iter().rev())
+        .map(|point| Vec3::from_array(*point));
+    waypoints.splice(shrine_entry + 1..shrine_entry + 1, detour);
+    let shrine = shrine_entry + shrine_path.len() - 1;
+    let mut waypoint = 0;
+    let mut game = MatchState::new(HeroId::Sable);
+    let spawn = game.hero.position;
+    let mut saw_bridge_open = false;
+    let mut hit_a_moving_minion = false;
+    let mut ranked = false;
+    let defenses: Vec<_> = map
+        .towers
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| site.team == Team::Gale)
+        .filter(|(_, site)| {
+            site.line == TowerLine::CoreGuard || site.lane.as_deref() == Some("stormway")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let core = map.core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+
+    for _ in 0..60 * 210 {
+        let position = game.hero.position;
+        if game.hero.health <= 0.0 {
+            waypoint = 0;
+        }
+        let visible = |target: Vec3| {
+            position.distance_squared(target) < 16.5 * 16.5
+                && map
+                    .sphere_cast_in_match(
+                        position.to_array(),
+                        target.to_array(),
+                        0.12,
+                        game.shortcut_active(),
+                    )
+                    .is_none()
+        };
+        let enemy = (game.enemy.health > 0.0
+            && game.enemy.position.distance_squared(position) < 11.0 * 11.0
+            && visible(game.enemy.position))
+        .then_some(game.enemy.position);
+        let minion = game
+            .minions()
+            .iter()
+            .filter(|unit| unit.team == Team::Gale && unit.position.y.abs() < 1.0)
+            .map(|unit| {
+                let velocity = (unit.position - unit.previous_position()) / DT;
+                let lead =
+                    game.hero.definition.attack_windup + unit.position.distance(position) / 30.0;
+                unit.position + velocity * lead
+            })
+            .filter(|point| visible(*point))
+            .min_by(|a, b| {
+                a.distance_squared(position)
+                    .total_cmp(&b.distance_squared(position))
+            });
+        let tower = defenses
+            .iter()
+            .map(|&index| &game.towers()[index])
+            .find(|tower| tower.health > 0.0 && visible(tower.position))
+            .map(|tower| tower.position);
+        let exposed_core = (!game.core_is_protected(Team::Gale) && visible(core)).then_some(core);
+        let target = exposed_core.or(enemy).or(tower).or(minion);
+        if let Some(point) = target {
+            game.apply_command(MatchCommand::AimAt {
+                point: point.to_array(),
+            });
+            if enemy == Some(point) {
+                game.apply_command(MatchCommand::Cast {
+                    ability: AbilityId::SablePiercingShot,
+                });
+            }
+            game.apply_command(MatchCommand::BasicAttack);
+        } else if let Some(&point) = waypoints.get(waypoint) {
+            if position.distance_squared(point + Vec3::Y) >= 0.25 {
+                game.apply_command(MatchCommand::Move {
+                    direction: (point - position).to_array(),
+                });
+            } else if waypoint != shrine || saw_bridge_open {
+                waypoint += 1;
+            }
+        }
+        if !ranked {
+            ranked = game.apply_command(MatchCommand::RankUp {
+                ability: AbilityId::SablePiercingShot,
+            });
+        }
+        game.tick(DT);
+        saw_bridge_open |= game.events.contains(&SimEvent::AnchorOpened);
+        hit_a_moving_minion |= game.events.iter().any(|event| {
+            let SimEvent::Damage(hit) = event else {
+                return false;
+            };
+            let Combatant::Minion { id, .. } = hit.target else {
+                return false;
+            };
+            matches!(
+                hit.source,
+                Combatant::Hero {
+                    team: Team::Tide,
+                    ..
+                }
+            ) && game.minions().iter().any(|unit| {
+                unit.id() == id && unit.position.distance_squared(unit.previous_position()) > 0.0001
+            })
+        });
+        if game.outcome != MatchOutcome::InProgress {
+            break;
+        }
+    }
+
+    assert_eq!(
+        game.outcome,
+        MatchOutcome::TideVictory,
+        "after {:.1}s at {}, Gale core {}",
+        game.time,
+        game.hero.position,
+        game.gale_core
+    );
+    assert!(saw_bridge_open, "the storm bridge never opened");
+    assert!(hit_a_moving_minion, "no moving minion took a hero shot");
+    assert!(ranked, "no earned skill point was spent");
+    assert!(
+        defenses
+            .iter()
+            .all(|&index| game.towers()[index].health == 0.0)
+    );
+    assert!(game.apply_command(MatchCommand::Rematch));
+    assert_eq!(game.outcome, MatchOutcome::InProgress);
+    assert_eq!(game.hero.position, spawn);
+    assert!(game.core_is_protected(Team::Gale));
+    assert!(game.minions().is_empty());
+}
