@@ -45,6 +45,8 @@ Gale Reach's static environment is embedded from `assets/maps/gale_reach.glb`. R
 uv run --python 3.13 --with bpy==5.3.0 python assets/maps/build_gale_reach.py
 ```
 
+The storm sky is baked into a cubemap. Regenerate it with `python assets/maps/build_storm_sky.py`.
+
 The hero models share their body dimensions with the hitboxes in `assets/heroes/roster.ron`. Regenerate the articulated models with the same Blender module.
 
 ```text

@@ -2,8 +2,12 @@ use std::path::{Path, PathBuf};
 
 use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
+    camera::Exposure,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    light::Skybox,
     mesh::PrimitiveTopology,
     prelude::*,
+    render::render_resource::{TextureViewDescriptor, TextureViewDimension},
 };
 use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
 
@@ -11,6 +15,30 @@ use crate::{
     Game,
     loading::{InitialScene, scene_ready},
 };
+
+pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
+    let mut image = Image::from_buffer(
+        include_bytes!("../../../assets/maps/storm_sky.png"),
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .expect("embedded storm sky is a valid PNG");
+    image
+        .reinterpret_stacked_2d_as_array(6)
+        .expect("storm sky contains six stacked faces");
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    Skybox {
+        image: Some(images.add(image)),
+        brightness: Exposure::default().exposure().recip(),
+        ..default()
+    }
+}
 
 pub(crate) struct GaleReachArt;
 

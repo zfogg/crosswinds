@@ -161,11 +161,13 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let terrain = Terrain::gale_reach();
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        scenery::storm_sky(&mut images),
         Bloom {
             intensity: 0.11,
             ..Bloom::NATURAL
