@@ -3,10 +3,8 @@ use glam::Vec3;
 use crate::{
     AnchorState, HeroState, Minion, Team, Terrain,
     navigation::Navigator,
-    projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS},
+    projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
-
-const MAX_TRACKED_SPEED: f32 = 10.0;
 
 #[derive(Default, Debug)]
 pub(crate) struct Bot {
@@ -115,6 +113,7 @@ impl Bot {
                     point,
                     velocity,
                     (bot.definition.attack_windup - dt).max(0.0),
+                    BASIC_BOLT_SPEED,
                 );
                 let aim = if lead.distance_squared(bot.position)
                     <= bot.definition.attack_range.powi(2)
@@ -140,24 +139,4 @@ impl Bot {
                 .heading(map, bot.position, destination, anchor.is_open()),
         )
     }
-}
-
-fn tracked_velocity(displacement: Vec3, dt: f32) -> Vec3 {
-    if dt <= 0.0 || displacement.length_squared() > (MAX_TRACKED_SPEED * dt).powi(2) {
-        // Dashes and respawns are discontinuities, not movement to extrapolate.
-        Vec3::ZERO
-    } else {
-        displacement / dt
-    }
-}
-
-fn intercept(origin: Vec3, target: Vec3, velocity: Vec3, windup: f32) -> Vec3 {
-    let offset_at_release = target + velocity * windup - origin;
-    // At interception the distance to the target equals bolt speed times flight time.
-    let speed_difference = BASIC_BOLT_SPEED.powi(2) - velocity.length_squared();
-    let motion = offset_at_release.dot(velocity);
-    let flight = (motion
-        + (motion.powi(2) + speed_difference * offset_at_release.length_squared()).sqrt())
-        / speed_difference;
-    target + velocity * (windup + flight)
 }

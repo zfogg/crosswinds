@@ -64,6 +64,7 @@ pub struct TowerSite {
     pub line: TowerLine,
     pub lane: Option<String>,
     pub position: [f32; 3],
+    pub range: f32,
 }
 
 impl Terrain {
@@ -591,7 +592,7 @@ mod tests {
                         - pair[0].attack_range()
                         - pair[1].attack_range();
                     assert!(
-                        gap >= 28.0,
+                        gap >= 8.0,
                         "{} has only {gap:.1}m between tower ranges",
                         lane.name
                     );

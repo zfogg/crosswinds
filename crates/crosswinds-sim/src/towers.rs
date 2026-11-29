@@ -2,8 +2,8 @@ use glam::Vec3;
 use serde::Deserialize;
 
 use crate::{
-    CombatBody, Combatant, HeroState, Hurtbox, Minion, Team, Terrain,
-    projectiles::{BOLT_RADIUS, Bolt},
+    CombatBody, Combatant, HeroState, Hurtbox, MINION_MODEL_LIFT, Minion, Team, Terrain,
+    projectiles::{BOLT_RADIUS, Bolt, intercept, tracked_velocity},
     terrain::TowerSite,
 };
 
@@ -12,6 +12,7 @@ pub(crate) const MAX_HEALTH: f32 = 240.0;
 const DAMAGE: f32 = 32.0;
 const COOLDOWN: f32 = 1.1;
 const CHARGE: f32 = 0.32;
+const BOLT_SPEED: f32 = 26.0;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub enum TowerLine {
@@ -27,6 +28,7 @@ pub struct Tower {
     pub line: TowerLine,
     pub position: Vec3,
     pub health: f32,
+    range: f32,
     cooldown: f32,
     charging: Option<(f32, Vec3)>,
 }
@@ -63,11 +65,7 @@ pub(crate) fn core_protected(towers: &[Tower], team: Team) -> bool {
 
 impl Tower {
     pub fn attack_range(&self) -> f32 {
-        match self.line {
-            TowerLine::Outer => 3.2,
-            TowerLine::Middle | TowerLine::Inner => 3.65,
-            TowerLine::CoreGuard => 4.1,
-        }
+        self.range
     }
 
     pub fn muzzle(&self) -> Vec3 {
@@ -85,6 +83,7 @@ impl Tower {
             line: site.line,
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
             health: MAX_HEALTH,
+            range: site.range,
             cooldown: 0.0,
             charging: None,
         }
@@ -116,7 +115,7 @@ impl Tower {
                 position: origin,
                 previous: origin,
                 direction: offset.try_normalize()?,
-                speed: 26.0,
+                speed: BOLT_SPEED,
                 gravity: 0.0,
                 remaining: offset.length() + 0.6,
                 flight_remaining: None,
@@ -128,23 +127,35 @@ impl Tower {
             return None;
         }
         let range = self.attack_range();
-        let can_target = |point: Vec3| {
-            self.position.distance_squared(point) <= range * range
-                && map
-                    .sphere_cast(self.muzzle().to_array(), point.to_array(), BOLT_RADIUS)
-                    .is_none()
+        let origin = self.muzzle();
+        let clear = |point: Vec3| {
+            map.sphere_cast(origin.to_array(), point.to_array(), BOLT_RADIUS)
+                .is_none()
         };
+        let can_target =
+            |point: Vec3| self.position.distance_squared(point) <= range * range && clear(point);
         let minion = minions
             .iter()
-            .filter(|unit| unit.team != self.team && unit.health > 0.0 && can_target(unit.position))
+            .filter(|unit| {
+                unit.team != self.team
+                    && unit.health > 0.0
+                    && can_target(unit.position + Vec3::Y * MINION_MODEL_LIFT)
+            })
             .min_by(|a, b| {
                 self.position
                     .distance_squared(a.position)
                     .total_cmp(&self.position.distance_squared(b.position))
             });
-        let target = minion.map(|unit| unit.position).or_else(|| {
-            (hero.health > 0.0 && can_target(hero.position)).then_some(hero.position)
-        })?;
+        let target = minion
+            .map(|unit| {
+                let velocity = tracked_velocity(unit.position - unit.previous_position(), dt);
+                let target = unit.position + Vec3::Y * MINION_MODEL_LIFT;
+                let lead = intercept(origin, target, velocity, CHARGE, BOLT_SPEED);
+                if clear(lead) { lead } else { target }
+            })
+            .or_else(|| {
+                (hero.health > 0.0 && can_target(hero.position)).then_some(hero.position)
+            })?;
         self.charging = Some((CHARGE, target));
         self.cooldown = COOLDOWN;
         None
@@ -153,9 +164,46 @@ impl Tower {
 
 #[cfg(test)]
 mod tests {
-    use crate::{HeroId, MatchState};
+    use crate::{HeroId, MatchState, SimEvent};
 
     use super::*;
+
+    #[test]
+    fn tower_bolt_intercepts_a_marching_minion_while_a_hero_is_closer() {
+        let mut game = MatchState::on_map(HeroId::Sable, crate::test_arena());
+        let dt = 1.0 / 60.0;
+        for _ in 0..125 {
+            game.tick(dt);
+        }
+        let unit = game
+            .minions()
+            .iter()
+            .find(|unit| unit.team == Team::Tide && unit.position.z.abs() < 0.05)
+            .unwrap();
+        let id = unit.id();
+        let position = unit.position.with_y(0.0) + Vec3::Z * 8.0;
+        game.waves.units.retain(|unit| unit.id() == id);
+        game.hero.position = position + Vec3::Y + Vec3::X * 2.0;
+        game.towers.clear();
+        game.towers.push(Tower::new(&TowerSite {
+            team: Team::Gale,
+            line: TowerLine::Outer,
+            lane: None,
+            position: position.to_array(),
+            range: 12.0,
+        }));
+        let health = game.hero.health;
+        let hit = (0..60).any(|_| {
+            game.tick(dt);
+            game.events.iter().any(|event| {
+                matches!(event, SimEvent::Damage(hit)
+                    if hit.source == (Combatant::Tower { team: Team::Gale })
+                    && hit.target == (Combatant::Minion { team: Team::Tide, id }))
+            })
+        });
+        assert!(hit);
+        assert_eq!(game.hero.health, health);
+    }
 
     #[test]
     fn the_tower_telegraphs_a_minion_even_when_a_hero_is_closer() {
@@ -172,6 +220,7 @@ mod tests {
             line: TowerLine::Outer,
             lane: None,
             position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
+            range: 3.2,
         });
         let mut hero = game.hero.clone();
         hero.position = tower.position - Vec3::X * 0.8;
@@ -180,13 +229,10 @@ mod tests {
                 .shoot(1.0 / 60.0, map, &hero, std::slice::from_ref(unit))
                 .is_none()
         );
-        assert_eq!(tower.attack_telegraph().unwrap().0, unit.position);
+        let target = unit.position + Vec3::Y * MINION_MODEL_LIFT;
+        assert_eq!(tower.attack_telegraph().unwrap().0, target);
         let bolt = tower.shoot(CHARGE, map, &hero, &[]).unwrap();
         assert_eq!(bolt.position, tower.muzzle());
-        assert!(
-            bolt.direction
-                .dot((unit.position - bolt.position).normalize())
-                > 0.999
-        );
+        assert!(bolt.direction.dot((target - bolt.position).normalize()) > 0.999);
     }
 }

@@ -8,9 +8,36 @@ use crate::{
 
 pub const BOLT_RADIUS: f32 = 0.096;
 pub(crate) const BASIC_BOLT_SPEED: f32 = 30.0;
+const MAX_TRACKED_SPEED: f32 = 10.0;
 const ORB_TARGET_HEIGHT: f32 = 0.65;
 const ORB_GRAVITY: f32 = 19.0;
 const ORB_TRACE_STEP: f32 = 1.0 / 60.0;
+
+pub(crate) fn tracked_velocity(displacement: Vec3, dt: f32) -> Vec3 {
+    if dt <= 0.0 || displacement.length_squared() > (MAX_TRACKED_SPEED * dt).powi(2) {
+        // Dashes and respawns are discontinuities, not movement to extrapolate.
+        Vec3::ZERO
+    } else {
+        displacement / dt
+    }
+}
+
+pub(crate) fn intercept(
+    origin: Vec3,
+    target: Vec3,
+    velocity: Vec3,
+    delay: f32,
+    speed: f32,
+) -> Vec3 {
+    let offset_at_release = target + velocity * delay - origin;
+    // At interception the distance to the target equals bolt speed times flight time.
+    let speed_difference = speed.powi(2) - velocity.length_squared();
+    let motion = offset_at_release.dot(velocity);
+    let flight = (motion
+        + (motion.powi(2) + speed_difference * offset_at_release.length_squared()).sqrt())
+        / speed_difference;
+    target + velocity * (delay + flight)
+}
 
 #[derive(Debug)]
 pub(crate) struct Bolt {

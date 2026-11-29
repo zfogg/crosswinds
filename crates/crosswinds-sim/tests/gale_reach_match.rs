@@ -90,17 +90,38 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             .map(|tower| tower.position);
         let exposed_core = (!game.core_is_protected(Team::Gale) && visible(core)).then_some(core);
         let target = exposed_core.or(enemy).or(tower).or(minion);
+        let dodge = game.towers().iter().find_map(|tower| {
+            let (aim, _) = tower.attack_telegraph()?;
+            if tower.team != Team::Gale || aim.distance_squared(position) > 1.1_f32.powi(2) {
+                return None;
+            }
+            let sideways = (aim - tower.muzzle()).cross(Vec3::Y).normalize_or_zero();
+            [sideways, -sideways].into_iter().find(|&side| {
+                let step = position + side * 1.3;
+                visible(step)
+                    && map
+                        .sphere_cast(step.to_array(), (step - Vec3::Y * 1.5).to_array(), 0.03)
+                        .is_some()
+            })
+        });
+        if let Some(direction) = dodge {
+            game.apply_command(MatchCommand::Move {
+                direction: direction.to_array(),
+            });
+        }
         if let Some(point) = target {
             game.apply_command(MatchCommand::AimAt {
                 point: point.to_array(),
             });
-            if enemy == Some(point) {
+            if enemy == Some(point) || tower == Some(point) || exposed_core == Some(point) {
                 game.apply_command(MatchCommand::Cast {
                     ability: AbilityId::SablePiercingShot,
                 });
             }
             game.apply_command(MatchCommand::BasicAttack);
-        } else if let Some(&point) = waypoints.get(waypoint) {
+        } else if dodge.is_none()
+            && let Some(&point) = waypoints.get(waypoint)
+        {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
                 game.apply_command(MatchCommand::Move {
                     direction: (point - position).to_array(),

@@ -536,10 +536,12 @@ fn present_towers(
             let center = Vec3::from_array(tower.position.to_array())
                 - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
             let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
-            gizmos.circle(
-                Isometry3d::new(center, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            cast_visual::ground_ring(
+                &mut gizmos,
+                center,
                 range,
                 Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
+                game.0.shortcut_active(),
             );
         }
     }

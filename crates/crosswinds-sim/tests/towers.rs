@@ -1,6 +1,8 @@
 mod common;
 
-use crosswinds_sim::{HeroId, MatchCommand, MatchState, Team, Terrain, TowerLine};
+use crosswinds_sim::{
+    Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team, Terrain, TowerLine,
+};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;
@@ -33,9 +35,34 @@ fn three_towers_per_lane_and_two_core_guards_per_team() {
             let [x, y, z] = site.position;
             assert!(map.towers.iter().any(|other| other.team == team.opponent()
                 && other.line == site.line
+                && other.range == site.range
                 && other.position == [-x, y, -z]));
         }
     }
+}
+
+#[test]
+fn gale_reach_outer_tower_can_defend_against_a_hero_eight_meters_away() {
+    let mut game = MatchState::new(HeroId::Sable);
+    let site = Terrain::gale_reach()
+        .towers
+        .iter()
+        .find(|site| {
+            site.team == Team::Gale
+                && site.line == TowerLine::Outer
+                && site.lane.as_deref() == Some("stormway")
+        })
+        .unwrap();
+    game.hero.position = Vec3::from_array(site.position) + Vec3::new(-8.0, 1.0, 2.0);
+    let hit = (0..60).any(|_| {
+        game.tick(DT);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if hit.source == (Combatant::Tower { team: Team::Gale })
+                && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
+        })
+    });
+    assert!(hit);
 }
 
 #[test]
