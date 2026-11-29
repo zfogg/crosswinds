@@ -263,11 +263,19 @@ pub(crate) fn select_display_mode(
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(crate) enum DisplayChange {
+    #[default]
+    Pending,
+    RestoringWindow,
+    Handled(DisplayMode, UVec2),
+}
+
 pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut handled: Local<Option<(DisplayMode, UVec2)>>,
+    mut change: Local<DisplayChange>,
 ) {
     let requested = settings.values.window_mode;
     let size = UVec2::new(settings.values.window_width, settings.values.window_height);
@@ -282,7 +290,8 @@ pub(crate) fn apply_display_mode(
     if window.present_mode != present_mode {
         window.present_mode = present_mode;
     }
-    if *handled == Some((requested, size)) {
+    let handled = DisplayChange::Handled(requested, size);
+    if *change == handled {
         return;
     }
     match requested {
@@ -298,6 +307,16 @@ pub(crate) fn apply_display_mode(
                 return;
             };
             if let Some(mode) = exact_mode(&monitor.video_modes, size) {
+                // Winit applies maximize requests after mode changes. Restore first so
+                // an exclusive Windows window cannot retain the maximized work area.
+                if cfg!(windows)
+                    && window.mode == WindowMode::Windowed
+                    && *change != DisplayChange::RestoringWindow
+                {
+                    window.set_maximized(false);
+                    *change = DisplayChange::RestoringWindow;
+                    return;
+                }
                 window.decorations = false;
                 window.mode = WindowMode::Fullscreen(
                     MonitorSelection::Primary,
@@ -311,7 +330,7 @@ pub(crate) fn apply_display_mode(
             }
         }
     }
-    *handled = Some((requested, size));
+    *change = handled;
 }
 
 fn set_windowed_mode(window: &mut Window, maximized: bool) {
@@ -400,5 +419,67 @@ mod tests {
 
         set_windowed_mode(&mut window, false);
         assert_eq!(window.internal.take_maximize_request(), Some(false));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn live_exclusive_mode_restores_the_window_before_changing_video_modes() {
+        let mut app = App::new();
+        let mut settings = ClientSettings::default();
+        let size = UVec2::new(settings.values.window_width, settings.values.window_height);
+        let mode = VideoMode {
+            physical_size: size,
+            refresh_rate_millihertz: 60_000,
+            bit_depth: 32,
+        };
+        settings.set_display_mode(DisplayMode::FullscreenWindowed);
+        app.insert_resource(settings)
+            .add_systems(Update, apply_display_mode);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.world_mut().spawn((
+            Monitor {
+                name: None,
+                physical_width: size.x,
+                physical_height: size.y,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(mode.refresh_rate_millihertz),
+                scale_factor: 1.0,
+                video_modes: vec![mode],
+            },
+            PrimaryMonitor,
+        ));
+        app.update();
+        let maximize_request = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_maximize_request()
+        };
+        assert_eq!(maximize_request(&mut app), Some(true));
+
+        app.world_mut()
+            .resource_mut::<ClientSettings>()
+            .set_display_mode(DisplayMode::Fullscreen);
+        app.update();
+        assert_eq!(maximize_request(&mut app), Some(false));
+        assert_eq!(
+            app.world().get::<Window>(window).unwrap().mode,
+            WindowMode::Windowed
+        );
+
+        app.update();
+        let window = app.world().get::<Window>(window).unwrap();
+        assert_eq!(
+            window.mode,
+            WindowMode::Fullscreen(
+                MonitorSelection::Primary,
+                VideoModeSelection::Specific(mode)
+            )
+        );
+        assert!(!window.decorations);
     }
 }
