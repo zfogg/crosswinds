@@ -1,0 +1,123 @@
+use bevy::prelude::*;
+use crosswinds_sim::{AbilityId, CastView, HeroId, PlacementPreview, Terrain};
+
+use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_reticle};
+
+pub(crate) fn present(
+    game: Res<Game>,
+    input: Res<PlayerInput>,
+    look: Res<ShoulderLook>,
+    previous: Res<PreviousPositions>,
+    fixed: Res<Time<Fixed>>,
+    mut gizmos: Gizmos,
+) {
+    let game = &game.0;
+    let bridge = game.shortcut_active();
+    let before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    if let Some(cast) = game.cast_view(before_tick).filter(|cast| cast.windup) {
+        if let Some(placement) = cast.ground {
+            let color = if placement.ready {
+                Color::srgb(0.82, 0.57, 1.0)
+            } else {
+                Color::srgb(0.99, 0.41, 0.24)
+            };
+            draw_placement(&mut gizmos, placement, color, bridge);
+            ground_ring(
+                &mut gizmos,
+                Vec3::from_array(placement.center.to_array()),
+                placement.radius * (1.0 - 0.78 * cast.pose),
+                color,
+                bridge,
+            );
+        }
+        let hero = previous.hero.lerp(
+            Vec3::from_array(game.hero.position.to_array()),
+            fixed.overstep_fraction(),
+        );
+        draw_charge(&mut gizmos, hero, game.hero.definition.id, cast, bridge);
+    } else if let Some(ability) = input.placement.filter(|_| look.captured)
+        && let Some(placement) = game.preview_placement(ability, aim_at_reticle(game, &look).point)
+    {
+        let color = if placement.ready {
+            Color::srgb(0.52, 0.89, 1.0)
+        } else {
+            Color::srgb(0.99, 0.41, 0.24)
+        };
+        draw_placement(&mut gizmos, placement, color, bridge);
+    }
+}
+
+fn draw_placement(gizmos: &mut Gizmos, placement: PlacementPreview, color: Color, bridge: bool) {
+    let center = Vec3::from_array(placement.center.to_array());
+    ground_ring(gizmos, center, placement.radius, color, bridge);
+    gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, color);
+}
+
+fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, bridge: bool) {
+    let [red, green, blue] = match id {
+        HeroId::Brann => [1.0, 0.62, 0.30],
+        HeroId::Sable => [0.58, 1.0, 0.67],
+        HeroId::Ione => [0.77, 0.55, 1.0],
+    };
+    let color = Color::srgba(red, green, blue, 0.42 + 0.58 * cast.pose);
+    match cast.ability {
+        AbilityId::BrannGuardStance | AbilityId::IoneShield => {
+            let horizontal = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            let ring = hero + Vec3::Y * (0.85 * cast.pose - 0.6);
+            gizmos.circle(Isometry3d::new(ring, horizontal), 0.8, color);
+        }
+        AbilityId::BrannShockwave => {
+            ground_ring(
+                gizmos,
+                hero - Vec3::Y,
+                0.75 + 1.35 * cast.pose,
+                color,
+                bridge,
+            );
+        }
+        AbilityId::SableVolley | AbilityId::SablePiercingShot | AbilityId::SableSnaringLine => {
+            let aim = Vec3::from_array(cast.direction.to_array());
+            let muzzle = hero + aim * 0.45;
+            let spread: &[f32] = if cast.ability == AbilityId::SableVolley {
+                &[-0.24, -0.12, 0.0, 0.12, 0.24]
+            } else {
+                &[0.0]
+            };
+            for &yaw in spread {
+                let end = muzzle + Quat::from_rotation_y(yaw) * aim * (1.0 + cast.pose);
+                let fraction = Terrain::gale_reach()
+                    .sphere_cast_in_match(muzzle.to_array(), end.to_array(), 0.03, bridge)
+                    .unwrap_or(1.0);
+                gizmos.line(muzzle, muzzle.lerp(end, fraction), color);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn ground_ring(
+    gizmos: &mut Gizmos,
+    center: Vec3,
+    radius: f32,
+    color: Color,
+    bridge: bool,
+) {
+    let terrain = Terrain::gale_reach();
+    let mut last = None;
+    for index in 0..=48 {
+        let angle = index as f32 * std::f32::consts::TAU / 48.0;
+        let point = center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius;
+        let from = point + Vec3::Y * 0.85;
+        let end = point - Vec3::Y * 0.85;
+        let hit = terrain
+            .sphere_cast_in_match(from.to_array(), end.to_array(), 0.01, bridge)
+            .map(|fraction| from.lerp(end, fraction) + Vec3::Y * 0.04);
+        if let (Some(start), Some(end)) = (last, hit) {
+            gizmos.line(start, end, color);
+        }
+        last = hit;
+    }
+}

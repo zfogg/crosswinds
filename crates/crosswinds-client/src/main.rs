@@ -12,6 +12,7 @@ use crosswinds_sim::{
 
 mod avatar;
 mod bindings;
+mod cast_visual;
 mod deaths;
 mod fireball;
 mod hud;
@@ -113,7 +114,7 @@ fn main() {
                 present_camera,
                 present_bridge,
                 present_zones,
-                present_placement.run_if(in_state(Screen::Playing)),
+                cast_visual::present.run_if(in_state(Screen::Playing)),
                 present_towers,
                 avatar::animate_joints,
                 scenery::animate_cores,
@@ -321,50 +322,12 @@ fn sample_input(
     input.pending.push(MatchCommand::AimAt {
         point: target.point.to_array(),
     });
-    if keyboard_attack || mouse_attack {
-        input.pending.push(MatchCommand::BasicAttack);
-    }
     for ability in casts.into_iter().flatten() {
         input.pending.push(MatchCommand::Cast { ability });
     }
-}
-
-fn present_placement(
-    game: Res<Game>,
-    input: Res<PlayerInput>,
-    look: Res<ShoulderLook>,
-    mut gizmos: Gizmos,
-) {
-    let Some(ability) = input.placement.filter(|_| look.captured) else {
-        return;
-    };
-    let aim = aim_at_reticle(&game.0, &look).point;
-    let Some(preview) = game.0.preview_placement(ability, aim) else {
-        return;
-    };
-    let center = Vec3::from_array(preview.center.to_array());
-    let tint = if preview.ready {
-        Color::srgb(0.52, 0.89, 1.0)
-    } else {
-        Color::srgb(0.99, 0.41, 0.24)
-    };
-    let bridge = game.0.shortcut_active();
-    let terrain = Terrain::gale_reach();
-    let mut last = None;
-    for index in 0..=48 {
-        let angle = index as f32 * std::f32::consts::TAU / 48.0;
-        let point = center + Vec3::new(angle.cos(), 0.0, angle.sin()) * preview.radius;
-        let from = point + Vec3::Y * 0.85;
-        let end = point - Vec3::Y * 0.85;
-        let hit = terrain
-            .sphere_cast_in_match(from.to_array(), end.to_array(), 0.01, bridge)
-            .map(|fraction| from.lerp(end, fraction) + Vec3::Y * 0.04);
-        if let (Some(start), Some(end)) = (last, hit) {
-            gizmos.line(start, end, tint);
-        }
-        last = hit;
+    if keyboard_attack || mouse_attack {
+        input.pending.push(MatchCommand::BasicAttack);
     }
-    gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, tint);
 }
 
 fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
@@ -466,7 +429,17 @@ fn present_actors(
         match actor {
             Actor::Player => {
                 let windup = state.attack_pose(seconds_before_tick);
-                transform.rotation = look.heading() * Quat::from_rotation_z(-windup * 0.35);
+                let (heading, lean) = game.0.cast_view(seconds_before_tick).map_or(
+                    (look.heading(), windup * 0.35),
+                    |cast| {
+                        let aim = Vec3::from_array(cast.direction.to_array()).with_y(0.0);
+                        let heading = aim.try_normalize().map_or(look.heading(), |aim| {
+                            Transform::IDENTITY.looking_to(aim, Vec3::Y).rotation
+                        });
+                        (look.heading().slerp(heading, cast.pose), 0.24 * cast.pose)
+                    },
+                );
+                transform.rotation = heading * Quat::from_rotation_z(-lean);
             }
             Actor::Enemy => {
                 transform.look_to(Vec3::from_array(state.facing.to_array()), Vec3::Y);
@@ -617,20 +590,19 @@ fn present_towers(
 
 fn present_zones(game: Res<Game>, mut gizmos: Gizmos) {
     for wave in game.0.shockwaves() {
-        let center = Vec3::from_array(wave.origin.to_array()).with_y(0.12);
+        let center = Vec3::from_array(wave.origin.to_array()) - Vec3::Y;
         let intensity = 1.0 - wave.radius / wave.max_radius;
         let bright = Color::srgba(1.0, 0.72, 0.34, 0.45 + 0.55 * intensity);
         let trace = Color::srgba(1.0, 0.28, 0.07, 0.55 * intensity);
-        for (radius, color) in [
-            (wave.radius, bright),
-            ((wave.radius - 0.40).max(0.0), trace),
-        ] {
-            let contour = |segment: usize| {
-                let angle = segment as f32 * std::f32::consts::TAU / 40.0;
-                center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius
-            };
-            for segment in 0..40 {
-                gizmos.line(contour(segment), contour(segment + 1), color);
+        for (radius, color) in [(wave.radius, bright), (wave.radius - 0.40, trace)] {
+            if radius > 0.0 {
+                cast_visual::ground_ring(
+                    &mut gizmos,
+                    center,
+                    radius,
+                    color,
+                    game.0.shortcut_active(),
+                );
             }
         }
     }

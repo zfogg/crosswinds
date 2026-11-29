@@ -1,5 +1,5 @@
 use bevy::{ecs::hierarchy::ChildSpawnerCommands, prelude::*};
-use crosswinds_sim::HeroId;
+use crosswinds_sim::{AbilityId, HeroId};
 
 use crate::{Actor, Game, PreviousPositions};
 
@@ -396,6 +396,7 @@ pub(crate) fn animate_joints(
         now.hero.distance(previous.hero),
         now.enemy.distance(previous.enemy),
     ];
+    let cast = game.0.cast_view(seconds_before_tick);
     for (parent, joint, mut transform) in &mut joints {
         let Ok(actor) = avatars.get(parent.parent()) else {
             continue;
@@ -407,7 +408,24 @@ pub(crate) fn animate_joints(
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let turn = match joint.kind {
             Motion::Leg => Quat::from_rotation_x(stride * 0.60),
-            Motion::Arm => Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side),
+            Motion::Arm => {
+                if let (Actor::Player, Some(cast)) = (actor, cast) {
+                    let (pitch, yaw) = match cast.ability {
+                        AbilityId::BrannGuardStance | AbilityId::IoneShield => {
+                            (1.15, -0.45 * joint.side)
+                        }
+                        _ => match game.0.hero.definition.id {
+                            HeroId::Brann => (0.6 * joint.side, 0.75),
+                            HeroId::Sable => (1.25 + joint.side * 0.30, -0.25 * joint.side),
+                            HeroId::Ione => (0.95, 0.53 * joint.side),
+                        },
+                    };
+                    Quat::from_rotation_y(yaw * cast.pose)
+                        * Quat::from_rotation_x(-pitch * cast.pose)
+                } else {
+                    Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+                }
+            }
             Motion::Mantle => {
                 Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
             }

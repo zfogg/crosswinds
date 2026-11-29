@@ -268,6 +268,11 @@ fn refresh(
                                 || "Locked".into(),
                                 |rank| format!("Lv {}", rank.level),
                             )
+                        } else if game
+                            .cast_view(0.0)
+                            .is_some_and(|cast| cast.ability == definition.id && cast.windup)
+                        {
+                            "Windup".to_owned()
                         } else if state.cooldown > 0.0 {
                             format!("R{}  {:.1}s", state.rank, state.cooldown)
                         } else {
