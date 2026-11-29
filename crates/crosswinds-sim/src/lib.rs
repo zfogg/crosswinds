@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 mod anchor;
+mod bot;
 mod minions;
+mod navigation;
 mod projectiles;
 mod terrain;
 pub use anchor::{AnchorSite, AnchorState};
@@ -202,6 +204,8 @@ pub struct MatchState {
     pub aim_direction: Vec3,
     bolts: Vec<Bolt>,
     pending_attack: Option<AttackWindup>,
+    bot_attack: Option<AttackWindup>,
+    bot: bot::Bot,
     waves: Waves,
 }
 
@@ -210,6 +214,31 @@ struct AttackWindup {
     duration: f32,
     remaining: f32,
     direction: Vec3,
+}
+
+impl AttackWindup {
+    fn begin(actor: &mut HeroState, pending: &mut Option<Self>, direction: Vec3) -> bool {
+        if actor.attack_cooldown > 0.0 || actor.health <= 0.0 || pending.is_some() {
+            return false;
+        }
+        let duration = actor.definition.attack_windup;
+        *pending = Some(Self {
+            duration,
+            remaining: duration,
+            direction,
+        });
+        actor.attack_cooldown = duration + 0.37;
+        true
+    }
+
+    fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Vec3> {
+        let attack = pending.as_mut()?;
+        attack.remaining -= dt;
+        if attack.remaining > 0.0 {
+            return None;
+        }
+        pending.take().map(|attack| attack.direction)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -277,6 +306,8 @@ impl MatchState {
             aim_direction: Vec3::X,
             bolts: Vec::new(),
             pending_attack: None,
+            bot_attack: None,
+            bot: bot::Bot::default(),
             waves: Waves::default(),
         }
     }
@@ -290,6 +321,7 @@ impl MatchState {
         self.hero.mana = (self.hero.mana + dt * 8.0).min(self.hero.definition.mana);
         self.enemy.mana = (self.enemy.mana + dt * 8.0).min(self.enemy.definition.mana);
         self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
+        self.enemy.attack_cooldown = (self.enemy.attack_cooldown - dt).max(0.0);
         for state in &mut self.hero.ability_states {
             state.cooldown = (state.cooldown - dt).max(0.0);
         }
@@ -322,18 +354,14 @@ impl MatchState {
         self.tide_core = (self.tide_core - tide_damage).max(0.0);
         self.gale_core = (self.gale_core - gale_damage).max(0.0);
         let enemy_start = self.enemy.position;
-        if self.enemy.health > 0.0 && self.enemy.health < self.enemy.definition.health * 0.25 {
-            let retreat = Vec3::new(8.0, 1.0, 0.0) - self.enemy.position;
-            self.enemy.position = Terrain::gale_reach().move_capsule(
-                self.enemy.position,
-                retreat.clamp_length_max(4.8 * dt),
-                true,
-                self.anchor.is_open(),
-            );
-            self.enemy.health = (self.enemy.health + dt * 3.0).min(self.enemy.definition.health);
-        }
+        self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
         self.advance_attack(dt);
+        if self.enemy.health <= 0.0 {
+            self.bot_attack = None;
+        } else if let Some(direction) = AttackWindup::advance(&mut self.bot_attack, dt) {
+            self.bolts.push(Bolt::basic(&self.enemy, direction));
+        }
         let nearby_defeats = self
             .waves
             .units
@@ -350,6 +378,7 @@ impl MatchState {
             self.grant_xp(75.0);
             self.enemy.health = self.enemy.definition.health;
             self.enemy.position = Vec3::new(8.0, 1.0, 0.0);
+            self.bot = bot::Bot::default();
         }
         if self.hero.health <= 0.0 {
             self.hero.health = self.hero.definition.health;
@@ -365,19 +394,9 @@ impl MatchState {
     }
 
     pub fn attack(&mut self) -> bool {
-        if self.hero.attack_cooldown > 0.0
-            || self.hero.health <= 0.0
-            || self.pending_attack.is_some()
-        {
+        if !AttackWindup::begin(&mut self.hero, &mut self.pending_attack, self.aim_direction) {
             return false;
         }
-        let duration = self.hero.definition.attack_windup;
-        self.pending_attack = Some(AttackWindup {
-            duration,
-            remaining: duration,
-            direction: self.aim_direction,
-        });
-        self.hero.attack_cooldown = duration + 0.37;
         self.events.push(SimEvent::AttackStarted);
         true
     }
@@ -389,33 +408,21 @@ impl MatchState {
     }
 
     fn advance_attack(&mut self, dt: f32) {
-        let Some(attack) = &mut self.pending_attack else {
-            return;
-        };
         if self.hero.health <= 0.0 {
-            self.pending_attack = None;
-            self.events.push(SimEvent::AttackCanceled);
+            if self.pending_attack.take().is_some() {
+                self.events.push(SimEvent::AttackCanceled);
+            }
             return;
         }
-        attack.remaining -= dt;
-        if attack.remaining > 0.0 {
-            return;
+        if let Some(direction) = AttackWindup::advance(&mut self.pending_attack, dt) {
+            self.release_attack(direction);
         }
-        let direction = attack.direction;
-        self.pending_attack = None;
-        self.release_attack(direction);
     }
 
     fn release_attack(&mut self, direction: Vec3) {
         self.events.push(SimEvent::AttackReleased);
         if self.hero.definition.id != HeroId::Brann {
-            self.bolts.push(Bolt {
-                position: self.hero.position,
-                direction,
-                speed: 30.0,
-                remaining: self.hero.definition.attack_range,
-                damage: self.hero.definition.attack_damage,
-            });
+            self.bolts.push(Bolt::basic(&self.hero, direction));
             return;
         }
 
@@ -500,8 +507,42 @@ impl MatchState {
         start.lerp(end, contact).to_array()
     }
 
+    fn move_or_farm_bot(&mut self, dt: f32) {
+        let map = Terrain::gale_reach();
+        let order = self.bot.decide(
+            self.time,
+            map,
+            self.anchor,
+            &self.enemy,
+            &self.hero,
+            &self.waves.units,
+        );
+        match order {
+            bot::Order::Move(offset) => {
+                self.enemy.position = map.move_capsule(
+                    self.enemy.position,
+                    offset.clamp_length_max(4.2 * dt * self.enemy.speed_multiplier()),
+                    true,
+                    self.anchor.is_open(),
+                );
+            }
+            bot::Order::Shoot(offset) => {
+                if let Some(direction) = offset.try_normalize() {
+                    AttackWindup::begin(&mut self.enemy, &mut self.bot_attack, direction);
+                }
+            }
+            bot::Order::Wait => {}
+        }
+        let home = map
+            .core_position(self.enemy.team)
+            .with_y(self.enemy.position.y);
+        if self.bot.is_retreating() && self.enemy.position.distance_squared(home) < 2.0 * 2.0 {
+            self.enemy.health = (self.enemy.health + 46.0 * dt).min(self.enemy.definition.health);
+        }
+    }
+
     fn advance_bolts(&mut self, dt: f32, enemy_start: Vec3) {
-        let core = self.enemy_core_center();
+        let map = Terrain::gale_reach();
         self.bolts.retain_mut(|bolt| {
             let full_step = bolt.speed * dt;
             let distance = full_step.min(bolt.remaining);
@@ -511,14 +552,17 @@ impl MatchState {
             } else {
                 0.0
             };
-            let enemy_end = enemy_start.lerp(self.enemy.position, fraction);
-            let wall = Terrain::gale_reach().sphere_cast(
-                bolt.position.to_array(),
-                end.to_array(),
-                BOLT_RADIUS,
-            );
-            let hero = if self.enemy.health > 0.0 {
-                hero_hit_fraction(bolt.position, end, enemy_start, enemy_end)
+            let target_team = bolt.team.opponent();
+            let (opponent, start) = if target_team == self.enemy.team {
+                (&mut self.enemy, enemy_start)
+            } else {
+                let start = self.hero.position;
+                (&mut self.hero, start)
+            };
+            let opponent_end = start.lerp(opponent.position, fraction);
+            let wall = map.sphere_cast(bolt.position.to_array(), end.to_array(), BOLT_RADIUS);
+            let hero = if opponent.health > 0.0 {
+                hero_hit_fraction(bolt.position, end, start, opponent_end)
             } else {
                 None
             };
@@ -527,7 +571,7 @@ impl MatchState {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| unit.team != self.hero.team && unit.health > 0.0)
+                .filter(|(_, unit)| unit.team == target_team && unit.health > 0.0)
                 .filter_map(|(i, unit)| {
                     unit_hit_fraction(
                         bolt.position,
@@ -538,6 +582,7 @@ impl MatchState {
                     )
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
+            let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
             let core_hit = unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS);
             let target = hero
                 .map(|hit| (hit, BasicTarget::Hero))
@@ -550,12 +595,20 @@ impl MatchState {
                 return false;
             }
             if let Some((_, target)) = target {
-                let health = match target {
-                    BasicTarget::Hero => &mut self.enemy.health,
-                    BasicTarget::Minion(i) => &mut self.waves.units[i].health,
-                    BasicTarget::Core => &mut self.gale_core,
-                };
-                *health = (*health - bolt.damage).max(0.0);
+                match target {
+                    BasicTarget::Hero => opponent.take_damage(bolt.damage),
+                    BasicTarget::Minion(i) => {
+                        let unit = &mut self.waves.units[i];
+                        unit.health = (unit.health - bolt.damage).max(0.0);
+                    }
+                    BasicTarget::Core => {
+                        let health = match target_team {
+                            Team::Tide => &mut self.tide_core,
+                            Team::Gale => &mut self.gale_core,
+                        };
+                        *health = (*health - bolt.damage).max(0.0);
+                    }
+                }
                 self.events.push(SimEvent::AttackHit);
                 return false;
             }
@@ -703,6 +756,30 @@ impl MatchState {
 }
 
 impl HeroState {
+    fn take_damage(&mut self, mut damage: f32) {
+        for status in &mut self.statuses {
+            if let StatusEffect::Shield { amount, .. } = status {
+                let absorbed = amount.min(damage);
+                *amount -= absorbed;
+                damage -= absorbed;
+            }
+        }
+        self.statuses.retain(
+            |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
+        );
+        self.health = (self.health - damage).max(0.0);
+    }
+
+    fn speed_multiplier(&self) -> f32 {
+        self.statuses
+            .iter()
+            .filter_map(|status| match *status {
+                StatusEffect::Slowed { multiplier, .. } => Some(multiplier),
+                StatusEffect::Shield { .. } => None,
+            })
+            .fold(1.0, f32::min)
+    }
+
     fn ability_index(&self, ability: AbilityId) -> Option<usize> {
         self.definition
             .abilities

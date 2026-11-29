@@ -1,0 +1,66 @@
+use crosswinds_sim::{AnchorState, HeroId, MatchState, Team, Terrain};
+use glam::Vec3;
+
+const DT: f32 = 1.0 / 60.0;
+
+#[test]
+fn bot_shoots_through_the_normal_projectile_loop() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(1.0, 1.0, 0.0);
+    let health = game.hero.health;
+    for _ in 0..60 * 6 {
+        game.tick(DT);
+        if game.hero.health < health {
+            break;
+        }
+    }
+    assert!(game.hero.health < health);
+}
+
+#[test]
+fn wounded_bot_retreats_to_its_core_and_recovers() {
+    let mut game = MatchState::new(HeroId::Brann);
+    game.enemy.health = 60.0;
+    let start = game.enemy.position;
+    for _ in 0..60 * 7 {
+        game.tick(DT);
+    }
+    assert!(game.enemy.position.x > start.x + 5.0);
+    assert!(game.enemy.health > 60.0);
+}
+
+#[test]
+fn bot_attacks_the_wave_when_the_player_is_out_of_range() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
+    game.anchor = AnchorState::Cooling { remaining: 20.0 };
+    for _ in 0..60 * 8 {
+        game.tick(DT);
+    }
+    assert_eq!(game.hero.health, game.hero.definition.health);
+    assert!(
+        game.minions()
+            .iter()
+            .any(|unit| unit.team == Team::Tide && unit.health < 90.0)
+    );
+}
+
+#[test]
+fn bot_reaches_the_anchor_by_navigating_a_closed_crossing() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
+    let site = &Terrain::gale_reach().anchor;
+    for _ in 0..60 * 20 {
+        game.tick(DT);
+        if game.anchor.is_open() {
+            break;
+        }
+    }
+    assert!(matches!(game.anchor, AnchorState::Open { .. }));
+    assert!(
+        game.enemy
+            .position
+            .distance(Vec3::from_array(site.position).with_y(1.0))
+            <= site.radius
+    );
+}

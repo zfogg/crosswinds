@@ -1,18 +1,32 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
 
-use crate::terrain::cast_fraction;
+use crate::{HeroState, Team, terrain::cast_fraction};
 
 pub(crate) const BOLT_RADIUS: f32 = 0.12;
 pub(crate) const HERO_HIT_RADIUS: f32 = 0.65;
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
+    pub team: Team,
     pub position: Vec3,
     pub direction: Vec3,
     pub speed: f32,
     pub remaining: f32,
     pub damage: f32,
+}
+
+impl Bolt {
+    pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
+        Self {
+            team: hero.team,
+            position: hero.position,
+            direction,
+            speed: 30.0,
+            remaining: hero.definition.attack_range,
+            damage: hero.definition.attack_damage,
+        }
+    }
 }
 
 /// Tests the bolt against a moving sphere in relative space. The end of the
