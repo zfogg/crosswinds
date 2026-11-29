@@ -40,7 +40,7 @@ pub(crate) fn play(
     if master == 0.0 {
         return;
     }
-    let mut played = [false; CUE_COUNT];
+    let mut gains = [0.0_f32; CUE_COUNT];
     for event in &game.0.events {
         let (index, gain) = match event {
             SimEvent::AttackReleased => (0, 0.50),
@@ -59,16 +59,16 @@ pub(crate) fn play(
             },
             SimEvent::Damage(hit) if matches!(hit.source, Combatant::Minion { .. }) => {
                 let distance = hit.position.distance(game.0.hero.position);
-                if distance > 10.0 {
-                    continue;
-                }
-                (9, 0.44 * (1.0 - distance / 10.0))
+                (9, 0.56 * (1.0 - distance / 13.0).max(0.0))
             }
             _ => continue,
         };
-        if !std::mem::replace(&mut played[index], true) {
+        gains[index] = gains[index].max(gain);
+    }
+    for (cue, gain) in sounds.0.iter().zip(gains) {
+        if gain > 0.0 {
             commands.spawn((
-                AudioPlayer::new(sounds.0[index].clone()),
+                AudioPlayer::new(cue.clone()),
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * gain)),
             ));
         }

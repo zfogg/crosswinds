@@ -32,6 +32,7 @@ struct MinionAssets {
     spark: Handle<Mesh>,
     armor: Handle<StandardMaterial>,
     hot_armor: Handle<StandardMaterial>,
+    alarm: Handle<StandardMaterial>,
     brass: Handle<StandardMaterial>,
     lenses: [Handle<StandardMaterial>; 2],
 }
@@ -50,6 +51,9 @@ struct MinionFin(f32);
 
 #[derive(Component)]
 struct MinionStriker;
+
+#[derive(Component)]
+struct MinionEye(usize);
 
 #[derive(Component)]
 struct MinionSpark(f32);
@@ -94,10 +98,11 @@ fn build_assets(
         spark: meshes.add(Cuboid::new(0.04, 0.20, 0.04)),
         armor: materials.add(Color::srgb(0.23, 0.33, 0.36)),
         hot_armor: materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.55, 0.34),
-            emissive: LinearRgba::rgb(1.25, 0.28, 0.09),
+            base_color: Color::srgb(1.0, 0.69, 0.32),
+            emissive: LinearRgba::rgb(2.5, 0.62, 0.08),
             ..default()
         }),
+        alarm: materials.add(lens([1.0, 0.83, 0.14])),
         brass: materials.add(StandardMaterial {
             base_color: Color::srgb(0.59, 0.37, 0.19),
             metallic: 0.6,
@@ -182,6 +187,7 @@ fn present_minions(
                     Transform::from_scale(Vec3::new(0.53, 0.44, 0.67)),
                 ));
                 body.spawn((
+                    MinionEye(team_index),
                     Mesh3d(assets.crystal.clone()),
                     MeshMaterial3d(assets.lenses[team_index].clone()),
                     Transform::from_xyz(0.0, 0.04, -0.29)
@@ -251,6 +257,7 @@ fn animate_combat(
     models: Query<(&MinionModel, &Children)>,
     mut parts: ModelParts,
     mut hulls: Query<&mut MeshMaterial3d<StandardMaterial>, With<MinionHull>>,
+    mut eyes: Query<(&MinionEye, &mut MeshMaterial3d<StandardMaterial>), Without<MinionHull>>,
 ) {
     let before_tick = fixed
         .timestep()
@@ -270,13 +277,17 @@ fn animate_combat(
         let cue = hits.0.get(&model.id);
         let hit = pulse(cue.and_then(|cue| cue.hit), 0.22);
         let contact = pulse(cue.and_then(|cue| cue.landed), 0.13);
-        let attack = game
-            .0
-            .minions()
-            .iter()
-            .find(|unit| unit.id() == model.id)
-            .map_or(0.0, |unit| unit.attack_pose(before_tick))
-            .max(contact);
+        let unit = game.0.minions().iter().find(|unit| unit.id() == model.id);
+        let pose = unit.map_or(0.0, |unit| unit.attack_pose(before_tick));
+        let attack = if contact > 0.0 {
+            pose.max(contact)
+        } else {
+            pose
+        };
+        let bracing = (-attack).max(0.0);
+        let thrust = attack.max(0.0);
+        let recoil = hit * (hit * std::f32::consts::TAU).cos();
+        let alert = unit.is_some_and(|unit| unit.focused_hero().is_some());
         for child in children.iter() {
             let Ok((mut pose, mut visibility, fin, striker, spark, hull)) = parts.get_mut(child)
             else {
@@ -284,13 +295,19 @@ fn animate_combat(
             };
             if let Some(fin) = fin {
                 let side = fin.0;
-                pose.rotation = Quat::from_rotation_z(side * (-0.28 + attack * 0.75 + hit * 0.23))
-                    * Quat::from_rotation_y(-side * attack * 0.9);
-                pose.translation.z = 0.08 - attack * 0.14;
+                pose.rotation = Quat::from_rotation_z(
+                    side * (-0.28 + bracing * 1.6 + thrust * 0.45 + recoil * 0.24),
+                ) * Quat::from_rotation_y(-side * attack * 1.1);
+                pose.translation.z = 0.08 - thrust * 0.17;
             }
             if striker {
-                pose.translation.z = -0.27 - 0.52 * attack;
-                pose.scale = Vec3::new(1.0, 1.0 + 0.5 * contact, 0.35 + 0.65 * attack);
+                pose.translation.z = -0.27 - 0.53 * thrust + 0.22 * bracing;
+                pose.rotation = Quat::from_rotation_x(-0.72 * bracing + 0.12 * thrust);
+                pose.scale = Vec3::new(
+                    1.0 + 0.3 * contact,
+                    1.0 + 0.4 * contact,
+                    0.43 + 0.57 * thrust,
+                );
             }
             if let Some(spark) = spark {
                 *visibility = if hit > 0.0 {
@@ -301,12 +318,26 @@ fn animate_combat(
                 let phase = 1.0 - hit;
                 let direction = Vec3::new(spark.0.cos(), 0.0, spark.0.sin());
                 pose.translation =
-                    direction * (0.27 + phase * 0.42) + Vec3::Y * (0.13 + phase * 0.26);
+                    direction * (0.29 + phase * 0.54) + Vec3::Y * (0.15 + phase * 0.31);
                 pose.rotation = Quat::from_rotation_arc(Vec3::Y, (direction + Vec3::Y).normalize());
-                pose.scale = Vec3::splat(hit);
+                pose.scale = Vec3::new(hit, hit * 1.55, hit);
             }
             if hull {
-                pose.translation.y = 0.08 * hit * (hit * std::f32::consts::TAU).cos();
+                pose.translation =
+                    Vec3::new(0.055 * recoil, 0.085 * recoil, 0.10 * hit - 0.13 * thrust);
+                pose.rotation = Quat::from_rotation_x(0.32 * bracing - 0.22 * thrust)
+                    * Quat::from_rotation_z(0.42 * recoil);
+            }
+            if let Ok((eye, mut material)) = eyes.get_mut(child) {
+                let wanted = if alert {
+                    &assets.alarm
+                } else {
+                    &assets.lenses[eye.0]
+                };
+                if material.0 != *wanted {
+                    material.0 = wanted.clone();
+                }
+                pose.scale = Vec3::splat(1.0 + 0.75 * bracing + 0.35 * contact);
             }
             if let Ok(mut material) = hulls.get_mut(child) {
                 let wanted = if hit > 0.15 {

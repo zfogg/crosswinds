@@ -47,13 +47,17 @@ impl Minion {
         self.previous_facing
     }
 
+    /// Negative while drawing back, one at release, zero at rest.
     pub fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
         if self.attack_cooldown <= 0.0 {
             return 0.0;
         }
         let elapsed = (ATTACK_CADENCE - self.attack_cooldown - seconds_before_tick).max(0.0);
         if elapsed < ATTACK_WINDUP {
-            (elapsed / ATTACK_WINDUP).powi(2)
+            let phase = elapsed / ATTACK_WINDUP;
+            let load = (phase / 0.55).min(1.0);
+            let strike = ((phase - 0.55) / 0.45).max(0.0);
+            -0.55 * load * load * (3.0 - 2.0 * load) + 1.55 * strike.powi(2)
         } else {
             (1.0 - (elapsed - ATTACK_WINDUP) / 0.25).max(0.0).powi(2)
         }
