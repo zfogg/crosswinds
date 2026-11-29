@@ -1,45 +1,54 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, StatusEffect, Team};
+use crosswinds_sim::{
+    AbilityId, Combatant, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect, Team,
+};
 use glam::Vec3;
 
 #[test]
-fn minions_hit_hostile_heroes_but_leave_friendly_heroes_alone() {
+fn passing_an_enemy_wave_does_not_draw_minion_aggro() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(14.0, 1.0, 0.0);
-    let before = game.hero.health;
-    for _ in 0..140 {
+    for _ in 0..175 {
         game.tick(1.0 / 60.0);
+        assert!(!game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if matches!(hit.source, Combatant::Minion { .. })
+                && matches!(hit.target, Combatant::Hero { .. }))
+        }));
     }
-    assert!(game.hero.health < before);
-
-    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
-    game.hero.position = Vec3::new(-14.0, 1.0, 0.0);
-    for _ in 0..140 {
-        game.tick(1.0 / 60.0);
-    }
-    assert_eq!(game.hero.health, before);
 }
 
 #[test]
 fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
-    game.hero.position = Vec3::new(13.7, 1.0, 0.55);
-    for _ in 0..115 {
+    for _ in 0..148 {
         game.tick(1.0 / 60.0);
     }
+    game.hero.position = Vec3::new(12.7, 1.0, 0.4);
+    game.enemy.position = Vec3::new(14.0, 1.0, 0.6);
+    let health = game.enemy.health;
+    assert!(game.apply_command(MatchCommand::Aim {
+        direction: Vec3::X.to_array(),
+    }));
     assert!(game.cast(AbilityId::BrannGuardStance));
     let shield = |game: &MatchState| match game.hero.statuses[0] {
         StatusEffect::Shield { amount, .. } => amount,
         _ => panic!("expected an active shield"),
     };
     let before = shield(&game);
-    let health = game.hero.health;
-    assert!(game.apply_command(MatchCommand::BasicAttack));
-    for _ in 0..35 {
+    assert!(game.cast(AbilityId::BrannAnchorSweep));
+    assert!(game.enemy.health < health);
+    let mut retaliation = false;
+    for _ in 0..55 {
         game.tick(1.0 / 60.0);
+        retaliation |= game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if matches!(hit.source, Combatant::Minion { team: Team::Gale, .. })
+                && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
+        });
     }
-    assert_eq!(game.hero.health, health);
+    assert!(retaliation);
     assert!(shield(&game) < before);
     assert!(
         game.minions()

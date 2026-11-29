@@ -411,10 +411,6 @@ impl MatchState {
             (self.enemy.health > 0.0).then_some(self.enemy.position),
             &mut self.events,
         );
-        self.waves
-            .units
-            .iter_mut()
-            .for_each(|unit| unit.previous = unit.position);
         let wave = self.waves.tick(
             dt,
             self.map,
@@ -835,7 +831,13 @@ impl MatchState {
                 .enumerate()
                 .filter(|(_, unit)| bolt.effect.can_hit_minion(unit.id))
                 .filter_map(|(i, unit)| {
-                    unit.swept_hit(bolt.team, bolt.position, end, unit.previous, fraction)
+                    unit.swept_hit(
+                        bolt.team,
+                        bolt.position,
+                        end,
+                        unit.previous_position(),
+                        fraction,
+                    )
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
@@ -1170,7 +1172,7 @@ impl MatchState {
     fn defend_attacked_heroes(&mut self, first_event: usize) {
         for event in &self.events[first_event..] {
             if let SimEvent::Damage(damage) = *event {
-                self.waves.defend_hero(damage);
+                self.waves.defend_hero(self.map, damage);
             }
         }
     }

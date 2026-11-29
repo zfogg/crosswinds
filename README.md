@@ -25,7 +25,9 @@ Settings are saved in your user configuration directory, under `Crosswinds/setti
 
 Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Escape pauses or resumes the match. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 
-Use the minimap to find the junctions between High Road, Stormway, and Low Docks. Stand inside the storm anchor ring for two seconds without an enemy hero to open the temporary crossing for 18 seconds. Heroes already crossing can finish when it closes. Minion waves march along their permanent lanes throughout. The anchor takes 12 seconds to recharge.
+Use the minimap to find the marked junctions between High Road, Stormway, and Low Docks. Cliffs and gaps separate the lanes between junctions. The storm anchor sits just off the central bell court. Stand inside its ring for two seconds without an enemy hero to open the crossing from High Road to Low Docks for 18 seconds. Heroes already crossing can finish when it closes. The anchor takes 12 seconds to recharge.
+
+Minions march their permanent lanes and trade blows with enemy waves. Damage an enemy hero near their wave and those minions turn on you. Leave their chase range and they return to the lane.
 
 Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
 

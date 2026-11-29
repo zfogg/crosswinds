@@ -232,7 +232,23 @@ fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
         .unwrap();
     let health = state.towers()[tower].health;
     for _ in 0..60 * 30 {
-        state.apply_command(MatchCommand::BasicAttack);
+        if let Some(target) = state
+            .minions()
+            .iter()
+            .filter(|unit| unit.team == Team::Gale && unit.position.z.abs() < 1.0)
+            .min_by(|a, b| {
+                a.position
+                    .distance_squared(state.hero.position)
+                    .total_cmp(&b.position.distance_squared(state.hero.position))
+            })
+            .map(|unit| unit.position)
+            .filter(|position| position.distance(state.hero.position) < 2.4)
+        {
+            state.apply_command(MatchCommand::AimAt {
+                point: target.to_array(),
+            });
+            state.apply_command(MatchCommand::BasicAttack);
+        }
         state.tick(1.0 / 60.0);
         if state.towers()[tower].health < health {
             break;
