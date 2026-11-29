@@ -261,10 +261,21 @@ fn refresh(
                 } else {
                     format!("XP {:.0}/{threshold:.0}", hero.xp)
                 };
-                format!(
+                let mut vitals = format!(
                     "HP {:.0}/{:.0}   Mana {:.0}/{:.0}   {status}",
                     hero.health, hero.definition.health, hero.mana, hero.definition.mana
-                )
+                );
+                if hero.health > 0.0 {
+                    let shield = hero.shield_amount();
+                    if shield > 0.0 {
+                        use std::fmt::Write;
+                        let _ = write!(vitals, "   Shield {:.0}", shield.ceil());
+                    }
+                    if hero.is_slowed() {
+                        vitals.push_str("   Slowed");
+                    }
+                }
+                vitals
             }
             Readout::Ability(slot) => {
                 hero.abilities()

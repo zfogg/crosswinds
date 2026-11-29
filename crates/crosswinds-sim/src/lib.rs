@@ -1055,6 +1055,20 @@ impl CombatBody for HeroState {
 }
 
 impl HeroState {
+    pub fn shield_amount(&self) -> f32 {
+        self.statuses
+            .iter()
+            .filter_map(|status| match status {
+                StatusEffect::Shield { amount, remaining } if *remaining > 0.0 => Some(*amount),
+                _ => None,
+            })
+            .sum()
+    }
+
+    pub fn is_slowed(&self) -> bool {
+        self.speed_multiplier() < 1.0
+    }
+
     pub fn xp_goal(&self) -> f32 {
         self.level as f32 * 100.0
     }
@@ -1121,8 +1135,11 @@ impl HeroState {
         self.statuses
             .iter()
             .filter_map(|status| match *status {
-                StatusEffect::Slowed { multiplier, .. } => Some(multiplier),
-                StatusEffect::Shield { .. } => None,
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if remaining > 0.0 => Some(multiplier),
+                _ => None,
             })
             .fold(1.0, f32::min)
     }

@@ -69,8 +69,12 @@ impl Minion {
         self.focus.map(|focus| focus.team)
     }
 
+    pub fn is_slowed(&self) -> bool {
+        self.slow_remaining > 0.0
+    }
+
     fn steer(&mut self, map: &Terrain, destination: Vec3, dt: f32) {
-        let speed = MINION_SPEED * if self.slow_remaining > 0.0 { 0.45 } else { 1.0 };
+        let speed = MINION_SPEED * if self.is_slowed() { 0.45 } else { 1.0 };
         self.position = map.move_minion(
             self.position,
             (destination - self.position).clamp_length_max(speed * dt),

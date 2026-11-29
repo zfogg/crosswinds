@@ -1,8 +1,6 @@
 mod common;
 
-use crosswinds_sim::{
-    AbilityId, Combatant, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect, Team,
-};
+use crosswinds_sim::{AbilityId, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team};
 use glam::Vec3;
 
 #[test]
@@ -35,11 +33,8 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     while game.cast_view(0.0).is_some() {
         game.tick(1.0 / 60.0);
     }
-    let shield = |game: &MatchState| match game.hero.statuses[0] {
-        StatusEffect::Shield { amount, .. } => amount,
-        _ => panic!("expected an active shield"),
-    };
-    let before = shield(&game);
+    let before = game.hero.shield_amount();
+    assert!(before > 0.0);
     common::release(&mut game, AbilityId::BrannAnchorSweep);
     assert!(game.enemy.health < health);
     let mut retaliation = false;
@@ -52,10 +47,12 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
         });
     }
     assert!(retaliation);
-    assert!(shield(&game) < before);
+    assert!(game.hero.shield_amount() < before);
     assert!(
         game.minions()
             .iter()
             .any(|minion| minion.team == Team::Gale && minion.health < 90.0)
     );
+    game.tick(2.5);
+    assert_eq!(game.hero.shield_amount(), 0.0);
 }

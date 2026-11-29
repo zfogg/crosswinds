@@ -28,6 +28,7 @@ mod settings;
 mod settings_menu;
 mod shoulder;
 mod sound;
+mod status_visual;
 mod storm_bridge;
 mod water;
 mod zone_visual;
@@ -94,7 +95,7 @@ fn main() {
             debug_view::DebugViews,
             minion_visual::MinionVisuals,
         ))
-        .add_plugins(zone_visual::ZoneVisuals)
+        .add_plugins((zone_visual::ZoneVisuals, status_visual::StatusVisuals))
         .insert_resource(settings)
         .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
         .insert_resource(GlobalAmbientLight {

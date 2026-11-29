@@ -37,11 +37,13 @@ fn snaring_line_applies_on_contact_and_cover_blocks_it() {
     game.tick(0.4);
     assert!(common::resolved(&game, AttackOutcome::Blocked));
     assert!(game.enemy.statuses.is_empty());
+    assert!(!game.enemy.is_slowed());
 
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.enemy.position = Vec3::new(0.0, 1.0, 0.0);
     common::release(&mut game, AbilityId::SableSnaringLine);
     game.tick(0.4);
+    assert!(game.enemy.is_slowed());
     assert!(
         game.enemy
             .statuses
