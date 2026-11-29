@@ -11,6 +11,14 @@ use crosswinds_sim::{DisplayMode, PlayerSettings};
 pub(crate) struct ClientSettings(PlayerSettings);
 
 impl ClientSettings {
+    pub(crate) fn master_volume(&self) -> f32 {
+        if self.0.master_volume.is_finite() {
+            self.0.master_volume.clamp(0.0, 1.0)
+        } else {
+            PlayerSettings::default().master_volume
+        }
+    }
+
     pub(crate) fn mouse_look(&self) -> (f32, bool) {
         let sensitivity = self.0.mouse_sensitivity;
         let sensitivity = if sensitivity.is_finite() {

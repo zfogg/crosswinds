@@ -18,6 +18,7 @@ mod reticle;
 mod scenery;
 mod settings;
 mod shoulder;
+mod sound;
 use menu::Screen;
 use shoulder::ShoulderLook;
 
@@ -80,7 +81,7 @@ fn main() {
         .init_resource::<PlayerInput>()
         .init_resource::<ShoulderLook>()
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .add_systems(Startup, (setup, reticle::spawn_reticle))
+        .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
         .add_systems(
             PreUpdate,
             (shoulder::update_look, sample_input)
@@ -107,7 +108,12 @@ fn main() {
         )
         .add_systems(OnEnter(Screen::Playing), show_match_hud)
         .add_systems(OnExit(Screen::Playing), hide_match_hud)
-        .add_systems(FixedUpdate, tick.run_if(in_state(Screen::Playing)))
+        .add_systems(
+            FixedUpdate,
+            (tick, sound::play)
+                .chain()
+                .run_if(in_state(Screen::Playing)),
+        )
         .run();
 }
 
