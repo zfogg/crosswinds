@@ -817,15 +817,17 @@ impl MatchState {
         self.bolts.retain_mut(|bolt| {
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
-            let step = velocity * dt + gravity * (0.5 * dt * dt);
+            let flight_dt = bolt.flight_remaining.map_or(dt, |remaining| remaining.min(dt));
+            let step = velocity * flight_dt + gravity * (0.5 * flight_dt * flight_dt);
             let full_step = step.length();
             let distance = full_step.min(bolt.remaining);
-            let fraction = if full_step > 0.0 {
+            let step_fraction = if full_step > 0.0 {
                 distance / full_step
             } else {
                 0.0
             };
-            let end = bolt.position + step * fraction;
+            let fraction = if dt > 0.0 { step_fraction * (flight_dt / dt) } else { 0.0 };
+            let end = bolt.position + step * step_fraction;
             let target_team = bolt.team.opponent();
             let (opponent, start) = if target_team == self.enemy.team {
                 (&mut self.enemy, enemy_start)
@@ -928,7 +930,10 @@ impl MatchState {
                 }
             }
             bolt.remaining -= distance;
-            if bolt.remaining <= 0.0 {
+            if let Some(remaining) = &mut bolt.flight_remaining {
+                *remaining -= flight_dt;
+            }
+            if bolt.remaining <= 0.0 || bolt.flight_remaining.is_some_and(|remaining| remaining <= 0.0) {
                 if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
                     bolt.resolve(&mut self.events, end, 1.0, fraction, AttackOutcome::Missed, true);
                 }
@@ -936,7 +941,7 @@ impl MatchState {
             }
             bolt.previous = bolt.position;
             bolt.position = end;
-            let velocity = velocity + gravity * dt;
+            let velocity = velocity + gravity * flight_dt;
             if let Some(direction) = velocity.try_normalize() {
                 bolt.direction = direction;
                 bolt.speed = velocity.length();

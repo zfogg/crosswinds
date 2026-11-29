@@ -1,6 +1,8 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, ZoneKind};
+use crosswinds_sim::{
+    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, SimEvent, ZoneKind,
+};
 use glam::Vec3;
 
 #[test]
@@ -82,4 +84,40 @@ fn a_valid_preview_matches_the_spawned_zone() {
     assert_eq!(game.zones()[0].center, preview.center);
     assert_eq!(game.zones()[0].radius, preview.radius);
     assert!(!game.preview_placement(skill, aim).unwrap().ready);
+}
+
+#[test]
+fn orb_preview_checks_the_arc_and_an_unintercepted_orb_ends_over_its_marker() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let target = Vec3::new(2.0, 0.0, -2.6);
+    let skill = AbilityId::IoneArcingOrb;
+    game.hero.position = Vec3::new(-6.0, 1.0, -2.6);
+    assert!(!game.preview_placement(skill, target).unwrap().ready);
+    assert!(game.apply_command(MatchCommand::AimAt {
+        point: target.to_array()
+    }));
+    let mana = game.hero.mana;
+    assert!(!game.cast(skill));
+    assert_eq!(game.hero.mana, mana);
+    assert!(game.events.contains(&SimEvent::InvalidPlacement(skill)));
+
+    game.hero.position.x = -12.0;
+    let preview = game.preview_placement(skill, target).unwrap();
+    assert!(preview.ready, "a high arc clears the same wall");
+    assert!(game.apply_command(MatchCommand::AimAt {
+        point: target.to_array()
+    }));
+    common::release(&mut game, skill);
+    let impact = (0..90)
+        .find_map(|_| {
+            game.tick(1.0 / 60.0);
+            game.events.iter().find_map(|event| match event {
+                SimEvent::ProjectileImpact(impact) => Some(*impact),
+                _ => None,
+            })
+        })
+        .expect("the orb resolves at the end of its arc");
+    assert_eq!(impact.outcome, AttackOutcome::Missed);
+    assert!((impact.center.with_y(0.0) - preview.center).length() < 0.002);
+    assert_eq!(game.bolt_positions().count(), 0);
 }

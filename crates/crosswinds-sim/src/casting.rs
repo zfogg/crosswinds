@@ -2,7 +2,7 @@ use glam::Vec3;
 
 use crate::{
     AbilityId, AbilityRank, Bolt, BoltEffect, CombatBody, MatchOutcome, MatchState, PlacedZone,
-    PlacementPreview, Shockwave, SimEvent, StatusEffect, ZoneKind, brann,
+    PlacementPreview, Shockwave, SimEvent, StatusEffect, ZoneKind, brann, projectiles::OrbArc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +31,10 @@ pub struct CastView {
 }
 
 impl MatchState {
+    pub fn orb_preview_path(&self, ground: Vec3) -> impl Iterator<Item = Vec3> + use<> {
+        OrbArc::new(self.hero.position, ground).markers()
+    }
+
     pub fn preview_placement(&self, ability: AbilityId, aim: Vec3) -> Option<PlacementPreview> {
         if !ability.uses_ground_target() {
             return None;
@@ -91,17 +95,20 @@ impl MatchState {
         let bridge = self.shortcut_active();
         let center = self.map.ground_point(aim, bridge)?;
         let in_range = center.distance_squared(self.hero.position) <= 16.5 * 16.5;
-        let clear = ability == AbilityId::IoneArcingOrb
-            || self
-                .map
-                .sphere_cast_in_match(
-                    self.hero.position.to_array(),
-                    (center + Vec3::Y * 0.2).to_array(),
-                    0.05,
-                    bridge,
-                )
-                .is_none();
-        Some((center, in_range && clear))
+        let clear = in_range
+            && if ability == AbilityId::IoneArcingOrb {
+                OrbArc::new(self.hero.position, center).terrain_clear(self.map, bridge)
+            } else {
+                self.map
+                    .sphere_cast_in_match(
+                        self.hero.position.to_array(),
+                        (center + Vec3::Y * 0.2).to_array(),
+                        0.05,
+                        bridge,
+                    )
+                    .is_none()
+            };
+        Some((center, clear))
     }
 
     fn locked_placement_clear(&self, ability: AbilityId, placement: PlacementPreview) -> bool {
@@ -292,8 +299,8 @@ impl MatchState {
             }
             AbilityId::IoneArcingOrb => {
                 let center = action.ground.expect("the orb has a ground target").center;
-                self.bolts
-                    .push(Bolt::arcing_orb(&self.hero, center + Vec3::Y * 0.65, power));
+                let arc = OrbArc::new(self.hero.position, center);
+                self.bolts.push(Bolt::arcing_orb(&self.hero, arc, power));
             }
             AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
                 let center = action.ground.expect("the zone has a ground target").center;

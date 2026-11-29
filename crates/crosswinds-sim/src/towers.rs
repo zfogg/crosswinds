@@ -119,6 +119,7 @@ impl Tower {
                 speed: 26.0,
                 gravity: 0.0,
                 remaining: offset.length() + 0.6,
+                flight_remaining: None,
                 damage: DAMAGE,
                 effect: Default::default(),
             });

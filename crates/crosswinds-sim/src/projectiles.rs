@@ -2,11 +2,14 @@ use glam::Vec3;
 use parry3d::shape::Ball;
 
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team, Terrain,
     terrain::cast_fraction,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
+const ORB_TARGET_HEIGHT: f32 = 0.65;
+const ORB_GRAVITY: f32 = 19.0;
+const ORB_TRACE_STEP: f32 = 1.0 / 60.0;
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
@@ -18,6 +21,7 @@ pub(crate) struct Bolt {
     pub speed: f32,
     pub gravity: f32,
     pub remaining: f32,
+    pub flight_remaining: Option<f32>,
     pub damage: f32,
     pub effect: BoltEffect,
 }
@@ -95,22 +99,68 @@ impl Bolt {
             speed: 30.0,
             gravity: 0.0,
             remaining: hero.definition.attack_range,
+            flight_remaining: None,
             damage: hero.definition.attack_damage,
             effect: BoltEffect::Stop,
         }
     }
 
-    pub(crate) fn arcing_orb(hero: &HeroState, target: Vec3, power: f32) -> Self {
-        let offset = target - hero.position;
-        let duration = (offset.length() / 13.0).clamp(0.42, 1.25);
-        let gravity = 19.0;
-        let velocity = offset / duration + Vec3::Y * (gravity * duration * 0.5);
-        let mut bolt = Self::basic(hero, velocity.normalize_or_zero());
-        bolt.speed = velocity.length();
-        bolt.gravity = gravity;
-        bolt.remaining = 30.0;
+    pub(crate) fn arcing_orb(hero: &HeroState, arc: OrbArc, power: f32) -> Self {
+        let direction = arc.velocity.try_normalize().unwrap_or(Vec3::NEG_Y);
+        let mut bolt = Self::basic(hero, direction);
+        bolt.speed = arc.velocity.length();
+        bolt.gravity = ORB_GRAVITY;
+        bolt.remaining = f32::INFINITY;
+        bolt.flight_remaining = Some(arc.duration);
         bolt.damage *= 1.85 * power;
         bolt
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OrbArc {
+    origin: Vec3,
+    velocity: Vec3,
+    duration: f32,
+}
+
+impl OrbArc {
+    pub fn new(origin: Vec3, ground: Vec3) -> Self {
+        let offset = ground + Vec3::Y * ORB_TARGET_HEIGHT - origin;
+        let duration = (offset.length() / 13.0).clamp(0.42, 1.25);
+        let velocity = offset / duration + Vec3::Y * (ORB_GRAVITY * duration * 0.5);
+        Self {
+            origin,
+            velocity,
+            duration,
+        }
+    }
+
+    pub fn terrain_clear(self, map: &Terrain, shortcut: bool) -> bool {
+        let steps = (self.duration / ORB_TRACE_STEP).ceil() as u32;
+        let mut from = self.origin;
+        for step in 1..=steps {
+            let time = (step as f32 * ORB_TRACE_STEP).min(self.duration);
+            let to = self.position_at(time);
+            if map
+                .sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut)
+                .is_some()
+            {
+                return false;
+            }
+            from = to;
+        }
+        true
+    }
+
+    pub fn markers(self) -> impl Iterator<Item = Vec3> {
+        const SEGMENTS: u32 = 24;
+        (0..=SEGMENTS)
+            .map(move |index| self.position_at(self.duration * index as f32 / SEGMENTS as f32))
+    }
+
+    fn position_at(self, time: f32) -> Vec3 {
+        self.origin + self.velocity * time - Vec3::Y * (0.5 * ORB_GRAVITY * time * time)
     }
 }
 
