@@ -194,8 +194,8 @@ impl Terrain {
         self.move_grounded(start, step, slide, bridge_open, GroundedBody::Hero)
     }
 
-    pub(crate) fn move_minion(&self, start: Vec3, step: Vec3) -> Vec3 {
-        self.move_grounded(start, step, true, false, GroundedBody::Minion)
+    pub(crate) fn move_minion(&self, start: Vec3, step: Vec3, slide: bool) -> Vec3 {
+        self.move_grounded(start, step, slide, false, GroundedBody::Minion)
     }
 
     fn move_grounded(
@@ -421,7 +421,7 @@ mod tests {
             for edge in route.windows(2) {
                 let start = edge[0] + Vec3::Y * MINION_RADIUS;
                 let desired = edge[1] + Vec3::Y * MINION_RADIUS;
-                let reached = map.move_minion(start, desired - start);
+                let reached = map.move_minion(start, desired - start, true);
                 if reached.distance(desired) >= 0.05 {
                     blocked.push(format!(
                         "{} from {start} to {desired} stopped at {reached}",

@@ -50,12 +50,17 @@ impl Shockwave {
                 && distance + body.radius >= previous
                 && clear(map, self.origin, body.position)
         };
-        let push = |position: Vec3| {
+        let knockback = |position: Vec3| {
             let direction = (position - self.origin).with_y(0.0).normalize_or_zero();
-            map.move_capsule(position, direction * 1.65 * self.power, false, bridge_open)
+            direction * (1.65 * self.power)
         };
         if !self.hit_hero && enemy.is_alive() && can_reach(enemy.hurtbox()) {
-            enemy.position = push(enemy.position);
+            enemy.position = map.move_capsule(
+                enemy.position,
+                knockback(enemy.position),
+                false,
+                bridge_open,
+            );
             enemy.receive_hit(self.caster, 90.0 * self.power, events);
             self.hit_hero = true;
             events.push(SimEvent::AttackHit);
@@ -63,7 +68,7 @@ impl Shockwave {
         for unit in minions {
             if unit.is_alive() && !self.hit_minions.contains(&unit.id) && can_reach(unit.hurtbox())
             {
-                unit.position = push(unit.position);
+                unit.position = map.move_minion(unit.position, knockback(unit.position), false);
                 unit.receive_hit(self.caster, 90.0 * self.power, events);
                 self.hit_minions.push(unit.id);
                 events.push(SimEvent::AttackHit);
@@ -99,4 +104,44 @@ pub(crate) fn sweep_hits(map: &Terrain, from: Vec3, aim: Vec3, target: Hurtbox) 
         && ground.length() <= 3.4 + target.radius
         && aim.dot(ground.normalize_or_zero()) >= std::f32::consts::FRAC_1_SQRT_2
         && clear(map, from, target.position)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{HeroId, MINION_RADIUS, MatchState, Team, test_arena};
+
+    use super::*;
+
+    #[test]
+    fn shockwave_knockback_sweeps_the_minions_own_body() {
+        let map = test_arena();
+        let mut game = MatchState::on_map(HeroId::Brann, map);
+        game.tick(2.0);
+        let mut minions = game
+            .waves
+            .units
+            .iter_mut()
+            .filter(|unit| unit.team == Team::Gale);
+        minions.next().unwrap().position = Vec3::new(-5.4, MINION_RADIUS, -2.6);
+        minions.next().unwrap().position = Vec3::new(-5.4, MINION_RADIUS, 0.0);
+        let mut wave = Shockwave::new(Vec3::new(-8.0, 1.0, -2.6), 1.0, game.hero.combatant());
+        wave.step(
+            0.3,
+            map,
+            false,
+            &mut game.enemy,
+            &mut game.waves.units,
+            &mut game.events,
+        );
+        let mut minions = game
+            .waves
+            .units
+            .iter()
+            .filter(|unit| unit.team == Team::Gale);
+        let blocked = minions.next().unwrap();
+        let clear = minions.next().unwrap();
+        assert!((-5.4..=-4.95).contains(&blocked.position.x));
+        assert!(clear.position.x > -4.5);
+        assert_eq!(clear.position.y, MINION_RADIUS);
+    }
 }

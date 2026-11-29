@@ -72,6 +72,7 @@ impl Minion {
         self.position = map.move_minion(
             self.position,
             (destination - self.position).clamp_length_max(speed * dt),
+            true,
         );
         self.turn(self.position - self.previous);
     }
