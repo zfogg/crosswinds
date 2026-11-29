@@ -4,7 +4,6 @@ use parry3d::shape::Ball;
 use crate::{HeroState, Team, terrain::cast_fraction};
 
 pub(crate) const BOLT_RADIUS: f32 = 0.12;
-pub(crate) const HERO_HIT_RADIUS: f32 = 0.65;
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
@@ -64,13 +63,9 @@ impl Bolt {
 
 /// Tests the bolt against a moving sphere in relative space. The end of the
 /// segment is clipped to the bolt's remaining range before this query.
-pub(crate) fn hero_hit_fraction(
-    from: Vec3,
-    to: Vec3,
-    hero_from: Vec3,
-    hero_to: Vec3,
-) -> Option<f32> {
-    unit_hit_fraction(from, to, hero_from, hero_to, HERO_HIT_RADIUS)
+#[cfg(test)]
+fn hero_hit_fraction(from: Vec3, to: Vec3, hero_from: Vec3, hero_to: Vec3) -> Option<f32> {
+    unit_hit_fraction(from, to, hero_from, hero_to, crate::HERO_CAPSULE_RADIUS)
 }
 
 pub(crate) fn unit_hit_fraction(

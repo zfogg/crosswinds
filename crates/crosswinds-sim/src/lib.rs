@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 mod anchor;
 mod bot;
+mod combat_body;
+pub use combat_body::{CombatBody, Hurtbox};
 mod minions;
 mod navigation;
 mod projectiles;
@@ -15,7 +17,7 @@ pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 pub use projectiles::ProjectileFrame;
-use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, hero_hit_fraction, unit_hit_fraction};
+use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 pub use towers::{TOWER_RADIUS, Tower};
 
@@ -358,11 +360,20 @@ impl MatchState {
             .units
             .iter_mut()
             .for_each(|unit| unit.previous = unit.position);
-        let (tide_damage, gale_damage) =
-            self.waves
-                .tick(dt, Terrain::gale_reach(), self.anchor.is_open());
-        self.tide_core = (self.tide_core - tide_damage).max(0.0);
-        self.gale_core = (self.gale_core - gale_damage).max(0.0);
+        let wave = self.waves.tick(
+            dt,
+            Terrain::gale_reach(),
+            self.anchor.is_open(),
+            &[&self.hero, &self.enemy],
+        );
+        self.tide_core = (self.tide_core - wave.tide_core).max(0.0);
+        self.gale_core = (self.gale_core - wave.gale_core).max(0.0);
+        if wave.tide_hero > 0.0 {
+            self.hero.take_damage(wave.tide_hero);
+        }
+        if wave.gale_hero > 0.0 {
+            self.enemy.take_damage(wave.gale_hero);
+        }
         let enemy_start = self.enemy.position;
         self.move_or_farm_bot(dt);
         self.advance_bolts(dt, enemy_start);
@@ -482,13 +493,16 @@ impl MatchState {
                 self.events.push(SimEvent::AttackBlocked);
                 return;
             }
-            let health = match target {
-                BasicTarget::Hero => &mut self.enemy.health,
-                BasicTarget::Minion(i) => &mut self.waves.units[i].health,
-                BasicTarget::Tower(i) => &mut self.towers[i].health,
-                BasicTarget::Core => &mut self.gale_core,
-            };
-            *health = (*health - self.hero.definition.attack_damage).max(0.0);
+            let damage = self.hero.definition.attack_damage;
+            match target {
+                BasicTarget::Hero => self.enemy.take_damage(damage),
+                BasicTarget::Minion(i) => self.waves.units[i].take_damage(damage),
+                BasicTarget::Tower(i) => {
+                    let tower = &mut self.towers[i];
+                    tower.health = (tower.health - damage).max(0.0);
+                }
+                BasicTarget::Core => self.gale_core = (self.gale_core - damage).max(0.0),
+            }
             self.events.push(SimEvent::AttackHit);
         } else {
             self.events.push(SimEvent::AttackMissed);
@@ -528,20 +542,16 @@ impl MatchState {
         let wall = Terrain::gale_reach()
             .sphere_cast(camera_origin, ray_end, 0.01)
             .unwrap_or(1.0);
-        let hero = if self.enemy.health > 0.0 {
-            hero_hit_fraction(start, end, self.enemy.position, self.enemy.position).unwrap_or(1.0)
-        } else {
-            1.0
-        };
+        let hero = self
+            .enemy
+            .swept_hit(self.hero.team, start, end, self.enemy.position, 1.0)
+            .unwrap_or(1.0);
         let core = self.enemy_core_center();
         let minions = self
             .waves
             .units
             .iter()
-            .filter(|unit| unit.team != self.hero.team && unit.health > 0.0)
-            .filter_map(|unit| {
-                unit_hit_fraction(start, end, unit.position, unit.position, MINION_RADIUS)
-            });
+            .filter_map(|unit| unit.swept_hit(self.hero.team, start, end, unit.position, 1.0));
         let contact = minions
             .chain(
                 self.towers
@@ -608,11 +618,10 @@ impl MatchState {
                 let start = self.hero.position;
                 (&mut self.hero, start)
             };
-            let opponent_end = start.lerp(opponent.position, fraction);
             let wall = map.sphere_cast(bolt.position.to_array(), end.to_array(), BOLT_RADIUS);
             loop {
-            let hero = if opponent.health > 0.0 && bolt.effect.can_hit_hero() {
-                hero_hit_fraction(bolt.position, end, start, opponent_end)
+            let hero = if bolt.effect.can_hit_hero() {
+                opponent.swept_hit(bolt.team, bolt.position, end, start, fraction)
             } else {
                 None
             };
@@ -621,15 +630,9 @@ impl MatchState {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| unit.team == target_team && unit.health > 0.0 && bolt.effect.can_hit_minion(unit.id))
+                .filter(|(_, unit)| bolt.effect.can_hit_minion(unit.id))
                 .filter_map(|(i, unit)| {
-                    unit_hit_fraction(
-                        bolt.position,
-                        end,
-                        unit.previous,
-                        unit.previous.lerp(unit.position, fraction),
-                        MINION_RADIUS,
-                    )
+                    unit.swept_hit(bolt.team, bolt.position, end, unit.previous, fraction)
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
@@ -679,7 +682,7 @@ impl MatchState {
                     }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
-                        unit.health = (unit.health - bolt.damage).max(0.0);
+                        unit.take_damage(bolt.damage);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_minions, .. } => {
                                 hit_minions.push(unit.id);
@@ -878,7 +881,19 @@ impl MatchState {
     }
 }
 
-impl HeroState {
+impl CombatBody for HeroState {
+    fn hurtbox(&self) -> Hurtbox {
+        Hurtbox {
+            position: self.position,
+            radius: HERO_CAPSULE_RADIUS,
+            team: self.team,
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.health > 0.0
+    }
+
     fn take_damage(&mut self, mut damage: f32) {
         for status in &mut self.statuses {
             if let StatusEffect::Shield { amount, .. } = status {
@@ -892,7 +907,9 @@ impl HeroState {
         );
         self.health = (self.health - damage).max(0.0);
     }
+}
 
+impl HeroState {
     fn speed_multiplier(&self) -> f32 {
         self.statuses
             .iter()

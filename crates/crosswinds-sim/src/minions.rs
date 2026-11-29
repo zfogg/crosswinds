@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::{Team, Terrain};
+use crate::{CombatBody, HeroState, Hurtbox, Team, Terrain};
 
 const WAVE_INTERVAL: f32 = 12.0;
 const MINION_SPEED: f32 = 2.7;
@@ -20,6 +20,32 @@ pub struct Minion {
     waypoint: usize,
     bridge_route: bool,
     attack_cooldown: f32,
+}
+
+impl CombatBody for Minion {
+    fn hurtbox(&self) -> Hurtbox {
+        Hurtbox {
+            position: self.position,
+            radius: MINION_RADIUS,
+            team: self.team,
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.health > 0.0
+    }
+
+    fn take_damage(&mut self, amount: f32) {
+        self.health = (self.health - amount).max(0.0);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WaveDamage {
+    pub tide_core: f32,
+    pub gale_core: f32,
+    pub tide_hero: f32,
+    pub gale_hero: f32,
 }
 
 #[derive(Debug)]
@@ -42,7 +68,13 @@ impl Default for Waves {
 }
 
 impl Waves {
-    pub fn tick(&mut self, dt: f32, map: &Terrain, bridge_open: bool) -> (f32, f32) {
+    pub fn tick(
+        &mut self,
+        dt: f32,
+        map: &Terrain,
+        bridge_open: bool,
+        heroes: &[&HeroState],
+    ) -> WaveDamage {
         self.until_next -= dt;
         if self.until_next <= 0.0 {
             self.until_next += WAVE_INTERVAL;
@@ -69,16 +101,26 @@ impl Waves {
         // Resolve minion damage together so the iteration order cannot favor either team.
         self.damage.clear();
         self.damage.resize(self.units.len(), 0.0);
-        let mut tide_damage = 0.0;
-        let mut gale_damage = 0.0;
+        let mut damage = WaveDamage::default();
         for i in 0..self.units.len() {
             let unit = &self.units[i];
+            let in_reach = |body: Hurtbox, position: Vec3| {
+                let reach = REACH - MINION_RADIUS + body.radius;
+                body.team != unit.team
+                    && unit.position.distance_squared(position) <= reach * reach
+                    && map
+                        .sphere_cast(unit.position.to_array(), position.to_array(), 0.03)
+                        .is_none()
+            };
             let target = self.units.iter().enumerate().find_map(|(j, other)| {
-                (other.team != unit.team
-                    && other.health > 0.0
+                (other.is_alive()
                     && other.lane == unit.lane
-                    && unit.position.distance_squared(other.previous) <= REACH * REACH)
-                    .then_some(j)
+                    && in_reach(other.hurtbox(), other.previous))
+                .then_some(j)
+            });
+            let target_hero = heroes.iter().find_map(|hero| {
+                let body = hero.hurtbox();
+                (hero.is_alive() && in_reach(body, body.position)).then_some(body.team)
             });
             let unit = &mut self.units[i];
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
@@ -102,6 +144,12 @@ impl Waves {
                     self.damage[j] += 30.0;
                     unit.attack_cooldown = 0.8;
                 }
+            } else if let Some(hero) = target_hero.filter(|_| unit.attack_cooldown <= 0.0) {
+                match hero {
+                    Team::Tide => damage.tide_hero += 12.0,
+                    Team::Gale => damage.gale_hero += 12.0,
+                }
+                unit.attack_cooldown = 0.8;
             } else if let Some(destination) = destination {
                 let delta = destination - unit.position;
                 if delta.length() <= 0.06 {
@@ -119,15 +167,15 @@ impl Waves {
             } else if unit.attack_cooldown <= 0.0 {
                 unit.attack_cooldown = 0.8;
                 match unit.team {
-                    Team::Tide => gale_damage += 45.0,
-                    Team::Gale => tide_damage += 45.0,
+                    Team::Tide => damage.gale_core += 45.0,
+                    Team::Gale => damage.tide_core += 45.0,
                 }
             }
         }
         for (unit, damage) in self.units.iter_mut().zip(&self.damage) {
-            unit.health -= damage;
+            unit.take_damage(*damage);
         }
-        (tide_damage, gale_damage)
+        damage
     }
 }
 
@@ -162,7 +210,7 @@ mod tests {
             next_id: 1,
         };
         for _ in 0..60 * 3 {
-            waves.tick(1.0 / 60.0, map, false);
+            waves.tick(1.0 / 60.0, map, false, &[]);
         }
         let unit = &waves.units[0];
         assert!(unit.bridge_route);
