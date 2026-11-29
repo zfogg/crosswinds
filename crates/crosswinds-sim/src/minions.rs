@@ -10,8 +10,10 @@ const REACH: f32 = 1.2;
 const ATTACK_WINDUP: f32 = 0.21;
 const ATTACK_CADENCE: f32 = 0.80;
 const AGGRO_RANGE: f32 = 7.5;
+const DEFEND_RANGE: f32 = 9.0;
 const AGGRO_LEASH: f32 = 6.0;
 const AGGRO_SECONDS: f32 = 5.0;
+const LOST_SIGHT_GRACE: f32 = 0.45;
 pub const MINION_RADIUS: f32 = 0.45;
 pub(crate) const MAX_HEALTH: f32 = 90.0;
 pub const CORE_RADIUS: f32 = 1.15;
@@ -30,7 +32,7 @@ pub struct Minion {
     waypoint: usize,
     attack_cooldown: f32,
     attack: Option<(WaveTarget, f32)>,
-    focus: Option<(Team, f32)>,
+    focus: Option<HeroFocus>,
     rally: Option<Vec3>,
 }
 
@@ -64,7 +66,7 @@ impl Minion {
     }
 
     pub fn focused_hero(&self) -> Option<Team> {
-        self.focus.map(|(team, _)| team)
+        self.focus.map(|focus| focus.team)
     }
 
     fn steer(&mut self, map: &Terrain, destination: Vec3, dt: f32) {
@@ -129,6 +131,13 @@ enum WaveTarget {
     Core(Team),
 }
 
+#[derive(Clone, Copy, Debug)]
+struct HeroFocus {
+    team: Team,
+    expires_in: f32,
+    unseen_for: f32,
+}
+
 #[derive(Debug)]
 pub(crate) struct Waves {
     pub units: Vec<Minion>,
@@ -149,7 +158,7 @@ impl Default for Waves {
 }
 
 impl Waves {
-    pub fn defend_hero(&mut self, map: &Terrain, damage: Damage) {
+    pub fn defend_hero(&mut self, map: &Terrain, damage: Damage, attacker_position: Vec3) {
         let (Combatant::Hero { team: attacker, .. }, Combatant::Hero { team: defender, .. }) =
             (damage.source, damage.target)
         else {
@@ -161,12 +170,17 @@ impl Waves {
         for unit in &mut self.units {
             if unit.team == defender
                 && unit.is_alive()
-                && unit.position.distance_squared(damage.position) <= AGGRO_RANGE * AGGRO_RANGE
+                && unit.position.distance_squared(damage.position) <= DEFEND_RANGE.powi(2)
+                && unit.position.distance_squared(attacker_position) <= AGGRO_RANGE.powi(2)
                 && map
-                    .sphere_cast(unit.position.to_array(), damage.position.to_array(), 0.03)
+                    .sphere_cast(unit.position.to_array(), attacker_position.to_array(), 0.03)
                     .is_none()
             {
-                unit.focus = Some((attacker, AGGRO_SECONDS));
+                unit.focus = Some(HeroFocus {
+                    team: attacker,
+                    expires_in: AGGRO_SECONDS,
+                    unseen_for: 0.0,
+                });
                 unit.rally.get_or_insert(unit.position);
             }
         }
@@ -255,27 +269,27 @@ impl Waves {
                     }),
                 }
             };
-            let focus = unit.focus.and_then(|(team, remaining)| {
-                let body = body_at(WaveTarget::Hero(team))?;
+            let focus = unit.focus.and_then(|mut focus| {
+                let body = body_at(WaveTarget::Hero(focus.team))?;
                 let within_leash = unit.position.distance_squared(body.position)
                     <= AGGRO_RANGE * AGGRO_RANGE
                     && unit.rally.is_none_or(|rally| {
                         rally.distance_squared(unit.position) < AGGRO_LEASH * AGGRO_LEASH
                     });
-                if !within_leash
-                    || remaining <= dt
-                    || map
-                        .sphere_cast(unit.position.to_array(), body.position.to_array(), 0.03)
-                        .is_some()
-                {
+                if !within_leash {
                     return None;
                 }
-                let remaining = if in_reach(body) {
+                let visible = map
+                    .sphere_cast(unit.position.to_array(), body.position.to_array(), 0.03)
+                    .is_none();
+                focus.unseen_for = if visible { 0.0 } else { focus.unseen_for + dt };
+                focus.expires_in = if visible && in_reach(body) {
                     AGGRO_SECONDS
                 } else {
-                    remaining - dt
+                    focus.expires_in - dt
                 };
-                Some((team, remaining, body.position))
+                (focus.expires_in > 0.0 && focus.unseen_for < LOST_SIGHT_GRACE)
+                    .then_some((focus, visible.then_some(body.position)))
             });
             let mut route = map.lane_route(unit.lane, unit.team);
             let waypoint = route
@@ -299,8 +313,8 @@ impl Waves {
                         })
                 })
                 .flatten();
-            let target = if let Some((team, _, _)) = focus {
-                Some(WaveTarget::Hero(team))
+            let target = if let Some((focus, _)) = focus {
+                Some(WaveTarget::Hero(focus.team))
             } else {
                 self.units
                     .iter()
@@ -336,14 +350,14 @@ impl Waves {
                     .map(|body| (kind, body.position))
             });
             let attack = unit.attack.filter(|(kind, _)| match (kind, focus) {
-                (WaveTarget::Hero(locked), Some((team, _, _))) => *locked == team,
+                (WaveTarget::Hero(locked), Some((focus, _))) => *locked == focus.team,
                 (WaveTarget::Hero(_), None) | (_, Some(_)) => false,
                 (_, None) => true,
             });
             let aim = attack.and_then(|(kind, _)| body_at(kind).map(|body| (body, in_reach(body))));
 
             let unit = &mut self.units[i];
-            unit.focus = focus.map(|(team, remaining, _)| (team, remaining));
+            unit.focus = focus.map(|(focus, _)| focus);
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
             if unit.attack.is_some() && attack.is_none() {
@@ -352,9 +366,16 @@ impl Waves {
             }
             if let Some((kind, remaining)) = attack {
                 unit.attack = (remaining > dt).then_some((kind, remaining - dt));
-                if let Some((body, reaches)) = aim {
+                if let Some((body, _)) = aim {
                     unit.turn(body.position - unit.position);
-                    if remaining <= dt && reaches {
+                }
+                if remaining <= dt {
+                    let landed = aim.is_some_and(|(_, reaches)| reaches);
+                    events.push(SimEvent::MinionStrike {
+                        id: unit.id,
+                        landed,
+                    });
+                    if landed {
                         self.attacks.push((unit.combatant(), kind));
                     }
                 }
@@ -368,8 +389,10 @@ impl Waves {
                 }
                 continue;
             }
-            if let Some((_, _, focus_position)) = focus {
-                unit.steer(map, focus_position, dt);
+            if let Some((_, position)) = focus {
+                if let Some(position) = position {
+                    unit.steer(map, position, dt);
+                }
             } else if let Some(rally) = unit.rally {
                 if unit.position.distance_squared(rally) <= 0.08 * 0.08 {
                     unit.rally = None;
@@ -430,7 +453,7 @@ mod tests {
         defender.receive_hit(source, 10.0, &mut events);
         for event in &events {
             if let SimEvent::Damage(damage) = *event {
-                waves.defend_hero(map, damage);
+                waves.defend_hero(map, damage, state.hero.position);
             }
         }
         waves.tick(0.02, map, &mut [&mut state.hero], &mut events, &mut []);
@@ -464,6 +487,12 @@ mod tests {
                 .iter()
                 .all(|unit| unit.health == 60.0 && unit.attack_pose(0.0) > 0.98)
         );
+        for unit in &waves.units {
+            assert!(events.contains(&SimEvent::MinionStrike {
+                id: unit.id,
+                landed: true,
+            }));
+        }
         assert_eq!(
             events
                 .iter()
@@ -471,6 +500,30 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn a_minion_can_finish_a_swing_without_landing_a_hit() {
+        let map = test_arena();
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        waves.tick(2.0, map, &mut [], &mut events, &mut []);
+        waves.units.retain(|unit| unit.lane == 1);
+        for (index, unit) in waves.units.iter_mut().enumerate() {
+            unit.position = Vec3::new(index as f32 * 0.9, MINION_RADIUS, 4.0);
+        }
+        waves.tick(0.02, map, &mut [], &mut events, &mut []);
+        assert!(waves.units.iter().all(|unit| unit.attack.is_some()));
+        waves.units[1].position.x += 2.0;
+        waves.tick(ATTACK_WINDUP, map, &mut [], &mut events, &mut []);
+        assert_eq!(events.len(), 2);
+        for unit in &waves.units {
+            assert_eq!(unit.health, MAX_HEALTH);
+            assert!(events.contains(&SimEvent::MinionStrike {
+                id: unit.id,
+                landed: false,
+            }));
+        }
     }
 
     #[test]
@@ -511,6 +564,7 @@ mod tests {
                 position: state.enemy.position,
                 amount: 20.0,
             },
+            state.hero.position,
         );
         waves.tick(
             0.02,
@@ -538,5 +592,38 @@ mod tests {
             waves.units[g].attack,
             Some((WaveTarget::Minion(_), _))
         ));
+    }
+
+    #[test]
+    fn defending_minions_hold_briefly_when_an_aggressor_breaks_sight() {
+        let map = test_arena();
+        let mut state = MatchState::on_map(HeroId::Brann, map);
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        waves.tick(2.0, map, &mut [], &mut events, &mut []);
+        waves
+            .units
+            .retain(|unit| unit.team == Team::Gale && unit.lane == 1);
+        let position = Vec3::new(2.5, MINION_RADIUS, 2.6);
+        waves.units[0].position = position;
+        state.enemy.position = position + Vec3::Y;
+        let hit = Damage {
+            source: state.hero.combatant(),
+            target: state.enemy.combatant(),
+            position: state.enemy.position,
+            amount: 20.0,
+        };
+        waves.defend_hero(map, hit, Vec3::new(-12.0, 1.0, 2.6));
+        assert_eq!(waves.units[0].focused_hero(), None);
+
+        state.hero.position = Vec3::new(5.5, 1.0, -2.0);
+        waves.defend_hero(map, hit, state.hero.position);
+        assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
+        state.hero.position.z = 2.6;
+        waves.tick(0.20, map, &mut [&mut state.hero], &mut events, &mut []);
+        assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
+        assert_eq!(waves.units[0].position, position);
+        waves.tick(0.25, map, &mut [&mut state.hero], &mut events, &mut []);
+        assert_eq!(waves.units[0].focused_hero(), None);
     }
 }

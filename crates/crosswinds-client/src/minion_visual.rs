@@ -1,4 +1,6 @@
-use bevy::{platform::collections::HashMap, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages, mesh::PrimitiveTopology, platform::collections::HashMap, prelude::*,
+};
 use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, SimEvent, Team};
 
 use crate::{
@@ -30,7 +32,9 @@ struct MinionAssets {
     crystal: Handle<Mesh>,
     striker: Handle<Mesh>,
     spark: Handle<Mesh>,
+    slash: Handle<Mesh>,
     armor: Handle<StandardMaterial>,
+    slash_glow: Handle<StandardMaterial>,
     hot_armor: Handle<StandardMaterial>,
     alarm: Handle<StandardMaterial>,
     brass: Handle<StandardMaterial>,
@@ -58,10 +62,13 @@ struct MinionEye(usize);
 #[derive(Component)]
 struct MinionSpark(f32);
 
+#[derive(Component)]
+struct MinionSlash;
+
 #[derive(Default)]
 struct CombatCue {
     hit: Option<f32>,
-    landed: Option<f32>,
+    swing: Option<(f32, bool)>,
 }
 
 #[derive(Resource, Default)]
@@ -76,6 +83,7 @@ type ModelParts<'w, 's> = Query<
         Option<&'static MinionFin>,
         Has<MinionStriker>,
         Option<&'static MinionSpark>,
+        Has<MinionSlash>,
         Has<MinionHull>,
         Option<&'static MinionEye>,
         &'static mut MeshMaterial3d<StandardMaterial>,
@@ -92,13 +100,43 @@ fn build_assets(
         emissive: LinearRgba::rgb(r * 2.0, g * 2.0, b * 2.0),
         ..default()
     };
+    let mut slash = Vec::new();
+    for segment in 0..8 {
+        let edge = |index, outer| {
+            let t = index as f32 / 8.0;
+            let angle = (t - 0.5) * 1.75;
+            let taper = (std::f32::consts::PI * t).sin().max(0.0);
+            let radius = if outer { 0.82 } else { 0.82 - 0.11 * taper };
+            [radius * angle.sin(), 0.0, -radius * angle.cos()]
+        };
+        let a = edge(segment, false);
+        let b = edge(segment, true);
+        let c = edge(segment + 1, true);
+        let d = edge(segment + 1, false);
+        slash.extend([a, b, c, a, c, d]);
+    }
     commands.insert_resource(MinionAssets {
         hull: meshes.add(Sphere::new(0.5).mesh().ico(0).expect("valid icosphere")),
         fin: meshes.add(Cuboid::new(0.24, 0.09, 0.32)),
         crystal: meshes.add(Cuboid::new(0.17, 0.17, 0.17)),
         striker: meshes.add(Cuboid::new(0.22, 0.13, 0.46)),
-        spark: meshes.add(Cuboid::new(0.04, 0.20, 0.04)),
+        spark: meshes.add(Cuboid::new(0.06, 0.24, 0.06)),
+        slash: meshes.add(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; slash.len()])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, slash),
+        ),
         armor: materials.add(Color::srgb(0.23, 0.33, 0.36)),
+        slash_glow: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.75, 0.94, 1.0),
+            emissive: LinearRgba::rgb(1.4, 2.9, 3.5),
+            cull_mode: None,
+            unlit: true,
+            ..default()
+        }),
         hot_armor: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.69, 0.32),
             emissive: LinearRgba::rgb(2.5, 0.62, 0.08),
@@ -201,6 +239,13 @@ fn present_minions(
                     MeshMaterial3d(assets.lenses[team_index].clone()),
                     Transform::from_xyz(0.0, 0.0, -0.27),
                 ));
+                body.spawn((
+                    MinionSlash,
+                    Mesh3d(assets.slash.clone()),
+                    MeshMaterial3d(assets.slash_glow.clone()),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                ));
                 for side in [-1.0, 1.0] {
                     body.spawn((
                         MinionFin(side),
@@ -232,21 +277,22 @@ fn clear_hits(game: Res<Game>, mut hits: ResMut<MinionCombatCues>) {
 fn record_hits(game: Res<Game>, mut hits: ResMut<MinionCombatCues>) {
     let now = game.0.time;
     hits.0.retain(|_, cue| {
-        [cue.hit, cue.landed]
+        [cue.hit, cue.swing.map(|(at, _)| at)]
             .into_iter()
             .flatten()
             .any(|at| now - at < 0.28)
     });
     for event in &game.0.events {
-        if let SimEvent::Damage(damage) = event {
-            if let Combatant::Minion { id, .. } = damage.source {
-                hits.0.entry(id).or_default().landed = Some(now);
+        match *event {
+            SimEvent::MinionStrike { id, landed } => {
+                hits.0.entry(id).or_default().swing = Some((now, landed));
             }
-            if damage.amount > 0.0
-                && let Combatant::Minion { id, .. } = damage.target
-            {
-                hits.0.entry(id).or_default().hit = Some(now);
+            SimEvent::Damage(damage) if damage.amount > 0.0 => {
+                if let Combatant::Minion { id, .. } = damage.target {
+                    hits.0.entry(id).or_default().hit = Some(now);
+                }
             }
+            _ => {}
         }
     }
 }
@@ -276,11 +322,14 @@ fn animate_combat(
         };
         let cue = hits.0.get(&model.id);
         let hit = pulse(cue.and_then(|cue| cue.hit), 0.22);
-        let contact = pulse(cue.and_then(|cue| cue.landed), 0.13);
+        let swing = cue.and_then(|cue| cue.swing);
+        let released = pulse(swing.map(|(at, _)| at), 0.15);
+        let landed = swing.is_some_and(|(_, landed)| landed);
+        let contact = if landed { released } else { 0.0 };
         let unit = game.0.minions().iter().find(|unit| unit.id() == model.id);
         let pose = unit.map_or(0.0, |unit| unit.attack_pose(before_tick));
-        let attack = if contact > 0.0 {
-            pose.max(contact)
+        let attack = if released > 0.0 {
+            pose.max(released)
         } else {
             pose
         };
@@ -289,7 +338,7 @@ fn animate_combat(
         let recoil = hit * (hit * std::f32::consts::TAU).cos();
         let alert = unit.is_some_and(|unit| unit.focused_hero().is_some());
         for child in children.iter() {
-            let Ok((mut pose, mut visibility, fin, striker, spark, hull, eye, mut material)) =
+            let Ok((mut pose, mut visibility, fin, striker, spark, slash, hull, eye, mut material)) =
                 parts.get_mut(child)
             else {
                 continue;
@@ -309,6 +358,18 @@ fn animate_combat(
                     1.0 + 0.4 * contact,
                     0.43 + 0.57 * thrust,
                 );
+            }
+            if slash {
+                *visibility = if released > 0.0 {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                let progress = 1.0 - released;
+                let width = if landed { 1.0 } else { 0.66 };
+                pose.translation = Vec3::new(0.0, 0.12 + progress * 0.14, -progress * 0.20);
+                pose.rotation = Quat::from_rotation_z(0.26 - progress * 0.52);
+                pose.scale = Vec3::new(width * released.sqrt(), 1.0, 0.78 + 0.26 * progress);
             }
             if let Some(spark) = spark {
                 *visibility = if hit > 0.0 {

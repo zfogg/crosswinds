@@ -226,6 +226,7 @@ pub enum SimEvent {
     AttackStarted,
     AttackCanceled,
     AttackReleased,
+    MinionStrike { id: u32, landed: bool },
     AbilityStarted(AbilityId),
     AbilityReleased(AbilityId),
     AbilityCanceled(AbilityId),
@@ -973,8 +974,17 @@ impl MatchState {
 
     fn defend_attacked_heroes(&mut self, first_event: usize) {
         for event in &self.events[first_event..] {
-            if let SimEvent::Damage(damage) = *event {
-                self.waves.defend_hero(self.map, damage);
+            if let SimEvent::Damage(damage) = *event
+                && let Combatant::Hero { team, .. } = damage.source
+            {
+                let attacker = if self.hero.team == team {
+                    &self.hero
+                } else {
+                    &self.enemy
+                };
+                if attacker.is_alive() {
+                    self.waves.defend_hero(self.map, damage, attacker.position);
+                }
             }
         }
     }

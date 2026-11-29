@@ -250,6 +250,8 @@ fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
     }
     assert!(state.anchor.is_open());
     state.hero.position = Vec3::new(0.0, 1.0, 0.0);
+    // Isolate the lane push from the separate hero-defense behavior.
+    state.enemy.health = 0.0;
     let tower = state
         .towers()
         .iter()
