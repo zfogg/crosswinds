@@ -223,9 +223,9 @@ pub enum SimEvent {
     Damage(Damage),
     ProjectileImpact(ProjectileImpact),
     AttackResolved(AttackResolution),
-    AttackStarted,
-    AttackCanceled,
-    AttackReleased,
+    AttackStarted { source: Combatant, position: Vec3 },
+    AttackCanceled { source: Combatant },
+    AttackReleased { source: Combatant, position: Vec3 },
     MinionStrike { id: u32, landed: bool },
     AbilityStarted(AbilityId),
     AbilityReleased(AbilityId),
@@ -242,6 +242,12 @@ pub enum SimEvent {
     ShieldApplied,
     ZoneCreated,
     ShockwaveReleased,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BasicWindupView {
+    pub direction: Vec3,
+    pub progress: f32,
 }
 
 #[derive(Debug)]
@@ -463,10 +469,17 @@ impl MatchState {
         };
     }
 
-    pub fn attack_windup_fraction(&self) -> Option<f32> {
-        self.pending_attack
-            .as_ref()
-            .map(|attack| 1.0 - (attack.remaining / attack.duration).clamp(0.0, 1.0))
+    pub fn basic_windup(&self, team: Team, seconds_before_tick: f32) -> Option<BasicWindupView> {
+        let attack = if team == self.hero.team {
+            self.pending_attack.as_ref()
+        } else {
+            self.bot_attack.as_ref()
+        }?;
+        let remaining = attack.remaining + seconds_before_tick.max(0.0);
+        Some(BasicWindupView {
+            direction: attack.direction,
+            progress: 1.0 - (remaining / attack.duration).clamp(0.0, 1.0),
+        })
     }
 
     fn advance_basic_attack(&mut self, team: Team, dt: f32) {
@@ -477,8 +490,10 @@ impl MatchState {
             (&self.enemy, &mut self.bot_attack)
         };
         if !actor.is_alive() {
-            if pending.take().is_some() && is_player {
-                self.events.push(SimEvent::AttackCanceled);
+            if pending.take().is_some() {
+                self.events.push(SimEvent::AttackCanceled {
+                    source: actor.combatant(),
+                });
             }
             return;
         }
@@ -495,9 +510,10 @@ impl MatchState {
         } else {
             (&self.enemy, &mut self.hero)
         };
-        if is_player {
-            self.events.push(SimEvent::AttackReleased);
-        }
+        self.events.push(SimEvent::AttackReleased {
+            source: attacker.combatant(),
+            position: attacker.position,
+        });
         if attacker.definition.id != HeroId::Brann {
             self.bolts.push(Bolt::basic(attacker, direction));
             return;

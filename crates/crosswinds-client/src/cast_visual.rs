@@ -1,5 +1,8 @@
 use bevy::prelude::*;
-use crosswinds_sim::{AbilityId, CastView, HeroId, MatchState, PlacementPreview, Terrain};
+use crosswinds_sim::{
+    AbilityId, BasicWindupView, CastView, HeroId, MatchState, PROJECTILE_RADIUS, PlacementPreview,
+    Terrain,
+};
 
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_reticle};
 
@@ -17,6 +20,13 @@ pub(crate) fn present(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
+    if let Some(windup) = game.basic_windup(game.enemy.team, before_tick) {
+        let origin = previous.enemy.lerp(
+            Vec3::from_array(game.enemy.position.to_array()),
+            fixed.overstep_fraction(),
+        );
+        draw_enemy_windup(&mut gizmos, origin, windup, bridge);
+    }
     if let Some(cast) = game.cast_view(before_tick).filter(|cast| cast.windup) {
         if let Some(placement) = cast.ground {
             let color = if placement.ready {
@@ -48,6 +58,28 @@ pub(crate) fn present(
             Color::srgb(0.99, 0.41, 0.24)
         };
         draw_placement(&mut gizmos, game, ability, placement, color);
+    }
+}
+
+fn draw_enemy_windup(gizmos: &mut Gizmos, origin: Vec3, windup: BasicWindupView, bridge: bool) {
+    let aim = Vec3::from_array(windup.direction.to_array());
+    let end = origin + aim * (1.0 + 1.3 * windup.progress);
+    let clear = Terrain::gale_reach()
+        .sphere_cast_in_match(origin.to_array(), end.to_array(), PROJECTILE_RADIUS, bridge)
+        .unwrap_or(1.0);
+    let tip = origin.lerp(end, clear);
+    let charge = origin.lerp(tip, 0.42);
+    let color = Color::srgba(1.0, 0.42 + 0.37 * windup.progress, 0.16, 0.85);
+    gizmos.line(charge, tip, color);
+    let rotation = Quat::from_rotation_arc(Vec3::Z, aim);
+    gizmos.circle(
+        Isometry3d::new(charge, rotation),
+        0.27 - 0.15 * windup.progress,
+        color,
+    );
+    for offset in [-0.24_f32, 0.24] {
+        let side = rotation * Vec3::X * offset * (1.0 - 0.55 * windup.progress);
+        gizmos.line(charge + side, tip, color.with_alpha(0.65));
     }
 }
 

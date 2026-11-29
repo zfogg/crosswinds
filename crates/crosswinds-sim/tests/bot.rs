@@ -23,6 +23,54 @@ fn bot_shoots_through_the_normal_projectile_loop() {
 }
 
 #[test]
+fn bot_windup_announces_the_direction_of_the_released_bolt() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(1.0, 1.0, 0.0);
+    let mut direction = None;
+    for _ in 0..60 * 6 {
+        game.tick(DT);
+        if game.events.iter().any(|event| {
+            matches!(
+                event,
+                SimEvent::AttackStarted {
+                    source: Combatant::Hero {
+                        team: Team::Gale,
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) {
+            let windup = game.basic_windup(Team::Gale, 0.0).unwrap();
+            assert!(windup.progress < 0.2);
+            assert!(game.basic_windup(Team::Tide, 0.0).is_none());
+            direction = Some(windup.direction);
+        }
+        if game.events.iter().any(|event| {
+            matches!(
+                event,
+                SimEvent::AttackReleased {
+                    source: Combatant::Hero {
+                        team: Team::Gale,
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) {
+            let shot = game
+                .projectile_frames()
+                .find(|shot| shot.team == Team::Gale)
+                .unwrap();
+            assert_eq!(Vec3::from_array(shot.direction), direction.unwrap());
+            assert!(game.basic_windup(Team::Gale, 0.0).is_none());
+            return;
+        }
+    }
+    panic!("the bot never released its basic attack");
+}
+
+#[test]
 fn bot_leads_a_player_strafing_across_its_aim() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(1.0, 1.0, -3.5);

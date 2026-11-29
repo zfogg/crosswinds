@@ -388,7 +388,15 @@ fn present_actors(
                 transform.rotation = heading * Quat::from_rotation_z(-lean);
             }
             Actor::Enemy => {
-                transform.look_to(Vec3::from_array(state.facing.to_array()), Vec3::Y);
+                let facing = Vec3::from_array(state.facing.to_array());
+                if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
+                    let aim = Vec3::from_array(windup.direction.to_array()).with_y(0.0);
+                    let heading = aim.try_normalize().unwrap_or(facing);
+                    transform.look_to(heading, Vec3::Y);
+                    transform.rotate_local_z(-0.25 * windup.progress);
+                } else {
+                    transform.look_to(facing, Vec3::Y);
+                }
             }
         }
         standing_rotations[index] = transform.rotation;
@@ -730,7 +738,7 @@ mod input_tests {
             app.world()
                 .resource::<Game>()
                 .0
-                .attack_windup_fraction()
+                .basic_windup(Team::Tide, 0.0)
                 .is_some()
         );
         for (key_code, label, ability) in [

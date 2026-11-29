@@ -28,15 +28,28 @@ fn melee_damage_lands_once_at_the_end_of_windup() {
     let windup = game.hero.definition.attack_windup;
     assert!(game.apply_command(MatchCommand::BasicAttack));
     assert!(!game.apply_command(MatchCommand::BasicAttack));
-    assert!(game.events.contains(&SimEvent::AttackStarted));
+    assert!(
+        game.events
+            .iter()
+            .any(|event| matches!(event, SimEvent::AttackStarted { .. }))
+    );
 
     game.tick(windup * 0.5);
     assert_eq!(game.enemy.health, before);
-    assert!(!game.events.contains(&SimEvent::AttackReleased));
+    assert!(
+        !game
+            .events
+            .iter()
+            .any(|event| matches!(event, SimEvent::AttackReleased { .. }))
+    );
     game.tick(windup * 0.5);
     let after = before - game.hero.definition.attack_damage;
     assert_eq!(game.enemy.health, after);
-    assert!(game.events.contains(&SimEvent::AttackReleased));
+    assert!(
+        game.events
+            .iter()
+            .any(|event| matches!(event, SimEvent::AttackReleased { .. }))
+    );
     assert!(common::resolved(&game, AttackOutcome::Hit));
     game.tick(1.0 / 60.0);
     assert_eq!(game.enemy.health, after);

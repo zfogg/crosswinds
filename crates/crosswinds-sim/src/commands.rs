@@ -105,9 +105,10 @@ impl MatchState {
                 {
                     return false;
                 }
-                if is_player {
-                    self.events.push(SimEvent::AttackStarted);
-                }
+                self.events.push(SimEvent::AttackStarted {
+                    source: hero.combatant(),
+                    position: hero.position,
+                });
                 true
             }
             MatchCommand::Cast { ability } if is_player => self.cast(ability),

@@ -83,7 +83,24 @@ pub(crate) fn play(
     let position = Vec3::from_array(game.0.hero.position.to_array());
     for event in &game.0.events {
         let (index, gain) = match event {
-            SimEvent::AttackReleased => (0, 0.50),
+            SimEvent::AttackStarted {
+                source,
+                position: origin,
+            } if *source != player => (
+                10,
+                0.53 * nearby_attack(origin.distance(game.0.hero.position)),
+            ),
+            SimEvent::AttackReleased {
+                source,
+                position: origin,
+            } => {
+                let gain = if *source == player {
+                    0.50
+                } else {
+                    0.46 * nearby_attack(origin.distance(game.0.hero.position))
+                };
+                (0, gain)
+            }
             SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
             SimEvent::AbilityReleased(_) => (4, 0.60),
             SimEvent::AbilityStarted(_) => (10, 0.40),
@@ -116,6 +133,10 @@ pub(crate) fn play(
     }
 }
 
+fn nearby_attack(distance: f32) -> f32 {
+    (1.0 - distance / 16.0).max(0.0)
+}
+
 fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (usize, f32) {
     let (index, gain) = match attack.outcome {
         AttackOutcome::Hit => (1, 0.58),
@@ -126,7 +147,7 @@ fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (u
         return (index, gain);
     }
     let distance = position.distance(Vec3::from_array(attack.position.to_array()));
-    let nearby = (1.0 - distance / 16.0).max(0.0);
+    let nearby = nearby_attack(distance);
     let background = if attack.outcome == AttackOutcome::Missed {
         0.0
     } else {
