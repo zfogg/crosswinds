@@ -48,11 +48,31 @@ fn bridge_closure_bars_entry_and_lets_occupants_leave() {
     assert!(map.on_bridge(game.hero.position));
     game.tick(0.5);
     assert!(game.events.contains(&SimEvent::AnchorClosed));
-    for _ in 0..270 {
+    for _ in 0..700 {
         game.apply_command(across);
+        if game.hero.position.distance(right) < 1.0 {
+            break;
+        }
     }
     assert!(!map.on_bridge(game.hero.position));
     assert!(game.hero.position.distance(right) < 4.0);
+}
+
+#[test]
+fn shortcut_landings_join_high_road_and_low_docks_outside_tower_cover() {
+    let game = MatchState::new(HeroId::Sable);
+    let map = Terrain::gale_reach();
+    let [high, docks] = map.shortcut_endpoints();
+    for (landing, lane_index) in [(high, 0), (docks, 2)] {
+        let lane = &map.lanes[lane_index];
+        assert!(map.connections.iter().any(|path| {
+            path.contains(&landing.to_array())
+                && path.iter().any(|point| lane.waypoints.contains(point))
+        }));
+        assert!(game.towers().iter().all(|tower| {
+            tower.position.distance(landing + Vec3::Y) > tower.attack_range() + 2.5
+        }));
+    }
 }
 
 #[test]
@@ -80,7 +100,7 @@ fn opposite_waves_meet_on_each_of_the_three_elevations() {
     let mut game = MatchState::new(HeroId::Sable);
     game.anchor = AnchorState::Cooling { remaining: 90.0 };
     let mut engagements = [false; 3];
-    for _ in 0..60 * 42 {
+    for _ in 0..60 * 70 {
         game.tick(DT);
         for event in &game.events {
             if let SimEvent::Damage(hit) = event

@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn gale_reach_routes_have_distinct_lengths_and_continuous_support() {
         let map = Terrain::gale_reach();
-        assert!(map.bounds[0] >= 100.0 && map.bounds[1] >= 75.0);
+        assert!(map.bounds[0] >= 175.0 && map.bounds[1] >= 140.0);
         let mut lengths = Vec::new();
         let mut blocked = Vec::new();
         for (index, lane) in map.lanes.iter().enumerate() {
@@ -399,9 +399,19 @@ mod tests {
             }
         }
         assert!(blocked.is_empty(), "{}", blocked.join("\n"));
-        let side = Vec3::new(-19.0, 5.0, -35.0);
-        let shortcut_attempt = map.move_capsule(side, Vec3::Z * 20.0, false, false);
-        assert!(shortcut_attempt.distance(side) < 7.0);
+        assert!(lengths[1] >= 145.0, "{lengths:?}");
+        for (lane, edge, direction) in [
+            (0, 2, Vec3::Z),
+            (0, 7, Vec3::NEG_Z),
+            (2, 2, Vec3::NEG_Z),
+            (2, 7, Vec3::Z),
+        ] {
+            let points = &map.lanes[lane].waypoints;
+            let side = Vec3::from_array(points[edge]).lerp(Vec3::from_array(points[edge + 1]), 0.5)
+                + Vec3::Y;
+            let reached = map.move_capsule(side, direction * 45.0, false, false);
+            assert!(reached.distance(side) < 8.0, "{side} to {reached}");
+        }
     }
 
     #[test]

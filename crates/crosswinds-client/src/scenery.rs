@@ -41,14 +41,14 @@ pub(crate) fn build_coast(
         ..default()
     });
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(240.0, 240.0))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(420.0, 420.0))),
         MeshMaterial3d(sea),
         Transform::from_xyz(0.0, -5.1, 0.0),
     ));
 
     for i in 0..14 {
         let angle = i as f32 * std::f32::consts::TAU / 14.0;
-        let distance = 58.0 + 33.0 * noise(i * 71);
+        let distance = 1.15 * map.bounds[0].hypot(map.bounds[1]) * 0.5 + 33.0 * noise(i * 71);
         let height = 5.0 + 14.0 * noise(i * 139);
         shape(
             commands,
@@ -243,7 +243,8 @@ fn dress_routes(
             }
         }
     }
-    let court = Vec3::from_array(map.anchor.position);
+    let stormway = &map.lanes[1].waypoints;
+    let court = Vec3::from_array(stormway[stormway.len() / 2]);
     for side in [-1.0, 1.0] {
         shape(
             commands,
