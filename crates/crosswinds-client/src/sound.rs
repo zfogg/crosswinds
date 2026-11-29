@@ -6,15 +6,20 @@ use crate::{Game, settings::ClientSettings};
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; 7]);
 
-pub(crate) fn load(mut commands: Commands, assets: Res<AssetServer>) {
+pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
+    let mut cue = |bytes: &'static [u8]| {
+        assets.add(AudioSource {
+            bytes: bytes.into(),
+        })
+    };
     commands.insert_resource(CombatSounds([
-        assets.load("audio/release.ogg"),
-        assets.load("audio/hit.ogg"),
-        assets.load("audio/miss.ogg"),
-        assets.load("audio/cover.ogg"),
-        assets.load("audio/ability.ogg"),
-        assets.load("audio/rank.ogg"),
-        assets.load("audio/anchor.ogg"),
+        cue(include_bytes!("../../../assets/audio/release.ogg")),
+        cue(include_bytes!("../../../assets/audio/hit.ogg")),
+        cue(include_bytes!("../../../assets/audio/miss.ogg")),
+        cue(include_bytes!("../../../assets/audio/cover.ogg")),
+        cue(include_bytes!("../../../assets/audio/ability.ogg")),
+        cue(include_bytes!("../../../assets/audio/rank.ogg")),
+        cue(include_bytes!("../../../assets/audio/anchor.ogg")),
     ]));
 }
 
@@ -45,6 +50,32 @@ pub(crate) fn play(
                 AudioPlayer::new(sounds.0[index].clone()),
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * gain)),
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::audio::Decodable;
+
+    use super::*;
+
+    #[test]
+    fn shipped_cues_decode_without_an_asset_directory() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .add_systems(Startup, load);
+        app.update();
+        let sounds = app.world().resource::<CombatSounds>();
+        let assets = app.world().resource::<Assets<AudioSource>>();
+        for cue in &sounds.0 {
+            assert!(
+                assets
+                    .get(cue)
+                    .unwrap()
+                    .decoder()
+                    .any(|sample| sample != 0.0)
+            );
         }
     }
 }
