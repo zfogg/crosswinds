@@ -215,7 +215,7 @@ fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
 #[test]
 fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
     let mut state = MatchState::on_map(HeroId::Brann, common::arena());
-    let site = &common::arena().anchor;
+    let site = common::arena().anchor();
     state.hero.position = glam::Vec3::from_array(site.position) + glam::Vec3::Y;
     for _ in 0..180 {
         state.tick(1.0 / 60.0);

@@ -46,7 +46,7 @@ impl Bot {
                     .heading(map, bot.position, home, anchor.is_open()),
             );
         }
-        let shrine = Vec3::from_array(map.anchor.position) + Vec3::Y;
+        let shrine = Vec3::from_array(map.anchor().position) + Vec3::Y;
         let contest = matches!(
             anchor,
             AnchorState::Capturing {
@@ -55,7 +55,7 @@ impl Bot {
             }
         );
         let player_distance = bot.position.distance(player.position);
-        if contest && bot.position.distance(shrine) > map.anchor.radius * 0.8 {
+        if contest && bot.position.distance(shrine) > map.anchor().radius * 0.8 {
             return Order::Move(self.navigation.heading(
                 map,
                 bot.position,

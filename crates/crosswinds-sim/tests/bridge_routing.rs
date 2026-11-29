@@ -9,7 +9,7 @@ const DT: f32 = 1.0 / 60.0;
 fn uncontested_capture_schedules_the_opening_for_the_next_tick() {
     let mut game = MatchState::new(HeroId::Sable);
     let map = Terrain::gale_reach();
-    let site = &map.anchor;
+    let site = map.anchor();
     let capture_position = Vec3::from_array(site.position) + Vec3::Y;
     game.hero.position = capture_position;
     game.enemy.position = capture_position;

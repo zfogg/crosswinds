@@ -1,4 +1,3 @@
-use avian3d::prelude::*;
 use bevy::{
     input::InputSystems,
     pbr::{DistanceFog, FogFalloff},
@@ -6,8 +5,7 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    AbilityId, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HERO_RESPAWN_SECONDS, HeroId,
-    MatchCommand, MatchOutcome, MatchState, Team, Terrain,
+    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchOutcome, MatchState, Team, Terrain,
 };
 
 mod avatar;
@@ -55,8 +53,6 @@ enum Actor {
 }
 
 #[derive(Component)]
-struct PlayerCollider;
-#[derive(Component)]
 struct CameraRig;
 #[derive(Component)]
 struct MatchHud;
@@ -76,7 +72,6 @@ fn main() {
                 primary_window: Some(settings.window()),
                 ..default()
             }),
-            PhysicsPlugins::default(),
             menu::MatchMenu,
             settings_menu::SettingsMenu,
             hud::CombatHud,
@@ -201,19 +196,15 @@ fn setup(
     for deck in terrain.decks() {
         let [width, height, depth] = deck.size.to_array();
         commands.spawn((
-            RigidBody::Static,
-            Collider::cuboid(width, height, depth),
             Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
             MeshMaterial3d(island.clone()),
             Transform::from_translation(Vec3::from_array(deck.center.to_array()))
                 .with_rotation(Quat::from_array(deck.rotation.to_array())),
         ));
     }
-    for solid in &terrain.cover {
+    for solid in terrain.cover() {
         let [width, height, depth] = solid.size;
         commands.spawn((
-            RigidBody::Static,
-            Collider::cuboid(width, height, depth),
             Mesh3d(meshes.add(Cuboid::new(width, height, depth))),
             MeshMaterial3d(cover.clone()),
             Transform::from_translation(Vec3::from_array(solid.center)),
@@ -243,12 +234,6 @@ fn setup(
         }
     }
     avatar::spawn_avatars(&mut commands, &mut meshes, &mut materials);
-    commands.spawn((
-        PlayerCollider,
-        RigidBody::Kinematic,
-        Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
-        Transform::from_translation(Vec3::from_array(terrain.hero_spawn(Team::Tide).to_array())),
-    ));
 }
 
 fn sample_input(
@@ -351,7 +336,6 @@ fn tick(
     mut game: ResMut<Game>,
     mut input: ResMut<PlayerInput>,
     mut previous: ResMut<PreviousPositions>,
-    mut collider: Query<&mut Transform, With<PlayerCollider>>,
     mut screen: ResMut<NextState<Screen>>,
 ) {
     *previous = positions(&game.0);
@@ -368,9 +352,6 @@ fn tick(
     });
     for command in input.pending.drain(..) {
         game.0.apply_command(command);
-    }
-    if let Ok(mut transform) = collider.single_mut() {
-        transform.translation = Vec3::from_array(game.0.hero.position.to_array());
     }
 }
 
@@ -640,7 +621,7 @@ fn present_bridge(
     mut meshes: Query<&mut Visibility, With<ShortcutDeck>>,
     mut gizmos: Gizmos,
 ) {
-    let site = &Terrain::gale_reach().anchor;
+    let site = Terrain::gale_reach().anchor();
     let anchor = Vec3::from_array(site.position) + Vec3::Y * 0.075;
     let open = game.0.anchor.is_open();
     let color = if open {

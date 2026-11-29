@@ -1,0 +1,185 @@
+use std::{fmt, sync::Mutex};
+
+use avian3d::{
+    collider_tree::{ColliderTreeProxy, ColliderTreeProxyFlags, ColliderTrees},
+    math::Dir,
+    prelude::{
+        Collider, CollisionLayers, LayerMask, Position, Rotation, ShapeCastConfig, SimpleCollider,
+        SpatialQuery, SpatialQueryFilter,
+    },
+};
+use bevy_ecs::{system::SystemState, world::World};
+use glam::{Quat, Vec3};
+
+use crate::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain};
+
+const COVER: u32 = 1 << 0;
+const DECK: u32 = 1 << 1;
+const SHORTCUT: u32 = 1 << 2;
+const ANCHOR: u32 = 1 << 3;
+
+#[derive(Clone, Copy)]
+pub(crate) enum GroundedBody {
+    Hero,
+    Minion,
+}
+
+pub(crate) struct SweepHit {
+    pub fraction: f32,
+    pub normal: Vec3,
+}
+
+pub(crate) struct TerrainQueries {
+    world: World,
+    query: Mutex<SystemState<SpatialQuery<'static, 'static>>>,
+    hero: Collider,
+    minion: Collider,
+}
+
+impl fmt::Debug for TerrainQueries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TerrainQueries").finish_non_exhaustive()
+    }
+}
+
+impl TerrainQueries {
+    pub fn new(map: &Terrain) -> Self {
+        let mut world = World::new();
+        let mut trees = ColliderTrees::default();
+        let mut insert = |center: Vec3, rotation: Quat, collider: Collider, layer: u32| {
+            let aabb = collider.aabb(center, rotation);
+            let layers = CollisionLayers::new(layer, LayerMask::ALL);
+            let entity = world
+                .spawn((Position(center), Rotation(rotation), aabb, layers, collider))
+                .id();
+            trees.static_tree.add_proxy(
+                aabb.into(),
+                ColliderTreeProxy {
+                    collider: entity,
+                    body: None,
+                    layers,
+                    flags: if layer == ANCHOR {
+                        ColliderTreeProxyFlags::SENSOR
+                    } else {
+                        ColliderTreeProxyFlags::empty()
+                    },
+                },
+            );
+        };
+        for (deck, layer) in map
+            .decks()
+            .iter()
+            .map(|deck| (deck, DECK))
+            .chain(std::iter::once((map.shortcut(), SHORTCUT)))
+        {
+            let [width, height, length] = deck.size.to_array();
+            insert(
+                deck.center,
+                deck.rotation,
+                Collider::cuboid(width, height, length),
+                layer,
+            );
+        }
+        for cover in map.cover() {
+            let [width, height, length] = cover.size;
+            insert(
+                Vec3::from_array(cover.center),
+                Quat::IDENTITY,
+                Collider::cuboid(width, height, length),
+                COVER,
+            );
+        }
+        let anchor = map.anchor();
+        insert(
+            Vec3::from_array(anchor.position),
+            Quat::IDENTITY,
+            Collider::cylinder(anchor.radius, 4.0),
+            ANCHOR,
+        );
+        // Static map geometry can be indexed once without running Avian's physics schedule.
+        trees.static_tree.rebuild_full();
+        world.insert_resource(trees);
+        let query = Mutex::new(SystemState::new(&mut world));
+        Self {
+            world,
+            query,
+            hero: Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
+            minion: Collider::sphere(MINION_RADIUS),
+        }
+    }
+
+    pub fn sweep_sphere(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        radius: f32,
+        include_shortcut: bool,
+    ) -> Option<f32> {
+        let mask = COVER | DECK | if include_shortcut { SHORTCUT } else { 0 };
+        let sphere = Collider::sphere(radius);
+        if step == Vec3::ZERO {
+            return self.with_query(|query| {
+                let mut hit = None;
+                query.shape_intersections_callback(
+                    &sphere,
+                    start,
+                    Quat::IDENTITY,
+                    &SpatialQueryFilter::from_mask(mask),
+                    |_| {
+                        hit = Some(0.0);
+                        false
+                    },
+                );
+                hit
+            });
+        }
+        self.sweep(&sphere, start, step, mask)
+            .map(|hit| hit.fraction)
+    }
+
+    pub fn sweep_motion(&self, body: GroundedBody, start: Vec3, step: Vec3) -> Option<SweepHit> {
+        let shape = match body {
+            GroundedBody::Hero => &self.hero,
+            GroundedBody::Minion => &self.minion,
+        };
+        self.sweep(shape, start, step, COVER)
+    }
+
+    pub fn anchor_contains(&self, point: Vec3) -> bool {
+        self.with_query(|query| {
+            let mut inside = false;
+            query.point_intersections_callback(
+                point,
+                &SpatialQueryFilter::from_mask(ANCHOR),
+                |_| {
+                    inside = true;
+                    false
+                },
+            );
+            inside
+        })
+    }
+
+    fn sweep(&self, shape: &Collider, start: Vec3, step: Vec3, mask: u32) -> Option<SweepHit> {
+        let (direction, distance) = Dir::new_and_length(step).ok()?;
+        let hit = self.with_query(|query| {
+            query.cast_shape(
+                shape,
+                start,
+                Quat::IDENTITY,
+                direction,
+                &ShapeCastConfig::from_max_distance(distance.next_up()),
+                &SpatialQueryFilter::from_mask(mask),
+            )
+        })?;
+        Some(SweepHit {
+            fraction: hit.distance / distance,
+            normal: hit.normal1,
+        })
+    }
+
+    fn with_query<T>(&self, run: impl FnOnce(SpatialQuery<'_, '_>) -> T) -> T {
+        let mut state = self.query.lock().expect("terrain query lock poisoned");
+        run(state.get(&self.world).expect("static terrain query world"))
+    }
+}

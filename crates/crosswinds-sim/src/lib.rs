@@ -12,6 +12,7 @@ pub use brann::Shockwave;
 mod casting;
 use casting::AbilityAction;
 pub use casting::CastView;
+mod collision;
 mod combat_body;
 mod decks;
 mod hit_geometry;
@@ -415,7 +416,7 @@ impl MatchState {
         });
         self.anchor.update(
             dt,
-            &self.map.anchor,
+            self.map,
             (self.hero.health > 0.0).then_some(self.hero.position),
             (self.enemy.health > 0.0).then_some(self.enemy.position),
             &mut self.events,

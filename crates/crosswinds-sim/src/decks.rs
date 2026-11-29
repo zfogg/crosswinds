@@ -1,11 +1,5 @@
 use glam::{Mat3, Quat, Vec3};
-use parry3d::{
-    math::Vector,
-    shape::{Ball, Cuboid},
-};
 use serde::Deserialize;
-
-use crate::terrain::cast_fraction;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DeckSpec {
@@ -22,7 +16,6 @@ pub struct Deck {
     pub size: Vec3,
     top: Vec3,
     normal: Vec3,
-    radius: f32,
     extent_x: f32,
     extent_z: f32,
 }
@@ -49,7 +42,6 @@ impl Deck {
             size,
             top,
             normal,
-            radius: size.length() * 0.5,
             extent_x: (right.x.abs() * size.x + forward.x.abs() * size.z) * 0.5 + 0.0001,
             extent_z: (right.z.abs() * size.x + forward.z.abs() * size.z) * 0.5 + 0.0001,
         }
@@ -65,21 +57,5 @@ impl Deck {
         let local = self.rotation.conjugate() * (point.with_y(height) - self.top);
         (local.x.abs() <= self.size.x * 0.5 + 0.0001 && local.z.abs() <= self.size.z * 0.5 + 0.0001)
             .then_some(height)
-    }
-
-    pub(crate) fn sweep_sphere(&self, from: Vec3, step: Vec3, radius: f32) -> Option<f32> {
-        let offset = from - self.center;
-        let bound = self.radius + step.length() + radius;
-        if offset.length_squared() > bound * bound {
-            return None;
-        }
-        let inverse = self.rotation.conjugate();
-        cast_fraction(
-            inverse * offset,
-            inverse * step,
-            &Ball::new(radius),
-            Vec3::ZERO,
-            &Cuboid::new(Vector::from_array(self.size.to_array()) * 0.5),
-        )
     }
 }

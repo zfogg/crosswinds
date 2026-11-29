@@ -64,7 +64,7 @@ pub(crate) fn build_coast(
         );
     }
 
-    for cover in &map.cover {
+    for cover in map.cover() {
         let cover_center = Vec3::from_array(cover.center);
         let [x, y, z] = cover.size;
         for sign in [-1.0, 1.0] {

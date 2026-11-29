@@ -399,7 +399,6 @@ dependencies = [
  "itertools 0.15.0",
  "obvhs",
  "parry3d",
- "parry3d-f64",
  "smallvec",
  "thiserror 2.0.21",
  "thread_local",
@@ -2448,7 +2447,6 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crosswinds-client"
 version = "0.1.0"
 dependencies = [
- "avian3d",
  "bevy",
  "crosswinds-sim",
  "ron 0.10.1",
@@ -2465,7 +2463,9 @@ dependencies = [
 name = "crosswinds-sim"
 version = "0.1.0"
 dependencies = [
- "glam 0.29.3",
+ "avian3d",
+ "bevy_ecs",
+ "glam 0.32.1",
  "parry3d",
  "pathfinding",
  "ron 0.10.1",
@@ -2967,12 +2967,6 @@ dependencies = [
  "log",
  "xml-rs",
 ]
-
-[[package]]
-name = "glam"
-version = "0.29.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
 
 [[package]]
 name = "glam"
@@ -4509,41 +4503,12 @@ dependencies = [
  "num-derive",
  "num-traits",
  "ordered-float",
- "rayon",
  "rstar",
  "simba",
  "slab",
  "smallvec",
  "spade",
  "static_assertions",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "parry3d-f64"
-version = "0.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1f331c2ecfa5c34dfe379eff7efb824e5e8cfcc933d9624d74e7f867ea696dd"
-dependencies = [
- "approx",
- "arrayvec",
- "bitflags 2.13.2",
- "downcast-rs 2.0.2",
- "either",
- "ena",
- "foldhash 0.2.0",
- "glamx",
- "hashbrown 0.16.1",
- "log",
- "num-derive",
- "num-traits",
- "ordered-float",
- "rayon",
- "rstar",
- "simba",
- "slab",
- "smallvec",
- "spade",
  "thiserror 2.0.21",
 ]
 

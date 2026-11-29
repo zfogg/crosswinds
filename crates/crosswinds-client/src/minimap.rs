@@ -164,7 +164,7 @@ fn refresh(
             team_ink(unit.team),
         );
     }
-    let anchor = project(map, map.anchor.position);
+    let anchor = project(map, map.anchor().position);
     dot(
         pixels,
         anchor,

@@ -33,7 +33,7 @@ Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 
 
 Casts lock the aim direction or ground target when their windup starts. You can move while casting. A cast spends mana and starts its cooldown when it releases. Dying or losing a valid ground target during the windup cancels the cast for free. Recovery briefly blocks another attack or cast.
 
-The `crosswinds-sim` crate is intentionally window-free and owns match state, vitals, combat commands, XP, cores, waves, and the anchor clock. The Bevy client is a presentation shell over that model, leaving a clean seam for a future authoritative `crosswinds-server`.
+The `crosswinds-sim` crate is window-free and owns match state, combat, waves, terrain collision, and the anchor clock. Avian spatial queries run in the simulation for capsule sweeps, terrain hits, and anchor capture. The client renders the simulation's positions and outcomes.
 
 The game is written in stable Rust with the latest compatible Bevy/Avian pair: Bevy 0.19 and Avian 0.7.0. Bevy 0.20 is newer, but Avian 0.7 is currently the latest Avian release and targets Bevy 0.19; keeping the pair aligned avoids silently losing the physics API required by the match. Bevy’s wgpu renderer gives us Vulkan on Linux, Direct3D 12 and Vulkan on Windows, and Metal on macOS. Cargo builds the game and runs the tests.
 

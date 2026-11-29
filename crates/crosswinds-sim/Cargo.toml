@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+avian3d.workspace = true
+bevy_ecs.workspace = true
 glam.workspace = true
 serde.workspace = true
 ron.workspace = true

@@ -52,7 +52,7 @@ fn bot_attacks_the_wave_when_the_player_is_out_of_range() {
 fn bot_reaches_the_anchor_by_navigating_a_closed_crossing() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
-    let site = &common::arena().anchor;
+    let site = common::arena().anchor();
     for _ in 0..60 * 20 {
         game.tick(DT);
         if game.anchor.is_open() {

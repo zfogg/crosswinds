@@ -1,11 +1,15 @@
 use std::sync::{LazyLock, OnceLock};
 
-use crate::{AnchorSite, Deck, MINION_RADIUS, Team, TowerLine, decks::DeckSpec};
+use crate::{
+    AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
+    collision::{GroundedBody, TerrainQueries},
+    decks::DeckSpec,
+};
 use glam::Vec3;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
-    shape::{Ball, Capsule, Cuboid, Shape},
+    shape::Shape,
 };
 use serde::Deserialize;
 
@@ -30,12 +34,14 @@ pub struct Terrain {
     decks: OnceLock<Vec<Deck>>,
     #[serde(skip)]
     shortcut: OnceLock<Deck>,
-    pub cover: Vec<TerrainBox>,
+    #[serde(skip)]
+    queries: OnceLock<TerrainQueries>,
+    cover: Vec<TerrainBox>,
     pub lanes: Vec<Lane>,
     pub connections: Vec<Vec<[f32; 3]>>,
     pub cores: Vec<CoreSite>,
     pub towers: Vec<TowerSite>,
-    pub anchor: AnchorSite,
+    anchor: AnchorSite,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +85,22 @@ impl Terrain {
     pub fn shortcut(&self) -> &Deck {
         self.shortcut
             .get_or_init(|| Deck::from_spec(&self.anchor.shortcut))
+    }
+
+    pub fn cover(&self) -> &[TerrainBox] {
+        &self.cover
+    }
+
+    pub fn anchor(&self) -> &AnchorSite {
+        &self.anchor
+    }
+
+    fn queries(&self) -> &TerrainQueries {
+        self.queries.get_or_init(|| TerrainQueries::new(self))
+    }
+
+    pub(crate) fn anchor_contains(&self, point: Vec3) -> bool {
+        self.queries().anchor_contains(point)
     }
 
     pub fn shortcut_endpoints(&self) -> [Vec3; 2] {
@@ -147,17 +169,8 @@ impl Terrain {
     ) -> Option<f32> {
         let from = Vec3::from_array(start);
         let delta = Vec3::from_array(end) - from;
-        let ball = Ball::new(radius);
-        self.decks()
-            .iter()
-            .chain(bridge_open.then(|| self.shortcut()))
-            .filter_map(|deck| deck.sweep_sphere(from, delta, radius))
-            .chain(
-                self.cover.iter().filter_map(|solid| {
-                    solid.cast(from, delta, &ball).map(|hit| hit.time_of_impact)
-                }),
-            )
-            .min_by(f32::total_cmp)
+        self.queries()
+            .sweep_sphere(from, delta, radius, bridge_open)
     }
 
     pub fn on_bridge(&self, position: Vec3) -> bool {
@@ -178,44 +191,28 @@ impl Terrain {
         slide: bool,
         bridge_open: bool,
     ) -> Vec3 {
-        let capsule = Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, HERO_CAPSULE_RADIUS);
-        self.move_grounded(
-            start,
-            step,
-            slide,
-            bridge_open,
-            &capsule,
-            HERO_CAPSULE_RADIUS,
-            1.0,
-        )
+        self.move_grounded(start, step, slide, bridge_open, GroundedBody::Hero)
     }
 
     pub(crate) fn move_minion(&self, start: Vec3, step: Vec3) -> Vec3 {
-        let ball = Ball::new(MINION_RADIUS);
-        self.move_grounded(
-            start,
-            step,
-            true,
-            false,
-            &ball,
-            MINION_RADIUS,
-            MINION_RADIUS,
-        )
+        self.move_grounded(start, step, true, false, GroundedBody::Minion)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn move_grounded(
         &self,
         start: Vec3,
         step: Vec3,
         slide: bool,
         bridge_open: bool,
-        shape: &dyn Shape,
-        radius: f32,
-        ground_offset: f32,
+        body: GroundedBody,
     ) -> Vec3 {
-        let shortcut = (ground_offset == 1.0 && (bridge_open || self.on_bridge(start)))
-            .then(|| self.shortcut());
+        let (radius, ground_offset) = match body {
+            GroundedBody::Hero => (HERO_CAPSULE_RADIUS, 1.0),
+            GroundedBody::Minion => (MINION_RADIUS, MINION_RADIUS),
+        };
+        let shortcut = (matches!(body, GroundedBody::Hero)
+            && (bridge_open || self.on_bridge(start)))
+        .then(|| self.shortcut());
         let limit = Vec3::new(
             self.bounds[0] * 0.5 - radius,
             0.0,
@@ -231,17 +228,13 @@ impl Terrain {
             if distance <= f32::EPSILON {
                 break;
             }
-            let hit = self
-                .cover
-                .iter()
-                .filter_map(|solid| solid.cast(position, delta, shape))
-                .min_by(|a, b| a.time_of_impact.total_cmp(&b.time_of_impact));
+            let hit = self.queries().sweep_motion(body, position, delta);
             let Some(hit) = hit else {
                 return supported;
             };
-            position += delta * (hit.time_of_impact - SKIN / distance).max(0.0);
-            let normal = Vec3::new(hit.normal2.x, 0.0, hit.normal2.z).normalize_or_zero();
-            let remaining = delta * (1.0 - hit.time_of_impact);
+            position += delta * (hit.fraction - SKIN / distance).max(0.0);
+            let normal = hit.normal.with_y(0.0).normalize_or_zero();
+            let remaining = delta * (1.0 - hit.fraction);
             let tangent = remaining - normal * remaining.dot(normal).min(0.0);
             target = clip(position + tangent);
         }
@@ -309,13 +302,6 @@ impl Terrain {
     }
 }
 
-impl TerrainBox {
-    fn cast(&self, from: Vec3, delta: Vec3, shape: &dyn Shape) -> Option<ShapeCastHit> {
-        let cuboid = Cuboid::new(Vector::from_array(self.size) * 0.5);
-        cast(from, delta, shape, Vec3::from_array(self.center), &cuboid)
-    }
-}
-
 pub(crate) fn cast_fraction(
     from: Vec3,
     delta: Vec3,
@@ -351,6 +337,26 @@ fn cast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shortcut_and_anchor_are_filtered_by_query_purpose() {
+        let map = Terrain::gale_reach();
+        let anchor = Vec3::from_array(map.anchor().position);
+        assert!(map.anchor_contains(anchor + Vec3::Y));
+        assert!(!map.anchor_contains(anchor + Vec3::Y * 2.1));
+        assert!(!map.anchor_contains(anchor + Vec3::X * (map.anchor().radius + 0.1)));
+        let top = (anchor + Vec3::Y * 1.75).to_array();
+        let feet = (anchor + Vec3::Y * 0.3).to_array();
+        assert!(map.sphere_cast_in_match(top, feet, 0.1, true).is_none());
+
+        let [a, b] = map.shortcut_endpoints();
+        let span = a.lerp(b, 0.5);
+        let start = (span + Vec3::Y).to_array();
+        let end = (span - Vec3::Y).to_array();
+        assert!(map.sphere_cast_in_match(start, end, 0.1, false).is_none());
+        let bridge_hit = map.sphere_cast_in_match(start, end, 0.1, true).unwrap();
+        assert!((bridge_hit - 0.45).abs() < 0.005);
+    }
 
     #[test]
     fn gale_reach_routes_have_distinct_lengths_and_continuous_support() {
@@ -444,5 +450,32 @@ mod tests {
             .sphere_cast([0.0, 8.0, 0.0], [0.0, -3.0, 0.0], 0.1)
             .unwrap();
         assert!((0.59..0.62).contains(&hit));
+    }
+
+    #[test]
+    fn a_capsule_can_step_up_a_low_riser_but_cannot_cross_a_ledge() {
+        let mut map: Terrain =
+            Terrain::from_ron(include_str!("../testdata/combat_arena.ron")).unwrap();
+        map.cover.clear();
+        map.surfaces = [(-5.0, -1.0, 0.0), (-1.0, 3.0, 0.22), (3.0, 7.0, -0.4)]
+            .into_iter()
+            .map(|(start, end, height)| DeckSpec {
+                start: [start, height, 0.0],
+                end: [end, height, 0.0],
+                width: 4.0,
+                thickness: 0.5,
+            })
+            .collect();
+
+        let start = Vec3::new(-3.0, 1.0, 0.0);
+        let riser = map.move_capsule(start, Vec3::X * 3.0, true, false);
+        assert!(riser.distance(Vec3::new(0.0, 1.22, 0.0)) < 0.003);
+
+        let edge = map.move_capsule(riser, Vec3::X * 6.0, false, false);
+        assert!((edge.x - (3.0 - HERO_CAPSULE_RADIUS)).abs() < 0.003);
+        assert_eq!(edge.y, riser.y);
+        let below = map.move_capsule(Vec3::new(5.0, 0.6, 0.0), Vec3::NEG_X * 6.0, true, false);
+        assert!((below.x - (3.0 + HERO_CAPSULE_RADIUS)).abs() < 0.003);
+        assert!((below.y - 0.6).abs() < 0.003);
     }
 }
