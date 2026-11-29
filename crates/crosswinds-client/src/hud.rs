@@ -1,3 +1,4 @@
+use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
 use crosswinds_sim::{AnchorState, MatchCommand, TargetKind, TowerLine};
 
@@ -142,6 +143,7 @@ fn spawn(mut commands: Commands) {
                             ));
                             card.spawn((
                                 Button,
+                                Hovered::default(),
                                 RankButton(index),
                                 BackgroundColor(PANEL),
                                 Node {
@@ -316,18 +318,25 @@ fn refresh(
     }
 }
 
+type RankButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static RankButton,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+>;
+
 fn rank_buttons(
     game: Res<Game>,
     look: Res<ShoulderLook>,
     mut input: ResMut<PlayerInput>,
-    mut buttons: Query<(
-        &RankButton,
-        Ref<Interaction>,
-        &mut Node,
-        &mut BackgroundColor,
-    )>,
+    mut buttons: RankButtons,
 ) {
-    for (button, interaction, mut node, mut color) in &mut buttons {
+    for (button, hovered, pressed, mut node, mut color) in &mut buttons {
         let hero = &game.0.hero;
         let Some((ability, _)) = hero.abilities().nth(button.0) else {
             continue;
@@ -341,7 +350,7 @@ fn rank_buttons(
         if node.display != display {
             node.display = display;
         }
-        let tint = if look.hud_cursor && eligible && *interaction != Interaction::None {
+        let tint = if look.hud_cursor && eligible && (hovered.get() || pressed.is_some()) {
             Color::srgb(0.20, 0.43, 0.46)
         } else {
             PANEL
@@ -349,11 +358,7 @@ fn rank_buttons(
         if color.0 != tint {
             color.0 = tint;
         }
-        if look.hud_cursor
-            && eligible
-            && interaction.is_changed()
-            && *interaction == Interaction::Pressed
-        {
+        if look.hud_cursor && eligible && pressed.is_some_and(|state| state.is_added()) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
             });
@@ -462,7 +467,8 @@ mod tests {
             .world_mut()
             .spawn((
                 RankButton(0),
-                Interaction::Pressed,
+                Hovered::default(),
+                Pressed,
                 Node::default(),
                 BackgroundColor(PANEL),
             ))
@@ -471,7 +477,8 @@ mod tests {
         assert!(app.world().resource::<PlayerInput>().pending.is_empty());
 
         app.world_mut().resource_mut::<ShoulderLook>().hud_cursor = true;
-        *app.world_mut().get_mut::<Interaction>(button).unwrap() = Interaction::Pressed;
+        app.world_mut().entity_mut(button).remove::<Pressed>();
+        app.world_mut().entity_mut(button).insert(Pressed);
         app.update();
         let commands = std::mem::take(&mut app.world_mut().resource_mut::<PlayerInput>().pending);
         assert_eq!(commands.len(), 1);

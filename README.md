@@ -59,7 +59,7 @@ Gale Reach's coastal ambience is an embedded stereo loop. Regenerate it with Pyt
 python assets/audio/build_gale_ambience.py
 ```
 
-The game uses stable Rust, Bevy 0.19 and Avian 0.7. Cargo builds the game and runs the tests.
+The game uses stable Rust, Bevy 0.20 and Avian 0.8. Cargo builds the game and runs the tests.
 
 Crosswinds defaults to DX12 on Windows, Vulkan on Linux and Steam Deck, and Metal on macOS. Windows uses Vulkan when no hardware DX12 adapter is found. Set `WGPU_BACKEND=vulkan` in the game's environment to select Vulkan explicitly, including when a listed DX12 adapter fails to start. Bevy logs the selected adapter and backend at info level.
 

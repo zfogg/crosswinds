@@ -13,7 +13,7 @@ use crate::Game;
 pub(crate) struct StormBridge;
 
 pub(crate) const WARNING_SECONDS: f32 = 3.0;
-const SHADER: &str = "shaders/storm_bridge.wgsl";
+const SHADER: &str = "shaders/storm_bridge.wesl";
 
 impl Plugin for StormBridge {
     fn build(&self, app: &mut App) {
@@ -22,7 +22,7 @@ impl Plugin for StormBridge {
             .insert_asset(
                 PathBuf::new(),
                 Path::new(SHADER),
-                include_bytes!("../../../assets/shaders/storm_bridge.wgsl").as_slice(),
+                include_bytes!("../../../assets/shaders/storm_bridge.wesl").as_slice(),
             );
         app.add_plugins(MaterialPlugin::<BridgeMaterial>::default())
             .add_systems(Startup, spawn)
@@ -45,7 +45,7 @@ struct BridgeMaterial {
 
 impl Material for BridgeMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://shaders/storm_bridge.wgsl".into()
+        "embedded://shaders/storm_bridge.wesl".into()
     }
 
     fn enable_prepass() -> bool {

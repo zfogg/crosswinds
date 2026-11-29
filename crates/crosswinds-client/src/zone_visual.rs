@@ -11,7 +11,7 @@ use crosswinds_sim::{MatchState, PlacedZone, ZoneKind};
 
 use crate::Game;
 
-const SHADER: &str = "shaders/ione_zone.wgsl";
+const SHADER: &str = "shaders/ione_zone.wesl";
 const SECTORS: u32 = 48;
 const BANDS: u32 = 4;
 
@@ -24,7 +24,7 @@ impl Plugin for ZoneVisuals {
             .insert_asset(
                 PathBuf::new(),
                 Path::new(SHADER),
-                include_bytes!("../../../assets/shaders/ione_zone.wgsl").as_slice(),
+                include_bytes!("../../../assets/shaders/ione_zone.wesl").as_slice(),
             );
         app.add_plugins(MaterialPlugin::<ZoneMaterial>::default())
             .add_systems(Startup, create_materials)
@@ -40,7 +40,7 @@ struct ZoneMaterial {
 
 impl Material for ZoneMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://shaders/ione_zone.wgsl".into()
+        "embedded://shaders/ione_zone.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

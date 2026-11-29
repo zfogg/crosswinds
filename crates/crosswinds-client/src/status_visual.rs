@@ -10,7 +10,7 @@ use crate::{Game, PreviousPositions, menu::Screen};
 
 pub(crate) struct StatusVisuals;
 
-const SHADER: &str = "shaders/hero_shield.wgsl";
+const SHADER: &str = "shaders/hero_shield.wesl";
 
 impl Plugin for StatusVisuals {
     fn build(&self, app: &mut App) {
@@ -19,7 +19,7 @@ impl Plugin for StatusVisuals {
             .insert_asset(
                 PathBuf::new(),
                 Path::new(SHADER),
-                include_bytes!("../../../assets/shaders/hero_shield.wgsl").as_slice(),
+                include_bytes!("../../../assets/shaders/hero_shield.wesl").as_slice(),
             );
         app.add_plugins(MaterialPlugin::<ShieldMaterial>::default())
             .add_systems(Startup, build_shields)
@@ -38,7 +38,7 @@ struct ShieldMaterial {
 
 impl Material for ShieldMaterial {
     fn fragment_shader() -> ShaderRef {
-        "embedded://shaders/hero_shield.wgsl".into()
+        "embedded://shaders/hero_shield.wesl".into()
     }
 
     fn alpha_mode(&self) -> AlphaMode {

@@ -1,8 +1,8 @@
-#import bevy_pbr::forward_io::VertexOutput
-#import bevy_pbr::mesh_view_bindings::{globals, view}
-#import bevy_core_pipeline::tonemapping::tone_mapping
+import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
+import bevy_core_pipeline::tonemapping::tone_mapping;
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> tint: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> tint: vec4<f32>;
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
@@ -17,9 +17,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let light = 0.43 * edge + 0.42 * wire * sweep + 0.36 * band;
     let opacity = min(0.81, 0.035 + edge * 0.64 + wire * 0.07 + sweep * 0.08 + band * 0.16);
     let color = vec4<f32>(tint.rgb * (0.65 + 2.1 * light), opacity);
-#ifdef TONEMAP_IN_SHADER
+    @if(TONEMAP_IN_SHADER) {
     return tone_mapping(color, view.color_grading);
-#else
+    } @else {
     return color;
-#endif
+    }
 }

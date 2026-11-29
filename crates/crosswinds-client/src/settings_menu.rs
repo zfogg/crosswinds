@@ -3,6 +3,7 @@ use crate::{
     menu::Screen,
     settings::{ClientSettings, DisplayMode},
 };
+use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
     prelude::*,
     text::FontSize,
@@ -91,6 +92,7 @@ fn button(
     parent
         .spawn((
             Button,
+            Hovered::default(),
             action,
             BackgroundColor(BASE),
             Node {
@@ -301,7 +303,7 @@ fn interact(
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut settings: ResMut<ClientSettings>,
     mut page: ResMut<SettingsPage>,
-    buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
+    buttons: Query<&Action, Added<Pressed>>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
         if page.rebinding.take().is_none() {
@@ -319,10 +321,7 @@ fn interact(
         page.rebinding = None;
         return;
     }
-    for (&action, interaction) in &buttons {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
+    for &action in &buttons {
         match action {
             Action::Page(selected) => {
                 page.page = selected;
@@ -392,7 +391,7 @@ fn refresh(
     page: Res<SettingsPage>,
     mut pages: Query<(&Page, &mut Node)>,
     mut labels: Query<(&Label, &mut Text)>,
-    mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor)>,
+    mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
 ) {
     for (tab, mut node) in &mut pages {
         let visibility = if *tab == page.page {
@@ -430,14 +429,14 @@ fn refresh(
             **text = value;
         }
     }
-    for (action, interaction, mut color) in &mut buttons {
+    for (action, hovered, pressed, mut color) in &mut buttons {
         let selected = match *action {
             Action::Page(tab) => page.page == tab,
             Action::Mode(mode) => values.window_mode == mode,
             Action::Bind(control) => page.rebinding == Some(control),
             _ => false,
         };
-        let desired = if selected || *interaction != Interaction::None {
+        let desired = if selected || hovered.get() || pressed {
             EMPHASIS
         } else {
             BASE

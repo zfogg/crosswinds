@@ -10,7 +10,7 @@ use bevy::{
 };
 use crosswinds_sim::Terrain;
 
-const SHADER: &str = "shaders/gale_water.wgsl";
+const SHADER: &str = "shaders/gale_water.wesl";
 type Sea = ExtendedMaterial<StandardMaterial, SeaWaves>;
 
 pub(crate) struct GaleWater;
@@ -22,7 +22,7 @@ impl Plugin for GaleWater {
             .insert_asset(
                 PathBuf::new(),
                 Path::new(SHADER),
-                include_bytes!("../../../assets/shaders/gale_water.wgsl").as_slice(),
+                include_bytes!("../../../assets/shaders/gale_water.wesl").as_slice(),
             );
         app.add_plugins(MaterialPlugin::<Sea>::default())
             .add_systems(Startup, spawn);
@@ -37,7 +37,7 @@ struct SeaWaves {
 
 impl MaterialExtension for SeaWaves {
     fn fragment_shader() -> ShaderRef {
-        "embedded://shaders/gale_water.wgsl".into()
+        "embedded://shaders/gale_water.wesl".into()
     }
 
     fn enable_shadows() -> bool {

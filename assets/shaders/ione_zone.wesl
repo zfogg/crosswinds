@@ -1,8 +1,8 @@
-#import bevy_pbr::forward_io::VertexOutput
-#import bevy_pbr::mesh_view_bindings::{globals, view}
-#import bevy_core_pipeline::tonemapping::tone_mapping
+import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
+import bevy_core_pipeline::tonemapping::tone_mapping;
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> storm: f32;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> storm: f32;
 
 fn line(distance: f32, width: f32) -> f32 {
     return 1.0 - smoothstep(width, width + max(fwidth(distance), 0.012), abs(distance));
@@ -38,9 +38,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let amount = (0.31 + 0.44 * rim + 0.22 * pattern) * feather * (1.0 - haze);
     let glow = tint + light * (0.50 * rim + 0.58 * pattern);
     let color = vec4<f32>(glow, amount);
-#ifdef TONEMAP_IN_SHADER
+    @if(TONEMAP_IN_SHADER) {
     return tone_mapping(color, view.color_grading);
-#else
+    } @else {
     return color;
-#endif
+    }
 }

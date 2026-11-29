@@ -1,3 +1,4 @@
+use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
     prelude::*,
     text::FontSize,
@@ -152,6 +153,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                     panel
                         .spawn((
                             Button,
+                            Hovered::default(),
                             action,
                             Node {
                                 min_height: Val::Px(35.0),
@@ -160,7 +162,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                                 justify_content: JustifyContent::SpaceBetween,
                                 ..default()
                             },
-                            BackgroundColor(button_color(Interaction::None)),
+                            BackgroundColor(button_color(false, false)),
                         ))
                         .with_children(|row| {
                             row.spawn((
@@ -184,11 +186,13 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         });
 }
 
-fn button_color(interaction: Interaction) -> Color {
-    match interaction {
-        Interaction::None => Color::srgb(0.08, 0.17, 0.22),
-        Interaction::Hovered => Color::srgb(0.11, 0.25, 0.32),
-        Interaction::Pressed => Color::srgb(0.16, 0.32, 0.39),
+fn button_color(hovered: bool, pressed: bool) -> Color {
+    if pressed {
+        Color::srgb(0.16, 0.32, 0.39)
+    } else if hovered {
+        Color::srgb(0.11, 0.25, 0.32)
+    } else {
+        Color::srgb(0.08, 0.17, 0.22)
     }
 }
 
@@ -214,11 +218,11 @@ type MenuButtons<'w, 's> = Query<
     'w,
     's,
     (
-        &'static Interaction,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
         &'static Action,
         &'static mut BackgroundColor,
     ),
-    Changed<Interaction>,
 >;
 
 fn menu_input(
@@ -231,9 +235,12 @@ fn menu_input(
     mut buttons: MenuButtons,
 ) {
     let mut click = None;
-    for (&interaction, &action, mut color) in &mut buttons {
-        color.0 = button_color(interaction);
-        if interaction == Interaction::Pressed {
+    for (hovered, pressed, &action, mut color) in &mut buttons {
+        color.set_if_neq(BackgroundColor(button_color(
+            hovered.get(),
+            pressed.is_some(),
+        )));
+        if pressed.is_some_and(|state| state.is_added()) {
             click = Some(action);
         }
     }

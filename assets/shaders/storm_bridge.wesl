@@ -1,6 +1,6 @@
-#import bevy_pbr::forward_io::VertexOutput
-#import bevy_pbr::mesh_view_bindings::{globals, view}
-#import bevy_core_pipeline::tonemapping::tone_mapping
+import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
+import bevy_core_pipeline::tonemapping::tone_mapping;
 
 struct Bridge {
     start_width: vec4<f32>,
@@ -8,7 +8,7 @@ struct Bridge {
     status: vec4<f32>,
 }
 
-@group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> bridge: Bridge;
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> bridge: Bridge;
 
 fn line(distance: f32, half_width: f32) -> f32 {
     let feather = max(fwidth(distance), 0.007);
@@ -62,9 +62,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let depth = distance(view.world_position, in.world_position.xyz);
     let fog = clamp((depth - 34.0) / 83.0, 0.0, 1.0);
     let color = vec4<f32>(mix(lit, vec3<f32>(0.0196, 0.0509, 0.0783), fog), 1.0);
-#ifdef TONEMAP_IN_SHADER
+    @if(TONEMAP_IN_SHADER) {
     return tone_mapping(color, view.color_grading);
-#else
+    } @else {
     return color;
-#endif
+    }
 }

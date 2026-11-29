@@ -2,13 +2,13 @@ use std::{fmt, sync::Mutex};
 
 use avian3d::{
     collider_tree::{ColliderTreeProxy, ColliderTreeProxyFlags, ColliderTrees},
-    math::Dir,
     prelude::{
         Collider, CollisionLayers, LayerMask, Position, Rotation, ShapeCastConfig, SimpleCollider,
         SpatialQuery, SpatialQueryFilter,
     },
 };
 use bevy_ecs::{system::SystemState, world::World};
+use bevy_math::Dir3;
 use glam::{Quat, Vec3};
 
 use crate::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain};
@@ -47,7 +47,7 @@ impl TerrainQueries {
         let mut world = World::new();
         let mut trees = ColliderTrees::default();
         let mut insert = |center: Vec3, rotation: Quat, collider: Collider, layer: u32| {
-            let aabb = collider.aabb(center, rotation);
+            let aabb = collider.aabb(center, rotation, 0.0);
             let layers = CollisionLayers::new(layer, LayerMask::ALL);
             let entity = world
                 .spawn((Position(center), Rotation(rotation), aabb, layers, collider))
@@ -161,7 +161,7 @@ impl TerrainQueries {
     }
 
     fn sweep(&self, shape: &Collider, start: Vec3, step: Vec3, mask: u32) -> Option<SweepHit> {
-        let (direction, distance) = Dir::new_and_length(step).ok()?;
+        let (direction, distance) = Dir3::new_and_length(step).ok()?;
         let hit = self.with_query(|query| {
             query.cast_shape(
                 shape,
