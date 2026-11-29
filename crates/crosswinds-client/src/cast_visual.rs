@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::{AbilityId, CastView, HeroId, PlacementPreview, Terrain};
+use crosswinds_sim::{AbilityId, CastView, HeroId, MatchState, PlacementPreview, Terrain};
 
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_reticle};
 
@@ -24,7 +24,7 @@ pub(crate) fn present(
             } else {
                 Color::srgb(0.99, 0.41, 0.24)
             };
-            draw_placement(&mut gizmos, placement, color, bridge);
+            draw_placement(&mut gizmos, game, cast.ability, placement, color, bridge);
             ground_ring(
                 &mut gizmos,
                 Vec3::from_array(placement.center.to_array()),
@@ -46,14 +46,28 @@ pub(crate) fn present(
         } else {
             Color::srgb(0.99, 0.41, 0.24)
         };
-        draw_placement(&mut gizmos, placement, color, bridge);
+        draw_placement(&mut gizmos, game, ability, placement, color, bridge);
     }
 }
 
-fn draw_placement(gizmos: &mut Gizmos, placement: PlacementPreview, color: Color, bridge: bool) {
+fn draw_placement(
+    gizmos: &mut Gizmos,
+    game: &MatchState,
+    ability: AbilityId,
+    placement: PlacementPreview,
+    color: Color,
+    bridge: bool,
+) {
     let center = Vec3::from_array(placement.center.to_array());
     ground_ring(gizmos, center, placement.radius, color, bridge);
     gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, color);
+    if ability == AbilityId::IoneArcingOrb {
+        gizmos.linestrip(
+            game.orb_preview_path(placement.center)
+                .map(|point| Vec3::from_array(point.to_array())),
+            color.with_alpha(0.72),
+        );
+    }
 }
 
 fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, bridge: bool) {
