@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::{CombatBody, HeroState, Hurtbox, Team, Terrain};
+use crate::{CombatBody, Combatant, HeroState, Hurtbox, SimEvent, Team, Terrain};
 
 const WAVE_INTERVAL: f32 = 12.0;
 const MINION_SPEED: f32 = 2.7;
@@ -33,6 +33,13 @@ impl Minion {
 }
 
 impl CombatBody for Minion {
+    fn combatant(&self) -> Combatant {
+        Combatant::Minion {
+            team: self.team,
+            id: self.id,
+        }
+    }
+
     fn hurtbox(&self) -> Hurtbox {
         Hurtbox {
             position: self.position,
@@ -54,15 +61,19 @@ impl CombatBody for Minion {
 pub(crate) struct WaveDamage {
     pub tide_core: f32,
     pub gale_core: f32,
-    pub tide_hero: f32,
-    pub gale_hero: f32,
+}
+
+#[derive(Debug)]
+enum WaveTarget {
+    Minion(usize),
+    Hero(usize),
 }
 
 #[derive(Debug)]
 pub(crate) struct Waves {
     pub units: Vec<Minion>,
     until_next: f32,
-    damage: Vec<f32>,
+    attacks: Vec<(Combatant, WaveTarget)>,
     next_id: u32,
 }
 
@@ -71,7 +82,7 @@ impl Default for Waves {
         Self {
             units: Vec::new(),
             until_next: 2.0,
-            damage: Vec::new(),
+            attacks: Vec::new(),
             next_id: 0,
         }
     }
@@ -83,7 +94,8 @@ impl Waves {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
-        heroes: &[&HeroState],
+        heroes: &mut [&mut HeroState],
+        events: &mut Vec<SimEvent>,
     ) -> WaveDamage {
         self.until_next -= dt;
         if self.until_next <= 0.0 {
@@ -109,8 +121,7 @@ impl Waves {
         }
 
         // Resolve minion damage together so the iteration order cannot favor either team.
-        self.damage.clear();
-        self.damage.resize(self.units.len(), 0.0);
+        self.attacks.clear();
         let mut damage = WaveDamage::default();
         for i in 0..self.units.len() {
             let unit = &self.units[i];
@@ -128,9 +139,9 @@ impl Waves {
                     && in_reach(other.hurtbox(), other.previous))
                 .then_some(j)
             });
-            let target_hero = heroes.iter().find_map(|hero| {
+            let target_hero = heroes.iter().position(|hero| {
                 let body = hero.hurtbox();
-                (hero.is_alive() && in_reach(body, body.position)).then_some(body.team)
+                hero.is_alive() && in_reach(body, body.position)
             });
             let unit = &mut self.units[i];
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
@@ -151,14 +162,12 @@ impl Waves {
                 .map(|point| point + Vec3::Y * MINION_RADIUS);
             if let Some(j) = target {
                 if unit.attack_cooldown <= 0.0 {
-                    self.damage[j] += 30.0;
+                    self.attacks.push((unit.combatant(), WaveTarget::Minion(j)));
                     unit.attack_cooldown = 0.8;
                 }
             } else if let Some(hero) = target_hero.filter(|_| unit.attack_cooldown <= 0.0) {
-                match hero {
-                    Team::Tide => damage.tide_hero += 12.0,
-                    Team::Gale => damage.gale_hero += 12.0,
-                }
+                self.attacks
+                    .push((unit.combatant(), WaveTarget::Hero(hero)));
                 unit.attack_cooldown = 0.8;
             } else if let Some(destination) = destination {
                 let delta = destination - unit.position;
@@ -182,8 +191,11 @@ impl Waves {
                 }
             }
         }
-        for (unit, damage) in self.units.iter_mut().zip(&self.damage) {
-            unit.take_damage(*damage);
+        for (source, target) in self.attacks.drain(..) {
+            match target {
+                WaveTarget::Minion(index) => self.units[index].receive_hit(source, 30.0, events),
+                WaveTarget::Hero(index) => heroes[index].receive_hit(source, 12.0, events),
+            }
         }
         damage
     }
@@ -216,11 +228,11 @@ mod tests {
                 attack_cooldown: 0.0,
             }],
             until_next: 12.0,
-            damage: Vec::new(),
+            attacks: Vec::new(),
             next_id: 1,
         };
         for _ in 0..60 * 3 {
-            waves.tick(1.0 / 60.0, map, false, &[]);
+            waves.tick(1.0 / 60.0, map, false, &mut [], &mut Vec::new());
         }
         let unit = &waves.units[0];
         assert!(unit.bridge_route);

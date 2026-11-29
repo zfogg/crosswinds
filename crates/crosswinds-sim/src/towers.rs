@@ -1,7 +1,7 @@
 use glam::Vec3;
 
 use crate::{
-    HeroState, Minion, Team, Terrain,
+    Combatant, HeroState, Minion, Team, Terrain,
     projectiles::{BOLT_RADIUS, Bolt},
     terrain::TowerSite,
 };
@@ -65,6 +65,7 @@ impl Tower {
         self.cooldown = COOLDOWN;
         Some(Bolt {
             team: self.team,
+            source: Combatant::Tower { team: self.team },
             position: self.position,
             previous: self.position,
             direction,

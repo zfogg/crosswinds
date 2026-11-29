@@ -1,6 +1,28 @@
 use glam::Vec3;
 
-use crate::{Team, projectiles::unit_hit_fraction};
+use crate::{HeroId, SimEvent, Team, projectiles::unit_hit_fraction};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Combatant {
+    Hero { team: Team, hero: HeroId },
+    Minion { team: Team, id: u32 },
+    Tower { team: Team },
+}
+
+impl Combatant {
+    pub fn team(self) -> Team {
+        match self {
+            Self::Hero { team, .. } | Self::Minion { team, .. } | Self::Tower { team } => team,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Death {
+    pub killer: Combatant,
+    pub victim: Combatant,
+    pub position: Vec3,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hurtbox {
@@ -10,9 +32,24 @@ pub struct Hurtbox {
 }
 
 pub trait CombatBody {
+    fn combatant(&self) -> Combatant;
     fn hurtbox(&self) -> Hurtbox;
     fn is_alive(&self) -> bool;
     fn take_damage(&mut self, amount: f32);
+
+    fn receive_hit(&mut self, killer: Combatant, amount: f32, events: &mut Vec<SimEvent>) {
+        if !self.is_alive() {
+            return;
+        }
+        self.take_damage(amount);
+        if !self.is_alive() {
+            events.push(SimEvent::Death(Death {
+                killer,
+                victim: self.combatant(),
+                position: self.hurtbox().position,
+            }));
+        }
+    }
 
     fn swept_hit(
         &self,

@@ -1,13 +1,14 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
 
-use crate::{HeroState, Team, terrain::cast_fraction};
+use crate::{CombatBody, Combatant, HeroState, Team, terrain::cast_fraction};
 
 pub(crate) const BOLT_RADIUS: f32 = 0.12;
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
     pub team: Team,
+    pub source: Combatant,
     pub position: Vec3,
     pub previous: Vec3,
     pub direction: Vec3,
@@ -51,6 +52,7 @@ impl Bolt {
     pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
         Self {
             team: hero.team,
+            source: hero.combatant(),
             position: hero.position,
             previous: hero.position,
             direction,

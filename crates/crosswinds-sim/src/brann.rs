@@ -1,7 +1,8 @@
 use glam::Vec3;
 
 use crate::{
-    CombatBody, HERO_CAPSULE_RADIUS, Terrain, combat_body::Hurtbox, terrain::cast_fraction,
+    CombatBody, Combatant, HERO_CAPSULE_RADIUS, SimEvent, Terrain, combat_body::Hurtbox,
+    terrain::cast_fraction,
 };
 use parry3d::shape::Ball;
 
@@ -11,17 +12,19 @@ pub struct Shockwave {
     pub radius: f32,
     pub max_radius: f32,
     power: f32,
+    caster: Combatant,
     hit_hero: bool,
     hit_minions: Vec<u32>,
 }
 
 impl Shockwave {
-    pub(crate) fn new(origin: Vec3, power: f32) -> Self {
+    pub(crate) fn new(origin: Vec3, power: f32, caster: Combatant) -> Self {
         Self {
             origin,
             radius: 0.0,
             max_radius: 7.25 * power.sqrt(),
             power,
+            caster,
             hit_hero: false,
             hit_minions: Vec::new(),
         }
@@ -32,16 +35,16 @@ impl Shockwave {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
-        caster: crate::Team,
         enemy: &mut crate::HeroState,
         minions: &mut [crate::Minion],
-    ) -> usize {
+        events: &mut Vec<SimEvent>,
+    ) {
         let previous = self.radius;
         self.radius = (self.radius + dt * 15.0).min(self.max_radius);
         let can_reach = |body: Hurtbox| {
             let delta = body.position - self.origin;
             let distance = delta.with_y(0.0).length();
-            body.team != caster
+            body.team != self.caster.team()
                 && delta.y.abs() <= 1.8
                 && distance - body.radius <= self.radius
                 && distance + body.radius >= previous
@@ -51,23 +54,21 @@ impl Shockwave {
             let direction = (position - self.origin).with_y(0.0).normalize_or_zero();
             map.move_capsule(position, direction * 1.65 * self.power, false, bridge_open)
         };
-        let mut hits = 0;
         if !self.hit_hero && enemy.is_alive() && can_reach(enemy.hurtbox()) {
-            enemy.take_damage(90.0 * self.power);
             enemy.position = push(enemy.position);
+            enemy.receive_hit(self.caster, 90.0 * self.power, events);
             self.hit_hero = true;
-            hits += 1;
+            events.push(SimEvent::AttackHit);
         }
         for unit in minions {
             if unit.is_alive() && !self.hit_minions.contains(&unit.id) && can_reach(unit.hurtbox())
             {
-                unit.take_damage(90.0 * self.power);
                 unit.position = push(unit.position);
+                unit.receive_hit(self.caster, 90.0 * self.power, events);
                 self.hit_minions.push(unit.id);
-                hits += 1;
+                events.push(SimEvent::AttackHit);
             }
         }
-        hits
     }
 }
 
