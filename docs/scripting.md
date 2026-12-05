@@ -106,6 +106,8 @@ When you pick coordinates, start with a known landmark on a lane. A point over o
 
 Put `screenshot` after the action you want to see. For a projectile in flight, add a short sleep after the attack input so the windup has time to finish. For arrival, take the screenshot after a blocking `navigate` or `navigate: wait`.
 
+`PrintScreen` is an alias for `screenshot` in a script. Both save a PNG through the same capture queue and leave the clipboard alone. Pressing PrintScreen during play also copies the capture and shows the destination folder.
+
 You can use scheduled captures in the same run. In this example, one PNG comes from the first rendered match tick, another comes 2.5 seconds later, and the script saves its own numbered PNGs.
 
 ```sh

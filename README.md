@@ -31,9 +31,15 @@ Open Settings from the title or pause menu to choose a display mode, resolution,
 
 Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
 
-Settings are saved in your user configuration directory, under `Crosswinds/settings.ron`. Set `CROSSWINDS_SETTINGS` to use a different file for a playtest. The client reads `assets/settings.ron` for its starting defaults if there is no saved configuration.
+Settings are saved as you change them. Set `CROSSWINDS_SETTINGS` to use a different file for a playtest. On first launch, the client uses the defaults in `assets/settings.ron`.
 
-Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Escape pauses or resumes the match. Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
+- Windows — `%LOCALAPPDATA%\crosswinds\settings.ron`
+- macOS — `~/Library/Application Support/crosswinds/settings.ron`
+- Linux — `$XDG_CONFIG_HOME/crosswinds/settings.ron`, usually `~/.config/crosswinds/settings.ron`
+
+Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Esc toggles the pause menu, where you can resume, open Settings, return to the main menu, or quit Crosswinds. Both menus release the mouse and pause gameplay input. PrintScreen saves the current view, copies the image to the clipboard, and shows the destination folder.
+
+Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 
 Use the minimap to find the marked junctions between High Road, Stormway, and Low Docks. Cliffs and gaps separate the lanes between junctions. The storm anchor sits just off the central bell court. Stand inside its ring for two seconds without an enemy hero to open the crossing from High Road to Low Docks for 34 seconds. The crossing flashes amber in its final three seconds. Heroes already crossing can finish when it closes. The anchor takes 12 seconds to recharge.
 

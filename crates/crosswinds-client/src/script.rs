@@ -117,7 +117,9 @@ impl Script {
 
 fn parse_instruction(line: &str) -> Result<Instruction, String> {
     let Some((command, value)) = line.split_once(':') else {
-        return if line.eq_ignore_ascii_case("screenshot") {
+        return if line.eq_ignore_ascii_case("screenshot")
+            || line.eq_ignore_ascii_case("PrintScreen")
+        {
             Ok(Instruction::Screenshot)
         } else {
             parse_button(line, key_code)
@@ -186,7 +188,11 @@ fn parse_button(text: &str, resolve: fn(&str) -> Option<Button>) -> Result<Instr
         (Some("up"), None) => Gesture::Up,
         _ => return Err("expected 'down', 'up', or a bare button".into()),
     };
-    Ok(Instruction::Button(button, gesture))
+    if button == Button::Key(KeyCode::PrintScreen) && gesture == Gesture::Tap {
+        Ok(Instruction::Screenshot)
+    } else {
+        Ok(Instruction::Button(button, gesture))
+    }
 }
 
 fn key_code(name: &str) -> Option<Button> {
@@ -495,6 +501,17 @@ fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Ent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_screen_uses_the_same_script_capture_as_screenshot() {
+        let standard = "new game: bot-match|Escape|screenshot|quit: crosswinds";
+        for name in ["PrintScreen", "printscreen", "key: PrintScreen"] {
+            let alias = standard.replace("screenshot", name);
+            let standard = Script::parse(standard, true).unwrap();
+            let alias = Script::parse(&alias, true).unwrap();
+            assert_eq!(alias.0, standard.0);
+        }
+    }
     use crate::PlayerInput;
     use bevy::{input::InputPlugin, state::app::StatesPlugin, time::TimeUpdateStrategy};
     use crosswinds_sim::{HeroId, MATCH_TICK_HZ, MatchState};

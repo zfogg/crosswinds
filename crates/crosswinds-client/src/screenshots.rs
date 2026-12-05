@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
@@ -25,31 +26,35 @@ use uuid::Uuid;
 
 use crate::{Game, menu::Screen};
 
-pub(crate) struct Screenshots(Option<CapturePlan>);
+#[cfg(windows)]
+mod windows_print_screen;
+
+pub(crate) struct Screenshots(CapturePlan);
 
 impl Screenshots {
     pub(crate) fn from_args(args: clap::ArgMatches, scripted: bool) -> Result<Self, clap::Error> {
         let (delays, directory) = capture_options(args)?;
-        if delays.is_empty() && !scripted {
-            return Ok(Self(None));
-        }
+        let requested = directory.is_some() || scripted || !delays.is_empty();
         let directory = screenshot_directory(directory.as_deref())?;
-        fs::create_dir_all(&directory).map_err(|err| {
-            clap::Error::raw(
-                ErrorKind::Io,
-                format!(
-                    "cannot create screenshot directory {}: {err}",
-                    directory.display()
-                ),
-            )
-        })?;
-        Ok(Self(Some(CapturePlan {
+        if requested {
+            fs::create_dir_all(&directory).map_err(|error| {
+                clap::Error::raw(
+                    ErrorKind::Io,
+                    format!(
+                        "cannot create screenshot directory {}: {error}",
+                        directory.display()
+                    ),
+                )
+            })?;
+        }
+        Ok(Self(CapturePlan {
             pending: delays.into(),
             directory,
+            hotkey_requests: 0,
             script_requests: 0,
             script_submitted: 0,
             script_completed: 0,
-        })))
+        }))
     }
 }
 
@@ -155,6 +160,7 @@ fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf, clap::Error>
 pub(crate) struct CapturePlan {
     pending: VecDeque<f64>,
     directory: PathBuf,
+    hotkey_requests: usize,
     script_requests: usize,
     script_submitted: usize,
     script_completed: usize,
@@ -183,15 +189,124 @@ struct FirstMatchFrame(Arc<OnceLock<Instant>>);
 
 impl Plugin for Screenshots {
     fn build(&self, app: &mut App) {
-        let Some(plan) = &self.0 else { return };
         let start = FirstMatchFrame::default();
-        app.insert_resource(plan.clone())
+        #[cfg(windows)]
+        windows_print_screen::install(app);
+        app.insert_resource(self.0.clone())
             .insert_resource(start.clone())
+            .init_resource::<ScreenshotClipboard>()
+            .add_systems(Update, (poll_print_screen, expire_toast))
             .add_systems(Last, request_screenshot);
-        app.sub_app_mut(RenderApp)
-            .insert_resource(start)
-            .add_systems(ExtractSchedule, extract_match_tick)
-            .add_systems(Render, confirm_match_frame.after(RenderSystems::Render));
+        if !self.0.pending.is_empty() {
+            app.sub_app_mut(RenderApp)
+                .insert_resource(start)
+                .add_systems(ExtractSchedule, extract_match_tick)
+                .add_systems(Render, confirm_match_frame.after(RenderSystems::Render));
+        }
+    }
+}
+
+fn poll_print_screen(keys: Res<ButtonInput<KeyCode>>, mut plan: ResMut<CapturePlan>) {
+    #[cfg(windows)]
+    {
+        plan.hotkey_requests += windows_print_screen::take_requests();
+    }
+    if keys.just_pressed(KeyCode::PrintScreen) {
+        plan.hotkey_requests += 1;
+    }
+}
+
+#[derive(Resource, Default)]
+struct ScreenshotClipboard(Option<arboard::Clipboard>);
+
+#[derive(Component)]
+struct ScreenshotToast(Timer);
+
+fn expire_toast(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut toasts: Query<(Entity, &mut ScreenshotToast)>,
+) {
+    for (entity, mut toast) in &mut toasts {
+        if toast.0.tick(time.delta()).is_finished() {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+fn show_toast(
+    commands: &mut Commands,
+    previous: &Query<Entity, With<ScreenshotToast>>,
+    message: String,
+) {
+    for entity in previous {
+        commands.entity(entity).despawn();
+    }
+    commands.spawn((
+        ScreenshotToast(Timer::from_seconds(4.0, TimerMode::Once)),
+        GlobalZIndex(40),
+        Pickable::IGNORE,
+        BackgroundColor(Color::srgba(0.03, 0.08, 0.11, 0.94)),
+        Text::new(message),
+        TextFont {
+            font_size: bevy::text::FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.88, 0.96, 0.97)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(16.0),
+            right: Val::Px(16.0),
+            max_width: Val::Percent(82.0),
+            padding: UiRect::axes(Val::Px(16.0), Val::Px(12.0)),
+            ..default()
+        },
+    ));
+}
+
+fn capture_path(plan: &CapturePlan, label: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(&plan.directory)?;
+    std::path::absolute(plan.path_for(label))
+}
+
+fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboard) -> String {
+    let directory = path.parent().unwrap_or(path).display();
+    let result = (|| -> Result<_, Box<dyn std::error::Error>> {
+        let pixels = capture.clone().try_into_dynamic()?.into_rgb8();
+        pixels.save(path)?;
+        info!("Screenshot saved to {}", path.display());
+        Ok(pixels)
+    })();
+    let pixels = match result {
+        Ok(pixels) => pixels,
+        Err(error) => {
+            warn!("Could not save screenshot at {}: {error}", path.display());
+            return format!("Could not save screenshot\n{directory}");
+        }
+    };
+    let result = (|| {
+        if clipboard.0.is_none() {
+            clipboard.0 = Some(arboard::Clipboard::new()?);
+        }
+        let width = pixels.width() as usize;
+        let height = pixels.height() as usize;
+        let bytes = pixels
+            .as_raw()
+            .chunks_exact(3)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+            .collect::<Vec<_>>();
+        clipboard.0.as_mut().unwrap().set_image(arboard::ImageData {
+            width,
+            height,
+            bytes: Cow::Owned(bytes),
+        })
+    })();
+    match result {
+        Ok(()) => format!("Screenshot saved and copied\n{directory}"),
+        Err(error) => {
+            warn!("Could not copy screenshot to the clipboard: {error}");
+            format!("Screenshot saved · Clipboard unavailable\n{directory}")
+        }
     }
 }
 
@@ -232,10 +347,43 @@ fn request_screenshot(
     mut commands: Commands,
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
+    toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
+    if plan.hotkey_requests > 0 {
+        plan.hotkey_requests -= 1;
+        match capture_path(&plan, "printscreen") {
+            Ok(path) => {
+                commands.spawn(Screenshot::primary_window()).observe(
+                    move |image: On<ScreenshotCaptured>,
+                          mut commands: Commands,
+                          mut clipboard: ResMut<ScreenshotClipboard>,
+                          toasts: Query<Entity, With<ScreenshotToast>>| {
+                        let message = save_and_copy(&path, &image.image, &mut clipboard);
+                        show_toast(&mut commands, &toasts, message);
+                    },
+                );
+            }
+            Err(error) => {
+                warn!("Could not create screenshot directory: {error}");
+                show_toast(
+                    &mut commands,
+                    &toasts,
+                    format!("Could not save screenshot\n{}", plan.directory.display()),
+                );
+            }
+        }
+        return;
+    }
     if plan.script_submitted < plan.script_requests {
         plan.script_submitted += 1;
-        let path = plan.path_for(&format!("script-{:03}", plan.script_submitted));
+        let path = match capture_path(&plan, &format!("script-{:03}", plan.script_submitted)) {
+            Ok(path) => path,
+            Err(error) => {
+                error!("Could not prepare scripted screenshot: {error}");
+                plan.script_completed += 1;
+                return;
+            }
+        };
         let mut save = save_to_disk(path);
         commands.spawn(Screenshot::primary_window()).observe(
             move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
@@ -249,10 +397,14 @@ fn request_screenshot(
     let elapsed = start.elapsed().as_secs_f64();
     // Bevy accepts one screenshot per render target per frame.
     if let Some(delay) = plan.pending.pop_front_if(|delay| elapsed >= *delay) {
-        let path = plan.path_for(&format!("{delay:?}s"));
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
+        match capture_path(&plan, &format!("{delay:?}s")) {
+            Ok(path) => {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path));
+            }
+            Err(error) => error!("Could not prepare scheduled screenshot: {error}"),
+        }
     }
 }
 
