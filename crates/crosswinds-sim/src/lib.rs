@@ -949,7 +949,7 @@ impl MatchState {
             consider(
                 contact(hero),
                 TargetVitals {
-                    kind: TargetKind::Hero,
+                    kind: TargetKind::Hero(hero.instance),
                     health: hero.health,
                     max_health: hero.definition.health,
                 },

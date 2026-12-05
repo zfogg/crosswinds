@@ -7,6 +7,35 @@ mod tests {
     use glam::Vec3;
 
     #[test]
+    fn aim_contact_identifies_the_enemy_hit_instead_of_the_first_opponent() {
+        let mut game = MatchState::campaign(
+            [HeroId::Sable; 5],
+            [
+                HeroId::Sable,
+                HeroId::Ione,
+                HeroId::Sable,
+                HeroId::Sable,
+                HeroId::Sable,
+            ],
+        );
+        game.map = crate::test_arena();
+        let target = TeamRole::Jungler.hero(Team::Gale);
+        let hero = game.hero_instance_mut(target).unwrap();
+        hero.position = Vec3::new(-6.0, 1.0, -2.6);
+        hero.health = 185.0;
+        let contact = game
+            .aim_contact([-8.0, 1.0, -2.6], [1.0, 1.0, -2.6])
+            .target
+            .unwrap();
+        assert!(matches!(contact.kind, crate::TargetKind::Hero(id) if id == target));
+        assert_eq!(contact.health, 185.0);
+        assert_eq!(
+            game.hero_instance(target).unwrap().definition.id,
+            HeroId::Ione
+        );
+    }
+
+    #[test]
     fn assists_credit_recent_teammates_once_per_defeat() {
         let mut state = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
         let killer = TeamRole::Top.hero(Team::Tide);

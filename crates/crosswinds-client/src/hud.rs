@@ -414,7 +414,10 @@ fn target_health(
         return;
     };
     let name = match target.kind {
-        TargetKind::Hero => game.0.enemy.definition.name.as_str(),
+        TargetKind::Hero(id) => game
+            .0
+            .hero_instance(id)
+            .map_or("Enemy hero", |hero| hero.definition.name.as_str()),
         TargetKind::Minion => "Gale minion",
         TargetKind::Tower(TowerLine::Outer) => "Outer tower",
         TargetKind::Tower(TowerLine::Middle) => "Middle tower",
