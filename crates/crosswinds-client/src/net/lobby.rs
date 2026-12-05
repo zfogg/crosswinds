@@ -5,7 +5,7 @@ use bevy::{
     window::FileDragAndDrop,
 };
 use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
-use crosswinds_sim::HeroDefinition;
+use crosswinds_sim::{HeroDefinition, TeamRole};
 
 use super::Online;
 use crate::menu::{MenuFade, Screen};
@@ -130,7 +130,14 @@ pub(super) fn update(
             } else {
                 "Picking"
             };
-            let name = if Some(seat.player) == online.player {
+            let name = if let Some(role) = TeamRole::ALL.get(i).filter(|_| online.managed) {
+                let role = role.label();
+                if Some(seat.player) == online.player {
+                    format!("{role} (you)")
+                } else {
+                    role.into()
+                }
+            } else if Some(seat.player) == online.player {
                 "You".into()
             } else {
                 format!("Seat {}", i + 1)

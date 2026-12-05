@@ -220,9 +220,9 @@ pub(super) fn connect(
     online.started = time.elapsed();
     online.hello_sent = false;
     online.status = if online.rejoin.is_some() {
-        "Reconnecting…".into()
+        "Reconnecting...".into()
     } else {
-        "Connecting…".into()
+        "Connecting...".into()
     };
     online.link = Some(commands.spawn((client, UdpIo::default())).id());
 }
@@ -264,7 +264,7 @@ pub(super) fn exchange(
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
             commands.entity(entity).despawn();
             online.link = None;
-            online.status = "Connection lost. Reconnecting…".into();
+            online.status = "Connection lost. Reconnecting...".into();
             if online.rejoin.is_some() || online.joining_ticket.is_some() {
                 online.next_attempt = Some(time.elapsed() + Duration::from_secs(1));
             } else {
@@ -328,7 +328,7 @@ pub(super) fn exchange(
             ServerRoomMessage::Load { match_id, .. } => {
                 online.loading = Some(match_id);
                 online.acked_load = None;
-                online.status = "Preparing Gale Reach…".into();
+                online.status = "Preparing Gale Reach...".into();
             }
             ServerRoomMessage::Roster(roster) => {
                 if online.update_roster(roster, *screen.get()) {
@@ -395,9 +395,9 @@ pub(super) fn exchange(
         RoomPhase::Loading { match_id } if online.acked_load != Some(match_id) => {
             online.acked_load = Some(match_id);
             send.send::<RoomChannel>(ClientRoomMessage::Loaded(match_id));
-            online.status = "Waiting for the other players…".into();
+            online.status = "Waiting for the other players...".into();
         }
-        RoomPhase::Scheduled { .. } => online.status = "Starting Campaign…".into(),
+        RoomPhase::Scheduled { .. } => online.status = "Starting Campaign...".into(),
         RoomPhase::Playing { .. } if connected => next.set(Screen::Playing),
         _ => {}
     }

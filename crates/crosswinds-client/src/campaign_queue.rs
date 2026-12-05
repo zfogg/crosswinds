@@ -82,12 +82,12 @@ enum QueueControl {
 impl QueueControl {
     fn label(self, queue: &Queue) -> String {
         match self {
-            Self::Primary => format!("Primary  ·  {}", role_name(queue.entry.primary, "Flex")),
+            Self::Primary => format!("Primary  /  {}", role_name(queue.entry.primary, "Flex")),
             Self::Secondary => {
-                format!("Secondary  ·  {}", role_name(queue.entry.secondary, "None"))
+                format!("Secondary  /  {}", role_name(queue.entry.secondary, "None"))
             }
-            Self::Ping => format!("Ping limit  ·  {} ms", queue.entry.max_ping_ms),
-            Self::PartySize => format!("Party size  ·  {}", queue.party_size),
+            Self::Ping => format!("Ping limit  /  {} ms", queue.entry.max_ping_ms),
+            Self::PartySize => format!("Party size  /  {}", queue.party_size),
             Self::CopyParty => if queue.entry.party.is_some() {
                 "Copy party invite"
             } else {
@@ -292,7 +292,7 @@ fn update(
     {
         online.assign(
             invitation,
-            format!("{} assigned. Connecting…", role_name(Some(role), "Role")),
+            format!("{} assigned. Connecting...", role_name(Some(role), "Role")),
         );
         fade.go(Screen::OnlineRoom);
         return;
@@ -406,7 +406,7 @@ fn controls(
                     queue.party_size = party_size(&code).expect("valid party size");
                     queue.entry.party = Some(code.trim().to_owned());
                     queue.error =
-                        Some("Party invite added. Select Find match when you’re ready.".into());
+                        Some("Party invite added. Select Find match when you're ready.".into());
                 }
                 _ => queue.error = Some("Copy a valid Campaign party invite first.".into()),
             }
@@ -463,18 +463,18 @@ fn refresh_labels(
     let busy = queue.connection.as_ref().is_some_and(Connection::busy);
     let mut notice = match queue.status {
         _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
-        QueueStatus::Idle if !queue.known => "Connecting to Campaign…".into(),
-        QueueStatus::Idle if busy => "Checking Campaign…".into(),
+        QueueStatus::Idle if !queue.known => "Connecting to Campaign...".into(),
+        QueueStatus::Idle if busy => "Checking Campaign...".into(),
         QueueStatus::Idle if queue.entry.party.is_some() => format!(
             "Party of {}. Everyone uses the same invite.",
             queue.party_size
         ),
         QueueStatus::Idle => "Choose roles or queue as Flex.".into(),
         QueueStatus::Party { joined } => {
-            format!("Waiting for your party  ·  {joined}/{}", queue.party_size)
+            format!("Waiting for your party  /  {joined}/{}", queue.party_size)
         }
         QueueStatus::Searching { age_secs } => format!(
-            "Finding a match  ·  Time in queue {}",
+            "Finding a match  /  Time in queue {}",
             clock(age_secs + elapsed)
         ),
         QueueStatus::Ready {
@@ -482,11 +482,11 @@ fn refresh_labels(
             accepted,
             ..
         } => format!(
-            "Match found  ·  {accepted}/10 accepted  ·  {}",
+            "Match found  /  {accepted}/10 accepted  /  {}",
             clock(remaining_secs.saturating_sub(elapsed))
         ),
         QueueStatus::Starting | QueueStatus::Assigned { .. } => {
-            "Starting your Campaign room…".into()
+            "Starting your Campaign room...".into()
         }
     };
     if let Some(error) = &queue.error {

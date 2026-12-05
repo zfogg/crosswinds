@@ -336,7 +336,7 @@ type MenuButtons<'w, 's> = Query<
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
+    (mut next, mut fade): (ResMut<NextState<Screen>>, ResMut<MenuFade>),
     (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -345,7 +345,6 @@ fn menu_input(
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
     mut online: Option<ResMut<crate::net::Online>>,
-    mut fade: ResMut<MenuFade>,
 ) {
     if fade.blocks_input() {
         return;
