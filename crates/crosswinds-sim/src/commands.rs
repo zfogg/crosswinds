@@ -70,14 +70,29 @@ impl MatchState {
             }
         }
         self.tick_simulation(MATCH_TICK_SECONDS);
+        let mut aim_valid = [true; CAMPAIGN_TEAM_SIZE * 2];
         deferred
             .into_iter()
             .map(|(id, command)| {
-                (
-                    id,
+                let valid = &mut aim_valid[usize::from(id.0)];
+                let needs_aim = matches!(
                     command,
-                    self.apply_hero_command(id, command, PLAYER_SPEED * MATCH_TICK_SECONDS, false),
-                )
+                    MatchCommand::BasicAttack | MatchCommand::Cast { .. }
+                );
+                let accepted = (!needs_aim || *valid)
+                    && self.apply_hero_command(
+                        id,
+                        command,
+                        PLAYER_SPEED * MATCH_TICK_SECONDS,
+                        false,
+                    );
+                if matches!(
+                    command,
+                    MatchCommand::Aim { .. } | MatchCommand::AimAt { .. }
+                ) {
+                    *valid = accepted;
+                }
+                (id, command, accepted)
             })
             .collect()
     }

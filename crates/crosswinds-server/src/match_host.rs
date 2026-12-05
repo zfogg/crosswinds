@@ -144,3 +144,73 @@ impl LiveRound {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lobby::Lobby;
+    use crosswinds_protocol::{AbilitySlot, HeroPick};
+
+    #[test]
+    fn reports_denied_casts_and_does_not_attack_with_stale_aim() {
+        let id = MatchId(1);
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(id, lobby.roster());
+        let input = InputFrame {
+            match_id: id,
+            sequence: 9,
+            tick: 1,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(Action::Cast(AbilitySlot::First)),
+        };
+        let mut frames = [None; SEAT_COUNT];
+        frames[0] = Some(InputFrame {
+            action: Some(Action::Cast(AbilitySlot::Ultimate)),
+            ..input
+        });
+        frames[1] = Some(InputFrame {
+            aim: Aim::GroundPoint([f32::MAX, 0.0, 0.0]),
+            attack_held: true,
+            ..input
+        });
+        frames[2] = Some(input);
+        round.step(1, frames);
+
+        let results: Vec<_> = round
+            .events
+            .iter()
+            .filter_map(|event| match event.effect {
+                GameplayEvent::CastRequest {
+                    player,
+                    sequence,
+                    slot,
+                    accepted,
+                } => Some((player, sequence, slot, accepted)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            results,
+            [
+                (PlayerId(0), 9, AbilitySlot::Ultimate, false),
+                (PlayerId(1), 9, AbilitySlot::First, false),
+                (PlayerId(2), 9, AbilitySlot::First, true),
+            ]
+        );
+        assert!(
+            !round
+                .sim
+                .events
+                .iter()
+                .any(|event| matches!(event, SimEvent::AttackStarted { .. }))
+        );
+    }
+}
