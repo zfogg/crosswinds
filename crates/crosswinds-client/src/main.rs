@@ -9,6 +9,7 @@ use crosswinds_sim::{
     SimEvent, Team, Terrain,
 };
 
+mod art_textures;
 mod avatar;
 mod bindings;
 mod cast_visual;
@@ -101,14 +102,18 @@ fn main() -> AppExit {
             debug_view::DebugViews,
             minion_visual::MinionVisuals,
         ))
-        .add_plugins((zone_visual::ZoneVisuals, status_visual::StatusVisuals))
+        .add_plugins((
+            art_textures::ArtTextures,
+            zone_visual::ZoneVisuals,
+            status_visual::StatusVisuals,
+        ))
         .add_plugins(screenshots)
         .add_plugins(script)
         .insert_resource(settings)
-        .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
+        .insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.64, 0.80, 0.98),
-            brightness: 200.0,
+            color: Color::srgb(0.77, 0.83, 1.0),
+            brightness: 360.0,
             ..default()
         })
         .insert_resource(Game(game))
@@ -177,11 +182,14 @@ const MATCH_FOG: FogFalloff = FogFalloff::Linear {
     end: 190.0,
 };
 
+const HORIZON: Color = Color::srgb(0.58, 0.53, 0.67);
+
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    textures: Res<art_textures::PropTextures>,
 ) {
     let terrain = Terrain::gale_reach();
     commands.spawn((
@@ -193,7 +201,7 @@ fn setup(
             ..Bloom::NATURAL
         },
         DistanceFog {
-            color: Color::srgb(0.15, 0.25, 0.31),
+            color: HORIZON,
             falloff: COAST_FOG,
             ..default()
         },
@@ -208,8 +216,20 @@ fn setup(
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
-    scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
+    spawn_towers(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &textures,
+        terrain,
+    );
+    scenery::build_coast(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &textures,
+        terrain,
+    );
 }
 
 fn sample_input(
@@ -492,12 +512,17 @@ fn spawn_towers(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    textures: &art_textures::PropTextures,
     terrain: &Terrain,
 ) {
-    let stone = materials.add(Color::srgb(0.12, 0.17, 0.20));
+    let stone = materials.add(StandardMaterial {
+        base_color_texture: Some(textures.stone.clone()),
+        perceptual_roughness: 0.76,
+        ..default()
+    });
     let brass = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.47, 0.31, 0.16),
-        metallic: 0.5,
+        base_color_texture: Some(textures.brass.clone()),
+        metallic: 0.12,
         perceptual_roughness: 0.52,
         ..default()
     });

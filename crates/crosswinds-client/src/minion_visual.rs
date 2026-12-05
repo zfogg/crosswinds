@@ -115,6 +115,7 @@ fn build_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    textures: Res<crate::art_textures::PropTextures>,
 ) {
     let lens = |[r, g, b]: [f32; 3]| StandardMaterial {
         base_color: Color::srgb(r, g, b),
@@ -137,7 +138,7 @@ fn build_assets(
         slash.extend([a, b, c, a, c, d]);
     }
     commands.insert_resource(MinionAssets {
-        hull: meshes.add(Sphere::new(0.5).mesh().ico(0).expect("valid icosphere")),
+        hull: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
         fin: meshes.add(Cuboid::new(0.24, 0.09, 0.32)),
         crystal: meshes.add(Cuboid::new(0.17, 0.17, 0.17)),
         striker: meshes.add(Cuboid::new(0.22, 0.13, 0.46)),
@@ -151,7 +152,11 @@ fn build_assets(
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, slash),
         ),
         warning_ring: meshes.add(Annulus::new(0.62, 0.68).mesh().resolution(30)),
-        armor: materials.add(Color::srgb(0.23, 0.33, 0.36)),
+        armor: materials.add(StandardMaterial {
+            base_color_texture: Some(textures.shell.clone()),
+            perceptual_roughness: 0.64,
+            ..default()
+        }),
         slash_glow: materials.add(StandardMaterial {
             base_color: Color::srgb(0.75, 0.94, 1.0),
             emissive: LinearRgba::rgb(1.4, 2.9, 3.5),
@@ -166,8 +171,8 @@ fn build_assets(
         }),
         alarm: materials.add(lens([1.0, 0.83, 0.14])),
         brass: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.59, 0.37, 0.19),
-            metallic: 0.6,
+            base_color_texture: Some(textures.brass.clone()),
+            metallic: 0.12,
             perceptual_roughness: 0.45,
             ..default()
         }),

@@ -57,14 +57,14 @@ fn spawn(
         Mesh3d(meshes.add(Plane3d::default().mesh().size(span, span))),
         MeshMaterial3d(materials.add(Sea {
             base: StandardMaterial {
-                base_color: Color::srgb(0.035, 0.22, 0.27),
-                metallic: 0.28,
+                base_color: Color::srgb(0.20, 0.53, 0.57),
+                metallic: 0.13,
                 perceptual_roughness: 0.29,
                 opaque_render_method: OpaqueRendererMethod::Forward,
                 ..default()
             },
             extension: SeaWaves {
-                foam: LinearRgba::rgb(0.29, 0.55, 0.59),
+                foam: LinearRgba::rgb(0.53, 0.80, 0.76),
             },
         })),
         Transform::from_xyz(0.0, -5.1, 0.0),

@@ -13,6 +13,7 @@ use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
 
 use crate::{
     Game,
+    art_textures::PropTextures,
     loading::{InitialScene, scene_ready},
 };
 
@@ -80,6 +81,7 @@ pub(crate) fn build_coast(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    textures: &PropTextures,
     map: &Terrain,
 ) {
     let slab = meshes.add(Cuboid::from_size(Vec3::ONE));
@@ -88,13 +90,13 @@ pub(crate) fn build_coast(
     rock.compute_flat_normals();
     let shard = meshes.add(rock);
     let shale = [
-        materials.add(Color::srgb(0.18, 0.23, 0.25)),
-        materials.add(Color::srgb(0.14, 0.21, 0.22)),
-        materials.add(Color::srgb(0.21, 0.29, 0.30)),
+        materials.add(Color::srgb(0.37, 0.39, 0.54)),
+        materials.add(Color::srgb(0.31, 0.33, 0.47)),
+        materials.add(Color::srgb(0.43, 0.44, 0.58)),
     ];
     let copper = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.52, 0.31, 0.15),
-        metallic: 0.54,
+        base_color_texture: Some(textures.brass.clone()),
+        metallic: 0.12,
         perceptual_roughness: 0.5,
         ..default()
     });
