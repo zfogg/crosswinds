@@ -24,6 +24,7 @@ mod minion_visual;
 mod renderer;
 mod reticle;
 mod scenery;
+mod screenshots;
 mod settings;
 mod settings_menu;
 mod shoulder;
@@ -68,6 +69,7 @@ struct MatchHud;
 struct TowerVisual(usize);
 
 fn main() {
+    let screenshots = screenshots::Screenshots::from_args().unwrap_or_else(|error| error.exit());
     let settings = settings::ClientSettings::load();
     let game = MatchState::new(HeroId::Sable);
     let previous = positions(&game);
@@ -96,6 +98,7 @@ fn main() {
             minion_visual::MinionVisuals,
         ))
         .add_plugins((zone_visual::ZoneVisuals, status_visual::StatusVisuals))
+        .add_plugins(screenshots)
         .insert_resource(settings)
         .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
         .insert_resource(GlobalAmbientLight {

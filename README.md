@@ -13,6 +13,14 @@ cargo run -p crosswinds-client
 cargo test --workspace
 ```
 
+Pass `--screenshot` to save a PNG as soon as the first match tick has rendered. Start an offline match from the title screen to begin the screenshot timer. Pass distinct delays in seconds to capture additional frames.
+
+```text
+cargo run -p crosswinds-client -- --screenshot --screenshot 1.5 --screenshot 5 --screenshot-dir "../captures"
+```
+
+A bare `--screenshot` and `--screenshot 0` count as the same delay. Without `--screenshot-dir`, captures go into `crosswinds` inside the system Pictures folder. Relative paths start at the working directory. Quote `~/...` or `$HOME/...` to let Crosswinds expand the home directory itself.
+
 Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.
