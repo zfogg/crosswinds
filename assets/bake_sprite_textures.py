@@ -24,7 +24,7 @@ HEROES = {
 }
 
 TERRAIN = {
-    "basalt": ("#5b6288", "strata"),
+    "basalt": ("#7c9590", "moss"),
     "wet basalt": ("#43496f", "strata"),
     "basalt strata": ("#73729b", "strata"),
     "slate": ("#8188ae", "stone"),
@@ -122,7 +122,29 @@ def terrain_texture(color, style):
     rng = random.Random(81)
     image = Image.new("RGB", (SIZE, SIZE), tint(color, -38))
     draw = ImageDraw.Draw(image)
-    if style == "stone":
+    if style == "moss":
+        pixels = []
+        for y in range(SIZE):
+            v = y / SIZE * math.tau
+            for x in range(SIZE):
+                u = x / SIZE * math.tau
+                patches = math.sin(u + 1.5 * math.sin(v)) + math.cos(2 * v - u)
+                edge = math.sin(3 * u + 2 * v) * math.cos(3 * v - u)
+                pixels.append(tint(color, 8 * patches + 3 * edge))
+        image.putdata(pixels)
+        for i in range(90):
+            x, y = rng.randrange(10, 246), rng.randrange(10, 246)
+            if i % 7 == 0:
+                draw.ellipse((x - 7, y - 3, x + 7, y + 4), fill=(151, 168, 166))
+                draw.arc((x - 7, y - 4, x + 7, y + 6), 182, 345, fill=(176, 190, 184), width=2)
+            else:
+                draw.line((x - 3, y, x, y + 4, x + 1, y - 4), fill=tint(color, -18), width=2)
+                if i % 4 == 0:
+                    bloom = rng.choice(((229, 175, 194), (228, 213, 161), (178, 174, 214)))
+                    for dx, dy in ((0, -3), (-3, 0), (3, 0)):
+                        draw.ellipse((x + dx - 2, y + dy - 2, x + dx + 2, y + dy + 2), fill=bloom)
+                    draw.point((x, y), fill=(246, 221, 157))
+    elif style == "stone":
         for row in range(4):
             for col in range(-1, 4):
                 x = col * 64 + (row % 2) * 32
@@ -261,7 +283,7 @@ def landscape():
             positions = model.points(attributes["POSITION"])
             normals = model.points(attributes["NORMAL"])
             style = TERRAIN[materials[primitive["material"]]["name"]][1]
-            scale = 3.6 if style == "wood" else 5.6
+            scale = {"wood": 3.6, "moss": 8.0}.get(style, 5.6)
             uvs = []
             for (x, y, z), (nx, ny, nz) in zip(positions, normals):
                 # World-space projections keep the pattern aligned across map batches.
