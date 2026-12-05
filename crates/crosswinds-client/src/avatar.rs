@@ -193,7 +193,7 @@ pub(crate) fn animate_joints(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    let phase = game.0.time - seconds_before_tick;
+    let phase = (game.0.time - seconds_before_tick).max(0.0);
     let now = crate::positions(&game.0);
     let meters = [
         now.hero.distance(previous.hero),

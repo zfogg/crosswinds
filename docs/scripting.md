@@ -2,6 +2,8 @@
 
 You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after Gale Reach loads. If you want it to begin a match, include the menu inputs too. `Enter` opens hero select, and `2` picks Sable with the current roster.
 
+The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
+
 ## Run a script
 
 For a quick check, pass a single quoted value to `--script`. Use `|` between commands. Quoting the value keeps the shell from treating the pipes as pipelines.

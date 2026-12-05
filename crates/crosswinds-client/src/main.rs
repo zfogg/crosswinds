@@ -123,6 +123,7 @@ fn main() {
             (shoulder::update_look, sample_input)
                 .chain()
                 .after(InputSystems)
+                .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
         )
         .add_systems(
@@ -160,6 +161,7 @@ fn main() {
             FixedUpdate,
             (tick, (sound::play, shoulder::record_shake))
                 .chain()
+                .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
         )
         .run();
