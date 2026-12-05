@@ -27,6 +27,7 @@ pub use hit_geometry::{
 };
 mod minions;
 mod navigation;
+pub use navigation::Navigator;
 mod progression;
 mod projectiles;
 mod terrain;

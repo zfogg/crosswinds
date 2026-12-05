@@ -18,12 +18,16 @@ use clap::error::ErrorKind;
 
 use crate::{Game, menu::Screen, screenshots};
 
+mod scenario;
+use scenario::{Goal, Objective, Target};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Instruction {
     Button(Button, Gesture),
     MouseMove(Vec2),
     Sleep(f64),
     Screenshot,
+    Objective(Goal),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +101,23 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
     match command.trim().to_ascii_lowercase().as_str() {
         "key" => parse_button(value, key_code),
         "mouse click" => parse_button(value, mouse_button),
-        "mouse move" => parse_point(value).map(Instruction::MouseMove),
+        "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
+        "navigate" => parse_point(value, ["x", "y"])
+            .map(|point| Instruction::Objective(Goal::Navigate(point))),
+        "engage" => {
+            let target = match value.trim().to_ascii_lowercase().as_str() {
+                "bot" => Target::Bot,
+                "minion" => Target::Minion,
+                "tower" => Target::Tower,
+                _ => return Err("expected bot, minion, or tower".into()),
+            };
+            Ok(Instruction::Objective(Goal::Engage(target)))
+        }
+        "wait for" => match value.trim().to_ascii_lowercase().as_str() {
+            "death" => Ok(Instruction::Objective(Goal::Death)),
+            "respawn" => Ok(Instruction::Objective(Goal::Respawn)),
+            _ => Err("expected death or respawn".into()),
+        },
         "sleep" => {
             let seconds = value
                 .trim()
@@ -152,27 +172,27 @@ fn mouse_button(name: &str) -> Option<Button> {
     }
 }
 
-fn parse_point(value: &str) -> Result<Vec2, String> {
+fn parse_point(value: &str, axes: [&str; 2]) -> Result<Vec2, String> {
+    let expected = || format!("expected {}=NUMBER {}=NUMBER", axes[0], axes[1]);
     let mut point = [None; 2];
     for field in value.split_whitespace() {
-        let (axis, coordinate) = field.split_once('=').ok_or("expected x=NUMBER y=NUMBER")?;
-        let axis = match axis {
-            "x" => 0,
-            "y" => 1,
-            _ => return Err("expected x=NUMBER y=NUMBER".into()),
-        };
+        let (axis, coordinate) = field.split_once('=').ok_or_else(expected)?;
+        let axis = axes
+            .iter()
+            .position(|&candidate| candidate == axis)
+            .ok_or_else(expected)?;
         let coordinate = coordinate
             .parse::<f32>()
             .ok()
             .filter(|number| number.is_finite())
-            .ok_or("mouse coordinates must be finite numbers")?;
+            .ok_or("coordinates must be finite numbers")?;
         if point[axis].replace(coordinate).is_some() {
             return Err("each coordinate must occur once".into());
         }
     }
     match point {
         [Some(x), Some(y)] => Ok(Vec2::new(x, y)),
-        _ => Err("expected x=NUMBER y=NUMBER".into()),
+        _ => Err(expected()),
     }
 }
 
@@ -183,6 +203,7 @@ pub(crate) struct ScriptInput {
     release: Option<Button>,
     wake: f64,
     pointer: Option<Vec2>,
+    objective: Option<Objective>,
     pub(crate) active: bool,
 }
 
@@ -195,9 +216,16 @@ impl Plugin for Script {
                 release: None,
                 wake: 0.0,
                 pointer: None,
+                objective: None,
                 active: true,
             })
-            .add_systems(PreUpdate, play_script.before(InputSystems));
+            .add_systems(PreUpdate, play_script.before(InputSystems))
+            .add_systems(
+                FixedUpdate,
+                scenario::drive_objective
+                    .before(crate::tick)
+                    .run_if(in_state(Screen::Playing)),
+            );
         }
     }
 }
@@ -256,8 +284,14 @@ fn play_script(
         error!("game script stopped because Gale Reach could not load");
         script.commands.clear();
     }
+    if script.objective.is_some() && *screen.get() != Screen::Playing {
+        error!("game script stopped because the match ended or was paused");
+        script.objective = None;
+        script.commands.clear();
+    }
     if (*screen.get() == Screen::Playing && game.0.time == 0.0)
         || clock.elapsed_secs_f64() < script.wake
+        || script.objective.is_some()
     {
         return;
     }
@@ -296,6 +330,13 @@ fn play_script(
             if let Some(captures) = captures.as_deref_mut() {
                 captures.request_from_script();
             }
+        }
+        Some(Instruction::Objective(goal)) if *screen.get() == Screen::Playing => {
+            script.objective = Some(Objective::new(goal, &game.0));
+        }
+        Some(Instruction::Objective(goal)) => {
+            error!("Game script failed {goal:?}: objectives require an active match");
+            script.commands.clear();
         }
         None => {
             for button in script.held.drain(..) {

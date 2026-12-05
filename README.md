@@ -21,6 +21,27 @@ cargo run -p crosswinds-client -- --screenshot --screenshot 1.5 --screenshot 5 -
 
 A bare `--screenshot` and `--screenshot 0` count as the same delay. Without `--screenshot-dir`, captures go into `crosswinds` inside the system Pictures folder. Relative paths start at the working directory. Quote `~/...` or `$HOME/...` to let Crosswinds expand the home directory itself.
 
+### Scripted play
+
+Use `--script` for a quoted string with `|` between commands, or `--script-file` for a UTF-8 file with one command per line. The flags are mutually exclusive. Blank lines and `#` comments are allowed. Scripts start after loading and use the current bindings.
+
+```text
+cargo run -p crosswinds-client -- --script "Enter|2|key: w down|sleep: 2.5|key: w up|screenshot"
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.script --screenshot 0 --screenshot-dir "./captures"
+```
+
+| Command | Behavior |
+| --- | --- |
+| `Enter`, `PageUp`, `Spacebar`, `F12` | Tap a key. Letter names are case-insensitive. |
+| `key: w down`, `key: w up` | Hold or release a key. |
+| `mouse move: x=587 y=612` | Move the virtual pointer in window coordinates. During mouse-look, each move turns the camera by the offset from the window center. |
+| `mouse click: left`, `mouse click: right down`, `mouse click: right up` | Tap, hold, or release a mouse button. |
+| `sleep: 5.2` | Wait 5.2 wall-clock seconds. |
+| `screenshot` | Save a numbered PNG at this point in the script. Shares the directory with timed CLI captures. |
+| `navigate: x=-161.256 y=-58.189` | Navigate to a map coordinate. The second coordinate is world Z. The script waits for arrival and replans if progress stalls, the hero is knocked off course, or a bridge changes state. An unreachable destination stops the script. |
+| `engage: bot`, `engage: minion`, `engage: tower` | Approach and attack a target until your hero gets the kill. Waypoint into the lane first. |
+| `wait for: death`, `wait for: respawn` | Continue when the player dies or is alive again. |
+
 Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.

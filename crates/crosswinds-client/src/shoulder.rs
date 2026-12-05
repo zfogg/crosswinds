@@ -105,6 +105,14 @@ impl Default for ShoulderLook {
 }
 
 impl ShoulderLook {
+    pub(crate) fn face_script_direction(&mut self, direction: Vec3) {
+        self.yaw = (-direction.x).atan2(-direction.z);
+        self.pitch = direction
+            .y
+            .atan2(direction.with_y(0.0).length())
+            .clamp(-1.15, 0.9);
+    }
+
     pub(crate) fn for_spawn(facing: [f32; 3]) -> Self {
         Self {
             yaw: (-facing[0]).atan2(-facing[2]),

@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use glam::{IVec2, Vec3};
+use glam::{IVec2, Vec2, Vec3};
 use pathfinding::prelude::astar;
 
 use crate::{Team, Terrain};
@@ -8,7 +8,7 @@ use crate::{Team, Terrain};
 const GRAPH_CONNECTION_RANGE: f32 = 14.0;
 
 #[derive(Debug, Default)]
-pub(crate) struct Navigator {
+pub struct Navigator {
     plan: Option<Path>,
 }
 
@@ -33,6 +33,59 @@ impl Navigator {
         goal: Vec3,
         bridge_open: bool,
     ) -> Vec3 {
+        self.heading_with_tolerance(map, from, goal, bridge_open, 0.1, false)
+    }
+
+    /// Steer a fixed-speed hero toward a ground coordinate using the map and its cover.
+    pub fn walking_heading(
+        &mut self,
+        map: &Terrain,
+        from: Vec3,
+        destination: Vec2,
+        bridge_open: bool,
+    ) -> Vec3 {
+        let point = Vec3::new(destination.x, from.y, destination.y);
+        if !bridge_open && map.on_bridge(from) {
+            return self.heading_with_tolerance(map, from, point, bridge_open, 0.38, true);
+        }
+        if let Some(path) = &self.plan
+            && path.bridge_open == bridge_open
+            && path.goal.with_y(0.0) == point.with_y(0.0)
+        {
+            return self.heading_with_tolerance(map, from, path.goal, bridge_open, 0.38, true);
+        }
+        let height = map
+            .decks()
+            .iter()
+            .chain(bridge_open.then(|| map.shortcut()))
+            .filter_map(|deck| deck.height_at(point))
+            .min_by(|a, b| {
+                (a + 1.0 - from.y)
+                    .abs()
+                    .total_cmp(&(b + 1.0 - from.y).abs())
+            });
+        let Some(height) = height else {
+            self.plan = Some(Path {
+                goal: point,
+                bridge_open,
+                points: VecDeque::new(),
+            });
+            return Vec3::ZERO;
+        };
+        let goal = point.with_y(height + 1.0);
+        // A player walks at a full fixed step, so it may step over a small waypoint.
+        self.heading_with_tolerance(map, from, goal, bridge_open, 0.38, true)
+    }
+
+    fn heading_with_tolerance(
+        &mut self,
+        map: &Terrain,
+        from: Vec3,
+        goal: Vec3,
+        bridge_open: bool,
+        tolerance: f32,
+        direct_path: bool,
+    ) -> Vec3 {
         if !bridge_open && map.on_bridge(from) {
             self.plan = None;
             let [a, b] = map.shortcut_endpoints().map(|point| point + Vec3::Y);
@@ -43,7 +96,8 @@ impl Navigator {
                 b - from
             };
         }
-        if from.distance_squared(goal) < GRAPH_CONNECTION_RANGE.powi(2)
+        if !direct_path
+            && from.distance_squared(goal) < GRAPH_CONNECTION_RANGE.powi(2)
             && clear(map, from, goal, bridge_open)
         {
             self.plan = None;
@@ -53,11 +107,16 @@ impl Navigator {
             path.goal.distance_squared(goal) > 1.2 * 1.2 || path.bridge_open != bridge_open
         });
         if stale {
+            let points = if direct_path && clear(map, from, goal, bridge_open) {
+                VecDeque::from([goal])
+            } else {
+                path_graph(map, from, goal, bridge_open)
+                    .unwrap_or_else(|| route(map, from, goal, bridge_open))
+            };
             self.plan = Some(Path {
                 goal,
                 bridge_open,
-                points: path_graph(map, from, goal, bridge_open)
-                    .unwrap_or_else(|| route(map, from, goal, bridge_open)),
+                points,
             });
         }
         let Some(path) = &mut self.plan else {
@@ -66,7 +125,7 @@ impl Navigator {
         while path
             .points
             .front()
-            .is_some_and(|point| from.distance_squared(*point) <= 0.1 * 0.1)
+            .is_some_and(|point| from.distance_squared(*point) <= tolerance * tolerance)
         {
             path.points.pop_front();
         }
