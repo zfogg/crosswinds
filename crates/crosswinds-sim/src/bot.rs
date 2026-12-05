@@ -1,7 +1,8 @@
 use glam::Vec3;
 
 use crate::{
-    AnchorState, CORE_RADIUS, HeroState, Minion, TOWER_RADIUS, Team, Terrain, Tower, TowerLine,
+    AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, Minion, TOWER_RADIUS, Terrain, Tower,
+    TowerLine,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -11,7 +12,7 @@ pub(crate) struct Bot {
     retreating: bool,
     opening_finished: bool,
     next_decision: f32,
-    player_sample: Option<(f32, Vec3)>,
+    player_sample: Option<(HeroInstanceId, f32, Vec3)>,
     navigation: Navigator,
 }
 
@@ -35,8 +36,11 @@ impl Bot {
         minions: &[Minion],
         towers: &[Tower],
     ) -> Order {
-        let previous = self.player_sample.replace((time, player.position));
-        let dt = previous.map_or(0.0, |(at, _)| time - at);
+        let previous = self
+            .player_sample
+            .replace((player.instance, time, player.position))
+            .filter(|(id, _, _)| *id == player.instance);
+        let dt = previous.map_or(0.0, |(_, at, _)| time - at);
         if bot.health <= 0.0 || time < 4.0 {
             return Order::Wait;
         }
@@ -60,10 +64,7 @@ impl Bot {
         );
         let contest = matches!(
             anchor,
-            AnchorState::Capturing {
-                team: Team::Tide,
-                ..
-            }
+            AnchorState::Capturing { team, .. } if team != bot.team
         );
         let player_distance = bot.position.distance(player.position);
         if contest && bot.position.distance(shrine) > map.anchor().radius * 0.8 {
@@ -149,7 +150,7 @@ impl Bot {
             && player_distance <= 9.0
             && visible(player.position))
         .then(|| {
-            let delta = previous.map_or(Vec3::ZERO, |(_, last)| player.position - last);
+            let delta = previous.map_or(Vec3::ZERO, |(_, _, last)| player.position - last);
             (player.position, tracked_velocity(delta, dt))
         })
         .or(siege_target)

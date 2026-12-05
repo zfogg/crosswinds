@@ -24,6 +24,7 @@ pub enum TowerLine {
 
 #[derive(Debug)]
 pub struct Tower {
+    pub id: u32,
     pub team: Team,
     pub line: TowerLine,
     pub position: Vec3,
@@ -35,7 +36,10 @@ pub struct Tower {
 
 impl CombatBody for Tower {
     fn combatant(&self) -> Combatant {
-        Combatant::Tower { team: self.team }
+        Combatant::Tower {
+            team: self.team,
+            id: self.id,
+        }
     }
 
     fn hurtbox(&self) -> Hurtbox {
@@ -77,8 +81,14 @@ impl Tower {
             .map(|(remaining, target)| (target, 1.0 - remaining / CHARGE))
     }
 
-    pub(crate) fn new(site: &TowerSite) -> Self {
+    pub(crate) fn mirror(&mut self, health: f32, telegraph: Option<(Vec3, f32)>) {
+        self.health = health;
+        self.charging = telegraph.map(|(target, pose)| ((1.0 - pose) * CHARGE, target));
+    }
+
+    pub(crate) fn new(site: &TowerSite, id: u32) -> Self {
         Self {
+            id,
             team: site.team,
             line: site.line,
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
@@ -110,6 +120,7 @@ impl Tower {
             let origin = self.muzzle();
             let offset = target - origin;
             return Some(Bolt {
+                id: 0,
                 team: self.team,
                 source: self.combatant(),
                 position: origin,
@@ -195,19 +206,22 @@ mod tests {
         game.waves.units.retain(|unit| unit.id() == id);
         game.hero.position = position + Vec3::Y + Vec3::X * 2.0;
         game.towers.clear();
-        game.towers.push(Tower::new(&TowerSite {
-            team: Team::Gale,
-            line: TowerLine::Outer,
-            lane: None,
-            position: position.to_array(),
-            range: 12.0,
-        }));
+        game.towers.push(Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: position.to_array(),
+                range: 12.0,
+            },
+            0,
+        ));
         let health = game.hero.health;
         let hit = (0..60).any(|_| {
             game.tick(dt);
             game.events.iter().any(|event| {
                 matches!(event, SimEvent::Damage(hit)
-                    if hit.source == (Combatant::Tower { team: Team::Gale })
+                    if hit.source == (Combatant::Tower { team: Team::Gale, id: 0 })
                     && hit.target == (Combatant::Minion { team: Team::Tide, id }))
             })
         });
@@ -225,13 +239,16 @@ mod tests {
             .iter()
             .find(|unit| unit.team == Team::Tide)
             .unwrap();
-        let mut tower = Tower::new(&TowerSite {
-            team: Team::Gale,
-            line: TowerLine::Outer,
-            lane: None,
-            position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
-            range: 3.2,
-        });
+        let mut tower = Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
+                range: 3.2,
+            },
+            0,
+        );
         let mut hero = game.hero.clone();
         hero.position = tower.position - Vec3::X * 0.8;
         assert!(
@@ -249,13 +266,16 @@ mod tests {
     #[test]
     fn the_tower_considers_every_living_opponent_in_range() {
         let map = crate::test_arena();
-        let mut tower = Tower::new(&TowerSite {
-            team: Team::Gale,
-            line: TowerLine::Outer,
-            lane: None,
-            position: [1.0, 0.0, 0.0],
-            range: 9.0,
-        });
+        let mut tower = Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: [1.0, 0.0, 0.0],
+                range: 9.0,
+            },
+            0,
+        );
         let mut ally =
             HeroState::at_spawn(crate::HeroInstanceId(0), HeroId::Brann, Team::Gale, map);
         ally.position = tower.position + Vec3::Z;

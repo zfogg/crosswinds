@@ -201,7 +201,7 @@ impl Objective {
                 let matches_goal = match (target, death.victim) {
                     (Target::Bot, Combatant::Hero { team, .. })
                     | (Target::Minion, Combatant::Minion { team, .. })
-                    | (Target::Tower, Combatant::Tower { team }) => team != hero.team,
+                    | (Target::Tower, Combatant::Tower { team, .. }) => team != hero.team,
                     _ => false,
                 };
                 (matches_goal && death.killer == hero.combatant()).then_some(death)

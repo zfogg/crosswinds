@@ -15,6 +15,7 @@ pub enum Combatant {
     },
     Tower {
         team: Team,
+        id: u32,
     },
 }
 
@@ -45,7 +46,7 @@ impl AttackResolution {
 impl Combatant {
     pub fn team(self) -> Team {
         match self {
-            Self::Hero { team, .. } | Self::Minion { team, .. } | Self::Tower { team } => team,
+            Self::Hero { team, .. } | Self::Minion { team, .. } | Self::Tower { team, .. } => team,
         }
     }
 }

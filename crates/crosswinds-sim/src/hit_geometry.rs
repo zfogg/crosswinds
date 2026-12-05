@@ -236,7 +236,10 @@ mod tests {
             team: Team::Tide,
             id: 0,
         };
-        let tower = Combatant::Tower { team: Team::Tide };
+        let tower = Combatant::Tower {
+            team: Team::Tide,
+            id: 0,
+        };
         for (actor, height, clearance) in [
             (sable, 0.30, 0.60),
             (minion, 0.12, 0.51),

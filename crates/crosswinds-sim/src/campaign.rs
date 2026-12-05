@@ -1,0 +1,105 @@
+#[cfg(test)]
+mod tests {
+    use crate::{
+        AbilityId, CombatBody, Combatant, HeroId, HeroInstanceId, MatchCommand, MatchState,
+        SimEvent, Team,
+    };
+    use glam::Vec3;
+
+    #[test]
+    fn each_seat_can_move_and_cast_its_own_kit() {
+        let mut state = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let spawns: Vec<_> = state
+            .heroes()
+            .map(|hero| (hero.instance, hero.position, hero.facing))
+            .collect();
+        assert_eq!(spawns.len(), 10);
+        assert_eq!(
+            state
+                .heroes()
+                .filter(|hero| hero.team == Team::Gale)
+                .count(),
+            5
+        );
+        for (id, position, _) in &spawns {
+            assert!(spawns.iter().all(|(other, other_position, _)| id == other
+                || position.distance(*other_position) > 1.0));
+        }
+        let commands = spawns.iter().flat_map(|&(id, _, facing)| {
+            [
+                (
+                    id,
+                    MatchCommand::Move {
+                        direction: facing.to_array(),
+                    },
+                ),
+                (
+                    id,
+                    MatchCommand::Move {
+                        direction: facing.to_array(),
+                    },
+                ),
+                (
+                    id,
+                    MatchCommand::Cast {
+                        ability: AbilityId::SablePiercingShot,
+                    },
+                ),
+            ]
+        });
+        let cast_results = state.step_campaign(commands);
+        assert_eq!(cast_results.len(), 10);
+        assert!(cast_results.iter().all(|&(_, _, accepted)| accepted));
+        for &(id, spawn, _) in &spawns {
+            let hero = state.hero_instance(id).unwrap();
+            assert!(hero.position.distance(spawn) > 0.0 && hero.position.distance(spawn) < 0.14);
+            assert!(state.cast_view_for(id, 0.0).unwrap().windup);
+        }
+        for _ in 0..60 {
+            state.step_campaign([]);
+        }
+        assert!(state.heroes().all(|hero| hero.mana < hero.definition.mana));
+    }
+
+    #[test]
+    fn ranged_damage_identifies_the_exact_victim_among_duplicate_picks() {
+        let mut state = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        state.map = crate::test_arena();
+        let attacker = HeroInstanceId(2);
+        let first = HeroInstanceId(7);
+        let second = HeroInstanceId(8);
+        state.hero_instance_mut(attacker).unwrap().position = Vec3::new(-2.0, 1.0, 0.0);
+        state.hero_instance_mut(first).unwrap().position = Vec3::new(0.0, 1.0, 0.0);
+        state.hero_instance_mut(second).unwrap().position = Vec3::new(2.0, 1.0, 0.0);
+        state.step_campaign([
+            (
+                attacker,
+                MatchCommand::Aim {
+                    direction: Vec3::X.to_array(),
+                },
+            ),
+            (
+                attacker,
+                MatchCommand::Cast {
+                    ability: AbilityId::SablePiercingShot,
+                },
+            ),
+        ]);
+        let mut victims = Vec::new();
+        for _ in 0..80 {
+            state.step_campaign([]);
+            victims.extend(state.events.iter().filter_map(|event| match event {
+                SimEvent::Damage(damage)
+                    if damage.source == state.hero_instance(attacker).unwrap().combatant() =>
+                {
+                    match damage.target {
+                        Combatant::Hero { id, .. } => Some(id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }));
+        }
+        assert_eq!(victims, [first, second]);
+    }
+}

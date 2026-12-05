@@ -58,7 +58,7 @@ fn gale_reach_outer_tower_can_defend_against_a_hero_eight_meters_away() {
         game.tick(DT);
         game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
-                if hit.source == (Combatant::Tower { team: Team::Gale })
+                if matches!(hit.source, Combatant::Tower { team: Team::Gale, .. })
                 && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
         })
     });

@@ -19,6 +19,7 @@ impl ZoneKind {
 
 #[derive(Debug)]
 pub struct PlacedZone {
+    pub id: u32,
     pub center: Vec3,
     pub radius: f32,
     pub remaining: f32,
@@ -35,6 +36,7 @@ impl PlacedZone {
             ZoneKind::Storm => (4.0, 32.0 * power),
         };
         Self {
+            id: 0,
             center,
             radius: kind.radius(power),
             remaining,

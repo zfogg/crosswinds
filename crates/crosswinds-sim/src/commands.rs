@@ -2,11 +2,11 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AttackWindup, CombatBody, MATCH_TICK_SECONDS, MatchOutcome, MatchState, SimEvent,
-    Team,
+    AbilityId, AttackWindup, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS,
+    MatchOutcome, MatchState, SimEvent,
 };
 
-const PLAYER_SPEED: f32 = 7.2;
+pub(super) const PLAYER_SPEED: f32 = 7.2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub enum MatchCommand {
@@ -25,7 +25,7 @@ impl MatchState {
     /// The tick and the input phase both leave events available for presentation or replication.
     /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
     pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
-        let player_start = self.hero.position;
+        self.remember_positions();
         let mut deferred = Vec::new();
         let mut moved = false;
         for command in commands {
@@ -39,10 +39,47 @@ impl MatchState {
                 _ => deferred.push(command),
             }
         }
-        self.tick_from(MATCH_TICK_SECONDS, player_start);
+        self.tick_simulation(MATCH_TICK_SECONDS);
         for command in deferred {
             self.apply_command(command);
         }
+    }
+
+    /// Advance the authoritative round, once per server tick. The host associates commands with seats.
+    pub fn step_campaign(
+        &mut self,
+        commands: impl IntoIterator<Item = (HeroInstanceId, MatchCommand)>,
+    ) -> Vec<(HeroInstanceId, MatchCommand, bool)> {
+        self.remember_positions();
+        let mut moved = [false; CAMPAIGN_TEAM_SIZE * 2];
+        let mut deferred = Vec::new();
+        for (id, command) in commands {
+            if let Some(moved) = moved.get_mut(usize::from(id.0)) {
+                match command {
+                    MatchCommand::Move { .. } if !*moved => {
+                        *moved = self.apply_hero_command(
+                            id,
+                            command,
+                            PLAYER_SPEED * MATCH_TICK_SECONDS,
+                            false,
+                        );
+                    }
+                    MatchCommand::Move { .. } | MatchCommand::Rematch => {}
+                    _ => deferred.push((id, command)),
+                }
+            }
+        }
+        self.tick_simulation(MATCH_TICK_SECONDS);
+        deferred
+            .into_iter()
+            .map(|(id, command)| {
+                (
+                    id,
+                    command,
+                    self.apply_hero_command(id, command, PLAYER_SPEED * MATCH_TICK_SECONDS, false),
+                )
+            })
+            .collect()
     }
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
@@ -50,7 +87,12 @@ impl MatchState {
             *self = Self::on_map(self.hero.definition.id, self.map);
             return true;
         }
-        self.apply_hero_command(self.hero.team, command, PLAYER_SPEED * MATCH_TICK_SECONDS)
+        self.apply_hero_command(
+            self.hero.instance,
+            command,
+            PLAYER_SPEED * MATCH_TICK_SECONDS,
+            false,
+        )
     }
 
     pub fn attack(&mut self) -> bool {
@@ -59,18 +101,18 @@ impl MatchState {
 
     pub(super) fn apply_hero_command(
         &mut self,
-        team: Team,
+        id: HeroInstanceId,
         command: MatchCommand,
         max_step: f32,
+        bot: bool,
     ) -> bool {
         if self.outcome != MatchOutcome::InProgress {
             return false;
         }
-        let is_player = self.hero.team == team;
-        let hero = if is_player {
-            &mut self.hero
-        } else {
-            &mut self.enemy
+        let map = self.map;
+        let bridge_open = self.anchor.is_open();
+        let Some(hero) = self.hero_instance_mut(id) else {
+            return false;
         };
         match command {
             MatchCommand::Move { direction } => {
@@ -79,18 +121,26 @@ impl MatchState {
                 }
                 let offset = Vec3::from_array(direction);
                 let limit = max_step * hero.speed_multiplier();
-                let step = if is_player {
-                    let Some(heading) = offset.with_y(0.0).try_normalize() else {
-                        return false;
-                    };
-                    heading * limit
+                if !bot {
+                    hero.position = map.predict_hero_movement(
+                        hero.position,
+                        offset,
+                        max_step / PLAYER_SPEED,
+                        hero.speed_multiplier(),
+                        bridge_open,
+                    );
                 } else {
                     // Respect the remaining distance to the bot's waypoint.
-                    offset.clamp_length_max(limit)
-                };
-                hero.position =
-                    self.map
-                        .move_capsule(hero.position, step, true, self.anchor.is_open());
+                    hero.position = map.move_capsule(
+                        hero.position,
+                        offset.clamp_length_max(limit),
+                        true,
+                        bridge_open,
+                    );
+                }
+                if offset.with_y(0.0) == Vec3::ZERO {
+                    return false;
+                }
                 true
             }
             MatchCommand::Face { direction } => {
@@ -118,17 +168,16 @@ impl MatchState {
                 if !AttackWindup::begin(hero) {
                     return false;
                 }
-                self.events.push(SimEvent::AttackStarted {
+                let event = SimEvent::AttackStarted {
                     source: hero.combatant(),
                     position: hero.position,
-                });
+                };
+                self.events.push(event);
                 true
             }
-            MatchCommand::Cast { ability } if is_player => self.cast(ability),
-            MatchCommand::RankUp { ability } if is_player => self.rank_up(ability),
-            MatchCommand::Cast { .. } | MatchCommand::RankUp { .. } | MatchCommand::Rematch => {
-                false
-            }
+            MatchCommand::Cast { ability } => self.cast_for(id, ability),
+            MatchCommand::RankUp { ability } => self.rank_up_for(id, ability),
+            MatchCommand::Rematch => false,
         }
     }
 }
