@@ -43,4 +43,6 @@ On a headless host, run the automated ten-seat loopback test with:
 cargo test --locked -p crosswinds-server ten_udp_clients -- --nocapture
 ~~~
 
-The loopback test drives the join, load, capture, core defeat, and rematch flow. For a desktop feel check, play a round with approximately 100 ms round-trip time, latency variation, and 2% packet loss. During that round, check strafe and dash response, whether the bridge closes on the same tick across clients, and whether reconnecting restores tower, core, and hero state.
+The loopback test drives the join, load, capture, core defeat, and rematch flow. Set `CROSSWINDS_PLAYTEST_NETWORK=1` for a real-time run with 50 ms of added latency in each direction, jitter, and 2% packet loss. A real-time run takes several minutes.
+
+For a desktop feel check under the same network conditions, check strafe and dash response, whether the bridge closes on the same tick across clients, and whether reconnecting restores tower, core, and hero state.
