@@ -132,13 +132,16 @@ impl ShoulderLook {
 pub(crate) fn capture_cursor(
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
+    script: Option<Res<crate::script::ScriptInput>>,
 ) {
     if let Ok((mut window, mut cursor)) = window.single_mut() {
-        look.captured = window.focused;
-        if look.captured {
+        let virtual_input = script.is_some_and(|script| script.active);
+        look.captured = window.focused || virtual_input;
+        let physical_capture = window.focused && !virtual_input;
+        if physical_capture {
             center_cursor(&mut window);
         }
-        set_cursor_capture(&mut cursor, look.captured);
+        set_cursor_capture(&mut cursor, physical_capture);
     }
 }
 
@@ -169,17 +172,21 @@ pub(crate) fn update_look(
     settings: Res<ClientSettings>,
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
+    script: Option<Res<crate::script::ScriptInput>>,
 ) {
     let Ok((mut window, mut cursor)) = window.single_mut() else {
         return;
     };
     let was_captured = look.captured;
-    look.hud_cursor = window.focused && keys.pressed(KeyCode::Tab);
-    look.captured = window.focused && !look.hud_cursor && !keys.just_pressed(KeyCode::Escape);
-    if look.captured && (!was_captured || window.physical_cursor_position().is_none()) {
+    let virtual_input = script.is_some_and(|script| script.active);
+    let accepts_input = window.focused || virtual_input;
+    look.hud_cursor = accepts_input && keys.pressed(KeyCode::Tab);
+    look.captured = accepts_input && !look.hud_cursor && !keys.just_pressed(KeyCode::Escape);
+    let physical_capture = window.focused && look.captured && !virtual_input;
+    if physical_capture && (cursor.visible || window.physical_cursor_position().is_none()) {
         center_cursor(&mut window);
     }
-    set_cursor_capture(&mut cursor, look.captured);
+    set_cursor_capture(&mut cursor, physical_capture);
 
     if was_captured && look.captured {
         let (sensitivity, invert_y) = settings.mouse_look();

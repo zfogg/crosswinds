@@ -26,9 +26,9 @@ use crate::{Game, menu::Screen};
 pub(crate) struct Screenshots(Option<CapturePlan>);
 
 impl Screenshots {
-    pub(crate) fn from_args() -> Result<Self, clap::Error> {
-        let (delays, directory) = capture_options(cli().get_matches())?;
-        if delays.is_empty() {
+    pub(crate) fn from_args(args: clap::ArgMatches, scripted: bool) -> Result<Self, clap::Error> {
+        let (delays, directory) = capture_options(args)?;
+        if delays.is_empty() && !scripted {
             return Ok(Self(None));
         }
         let directory = screenshot_directory(directory.as_deref())?;
@@ -49,11 +49,17 @@ impl Screenshots {
             .into_iter()
             .map(|delay| (delay, directory.join(format!("{prefix}-{delay:?}s.png"))))
             .collect();
-        Ok(Self(Some(CapturePlan(pending))))
+        Ok(Self(Some(CapturePlan {
+            pending,
+            directory,
+            prefix,
+            script_requests: 0,
+            script_saved: 0,
+        })))
     }
 }
 
-fn cli() -> Command {
+pub(crate) fn cli() -> Command {
     Command::new("crosswinds-client")
         .about("Play Crosswinds offline")
         .arg(
@@ -73,6 +79,20 @@ fn cli() -> Command {
                 .value_name("DIRECTORY")
                 .help("Save screenshots here. Defaults to the system Pictures folder under crosswinds.")
                 .value_parser(clap::value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("script")
+                .long("script")
+                .value_name("COMMANDS")
+                .conflicts_with("script-file")
+                .help("Run game input commands separated by |."),
+        )
+        .arg(
+            Arg::new("script-file")
+                .long("script-file")
+                .value_name("FILE")
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("Run game input commands from a UTF-8 file. Conflicts with --script."),
         )
 }
 
@@ -138,7 +158,19 @@ fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf, clap::Error>
 }
 
 #[derive(Resource, Clone)]
-struct CapturePlan(VecDeque<(f64, PathBuf)>);
+pub(crate) struct CapturePlan {
+    pending: VecDeque<(f64, PathBuf)>,
+    directory: PathBuf,
+    prefix: String,
+    script_requests: usize,
+    script_saved: usize,
+}
+
+impl CapturePlan {
+    pub(crate) fn request_from_script(&mut self) {
+        self.script_requests += 1;
+    }
+}
 
 #[derive(Resource, Clone, Default)]
 struct FirstMatchFrame(Arc<OnceLock<Instant>>);
@@ -195,10 +227,21 @@ fn request_screenshot(
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
 ) {
+    if plan.script_saved < plan.script_requests {
+        plan.script_saved += 1;
+        let path = plan.directory.join(format!(
+            "{}-script-{:03}.png",
+            plan.prefix, plan.script_saved
+        ));
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+        return;
+    }
     let Some(start) = start.0.get() else { return };
     let elapsed = start.elapsed().as_secs_f64();
     // Bevy accepts one screenshot per render target per frame.
-    if let Some((_, path)) = plan.0.pop_front_if(|(delay, _)| elapsed >= *delay) {
+    if let Some((_, path)) = plan.pending.pop_front_if(|(delay, _)| elapsed >= *delay) {
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
