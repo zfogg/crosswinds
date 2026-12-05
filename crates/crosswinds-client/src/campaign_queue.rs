@@ -1,27 +1,170 @@
 use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button};
+use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus, ReadyAnswer};
+use crosswinds_sim::TeamRole;
 
-use crate::menu::{MenuFade, Screen};
+use crate::{
+    campaign_api::{Connection, Request},
+    menu::{MenuFade, Screen},
+    net::Online,
+};
 
 pub(crate) struct CampaignQueueMenu;
 
 impl Plugin for CampaignQueueMenu {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::CampaignQueue), spawn)
+        app.init_resource::<Queue>()
+            .add_systems(OnEnter(Screen::CampaignQueue), spawn)
             .add_systems(OnExit(Screen::CampaignQueue), despawn)
-            .add_systems(Update, controls.run_if(in_state(Screen::CampaignQueue)));
+            .add_systems(
+                Update,
+                (update, controls, refresh_labels)
+                    .chain()
+                    .run_if(in_state(Screen::CampaignQueue)),
+            );
+    }
+}
+
+#[derive(Resource)]
+struct Queue {
+    connection: Option<Connection>,
+    status: QueueStatus,
+    error: Option<String>,
+    entry: QueueEntry,
+    party_size: u8,
+    observed_at: f64,
+    next_poll: f64,
+    known: bool,
+    action: Option<Request>,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            connection: None,
+            status: QueueStatus::Idle,
+            error: None,
+            entry: QueueEntry {
+                max_ping_ms: 120,
+                ..default()
+            },
+            party_size: 2,
+            observed_at: 0.0,
+            next_poll: 0.0,
+            known: false,
+            action: None,
+        }
     }
 }
 
 #[derive(Component)]
 struct QueuePanel;
 
+#[derive(Component)]
+struct QueueNotice;
+
 #[derive(Clone, Copy, Component)]
 enum QueueControl {
+    Primary,
+    Secondary,
+    Ping,
+    PartySize,
+    CopyParty,
+    PasteParty,
+    Solo,
+    Join,
+    Cancel,
+    Accept,
+    Decline,
     PrivateRoom,
     Back,
 }
 
-fn spawn(mut commands: Commands) {
+impl QueueControl {
+    fn label(self, queue: &Queue) -> String {
+        match self {
+            Self::Primary => format!("Primary  ·  {}", role_name(queue.entry.primary, "Flex")),
+            Self::Secondary => {
+                format!("Secondary  ·  {}", role_name(queue.entry.secondary, "None"))
+            }
+            Self::Ping => format!("Ping limit  ·  {} ms", queue.entry.max_ping_ms),
+            Self::PartySize => format!("Party size  ·  {}", queue.party_size),
+            Self::CopyParty => if queue.entry.party.is_some() {
+                "Copy party invite"
+            } else {
+                "Create and copy invite"
+            }
+            .into(),
+            Self::PasteParty => "Paste party invite".into(),
+            Self::Solo => "Play solo".into(),
+            Self::Join => "Find match".into(),
+            Self::Cancel => "Leave queue".into(),
+            Self::Accept => "Accept".into(),
+            Self::Decline => "Decline".into(),
+            Self::PrivateRoom => "Join a private room".into(),
+            Self::Back => "Back".into(),
+        }
+    }
+
+    fn shown(self, queue: &Queue) -> bool {
+        match self {
+            Self::Primary
+            | Self::Secondary
+            | Self::Ping
+            | Self::PartySize
+            | Self::CopyParty
+            | Self::PasteParty
+            | Self::Join => queue.known && matches!(queue.status, QueueStatus::Idle),
+            Self::Solo => {
+                queue.known
+                    && matches!(queue.status, QueueStatus::Idle)
+                    && queue.entry.party.is_some()
+            }
+            Self::Back | Self::PrivateRoom => {
+                matches!(queue.status, QueueStatus::Idle)
+                    && queue.action.is_none()
+                    && !queue
+                        .connection
+                        .as_ref()
+                        .is_some_and(Connection::changing_queue)
+            }
+            Self::Cancel => matches!(
+                queue.status,
+                QueueStatus::Searching { .. } | QueueStatus::Party { .. }
+            ),
+            Self::Accept => matches!(
+                queue.status,
+                QueueStatus::Ready {
+                    you_accepted: false,
+                    ..
+                }
+            ),
+            Self::Decline => matches!(queue.status, QueueStatus::Ready { .. }),
+        }
+    }
+
+    fn highlight(self) -> bool {
+        matches!(self, Self::Join | Self::Accept)
+    }
+}
+
+fn role_name(role: Option<u8>, empty: &'static str) -> &'static str {
+    role.and_then(TeamRole::from_number)
+        .map_or(empty, TeamRole::label)
+}
+
+fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
+    queue.known = false;
+    queue.next_poll = 0.0;
+    queue.status = QueueStatus::Idle;
+    queue.error = None;
+    queue.action = None;
+    match Connection::configured() {
+        Ok(connection) => queue.connection = connection,
+        Err(error) => {
+            queue.connection = None;
+            queue.error = Some(error);
+        }
+    }
     commands
         .spawn((
             QueuePanel,
@@ -30,7 +173,7 @@ fn spawn(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                padding: UiRect::all(Val::Px(22.0)),
+                padding: UiRect::all(Val::Px(16.0)),
                 align_items: AlignItems::Center,
                 ..default()
             },
@@ -40,10 +183,11 @@ fn spawn(mut commands: Commands) {
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(430.0),
-                    padding: UiRect::all(Val::Px(22.0)),
+                    max_width: Val::Px(446.0),
+                    max_height: Val::Percent(100.0),
+                    padding: UiRect::all(Val::Px(17.0)),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(9.0),
+                    row_gap: Val::Px(7.0),
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
@@ -51,35 +195,64 @@ fn spawn(mut commands: Commands) {
             .with_children(|panel| {
                 panel.spawn((
                     Text::new("Campaign"),
-                    TextFont::from_font_size(FontSize::Px(34.0)),
+                    TextFont::from_font_size(FontSize::Px(31.0)),
                     TextColor(Color::srgb(0.82, 0.96, 1.0)),
                 ));
                 panel.spawn((
-                    Text::new("Public matchmaking is unavailable."),
+                    QueueNotice,
+                    Text::default(),
                     TextFont::from_font_size(FontSize::Px(15.0)),
-                    TextColor(Color::srgb(0.64, 0.81, 0.87)),
+                    TextColor(Color::srgb(0.70, 0.87, 0.92)),
+                    Node {
+                        margin: UiRect::bottom(Val::Px(4.0)),
+                        ..default()
+                    },
                 ));
-                for (action, label) in [
-                    (QueueControl::PrivateRoom, "Join a private room"),
-                    (QueueControl::Back, "Back"),
+                for row in [
+                    &[QueueControl::Primary, QueueControl::Secondary][..],
+                    &[QueueControl::Ping, QueueControl::PartySize],
+                    &[
+                        QueueControl::CopyParty,
+                        QueueControl::PasteParty,
+                        QueueControl::Solo,
+                    ],
+                    &[
+                        QueueControl::Join,
+                        QueueControl::Cancel,
+                        QueueControl::Accept,
+                        QueueControl::Decline,
+                    ],
+                    &[QueueControl::PrivateRoom, QueueControl::Back],
                 ] {
                     panel
-                        .spawn((
-                            action,
-                            Button,
-                            Hovered::default(),
-                            Node {
-                                min_height: Val::Px(36.0),
-                                padding: UiRect::horizontal(Val::Px(11.0)),
-                                align_items: AlignItems::Center,
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.08, 0.17, 0.22)),
-                        ))
-                        .with_child((
-                            Text::new(label),
-                            TextFont::from_font_size(FontSize::Px(17.0)),
-                        ));
+                        .spawn(Node {
+                            column_gap: Val::Px(6.0),
+                            flex_wrap: FlexWrap::Wrap,
+                            row_gap: Val::Px(5.0),
+                            ..default()
+                        })
+                        .with_children(|row_node| {
+                            for &action in row {
+                                row_node
+                                    .spawn((
+                                        action,
+                                        Button,
+                                        Hovered::default(),
+                                        Node {
+                                            min_height: Val::Px(31.0),
+                                            padding: UiRect::horizontal(Val::Px(9.0)),
+                                            flex_grow: 1.0,
+                                            align_items: AlignItems::Center,
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::srgb(0.08, 0.17, 0.22)),
+                                    ))
+                                    .with_child((
+                                        Text::new(action.label(&queue)),
+                                        TextFont::from_font_size(FontSize::Px(14.0)),
+                                    ));
+                            }
+                        });
                 }
             });
         });
@@ -91,34 +264,240 @@ fn despawn(mut commands: Commands, panels: Query<Entity, With<QueuePanel>>) {
     }
 }
 
+fn update(
+    time: Res<Time<Real>>,
+    mut queue: ResMut<Queue>,
+    mut online: ResMut<Online>,
+    mut fade: ResMut<MenuFade>,
+) {
+    let now = time.elapsed_secs_f64();
+    if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
+        match result {
+            Ok(status) => {
+                queue.known = true;
+                queue.status = status;
+                queue.observed_at = now;
+            }
+            Err(error) => queue.error = Some(error),
+        }
+        queue.next_poll = now + 1.0;
+    }
+    if fade.blocks_input() {
+        return;
+    }
+    if matches!(queue.status, QueueStatus::Assigned { .. })
+        && let QueueStatus::Assigned {
+            role, invitation, ..
+        } = std::mem::take(&mut queue.status)
+    {
+        online.assign(
+            invitation,
+            format!("{} assigned. Connecting…", role_name(Some(role), "Role")),
+        );
+        fade.go(Screen::OnlineRoom);
+        return;
+    }
+    if !queue.connection.as_ref().is_some_and(Connection::busy) {
+        let request = queue
+            .action
+            .take()
+            .or_else(|| (now >= queue.next_poll).then_some(Request::Status));
+        if let (Some(request), Some(connection)) = (request, &mut queue.connection) {
+            connection.send(request);
+        }
+    }
+}
+
+type QueueButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static QueueControl,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
+        &'static Children,
+        &'static mut BackgroundColor,
+        &'static mut Node,
+    ),
+>;
+
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     mut fade: ResMut<MenuFade>,
-    mut buttons: Query<(
-        &QueueControl,
-        &Hovered,
-        Option<Ref<Pressed>>,
-        &mut BackgroundColor,
-    )>,
+    mut buttons: QueueButtons,
+    mut queue: ResMut<Queue>,
 ) {
     if fade.blocks_input() {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
-        fade.go(Screen::Title);
-        return;
-    }
-    for (&action, hovered, pressed, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(if hovered.get() {
-            Color::srgb(0.11, 0.25, 0.32)
-        } else {
-            Color::srgb(0.08, 0.17, 0.22)
+    let mut selected = None;
+    for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
+        let shown = action.shown(&queue);
+        node.display = if shown { Display::Flex } else { Display::None };
+        color.set_if_neq(BackgroundColor(match (action.highlight(), hovered.get()) {
+            (true, true) => Color::srgb(0.19, 0.41, 0.45),
+            (true, false) => Color::srgb(0.12, 0.32, 0.37),
+            (false, true) => Color::srgb(0.11, 0.25, 0.32),
+            (false, false) => Color::srgb(0.08, 0.17, 0.22),
         }));
-        if pressed.is_some_and(|pressed| pressed.is_added()) {
-            fade.go(match action {
-                QueueControl::PrivateRoom => Screen::OnlineRoom,
-                QueueControl::Back => Screen::Title,
-            });
+        if shown && pressed.is_some_and(|pressed| pressed.is_added()) {
+            selected = Some(action);
         }
     }
+    if keys.just_pressed(KeyCode::Escape) {
+        selected = [
+            QueueControl::Back,
+            QueueControl::Cancel,
+            QueueControl::Decline,
+        ]
+        .into_iter()
+        .find(|action| action.shown(&queue));
+    } else if keys.just_pressed(KeyCode::Enter) {
+        selected = [QueueControl::Join, QueueControl::Accept]
+            .into_iter()
+            .find(|action| action.shown(&queue));
+    }
+    let Some(action) = selected else { return };
+    match action {
+        QueueControl::Back => fade.go(Screen::Title),
+        QueueControl::PrivateRoom => fade.go(Screen::OnlineRoom),
+        QueueControl::Primary => {
+            queue.entry.primary = next_role(queue.entry.primary, queue.entry.secondary)
+        }
+        QueueControl::Secondary => {
+            queue.entry.secondary = next_role(queue.entry.secondary, queue.entry.primary)
+        }
+        QueueControl::Ping => {
+            const LIMITS: [u16; 6] = [40, 60, 90, 120, 160, 220];
+            queue.entry.max_ping_ms = LIMITS
+                .into_iter()
+                .find(|&limit| limit > queue.entry.max_ping_ms)
+                .unwrap_or(LIMITS[0]);
+        }
+        QueueControl::PartySize => {
+            queue.party_size = queue.party_size % 5 + 1;
+            queue.party_size = queue.party_size.max(2);
+            queue.entry.party = None;
+        }
+        QueueControl::Solo => {
+            queue.entry.party = None;
+            queue.error = None;
+        }
+        QueueControl::CopyParty => {
+            let size = queue.party_size;
+            let code = queue
+                .entry
+                .party
+                .get_or_insert_with(|| format!("{size}-{}", uuid::Uuid::new_v4()))
+                .clone();
+            queue.error = Some(
+                match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(code)) {
+                    Ok(()) => {
+                        "Party invite copied. Share it, then have everyone select Find match."
+                            .into()
+                    }
+                    Err(_) => "Could not copy the party invite.".into(),
+                },
+            );
+        }
+        QueueControl::PasteParty => {
+            match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+                Ok(code) if party_size(&code).is_some() => {
+                    queue.party_size = party_size(&code).expect("valid party size");
+                    queue.entry.party = Some(code.trim().to_owned());
+                    queue.error =
+                        Some("Party invite added. Select Find match when you’re ready.".into());
+                }
+                _ => queue.error = Some("Copy a valid Campaign party invite first.".into()),
+            }
+        }
+        QueueControl::Join => {
+            let entry = queue.entry.clone();
+            send(&mut queue, Request::Join(entry));
+        }
+        QueueControl::Cancel => send(&mut queue, Request::Cancel),
+        QueueControl::Accept | QueueControl::Decline => {
+            if let QueueStatus::Ready { match_id, .. } = &queue.status {
+                let answer = ReadyAnswer {
+                    match_id: match_id.clone(),
+                    accept: matches!(action, QueueControl::Accept),
+                };
+                send(&mut queue, Request::Answer(answer));
+            }
+        }
+    }
+}
+
+fn send(queue: &mut Queue, request: Request) {
+    if queue.connection.is_some() {
+        queue.error = None;
+        queue.action = Some(request);
+    }
+}
+
+fn next_role(current: Option<u8>, excluded: Option<u8>) -> Option<u8> {
+    ((current.unwrap_or(0) + 1)..=TeamRole::ALL.len() as u8).find(|&role| Some(role) != excluded)
+}
+
+fn party_size(code: &str) -> Option<u8> {
+    let (size, secret) = code.trim().split_once('-')?;
+    let size = size.parse().ok()?;
+    ((2..=5).contains(&size) && uuid::Uuid::parse_str(secret).is_ok()).then_some(size)
+}
+
+fn refresh_labels(
+    time: Res<Time<Real>>,
+    queue: Res<Queue>,
+    buttons: Query<(&QueueControl, &Children)>,
+    mut labels: Query<&mut Text, Without<QueueNotice>>,
+    mut notices: Query<&mut Text, With<QueueNotice>>,
+) {
+    for (&action, children) in &buttons {
+        if let Some(child) = children.first()
+            && let Ok(mut text) = labels.get_mut(*child)
+        {
+            text.set_if_neq(Text::new(action.label(&queue)));
+        }
+    }
+    let elapsed = (time.elapsed_secs_f64() - queue.observed_at).max(0.0) as u64;
+    let busy = queue.connection.as_ref().is_some_and(Connection::busy);
+    let mut notice = match queue.status {
+        _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
+        QueueStatus::Idle if !queue.known => "Connecting to Campaign…".into(),
+        QueueStatus::Idle if busy => "Checking Campaign…".into(),
+        QueueStatus::Idle if queue.entry.party.is_some() => format!(
+            "Party of {}. Everyone uses the same invite.",
+            queue.party_size
+        ),
+        QueueStatus::Idle => "Choose roles or queue as Flex.".into(),
+        QueueStatus::Party { joined } => {
+            format!("Waiting for your party  ·  {joined}/{}", queue.party_size)
+        }
+        QueueStatus::Searching { age_secs } => format!(
+            "Finding a match  ·  Time in queue {}",
+            clock(age_secs + elapsed)
+        ),
+        QueueStatus::Ready {
+            remaining_secs,
+            accepted,
+            ..
+        } => format!(
+            "Match found  ·  {accepted}/10 accepted  ·  {}",
+            clock(remaining_secs.saturating_sub(elapsed))
+        ),
+        QueueStatus::Starting | QueueStatus::Assigned { .. } => {
+            "Starting your Campaign room…".into()
+        }
+    };
+    if let Some(error) = &queue.error {
+        notice.push('\n');
+        notice.push_str(error);
+    }
+    for mut text in &mut notices {
+        text.set_if_neq(Text::new(notice.clone()));
+    }
+}
+
+fn clock(seconds: u64) -> String {
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }

@@ -70,7 +70,7 @@ pub(super) fn update(
         return;
     }
     if roots.is_empty() {
-        spawn(&mut commands);
+        spawn(&mut commands, online.managed);
     }
     let local = online
         .roster
@@ -82,7 +82,8 @@ pub(super) fn update(
         .roster
         .as_ref()
         .is_some_and(|room| room.phase == RoomPhase::ReadyUp);
-    let can_join = online.link.is_none() && online.round.is_none() && local.is_none();
+    let can_join =
+        !online.managed && online.link.is_none() && online.round.is_none() && local.is_none();
     for drop_file in drop_files.read() {
         if can_join && let FileDragAndDrop::DroppedFile { path_buf, .. } = drop_file {
             online.invite = Some(path_buf.clone());
@@ -180,8 +181,13 @@ pub(super) fn update(
         }
     }
     if leave {
+        let target = if online.managed {
+            Screen::CampaignQueue
+        } else {
+            Screen::Title
+        };
         online.leave();
-        next.set(Screen::Title);
+        next.set(target);
     }
 }
 
@@ -194,7 +200,7 @@ fn hero_name(pick: HeroPick) -> &'static str {
         })
 }
 
-fn spawn(commands: &mut Commands) {
+fn spawn(commands: &mut Commands, managed: bool) {
     commands
         .spawn((
             RoomOverlay,
@@ -223,7 +229,14 @@ fn spawn(commands: &mut Commands) {
                 BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
             ))
             .with_children(|panel| {
-                panel.spawn((Text::new("Online Campaign"), font(30.0)));
+                panel.spawn((
+                    Text::new(if managed {
+                        "Choose a hero"
+                    } else {
+                        "Private Campaign"
+                    }),
+                    font(30.0),
+                ));
                 panel.spawn((Text::new(""), RoomStatus, font(15.0)));
                 panel
                     .spawn(Node {

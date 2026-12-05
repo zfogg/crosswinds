@@ -163,8 +163,13 @@ fn show_menu(
         }
         Screen::TitleSettings | Screen::MatchSettings => return,
         Screen::Results => {
-            if online.is_some_and(|session| session.round.is_some()) {
-                actions.push((Action::Rematch, "R", "Return to room".into()));
+            if online
+                .as_ref()
+                .is_some_and(|session| session.round.is_some())
+            {
+                if !online.as_ref().is_some_and(|session| session.managed) {
+                    actions.push((Action::Rematch, "R", "Return to room".into()));
+                }
                 actions.push((Action::Title, "", "Exit match".into()));
             } else {
                 actions.push((Action::Rematch, "R", "Play again".into()));
@@ -378,7 +383,9 @@ fn menu_input(
                     .as_ref()
                     .is_some_and(|session| session.round.is_some()) =>
         {
-            if let Some(session) = &mut online {
+            if let Some(session) = &mut online
+                && !session.managed
+            {
                 session
                     .outgoing
                     .push(crosswinds_protocol::ClientRoomMessage::ReturnToRoom);

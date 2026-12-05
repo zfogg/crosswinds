@@ -1,0 +1,221 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    sync::{Mutex, mpsc},
+    time::{Duration, Instant},
+};
+
+use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use uuid::Uuid;
+
+pub(super) enum Request {
+    Status,
+    Join(QueueEntry),
+    Cancel,
+    Answer(ReadyAnswer),
+}
+
+pub(super) struct Connection {
+    endpoint: String,
+    credential: Uuid,
+    pending: Option<Mutex<mpsc::Receiver<Result<QueueStatus, String>>>>,
+    changing_queue: bool,
+}
+
+impl Connection {
+    pub(super) fn configured() -> Result<Option<Self>, String> {
+        let Ok(endpoint) = std::env::var("CROSSWINDS_MATCHMAKER") else {
+            return Ok(None);
+        };
+        let endpoint = endpoint.trim_end_matches('/').to_owned();
+        let uri: ureq::http::Uri = endpoint
+            .parse()
+            .map_err(|_| "Campaign matchmaking address is invalid.".to_owned())?;
+        let loopback = matches!(uri.host(), Some("127.0.0.1" | "[::1]"));
+        if uri
+            .authority()
+            .is_none_or(|authority| authority.as_str().contains('@'))
+            || !(uri.scheme_str() == Some("https")
+                || (loopback && uri.scheme_str() == Some("http")))
+            || uri.query().is_some()
+        {
+            return Err("Campaign needs an HTTPS matchmaking address.".into());
+        }
+        let credential = credential()
+            .map_err(|error| format!("Could not open your Campaign profile. {error}"))?;
+        Ok(Some(Self {
+            endpoint,
+            credential,
+            pending: None,
+            changing_queue: false,
+        }))
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn changing_queue(&self) -> bool {
+        self.changing_queue
+    }
+
+    pub(super) fn send(&mut self, request: Request) {
+        if self.busy() {
+            return;
+        }
+        let endpoint = self.endpoint.clone();
+        let credential = self.credential;
+        self.changing_queue = !matches!(request, Request::Status);
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(exchange(&endpoint, credential, request));
+        });
+        self.pending = Some(Mutex::new(receiver));
+    }
+
+    pub(super) fn receive(&mut self) -> Option<Result<QueueStatus, String>> {
+        let result = match self
+            .pending
+            .as_mut()?
+            .get_mut()
+            .expect("queue receiver")
+            .try_recv()
+        {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Campaign request stopped.".into()),
+        };
+        self.pending = None;
+        self.changing_queue = false;
+        Some(result)
+    }
+}
+
+fn exchange(endpoint: &str, credential: Uuid, request: Request) -> Result<QueueStatus, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .max_redirects(0)
+        .build()
+        .into();
+    let authorization = format!("Bearer {credential}");
+    let url = format!("{endpoint}/v1/queue");
+    let response = match request {
+        Request::Status => agent
+            .get(&url)
+            .header("Authorization", &authorization)
+            .call(),
+        Request::Cancel => agent
+            .delete(&url)
+            .header("Authorization", &authorization)
+            .call(),
+        Request::Answer(answer) => agent
+            .post(format!("{endpoint}/v1/ready"))
+            .header("Authorization", &authorization)
+            .send_json(answer),
+        Request::Join(mut entry) => {
+            entry.region_ping_ms = measure_regions(&agent, endpoint, entry.max_ping_ms)?;
+            agent
+                .post(&url)
+                .header("Authorization", &authorization)
+                .send_json(entry)
+        }
+    };
+    match response {
+        Ok(mut response) => response
+            .body_mut()
+            .read_json()
+            .map_err(|_| "Campaign returned an invalid queue response.".into()),
+        Err(ureq::Error::StatusCode(409)) => {
+            Err("That party is full or its invite is invalid.".into())
+        }
+        Err(ureq::Error::StatusCode(400)) => {
+            Err("Check your role choices, party invite, and ping limit.".into())
+        }
+        Err(_) => Err("Could not reach Campaign matchmaking. Try again.".into()),
+    }
+}
+
+fn measure_regions(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    cap: u16,
+) -> Result<BTreeMap<String, u16>, String> {
+    let regions: Vec<QueueRegion> = agent
+        .get(format!("{endpoint}/v1/regions"))
+        .call()
+        .and_then(|mut response| response.body_mut().read_json())
+        .map_err(|_| "Could not find Campaign regions.".to_owned())?;
+    let mut reachable = BTreeMap::new();
+    std::thread::scope(|scope| {
+        let probes: Vec<_> = regions
+            .into_iter()
+            .map(|region| {
+                scope.spawn(move || {
+                    let mut samples = Vec::new();
+                    for _ in 0..3 {
+                        let start = Instant::now();
+                        if agent.get(&region.probe).call().is_ok() {
+                            samples
+                                .push(start.elapsed().as_millis().clamp(1, u128::from(u16::MAX))
+                                    as u16);
+                        }
+                    }
+                    samples.sort_unstable();
+                    samples
+                        .get(samples.len() / 2)
+                        .map(|&ping| (region.name, ping))
+                })
+            })
+            .collect();
+        for probe in probes {
+            if let Ok(Some((region, ping))) = probe.join() {
+                reachable.insert(region, ping);
+            }
+        }
+    });
+    if reachable.values().any(|&ping| ping <= cap) {
+        Ok(reachable)
+    } else {
+        Err(format!("No Campaign region answered within {cap} ms."))
+    }
+}
+
+fn credential() -> io::Result<Uuid> {
+    let path = std::env::var_os("CROSSWINDS_QUEUE_IDENTITY")
+        .map(PathBuf::from)
+        .or_else(|| {
+            dirs::data_local_dir().map(|dir| dir.join("crosswinds").join("campaign-player"))
+        })
+        .ok_or_else(|| io::Error::other("App data directory unavailable"))?;
+    if path.try_exists()? {
+        return read_credential(path);
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let secret = Uuid::new_v4();
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&path) {
+        Ok(mut file) => {
+            writeln!(file, "{secret}")?;
+            Ok(secret)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_credential(path),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_credential(path: PathBuf) -> io::Result<Uuid> {
+    Uuid::parse_str(fs::read_to_string(path)?.trim()).map_err(io::Error::other)
+}

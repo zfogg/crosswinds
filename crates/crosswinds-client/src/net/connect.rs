@@ -25,6 +25,8 @@ use super::playback::Playback;
 pub(crate) struct Online {
     pub(crate) invite: Option<PathBuf>,
     pub(crate) status: String,
+    pub(crate) managed: bool,
+    managed_invite: Option<Vec<u8>>,
     pub(crate) player: Option<PlayerId>,
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
@@ -55,6 +57,8 @@ impl Online {
         Self {
             invite,
             status: String::new(),
+            managed: false,
+            managed_invite: None,
             player: None,
             roster: None,
             round: None,
@@ -72,7 +76,15 @@ impl Online {
         }
     }
 
+    pub(crate) fn assign(&mut self, invitation: Vec<u8>, status: String) {
+        self.managed = true;
+        self.managed_invite = Some(invitation);
+        self.status = status;
+    }
+
     pub(crate) fn leave(&mut self) {
+        self.managed = false;
+        self.managed_invite = None;
         self.leaving = true;
         self.invite = None;
         self.round = None;
@@ -157,7 +169,11 @@ pub(super) fn connect(
     {
         return;
     }
-    let bytes = if let Some(path) = online.invite.take() {
+    let bytes = if let Some(bytes) = online.managed_invite.take() {
+        online.next_attempt = None;
+        online.joining_ticket = Some(bytes.clone());
+        bytes
+    } else if let Some(path) = online.invite.take() {
         online.next_attempt = None;
         online.joining_ticket = None;
         match std::fs::read(path) {

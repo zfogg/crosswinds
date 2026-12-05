@@ -12,6 +12,7 @@ use crosswinds_sim::{
 mod art_textures;
 mod avatar;
 mod bindings;
+mod campaign_api;
 mod campaign_queue;
 mod cast_visual;
 mod deaths;
