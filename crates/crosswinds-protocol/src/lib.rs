@@ -26,3 +26,4 @@ pub use room::{
 pub use transport::{
     CampaignProtocol, InputChannel, NETCODE_PROTOCOL_ID, RoomChannel, SnapshotChannel,
 };
+pub mod matchmaking;

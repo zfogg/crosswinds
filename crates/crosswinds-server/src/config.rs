@@ -25,4 +25,7 @@ pub struct Config {
     /// Report Campaign tick durations, budget overruns, and UDP bandwidth by seat.
     #[arg(long)]
     pub profile: bool,
+    /// Dedicated matchmaker directory for ready, heartbeat and result files.
+    #[arg(long)]
+    pub managed_room: Option<PathBuf>,
 }

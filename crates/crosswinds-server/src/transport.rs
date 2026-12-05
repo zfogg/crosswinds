@@ -1,4 +1,4 @@
-use bevy_app::{App, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update};
+use bevy_app::{App, AppExit, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use bevy_time::TimePlugin;
 use crosswinds_protocol::{
@@ -18,6 +18,7 @@ use std::{
     fs,
     io::{self, Write},
     net::SocketAddr,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -51,6 +52,7 @@ struct Room {
     visibility: Visibility,
     snapshot_hz: u32,
     metrics: Option<super::metrics::CampaignMetrics>,
+    managed: bool,
 }
 
 type Connections<'w, 's> = Query<
@@ -94,6 +96,17 @@ pub fn serve(config: Config) -> io::Result<()> {
         "Campaign room listening on {bound}. Seat invitations saved in {}.",
         config.invites.display()
     );
+    if let Some(path) = config.managed_room {
+        atomic_write(&path.join("ready"), b"ready")?;
+        app.insert_resource(ManagedRoom {
+            path,
+            heartbeat: Instant::now(),
+            launched: Instant::now(),
+            started: false,
+            result_written: None,
+        });
+        app.add_systems(Update, managed_room);
+    }
     app.run();
     Ok(())
 }
@@ -127,6 +140,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         round: None,
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
+        managed: config.managed_room.is_some(),
         metrics: config
             .profile
             .then(super::metrics::CampaignMetrics::default),
@@ -248,7 +262,10 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                     changed = true;
                     room.lobby.loaded(player, id, now)
                 }
-                ClientRoomMessage::ReturnToRoom => room.lobby.return_to_room(player),
+                ClientRoomMessage::ReturnToRoom if !room.managed => {
+                    room.lobby.return_to_room(player)
+                }
+                ClientRoomMessage::ReturnToRoom => None,
                 ClientRoomMessage::ConfirmReconnect(proof) => {
                     room.sessions[slot].reconnect.confirm(proof);
                     None
@@ -458,3 +475,62 @@ fn broadcast(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Resource)]
+struct ManagedRoom {
+    path: PathBuf,
+    heartbeat: Instant,
+    launched: Instant,
+    started: bool,
+    result_written: Option<Instant>,
+}
+
+fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, content)?;
+    fs::rename(temp, path)
+}
+
+fn managed_room(
+    room: Res<Room>,
+    mut managed: ResMut<ManagedRoom>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if managed.heartbeat.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    managed.heartbeat = Instant::now();
+    let phase = room.lobby.roster().phase;
+    managed.started |= matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. });
+    let age = managed.launched.elapsed();
+    if managed
+        .result_written
+        .is_some_and(|written| written.elapsed() >= Duration::from_secs(30))
+        || (!managed.started && age >= Duration::from_secs(600))
+        || age >= Duration::from_secs(4 * 3600)
+    {
+        exit.write(AppExit::Success);
+        return;
+    }
+    let progress: &[u8] = if matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. })
+    {
+        b"playing"
+    } else {
+        b"lobby"
+    };
+    if let Err(error) = atomic_write(&managed.path.join("heartbeat"), progress) {
+        bevy_log::warn!(%error, "Could not write Campaign room heartbeat");
+    }
+    if managed.result_written.is_none()
+        && let RoomPhase::Results { winner, .. } = phase
+    {
+        let result = match winner {
+            crosswinds_protocol::Team::Tide => b"0",
+            crosswinds_protocol::Team::Gale => b"1",
+        };
+        match atomic_write(&managed.path.join("result"), result) {
+            Ok(()) => managed.result_written = Some(Instant::now()),
+            Err(error) => bevy_log::warn!(%error, "Could not publish the Campaign result"),
+        }
+    }
+}

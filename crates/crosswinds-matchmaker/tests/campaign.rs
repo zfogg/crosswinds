@@ -1,0 +1,173 @@
+use std::collections::BTreeMap;
+
+use crosswinds_matchmaker::{pairing, storage};
+use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn entry(primary: Option<u8>, party: Option<String>) -> QueueEntry {
+    QueueEntry {
+        primary,
+        secondary: None,
+        max_ping_ms: 90,
+        region_ping_ms: BTreeMap::from([("near".into(), 30), ("far".into(), 120)]),
+        party,
+    }
+}
+
+fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
+    let mut entry = entry(Some(primary), None);
+    entry.region_ping_ms.insert("near".into(), ping);
+    pairing::Player {
+        id: Uuid::from_u128(number),
+        rating: 25.0,
+        uncertainty: 25.0 / 3.0,
+        entry,
+    }
+}
+
+#[test]
+fn an_incompatible_oldest_does_not_block_two_balanced_teams() {
+    let mut tickets = vec![
+        pairing::Ticket {
+            id: Uuid::from_u128(100),
+            queued_at: 0,
+            players: vec![player(1, 1, 150)],
+        },
+        pairing::Ticket {
+            id: Uuid::from_u128(101),
+            queued_at: 10,
+            players: vec![player(2, 1, 40), player(3, 2, 45)],
+        },
+    ];
+    for (index, role) in [3, 4, 5, 1, 2, 3, 4, 5].into_iter().enumerate() {
+        tickets.push(pairing::Ticket {
+            id: Uuid::from_u128(102 + index as u128),
+            queued_at: 11 + index as i64,
+            players: vec![player(4 + index as u128, role, 35)],
+        });
+    }
+    let pair = pairing::find(&tickets, 50).expect("compatible teams");
+    assert_eq!(pair.region, "near");
+    assert_eq!(pair.max_ping_ms, 45);
+    assert_eq!(pair.primary_roles, 10);
+    assert_eq!(pair.tide_win_odds, 0.5);
+    assert_eq!(&pair.seats[..2], &[Uuid::from_u128(2), Uuid::from_u128(3)]);
+    assert!(!pair.tickets.contains(&tickets[0].id));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "requires a disposable PostgreSQL database with CREATE DATABASE access"]
+async fn campaign_reservations_survive_retry_decline_and_expiration(
+    pool: PgPool,
+) -> sqlx::Result<()> {
+    let mut players = Vec::new();
+    for index in 0..10 {
+        let player = storage::identify(&pool, Uuid::new_v4()).await?;
+        players.push(player);
+        let input = entry(Some(index % 5 + 1), None);
+        let (a, b) = tokio::join!(
+            storage::join(&pool, player, input.clone()),
+            storage::join(&pool, player, input),
+        );
+        assert!(a? && b?);
+    }
+    let initial = storage::waiting(&pool).await?;
+    assert_eq!(initial.len(), 10);
+    let match_plan = pairing::find(&initial, storage::now()).unwrap();
+    let (a, b) = tokio::join!(
+        storage::reserve(&pool, &match_plan),
+        storage::reserve(&pool, &match_plan)
+    );
+    let (a, b) = (a?, b?);
+    assert_ne!(a.is_some(), b.is_some());
+    let ready = a.or(b).unwrap();
+    assert!(storage::answer(&pool, players[9], ready, false).await?);
+    let retained = storage::waiting(&pool).await?;
+    assert_eq!(retained.len(), 9);
+    for ticket in &retained {
+        assert!(
+            initial
+                .iter()
+                .any(|old| old.id == ticket.id && old.queued_at == ticket.queued_at)
+        );
+    }
+    assert!(storage::join(&pool, players[9], entry(Some(5), None)).await?);
+    let waiting = storage::waiting(&pool).await?;
+    let plan = pairing::find(&waiting, storage::now()).unwrap();
+    let ready = storage::reserve(&pool, &plan).await?.unwrap();
+    for &player in &players[..9] {
+        assert!(storage::answer(&pool, player, ready, true).await?);
+    }
+    sqlx::query("UPDATE reservations SET deadline=0 WHERE id=$1")
+        .bind(ready)
+        .execute(&pool)
+        .await?;
+    storage::expire(&pool).await?;
+    for ticket in storage::waiting(&pool).await? {
+        assert!(
+            retained
+                .iter()
+                .any(|old| old.id == ticket.id && old.queued_at == ticket.queued_at)
+        );
+    }
+    assert!(matches!(
+        storage::status(&pool, players[9]).await?,
+        QueueStatus::Idle
+    ));
+    assert!(storage::join(&pool, players[9], entry(Some(5), None)).await?);
+    let ready = storage::reserve(
+        &pool,
+        &pairing::find(&storage::waiting(&pool).await?, storage::now()).unwrap(),
+    )
+    .await?
+    .unwrap();
+    for &player in &players {
+        assert!(storage::answer(&pool, player, ready, true).await?);
+    }
+    storage::publish(&pool, ready, &vec![vec![42]; 10]).await?;
+    assert!(matches!(
+        storage::status(&pool, players[0]).await?,
+        QueueStatus::Assigned { .. }
+    ));
+
+    // Force a write failure after the result INSERT to verify complete rollback.
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_rating() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN RAISE EXCEPTION ''test write failure''; END';
+         CREATE TRIGGER reject_rating BEFORE UPDATE OF rating ON players
+         FOR EACH ROW EXECUTE FUNCTION reject_rating();",
+    )
+    .execute(&pool)
+    .await?;
+    assert!(storage::result(&pool, ready, 0).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM match_results")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 0);
+    let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating=25")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(unchanged, 10);
+    sqlx::query("DROP TRIGGER reject_rating ON players")
+        .execute(&pool)
+        .await?;
+    let (a, b) = tokio::join!(
+        storage::result(&pool, ready, 0),
+        storage::result(&pool, ready, 0)
+    );
+    assert_ne!(a?, b?);
+    let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating<>25")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(changed, 10);
+    for player in players {
+        assert!(matches!(
+            storage::status(&pool, player).await?,
+            QueueStatus::Idle
+        ));
+        assert!(storage::join(&pool, player, entry(None, None)).await?);
+    }
+    assert_eq!(storage::waiting(&pool).await?.len(), 10);
+    Ok(())
+}

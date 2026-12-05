@@ -5,6 +5,7 @@ members = [
     "crates/crosswinds-protocol",
     "crates/crosswinds-client",
     "crates/crosswinds-server",
+    "crates/crosswinds-matchmaker",
 ]
 
 [workspace.package]
@@ -29,4 +30,3 @@ glam = "0.33.12"
 
 [profile.dev]
 opt-level = 1
-
