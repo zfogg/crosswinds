@@ -1,0 +1,86 @@
+use crate::{Compatibility, Incompatible, MatchId, PlayerId, ServerTick};
+use serde::{Deserialize, Serialize};
+
+pub const TEAM_SIZE: usize = 5;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum Team {
+    Tide,
+    Gale,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum HeroPick {
+    Brann,
+    Sable,
+    Ione,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum CampaignMap {
+    GaleReach,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RoomPhase {
+    ReadyUp,
+    Loading {
+        match_id: MatchId,
+    },
+    Scheduled {
+        match_id: MatchId,
+        start_tick: ServerTick,
+    },
+    Playing {
+        match_id: MatchId,
+    },
+    Results {
+        match_id: MatchId,
+        winner: Team,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Seat {
+    pub player: PlayerId,
+    pub team: Team,
+    pub connected: bool,
+    pub hero: Option<HeroPick>,
+    pub ready: bool,
+    pub loaded: bool,
+    pub bot: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RoomRoster {
+    pub phase: RoomPhase,
+    pub seats: [Seat; TEAM_SIZE * 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ClientRoomMessage {
+    Hello {
+        compatibility: Compatibility,
+        reconnect: Option<[u8; 32]>,
+    },
+    Pick(HeroPick),
+    Ready(bool),
+    Loaded(MatchId),
+    ReturnToRoom,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ServerRoomMessage {
+    Welcome {
+        player: PlayerId,
+        reconnect: [u8; 32],
+    },
+    Incompatible(Incompatible),
+    JoinDenied,
+    Roster(RoomRoster),
+    Load {
+        match_id: MatchId,
+        map: CampaignMap,
+        seed: u64,
+    },
+}
