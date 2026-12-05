@@ -67,6 +67,14 @@ impl Playback {
             .map(|hero| hero.pick.into())
     }
 
+    pub(crate) fn latest_hero(&self, player: PlayerId) -> Option<&HeroFrame> {
+        self.snapshots
+            .back()?
+            .heroes
+            .iter()
+            .find(|hero| hero.player == player)
+    }
+
     pub(super) fn has_defeated_core(&self, winner: Team) -> bool {
         self.snapshots.back().is_some_and(|snapshot| {
             snapshot
@@ -622,6 +630,8 @@ mod tests {
             facing: [1.0, 0.0, 0.0],
             health: 480.0,
             mana: 340.0,
+            stats: Default::default(),
+            scouted: true,
             level: 1,
             xp: 0.0,
             skill_points: 0,

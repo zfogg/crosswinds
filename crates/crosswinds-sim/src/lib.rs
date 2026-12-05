@@ -164,6 +164,13 @@ pub struct AbilityState {
     pub cooldown: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HeroStats {
+    pub kills: u32,
+    pub deaths: u32,
+    pub minion_kills: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct HeroState {
     pub instance: HeroInstanceId,
@@ -175,6 +182,7 @@ pub struct HeroState {
     pub facing: Vec3,
     pub health: f32,
     pub mana: f32,
+    pub stats: HeroStats,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
@@ -495,6 +503,7 @@ impl MatchState {
             self.advance_cast_for(id);
         }
         self.award_defeat_xp();
+        self.record_hero_stats();
         self.defend_attacked_heroes(0);
         self.waves.units.retain(|unit| unit.health > 0.0);
         let map = self.map;
@@ -534,6 +543,39 @@ impl MatchState {
         } else {
             MatchOutcome::InProgress
         };
+    }
+
+    fn record_hero_stats(&mut self) {
+        for index in 0..self.events.len() {
+            let SimEvent::Death(death) = self.events[index] else {
+                continue;
+            };
+            if let Combatant::Hero { id, .. } = death.victim
+                && let Some(hero) = self.hero_instance_mut(id)
+            {
+                hero.stats.deaths += 1;
+            }
+            if death.killer.team() != death.victim.team()
+                && let Combatant::Hero { id, .. } = death.killer
+                && let Some(hero) = self.hero_instance_mut(id)
+            {
+                match death.victim {
+                    Combatant::Hero { .. } => hero.stats.kills += 1,
+                    Combatant::Minion { .. } => hero.stats.minion_kills += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn can_scout_hero(&self, team: Team, subject: &HeroState) -> bool {
+        const SCOUT_RANGE: f32 = 24.0;
+        subject.team == team
+            || self.heroes().any(|ally| {
+                ally.team == team
+                    && ally.is_alive()
+                    && ally.position.distance_squared(subject.position) <= SCOUT_RANGE * SCOUT_RANGE
+            })
     }
 
     pub fn basic_windup(&self, team: Team, seconds_before_tick: f32) -> Option<BasicWindupView> {
@@ -1149,6 +1191,7 @@ impl HeroState {
             instance,
             health: definition.health,
             mana: definition.mana,
+            stats: HeroStats::default(),
             ability_states: initial_ability_states(&definition),
             definition,
             team,

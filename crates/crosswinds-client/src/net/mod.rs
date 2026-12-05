@@ -9,6 +9,7 @@ use crosswinds_protocol::CampaignProtocol;
 use lightyear::prelude::client::ClientPlugins;
 
 pub(crate) use connect::Online;
+pub(crate) use playback::Playback;
 
 pub(crate) struct OnlinePlay {
     pub invite: Option<PathBuf>,

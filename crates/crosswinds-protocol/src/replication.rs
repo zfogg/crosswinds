@@ -47,6 +47,8 @@ pub struct HeroFrame {
     pub facing: [f32; 3],
     pub health: f32,
     pub mana: f32,
+    pub stats: crosswinds_sim::HeroStats,
+    pub scouted: bool,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,

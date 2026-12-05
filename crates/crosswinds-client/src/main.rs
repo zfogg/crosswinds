@@ -26,6 +26,7 @@ mod net;
 mod renderer;
 mod reticle;
 mod scenery;
+mod scoreboard;
 mod screenshots;
 mod script;
 mod settings;
@@ -109,6 +110,7 @@ fn main() -> AppExit {
             art_textures::ArtTextures,
             zone_visual::ZoneVisuals,
             status_visual::StatusVisuals,
+            scoreboard::Scoreboard,
         ))
         .add_plugins(screenshots)
         .add_plugins(script)

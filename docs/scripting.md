@@ -51,6 +51,43 @@ The middle PNG in this example shows the title screen. The `campaign` and `arena
 
 A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two keys together, use two `down` commands and release each explicitly. The script releases its remaining held inputs when it ends, and the game stays open.
 
+`key down: w`, `key up: w`, and `sleep 5` also work.
+
+## Control and view teammates
+
+Use the same seat numbers for `player select` and `camera select`. Both count from the start of your own team's lineup.
+
+| Seat | Role |
+| --- | --- |
+| 1 | Top |
+| 2 | Jungler |
+| 3 | Mid |
+| 4 | Support |
+| 5 | ADC |
+
+`player select: 3` sends movement, mouse aim, attacks, and ability commands to Mid while the camera keeps following its current hero. A key held on the previous player is released when you switch. If that player has an asynchronous route running, they continue along it. `navigate: wait` still waits for that route. `camera select: 3` makes the camera follow Mid without changing who receives input.
+
+`camera reset: player` returns the camera to the original hero. Follow it with `camera reset: view` to clear the original hero's orbit and restore their usual shoulder view. On its own, `camera reset: view` resets the hero currently being watched. Neither command changes which player the script controls.
+
+~~~text
+new game: bot-match
+player select: 3
+key: w down
+sleep: 2
+key: w up
+screenshot
+camera select: 3
+mouse move: x=350 y=300
+sleep: 1
+screenshot
+camera reset: player
+camera reset: view
+~~~
+
+The first screenshot is from the original hero. The second is from Mid. A script that selects seats 2–5 starts squad practice so those seats are present from the first tick. These commands are for offline scripts. When the script ends, keyboard and mouse control return to the original hero.
+
+Hold Tab to show the scoreboard in a match. It displays the roles in the order above, with kills, deaths, minions defeated, and current HP and mana. Enemy HP and mana appear while a living teammate is within 24 meters.
+
 Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you share a script that uses pixel offsets for precise aiming, include the settings you used. For a route across the map, use world coordinates instead.
 
 ### Look at your hero

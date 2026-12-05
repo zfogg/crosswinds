@@ -44,6 +44,8 @@ fn killing_blow_is_attributed_once_before_the_hero_respawns() {
     );
     assert_eq!(death.position, game.enemy.position);
     assert_eq!(game.enemy.health, 0.0);
+    assert_eq!(game.hero.stats.kills, 1);
+    assert_eq!(game.enemy.stats.deaths, 1);
     assert!(game.enemy.respawn_time_remaining(game.time) >= HERO_RESPAWN_SECONDS - DT);
     for _ in 0..60 {
         game.tick(DT);

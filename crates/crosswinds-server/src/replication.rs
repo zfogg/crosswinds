@@ -28,6 +28,7 @@ impl Visibility {
         last_input: Option<u32>,
     ) -> Snapshot {
         let sim = &round.sim;
+        let viewer_team = sim.hero_instance(player.into()).map(|hero| hero.team);
         let visible = |entity| (self.visible)(player, entity);
         Snapshot {
             match_id: round.id,
@@ -64,6 +65,8 @@ impl Visibility {
                         facing: hero.facing.to_array(),
                         health: hero.health,
                         mana: hero.mana,
+                        stats: hero.stats,
+                        scouted: viewer_team.is_some_and(|team| sim.can_scout_hero(team, hero)),
                         level: hero.level,
                         xp: hero.xp,
                         skill_points: hero.skill_points,
