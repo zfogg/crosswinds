@@ -1,0 +1,172 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{AbilitySlot, HeroPick, MatchId, NetEntityId, PlayerId, ServerTick, Team};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Baseline(pub Snapshot);
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Snapshot {
+    pub match_id: MatchId,
+    pub tick: ServerTick,
+    pub time: f32,
+    pub last_input: Option<u32>,
+    pub heroes: Vec<HeroFrame>,
+    pub minions: Vec<MinionFrame>,
+    pub towers: Vec<TowerFrame>,
+    pub cores: [CoreFrame; 2],
+    pub anchor: AnchorFrame,
+    pub bridge_effective_tick: ServerTick,
+    pub projectiles: Vec<ProjectileFrame>,
+    pub zones: Vec<ZoneFrame>,
+    pub events: Vec<MatchEvent>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct AbilityFrame {
+    pub rank: u8,
+    pub cooldown: f32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CastFrame {
+    pub slot: AbilitySlot,
+    pub direction: [f32; 3],
+    pub pose: f32,
+    pub windup: bool,
+    pub ground: Option<([f32; 3], f32)>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HeroFrame {
+    pub player: PlayerId,
+    pub pick: HeroPick,
+    pub team: Team,
+    pub position: [f32; 3],
+    pub facing: [f32; 3],
+    pub health: f32,
+    pub mana: f32,
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub attack_cooldown: f32,
+    pub attack_pose: f32,
+    pub respawn_seconds: f32,
+    pub shield: f32,
+    pub slowed: bool,
+    pub speed_multiplier: f32,
+    pub abilities: [AbilityFrame; 4],
+    pub cast: Option<CastFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct MinionFrame {
+    pub id: u32,
+    pub team: Team,
+    pub position: [f32; 3],
+    pub facing: [f32; 3],
+    pub health: f32,
+    pub attack_pose: f32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TowerFrame {
+    pub id: u32,
+    pub health: f32,
+    pub telegraph: Option<([f32; 3], f32)>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CoreFrame {
+    pub team: Team,
+    pub health: f32,
+    pub protected: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum AnchorFrame {
+    Ready,
+    Capturing { team: Team, remaining: f32 },
+    Scheduled { team: Team },
+    Open { remaining: f32 },
+    Cooling { remaining: f32 },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ProjectileFrame {
+    pub id: u32,
+    pub team: Team,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ZoneFrame {
+    pub id: u32,
+    pub owner: PlayerId,
+    pub center: [f32; 3],
+    pub radius: f32,
+    pub remaining: f32,
+    pub storm: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct MatchEvent {
+    pub tick: ServerTick,
+    pub ordinal: u16,
+    pub effect: GameplayEvent,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum GameplayEvent {
+    Attack {
+        source: NetEntityId,
+        team: Team,
+        position: [f32; 3],
+    },
+    Death {
+        source: NetEntityId,
+        victim: NetEntityId,
+        teams: [Team; 2],
+        position: [f32; 3],
+    },
+    Damage {
+        source: NetEntityId,
+        target: NetEntityId,
+        teams: [Team; 2],
+        position: [f32; 3],
+        amount: f32,
+        tick_fraction: f32,
+    },
+    Impact {
+        source: NetEntityId,
+        from: [f32; 3],
+        position: [f32; 3],
+        direction: [f32; 3],
+        team: Team,
+        hit: bool,
+        blocked: bool,
+        stopped: bool,
+        tick_fraction: f32,
+    },
+    Bridge {
+        open: bool,
+    },
+    MinionStrike {
+        id: u32,
+        position: [f32; 3],
+        landed: bool,
+        tick_fraction: f32,
+    },
+    CastRequest {
+        player: PlayerId,
+        sequence: u32,
+        slot: AbilitySlot,
+        accepted: bool,
+    },
+    CastEnded {
+        player: PlayerId,
+        sequence: u32,
+        released: bool,
+    },
+}

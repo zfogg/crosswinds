@@ -3030,8 +3030,10 @@ dependencies = [
  "bevy",
  "chrono",
  "clap",
+ "crosswinds-protocol",
  "crosswinds-sim",
  "dirs",
+ "lightyear",
  "ron",
  "serde",
  "uuid",
@@ -3045,6 +3047,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_app",
  "blake3",
+ "crosswinds-sim",
  "lightyear",
  "serde",
 ]
@@ -3060,6 +3063,7 @@ dependencies = [
  "clap",
  "crosswinds-protocol",
  "crosswinds-sim",
+ "glam",
  "lightyear",
  "subtle",
 ]

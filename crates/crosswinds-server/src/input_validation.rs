@@ -51,6 +51,7 @@ impl SeatInput {
             return Err(InputRejection::TickOccupied);
         }
         let movement_squared = frame.movement.into_iter().map(|v| v * v).sum::<f32>();
+        let facing_squared = frame.facing.into_iter().map(|v| v * v).sum::<f32>();
         let aim_valid = match frame.aim {
             Aim::Direction(direction) => {
                 let length_squared = direction.into_iter().map(|v| v * v).sum::<f32>();
@@ -58,7 +59,10 @@ impl SeatInput {
             }
             Aim::GroundPoint(point) => point.into_iter().all(f32::is_finite),
         };
-        if !(0.0..=1.001).contains(&movement_squared) || !aim_valid {
+        if !(0.0..=1.001).contains(&movement_squared)
+            || !(0.9..=1.1).contains(&facing_squared)
+            || !aim_valid
+        {
             return Err(InputRejection::InvalidVector);
         }
         self.queued
@@ -123,6 +127,7 @@ mod tests {
             sequence,
             tick,
             movement: [1.0, 0.0],
+            facing: [1.0, 0.0],
             aim: Aim::Direction([0.0, 0.0, 1.0]),
             attack_held: true,
             action: Some(Action::Cast(AbilitySlot::First)),

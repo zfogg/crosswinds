@@ -7,6 +7,7 @@ pub struct InputFrame {
     pub sequence: u32,
     pub tick: ServerTick,
     pub movement: [f32; 2],
+    pub facing: [f32; 2],
     pub aim: Aim,
     pub attack_held: bool,
     pub action: Option<Action>,

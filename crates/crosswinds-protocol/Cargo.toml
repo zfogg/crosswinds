@@ -7,9 +7,11 @@ license.workspace = true
 [features]
 client = ["dep:bevy_app", "lightyear/client"]
 server = ["dep:bevy_app", "lightyear/server"]
+simulation = ["dep:crosswinds-sim"]
 
 [dependencies]
 bevy_app = { workspace = true, optional = true }
 blake3 = "1.8.9"
+crosswinds-sim = { workspace = true, optional = true }
 lightyear = { workspace = true, optional = true }
 serde.workspace = true

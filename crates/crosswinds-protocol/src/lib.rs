@@ -3,16 +3,25 @@
 mod handshake;
 mod ids;
 mod input;
+mod replication;
 mod room;
+#[cfg(feature = "simulation")]
+pub mod sim;
 #[cfg(any(feature = "client", feature = "server"))]
 mod transport;
 
 pub use handshake::{Compatibility, Incompatible, PROTOCOL_VERSION};
 pub use ids::{MatchId, NetEntityId, PlayerId, ServerTick};
 pub use input::{AbilitySlot, Action, Aim, InputFrame};
+pub use replication::{
+    AbilityFrame, AnchorFrame, Baseline, CastFrame, CoreFrame, GameplayEvent, HeroFrame,
+    MatchEvent, MinionFrame, ProjectileFrame, Snapshot, TowerFrame, ZoneFrame,
+};
 pub use room::{
     CampaignMap, ClientRoomMessage, HeroPick, RoomPhase, RoomRoster, Seat, ServerRoomMessage,
     TEAM_SIZE, Team,
 };
 #[cfg(any(feature = "client", feature = "server"))]
-pub use transport::{CampaignProtocol, InputChannel, NETCODE_PROTOCOL_ID, RoomChannel};
+pub use transport::{
+    CampaignProtocol, InputChannel, NETCODE_PROTOCOL_ID, RoomChannel, SnapshotChannel,
+};

@@ -19,4 +19,7 @@ pub struct Config {
     /// Seconds before a bot takes over a disconnected seat.
     #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u32).range(1..=600))]
     pub reconnect_grace: u32,
+    /// Maximum frequency of authoritative updates sent to each client.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=60))]
+    pub snapshot_hz: u32,
 }
