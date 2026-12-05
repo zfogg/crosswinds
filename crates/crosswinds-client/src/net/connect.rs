@@ -42,6 +42,9 @@ struct Rejoin {
     ticket: Vec<u8>,
 }
 
+#[derive(Component)]
+pub(super) struct RetiredLink;
+
 impl Online {
     pub(crate) fn new(invite: Option<PathBuf>) -> Self {
         let initial_launch = invite.is_some();
@@ -78,14 +81,21 @@ impl Online {
     }
 }
 
+pub(super) type PendingSockets<'w, 's> =
+    Query<'w, 's, (Entity, &'static PeerAddr), (With<NetcodeClient>, Without<LocalAddr>)>;
+
 pub(super) fn connect(
     mut commands: Commands,
     mut online: ResMut<Online>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
     time: Res<Time<Real>>,
-    peers: Query<(Entity, &PeerAddr), (With<NetcodeClient>, Without<LocalAddr>)>,
+    peers: PendingSockets,
+    retired: Query<Entity, (With<RetiredLink>, With<Disconnected>)>,
 ) {
+    for entity in &retired {
+        commands.entity(entity).despawn();
+    }
     for (entity, addr) in &peers {
         let local = if addr.0.is_ipv4() {
             "0.0.0.0:0"
@@ -101,6 +111,7 @@ pub(super) fn connect(
         && let Some(entity) = online.link.take()
     {
         commands.trigger(Disconnect { entity });
+        commands.entity(entity).insert(RetiredLink);
     }
     if online.initial_launch && *screen.get() == Screen::Title {
         online.initial_launch = false;
@@ -159,8 +170,7 @@ pub(super) fn exchange(
     mut commands: Commands,
     mut online: ResMut<Online>,
     time: Res<Time<Real>>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
+    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
     frames: Option<Res<crate::loading::MatchFrames>>,
     mut view: (
         ResMut<Game>,
@@ -211,6 +221,7 @@ pub(super) fn exchange(
                 reconnect,
                 reconnect_ticket,
             } => {
+                info!(seat = player.0 + 1, "Joined the Campaign room");
                 online.player = Some(player);
                 online.rejoin = Some(Rejoin {
                     proof: reconnect,
@@ -220,6 +231,7 @@ pub(super) fn exchange(
             }
             ServerRoomMessage::Incompatible(reason) => {
                 commands.trigger(Disconnect { entity });
+                commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
                 online.status =
@@ -227,6 +239,7 @@ pub(super) fn exchange(
             }
             ServerRoomMessage::JoinDenied => {
                 commands.trigger(Disconnect { entity });
+                commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
                 online.status =
@@ -274,6 +287,7 @@ pub(super) fn exchange(
             let Some(hero) = round.local_pick() else {
                 continue;
             };
+            let outcome = view.0.0.outcome;
             view.0.0 = crosswinds_sim::MatchState::new(hero);
             round.present(&mut view.0.0, time.elapsed_secs_f64());
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
@@ -285,6 +299,8 @@ pub(super) fn exchange(
                 .is_some_and(|roster| matches!(roster.phase, RoomPhase::Results { .. }));
             if !at_results {
                 next.set(Screen::OnlineLoading);
+            } else {
+                view.0.0.outcome = outcome;
             }
         } else if let Some(round) = &mut online.round {
             round.push(snapshot, time.elapsed_secs_f64());

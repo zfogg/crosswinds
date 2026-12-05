@@ -299,7 +299,9 @@ fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboa
         let height = pixels.height() as usize;
         let bytes = pixels
             .as_raw()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect::<Vec<_>>();
         clipboard.0.as_mut().unwrap().set_image(arboard::ImageData {

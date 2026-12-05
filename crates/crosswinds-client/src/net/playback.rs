@@ -515,9 +515,11 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
 
 pub(super) fn advance(
     mut online: ResMut<Online>,
-    mut game: ResMut<Game>,
-    mut input: ResMut<PlayerInput>,
-    mut previous: ResMut<PreviousPositions>,
+    (mut game, mut input, mut previous): (
+        ResMut<Game>,
+        ResMut<PlayerInput>,
+        ResMut<PreviousPositions>,
+    ),
     screen: Res<State<Screen>>,
     time: Res<Time<Real>>,
     frames: Option<Res<MatchFrames>>,

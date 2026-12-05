@@ -401,8 +401,7 @@ fn hide_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
 }
 
 fn present_actors(
-    time: Res<Time<Fixed>>,
-    game: Res<Game>,
+    (time, game): (Res<Time<Fixed>>, Res<Game>),
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,

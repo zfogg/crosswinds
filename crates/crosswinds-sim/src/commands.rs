@@ -120,6 +120,9 @@ impl MatchState {
                     return false;
                 }
                 let offset = Vec3::from_array(direction);
+                if !offset.is_finite() || offset.with_y(0.0) == Vec3::ZERO {
+                    return false;
+                }
                 let limit = max_step * hero.speed_multiplier();
                 if !bot {
                     hero.position = map.predict_hero_movement(
@@ -137,9 +140,6 @@ impl MatchState {
                         true,
                         bridge_open,
                     );
-                }
-                if offset.with_y(0.0) == Vec3::ZERO {
-                    return false;
                 }
                 true
             }

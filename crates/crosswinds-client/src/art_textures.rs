@@ -227,8 +227,8 @@ mod tests {
         build_mips(&mut image);
         assert_eq!(image.texture_descriptor.mip_level_count, 2);
         assert_eq!(image.data_order, TextureDataOrder::LayerMajor);
-        for (face, pixels) in image.data.unwrap().chunks_exact(20).enumerate() {
-            assert_eq!(pixels, [face as u8 * 45, 0, 0, 255].repeat(5));
+        for (face, pixels) in image.data.unwrap().as_chunks::<20>().0.iter().enumerate() {
+            assert_eq!(pixels.as_slice(), [face as u8 * 45, 0, 0, 255].repeat(5));
         }
     }
 }

@@ -42,19 +42,24 @@ type RoomButtons<'w, 's> = Query<
     ),
 >;
 
+pub(super) type RoomLabels<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Text,
+        Has<RoomStatus>,
+        Option<&'static RosterColumn>,
+    ),
+    Or<(With<RoomStatus>, With<RosterColumn>, With<ReadyLabel>)>,
+>;
+
 pub(super) fn update(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut drop_files: MessageReader<FileDragAndDrop>,
+    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
+    (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
     roots: Query<Entity, With<RoomOverlay>>,
-    mut text: ParamSet<(
-        Query<&mut Text, With<RoomStatus>>,
-        Query<(&RosterColumn, &mut Text)>,
-        Query<&mut Text, With<ReadyLabel>>,
-    )>,
+    mut text: RoomLabels,
     mut controls: RoomButtons,
 ) {
     if !matches!(screen.get(), Screen::OnlineRoom | Screen::OnlineLoading) {
@@ -88,10 +93,19 @@ pub(super) fn update(
     } else {
         online.status.clone()
     };
-    for mut label in &mut text.p0() {
-        label.set_if_neq(Text::new(status.clone()));
-    }
-    for (column, mut label) in &mut text.p1() {
+    for (mut label, is_status, column) in &mut text {
+        if is_status {
+            label.set_if_neq(Text::new(status.clone()));
+            continue;
+        }
+        let Some(column) = column else {
+            label.set_if_neq(Text::new(if local.is_some_and(|seat| seat.ready) {
+                "Unready"
+            } else {
+                "Ready"
+            }));
+            continue;
+        };
         let Some(roster) = &online.roster else {
             label.0.clear();
             continue;
@@ -127,13 +141,6 @@ pub(super) fn update(
             });
         }
         label.set_if_neq(Text::new(seats.join("\n")));
-    }
-    for mut label in &mut text.p2() {
-        label.set_if_neq(Text::new(if local.is_some_and(|seat| seat.ready) {
-            "Unready"
-        } else {
-            "Ready"
-        }));
     }
     let mut leave = keys.just_pressed(KeyCode::Escape);
     for (&control, hovered, pressed, mut background, mut node) in &mut controls {
