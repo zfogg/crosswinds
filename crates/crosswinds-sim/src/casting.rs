@@ -11,7 +11,7 @@ pub(crate) struct QueuedCast {
     pub rank: AbilityRank,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AbilityAction {
     pub id: AbilityId,
     pub direction: Vec3,
@@ -56,8 +56,8 @@ impl MatchState {
             ready: reachable
                 && rank.is_some()
                 && self.hero.is_alive()
-                && self.ability_action.is_none()
-                && self.pending_attack.is_none()
+                && self.hero.ability_action.is_none()
+                && self.hero.pending_attack.is_none()
                 && self.hero.mana >= definition.mana
                 && state.cooldown <= 0.0,
         })
@@ -72,7 +72,7 @@ impl MatchState {
     }
 
     pub fn cast_view(&self, seconds_before_tick: f32) -> Option<CastView> {
-        let action = self.ability_action.as_ref()?;
+        let action = self.hero.ability_action.as_ref()?;
         let index = self.hero.ability_index(action.id)?;
         let definition = &self.hero.definition.abilities[index];
         let now = self.time - seconds_before_tick.max(0.0);
@@ -121,8 +121,8 @@ impl MatchState {
     pub fn cast(&mut self, ability: AbilityId) -> bool {
         if self.outcome != MatchOutcome::InProgress
             || !self.hero.is_alive()
-            || self.ability_action.is_some()
-            || self.pending_attack.is_some()
+            || self.hero.ability_action.is_some()
+            || self.hero.pending_attack.is_some()
         {
             return false;
         }
@@ -148,8 +148,9 @@ impl MatchState {
         }
         let ground = if ability.uses_ground_target() {
             let aim = self
+                .hero
                 .aim_position
-                .unwrap_or(self.hero.position + self.aim_direction * 12.0);
+                .unwrap_or(self.hero.position + self.hero.aim_direction * 12.0);
             let Some((point, true)) = self.placement_contact(ability, aim) else {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 return false;
@@ -162,9 +163,9 @@ impl MatchState {
         } else {
             None
         };
-        let direction = self.aim_direction;
+        let direction = self.hero.aim_direction;
         let release_at = self.time + definition.windup;
-        self.ability_action = Some(AbilityAction {
+        self.hero.ability_action = Some(AbilityAction {
             id: ability,
             direction,
             ground,
@@ -177,7 +178,7 @@ impl MatchState {
     }
 
     pub(crate) fn advance_cast(&mut self) {
-        let Some(mut action) = self.ability_action.take() else {
+        let Some(mut action) = self.hero.ability_action.take() else {
             return;
         };
         let ability = action.id;
@@ -193,7 +194,7 @@ impl MatchState {
             placement.ready = self.locked_placement_clear(ability, *placement);
         }
         if self.time < action.release_at {
-            self.ability_action = Some(action);
+            self.hero.ability_action = Some(action);
             return;
         }
         if let Some(cast) = action.queued.take() {
@@ -213,7 +214,7 @@ impl MatchState {
             self.release_cast(&action, cast);
         }
         if self.time < action.ready_at {
-            self.ability_action = Some(action);
+            self.hero.ability_action = Some(action);
         }
     }
 
@@ -278,7 +279,7 @@ impl MatchState {
                 bolt.damage *= 1.65 * power;
                 bolt.speed = 38.0;
                 bolt.effect = BoltEffect::Pierce {
-                    hit_hero: false,
+                    hit_heroes: Vec::new(),
                     hit_minions: Vec::new(),
                 };
                 self.bolts.push(bolt);
@@ -309,7 +310,8 @@ impl MatchState {
                 } else {
                     ZoneKind::GroundSlow
                 };
-                self.zones.push(PlacedZone::new(kind, center, power));
+                self.zones
+                    .push(PlacedZone::new(kind, center, power, self.hero.combatant()));
                 self.events.push(SimEvent::ZoneCreated);
             }
         }

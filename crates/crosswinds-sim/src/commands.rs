@@ -67,18 +67,10 @@ impl MatchState {
             return false;
         }
         let is_player = self.hero.team == team;
-        let (hero, aimed, pending) = if is_player {
-            (
-                &mut self.hero,
-                &mut self.aim_direction,
-                &mut self.pending_attack,
-            )
+        let hero = if is_player {
+            &mut self.hero
         } else {
-            (
-                &mut self.enemy,
-                &mut self.bot_aim_direction,
-                &mut self.bot_attack,
-            )
+            &mut self.enemy
         };
         match command {
             MatchCommand::Move { direction } => {
@@ -109,10 +101,8 @@ impl MatchState {
                 let Some(direction) = Vec3::from_array(direction).try_normalize() else {
                     return false;
                 };
-                *aimed = direction;
-                if is_player {
-                    self.aim_position = None;
-                }
+                hero.aim_direction = direction;
+                hero.aim_position = None;
                 true
             }
             MatchCommand::AimAt { point } => {
@@ -120,16 +110,12 @@ impl MatchState {
                 let Some(direction) = (position - hero.position).try_normalize() else {
                     return false;
                 };
-                *aimed = direction;
-                if is_player {
-                    self.aim_position = Some(position);
-                }
+                hero.aim_direction = direction;
+                hero.aim_position = Some(position);
                 true
             }
             MatchCommand::BasicAttack => {
-                if (is_player && self.ability_action.is_some())
-                    || !AttackWindup::begin(hero, pending, *aimed)
-                {
+                if !AttackWindup::begin(hero) {
                     return false;
                 }
                 self.events.push(SimEvent::AttackStarted {

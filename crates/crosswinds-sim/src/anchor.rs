@@ -104,15 +104,15 @@ impl AnchorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HeroId;
+    use crate::{HeroId, HeroInstanceId};
     use glam::Vec3;
 
     #[test]
     fn any_living_hero_can_capture_and_an_opponent_contests() {
         let map = crate::test_arena();
-        let mut tide = HeroState::at_spawn(HeroId::Sable, Team::Tide, map);
-        let mut ally = HeroState::at_spawn(HeroId::Sable, Team::Tide, map);
-        let mut gale = HeroState::at_spawn(HeroId::Sable, Team::Gale, map);
+        let mut tide = HeroState::at_spawn(HeroInstanceId(0), HeroId::Sable, Team::Tide, map);
+        let mut ally = HeroState::at_spawn(HeroInstanceId(1), HeroId::Sable, Team::Tide, map);
+        let mut gale = HeroState::at_spawn(HeroInstanceId(2), HeroId::Sable, Team::Gale, map);
         let position = Vec3::from_array(map.anchor().position) + Vec3::Y;
         ally.position = position;
         gale.position = position;

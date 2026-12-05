@@ -2,8 +2,8 @@ use glam::Vec3;
 use parry3d::shape::Ball;
 
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team, Terrain,
-    terrain::cast_fraction,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroInstanceId, HeroState, SimEvent,
+    Team, Terrain, terrain::cast_fraction,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
@@ -59,15 +59,15 @@ pub(crate) enum BoltEffect {
     #[default]
     Stop,
     Pierce {
-        hit_hero: bool,
+        hit_heroes: Vec<HeroInstanceId>,
         hit_minions: Vec<u32>,
     },
     Snare(f32),
 }
 
 impl BoltEffect {
-    pub fn can_hit_hero(&self) -> bool {
-        !matches!(self, Self::Pierce { hit_hero: true, .. })
+    pub fn can_hit_hero(&self, id: HeroInstanceId) -> bool {
+        !matches!(self, Self::Pierce { hit_heroes, .. } if hit_heroes.contains(&id))
     }
 
     pub fn can_hit_minion(&self, id: u32) -> bool {

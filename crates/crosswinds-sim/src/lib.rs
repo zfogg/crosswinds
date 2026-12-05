@@ -66,6 +66,10 @@ pub enum HeroId {
     Ione,
 }
 
+/// A hero's seat for the lifetime of a match, independent of its kit and team.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HeroInstanceId(pub u8);
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum AbilityId {
     BrannShoulderCharge,
@@ -157,6 +161,7 @@ pub struct AbilityState {
 
 #[derive(Clone, Debug)]
 pub struct HeroState {
+    pub instance: HeroInstanceId,
     pub definition: HeroDefinition,
     pub team: Team,
     pub position: Vec3,
@@ -170,6 +175,10 @@ pub struct HeroState {
     ability_states: Vec<AbilityState>,
     pub statuses: Vec<StatusEffect>,
     respawn_at: Option<f32>,
+    aim_direction: Vec3,
+    aim_position: Option<Vec3>,
+    pending_attack: Option<AttackWindup>,
+    ability_action: Option<AbilityAction>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,21 +239,15 @@ pub struct MatchState {
     pub tide_core: f32,
     pub gale_core: f32,
     pub outcome: MatchOutcome,
-    pub aim_direction: Vec3,
-    aim_position: Option<Vec3>,
-    bot_aim_direction: Vec3,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
-    pending_attack: Option<AttackWindup>,
-    ability_action: Option<AbilityAction>,
-    bot_attack: Option<AttackWindup>,
     bot: bot::Bot,
     waves: Waves,
     towers: Vec<Tower>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct AttackWindup {
     duration: f32,
     remaining: f32,
@@ -252,15 +255,19 @@ struct AttackWindup {
 }
 
 impl AttackWindup {
-    fn begin(actor: &mut HeroState, pending: &mut Option<Self>, direction: Vec3) -> bool {
-        if actor.attack_cooldown > 0.0 || actor.health <= 0.0 || pending.is_some() {
+    fn begin(actor: &mut HeroState) -> bool {
+        if actor.attack_cooldown > 0.0
+            || actor.health <= 0.0
+            || actor.pending_attack.is_some()
+            || actor.ability_action.is_some()
+        {
             return false;
         }
         let duration = actor.definition.attack_windup;
-        *pending = Some(Self {
+        actor.pending_attack = Some(Self {
             duration,
             remaining: duration,
-            direction,
+            direction: actor.aim_direction,
         });
         actor.attack_cooldown = duration + BASIC_ATTACK_RECOVERY_SECONDS;
         true
@@ -278,7 +285,7 @@ impl AttackWindup {
 
 #[derive(Clone, Copy)]
 enum BasicTarget {
-    Hero,
+    Hero(usize),
     Minion(usize),
     Tower(usize),
     Core,
@@ -311,22 +318,16 @@ impl MatchState {
         Self {
             map,
             time: 0.0,
-            hero: HeroState::at_spawn(hero, Team::Tide, map),
-            enemy: HeroState::at_spawn(HeroId::Sable, Team::Gale, map),
+            hero: HeroState::at_spawn(HeroInstanceId(0), hero, Team::Tide, map),
+            enemy: HeroState::at_spawn(HeroInstanceId(1), HeroId::Sable, Team::Gale, map),
             anchor: AnchorState::Ready,
             events: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
             outcome: MatchOutcome::InProgress,
-            aim_direction: map.spawn_heading(Team::Tide),
-            aim_position: None,
-            bot_aim_direction: map.spawn_heading(Team::Gale),
             zones: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
-            pending_attack: None,
-            ability_action: None,
-            bot_attack: None,
             bot: bot::Bot::default(),
             waves: Waves::default(),
             towers: map.towers.iter().map(Tower::new).collect(),
@@ -385,7 +386,8 @@ impl MatchState {
             .update_respawn(self.time, map.hero_spawn(self.enemy.team))
         {
             self.enemy.face(map.spawn_heading(self.enemy.team));
-            self.bot_aim_direction = self.enemy.facing;
+            self.enemy.aim_direction = self.enemy.facing;
+            self.enemy.aim_position = None;
             self.bot = bot::Bot::default();
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
@@ -406,9 +408,9 @@ impl MatchState {
 
     pub fn basic_windup(&self, team: Team, seconds_before_tick: f32) -> Option<BasicWindupView> {
         let attack = if team == self.hero.team {
-            self.pending_attack.as_ref()
+            self.hero.pending_attack.as_ref()
         } else {
-            self.bot_attack.as_ref()
+            self.enemy.pending_attack.as_ref()
         }?;
         let remaining = attack.remaining + seconds_before_tick.max(0.0);
         Some(BasicWindupView {
@@ -419,20 +421,20 @@ impl MatchState {
 
     fn advance_basic_attack(&mut self, team: Team, dt: f32) {
         let is_player = team == self.hero.team;
-        let (actor, pending) = if is_player {
-            (&self.hero, &mut self.pending_attack)
+        let actor = if is_player {
+            &mut self.hero
         } else {
-            (&self.enemy, &mut self.bot_attack)
+            &mut self.enemy
         };
         if !actor.is_alive() {
-            if pending.take().is_some() {
+            if actor.pending_attack.take().is_some() {
                 self.events.push(SimEvent::AttackCanceled {
                     source: actor.combatant(),
                 });
             }
             return;
         }
-        if let Some(direction) = AttackWindup::advance(pending, dt) {
+        if let Some(direction) = AttackWindup::advance(&mut actor.pending_attack, dt) {
             self.release_attack(team, direction);
         }
     }
@@ -465,7 +467,7 @@ impl MatchState {
             .map(|(i, unit)| (BasicTarget::Minion(i), unit.position));
         let hero = defender
             .is_alive()
-            .then_some((BasicTarget::Hero, defender.position));
+            .then_some((BasicTarget::Hero(0), defender.position));
         let core = (
             BasicTarget::Core,
             self.map.core_position(team.opponent()) + Vec3::Y * CORE_RADIUS,
@@ -505,7 +507,7 @@ impl MatchState {
             }
             let damage = attacker.definition.attack_damage;
             match target {
-                BasicTarget::Hero => defender.receive_hit(killer, damage, &mut self.events),
+                BasicTarget::Hero(_) => defender.receive_hit(killer, damage, &mut self.events),
                 BasicTarget::Minion(i) => {
                     self.waves.units[i].receive_hit(killer, damage, &mut self.events)
                 }
@@ -581,7 +583,7 @@ impl MatchState {
                 dt,
                 self.map,
                 self.anchor.is_open(),
-                &mut self.enemy,
+                &mut [&mut self.hero, &mut self.enemy],
                 &mut self.waves.units,
                 &mut self.events,
             );
@@ -612,10 +614,10 @@ impl MatchState {
     }
 
     fn advance_zones(&mut self, dt: f32) {
-        let killer = self.hero.combatant();
         let bridge = self.shortcut_active();
         let map = self.map;
         self.zones.retain_mut(|zone| {
+            let killer = zone.owner;
             if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
                 return false;
             }
@@ -628,14 +630,16 @@ impl MatchState {
                 pulses += 1;
             }
             for _ in 0..pulses {
-                if self.enemy.health > 0.0 && zone.reaches(map, self.enemy.position - Vec3::Y, bridge) {
+                for hero in [&mut self.hero, &mut self.enemy].into_iter().filter(|hero| {
+                    hero.team != killer.team() && hero.is_alive() && zone.reaches(map, hero.position - Vec3::Y, bridge)
+                }) {
                     if zone.kind == ZoneKind::Storm {
-                        self.enemy.receive_hit(killer, zone.damage, &mut self.events);
-                    } else if !self.enemy.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
-                        self.enemy.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
+                        hero.receive_hit(killer, zone.damage, &mut self.events);
+                    } else if !hero.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
+                        hero.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
                     }
                 }
-                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != self.hero.team && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
+                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != killer.team() && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
                     if zone.kind == ZoneKind::Storm {
                         unit.receive_hit(killer, zone.damage, &mut self.events);
                     } else {
@@ -779,6 +783,10 @@ impl MatchState {
     fn advance_bolts(&mut self, dt: f32, player_start: Vec3, enemy_start: Vec3) {
         let map = self.map;
         let shortcut_active = self.shortcut_active();
+        let mut heroes = [
+            (&mut self.hero, player_start),
+            (&mut self.enemy, enemy_start),
+        ];
         self.bolts.retain_mut(|bolt| {
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
@@ -794,18 +802,14 @@ impl MatchState {
             let fraction = if dt > 0.0 { step_fraction * (flight_dt / dt) } else { 0.0 };
             let end = bolt.position + step * step_fraction;
             let target_team = bolt.team.opponent();
-            let (opponent, start) = if target_team == self.enemy.team {
-                (&mut self.enemy, enemy_start)
-            } else {
-                (&mut self.hero, player_start)
-            };
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active);
             loop {
-            let hero = if bolt.effect.can_hit_hero() {
-                opponent.swept_hit(bolt.team, bolt.position, end, start, fraction)
-            } else {
-                None
-            };
+            let hero_hits = heroes.iter().enumerate()
+                .filter(|(_, (hero, _))| bolt.effect.can_hit_hero(hero.instance))
+                .filter_map(|(i, (hero, start))| {
+                    hero.swept_hit(bolt.team, bolt.position, end, *start, fraction)
+                        .map(|hit| (hit, BasicTarget::Hero(i)))
+                });
             let minions = self
                 .waves
                 .units
@@ -833,9 +837,7 @@ impl MatchState {
                     tower.swept_hit(bolt.team, bolt.position, end, tower.position, 1.0)
                     .map(|hit| (hit, BasicTarget::Tower(i)))
                 });
-            let target = hero
-                .map(|hit| (hit, BasicTarget::Hero))
-                .into_iter()
+            let target = hero_hits
                 .chain(minions)
                 .chain(towers)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
@@ -848,11 +850,12 @@ impl MatchState {
             let tick_fraction = contact * fraction;
             let mut continues = false;
                 match target {
-                    BasicTarget::Hero => {
+                    BasicTarget::Hero(i) => {
+                        let opponent = &mut heroes[i].0;
                         opponent.receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events);
                         match &mut bolt.effect {
-                            BoltEffect::Pierce { hit_hero, .. } => {
-                                *hit_hero = true;
+                            BoltEffect::Pierce { hit_heroes, .. } => {
+                                hit_heroes.push(opponent.instance);
                                 continues = true;
                             }
                             BoltEffect::Snare(remaining) => opponent.statuses.push(StatusEffect::Slowed {
@@ -899,7 +902,7 @@ impl MatchState {
                 *remaining -= flight_dt;
             }
             if bolt.remaining <= 0.0 || bolt.flight_remaining.is_some_and(|remaining| remaining <= 0.0) {
-                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_hero, hit_minions } if *hit_hero || !hit_minions.is_empty()) {
+                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_heroes, hit_minions } if !hit_heroes.is_empty() || !hit_minions.is_empty()) {
                     bolt.resolve(&mut self.events, end, 1.0, fraction, AttackOutcome::Missed, true);
                 }
                 return false;
@@ -932,25 +935,22 @@ impl MatchState {
     fn defend_attacked_heroes(&mut self, first_event: usize) {
         for event in &self.events[first_event..] {
             if let SimEvent::Damage(damage) = *event
-                && let Combatant::Hero { team, .. } = damage.source
+                && let Combatant::Hero { id, .. } = damage.source
+                && let Some(attacker) = [&self.hero, &self.enemy]
+                    .into_iter()
+                    .find(|hero| hero.instance == id && hero.is_alive())
             {
-                let attacker = if self.hero.team == team {
-                    &self.hero
-                } else {
-                    &self.enemy
-                };
-                if attacker.is_alive() {
-                    self.waves.defend_hero(self.map, damage, attacker.position);
-                }
+                self.waves.defend_hero(self.map, damage, attacker.position);
             }
         }
     }
 }
 
 impl HeroState {
-    fn at_spawn(id: HeroId, team: Team, map: &Terrain) -> Self {
+    fn at_spawn(instance: HeroInstanceId, id: HeroId, team: Team, map: &Terrain) -> Self {
         let definition = HeroDefinition::for_id(id);
         Self {
+            instance,
             health: definition.health,
             mana: definition.mana,
             ability_states: initial_ability_states(&definition),
@@ -964,7 +964,15 @@ impl HeroState {
             attack_cooldown: 0.0,
             statuses: Vec::new(),
             respawn_at: None,
+            aim_direction: map.spawn_heading(team),
+            aim_position: None,
+            pending_attack: None,
+            ability_action: None,
         }
+    }
+
+    pub fn aim_direction(&self) -> Vec3 {
+        self.aim_direction
     }
 }
 
@@ -975,6 +983,7 @@ impl CombatBody for HeroState {
 
     fn combatant(&self) -> Combatant {
         Combatant::Hero {
+            id: self.instance,
             team: self.team,
             hero: self.definition.id,
         }

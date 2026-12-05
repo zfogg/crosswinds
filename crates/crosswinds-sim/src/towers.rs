@@ -256,11 +256,14 @@ mod tests {
             position: [1.0, 0.0, 0.0],
             range: 9.0,
         });
-        let mut ally = HeroState::at_spawn(HeroId::Brann, Team::Gale, map);
+        let mut ally =
+            HeroState::at_spawn(crate::HeroInstanceId(0), HeroId::Brann, Team::Gale, map);
         ally.position = tower.position + Vec3::Z;
-        let mut opponent = HeroState::at_spawn(HeroId::Brann, Team::Tide, map);
+        let mut opponent =
+            HeroState::at_spawn(crate::HeroInstanceId(1), HeroId::Brann, Team::Tide, map);
         opponent.position = tower.position + Vec3::Z * 3.0;
         let mut nearer = opponent.clone();
+        nearer.instance = crate::HeroInstanceId(2);
         nearer.position = tower.position + Vec3::Z * 2.0;
         assert!(
             tower

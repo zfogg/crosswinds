@@ -172,7 +172,7 @@ fn commands_are_the_client_server_boundary() {
     assert_eq!(state.time, MATCH_TICK_SECONDS);
     assert!(state.hero.position.x > start.x);
     assert_eq!(state.hero.position, single_move.hero.position);
-    assert_eq!(state.aim_direction, glam::Vec3::NEG_Z);
+    assert_eq!(state.hero.aim_direction(), glam::Vec3::NEG_Z);
     assert!(
         state
             .events

@@ -9,17 +9,17 @@ const DT: f32 = 1.0 / 60.0;
 fn bot_shoots_through_the_normal_projectile_loop() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     game.hero.position = Vec3::new(1.0, 1.0, 0.0);
-    let player_aim = game.aim_direction;
+    let player_aim = game.hero.aim_direction();
     let hit = (0..60 * 6).any(|_| {
         game.tick(DT);
         game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
-                if hit.source == (Combatant::Hero { team: Team::Gale, hero: HeroId::Sable })
-                && hit.target == (Combatant::Hero { team: Team::Tide, hero: HeroId::Sable }))
+                if hit.source == (Combatant::Hero { id: crosswinds_sim::HeroInstanceId(1), team: Team::Gale, hero: HeroId::Sable })
+                && hit.target == (Combatant::Hero { id: crosswinds_sim::HeroInstanceId(0), team: Team::Tide, hero: HeroId::Sable }))
         })
     });
     assert!(hit);
-    assert_eq!(game.aim_direction, player_aim);
+    assert_eq!(game.hero.aim_direction(), player_aim);
 }
 
 #[test]

@@ -29,6 +29,7 @@ fn killing_blow_is_attributed_once_before_the_hero_respawns() {
     assert_eq!(
         death.killer,
         Combatant::Hero {
+            id: crosswinds_sim::HeroInstanceId(0),
             team: Team::Tide,
             hero: HeroId::Brann
         }
@@ -36,6 +37,7 @@ fn killing_blow_is_attributed_once_before_the_hero_respawns() {
     assert_eq!(
         death.victim,
         Combatant::Hero {
+            id: crosswinds_sim::HeroInstanceId(1),
             team: Team::Gale,
             hero: HeroId::Sable
         }

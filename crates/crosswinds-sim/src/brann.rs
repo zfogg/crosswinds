@@ -1,8 +1,8 @@
 use glam::Vec3;
 
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HERO_CAPSULE_RADIUS, SimEvent, Terrain,
-    combat_body::Hurtbox, terrain::cast_fraction,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HERO_CAPSULE_RADIUS, HeroInstanceId,
+    HeroState, SimEvent, Terrain, combat_body::Hurtbox, terrain::cast_fraction,
 };
 use parry3d::shape::Ball;
 
@@ -13,7 +13,7 @@ pub struct Shockwave {
     pub max_radius: f32,
     power: f32,
     caster: Combatant,
-    hit_hero: bool,
+    hit_heroes: Vec<HeroInstanceId>,
     hit_minions: Vec<u32>,
 }
 
@@ -25,7 +25,7 @@ impl Shockwave {
             max_radius: 7.25 * power.sqrt(),
             power,
             caster,
-            hit_hero: false,
+            hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
         }
     }
@@ -35,7 +35,7 @@ impl Shockwave {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
-        enemy: &mut crate::HeroState,
+        heroes: &mut [&mut HeroState],
         minions: &mut [crate::Minion],
         events: &mut Vec<SimEvent>,
     ) {
@@ -54,19 +54,21 @@ impl Shockwave {
             let direction = (position - self.origin).with_y(0.0).normalize_or_zero();
             direction * (1.65 * self.power)
         };
-        if !self.hit_hero && enemy.is_alive() && can_reach(enemy.hurtbox()) {
-            enemy.position = map.move_capsule(
-                enemy.position,
-                knockback(enemy.position),
-                false,
-                bridge_open,
-            );
-            enemy.receive_hit(self.caster, 90.0 * self.power, events);
-            self.hit_hero = true;
+        for hero in heroes {
+            if !hero.is_alive()
+                || self.hit_heroes.contains(&hero.instance)
+                || !can_reach(hero.hurtbox())
+            {
+                continue;
+            }
+            hero.position =
+                map.move_capsule(hero.position, knockback(hero.position), false, bridge_open);
+            hero.receive_hit(self.caster, 90.0 * self.power, events);
+            self.hit_heroes.push(hero.instance);
             events.push(AttackResolution::event(
                 self.caster,
                 AttackOutcome::Hit,
-                enemy.position,
+                hero.position,
             ));
         }
         for unit in minions {
@@ -137,7 +139,7 @@ mod tests {
             0.3,
             map,
             false,
-            &mut game.enemy,
+            &mut [&mut game.enemy],
             &mut game.waves.units,
             &mut game.events,
         );

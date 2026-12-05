@@ -1,12 +1,21 @@
 use glam::Vec3;
 
-use crate::{HeroId, SimEvent, Team, hit_geometry::body_contact};
+use crate::{HeroId, HeroInstanceId, SimEvent, Team, hit_geometry::body_contact};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combatant {
-    Hero { team: Team, hero: HeroId },
-    Minion { team: Team, id: u32 },
-    Tower { team: Team },
+    Hero {
+        id: HeroInstanceId,
+        team: Team,
+        hero: HeroId,
+    },
+    Minion {
+        team: Team,
+        id: u32,
+    },
+    Tower {
+        team: Team,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

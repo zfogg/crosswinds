@@ -1,7 +1,7 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use bevy::{prelude::*, text::FontSize};
-use crosswinds_sim::{Combatant, Death, HeroDefinition, SimEvent, Team};
+use crosswinds_sim::{Combatant, Death, HeroDefinition, HeroInstanceId, SimEvent, Team};
 
 use crate::{
     Game,
@@ -31,7 +31,7 @@ impl Plugin for DeathFeedback {
 pub(crate) struct DeathLog {
     feed: VecDeque<(Death, f64)>,
     corpses: Vec<(Death, f32)>,
-    streaks: [Option<(f32, u32)>; 2],
+    streaks: HashMap<HeroInstanceId, (f32, u32)>,
     announcements: VecDeque<String>,
     showing: Option<(String, f64)>,
     page: usize,
@@ -43,17 +43,15 @@ impl DeathLog {
         if matches!(death.victim, Combatant::Minion { .. }) {
             self.corpses.push((death, match_time));
         }
-        if let (Combatant::Hero { team, .. }, Combatant::Hero { .. }) = (death.killer, death.victim)
-        {
-            let index = usize::from(team == Team::Gale);
-            let count = self.streaks[index].map_or(1, |(previous, count)| {
-                if match_time - previous <= MULTIKILL_SECONDS {
-                    count + 1
-                } else {
-                    1
-                }
-            });
-            self.streaks[index] = Some((match_time, count));
+        if let (Combatant::Hero { id, .. }, Combatant::Hero { .. }) = (death.killer, death.victim) {
+            let streak = self.streaks.entry(id).or_insert((match_time, 0));
+            let (previous, count) = *streak;
+            let count = if match_time - previous <= MULTIKILL_SECONDS {
+                count + 1
+            } else {
+                1
+            };
+            *streak = (match_time, count);
             let title = match count {
                 1 => return,
                 2 => "DOUBLE KILL".into(),
@@ -251,10 +249,12 @@ mod tests {
         let mut log = DeathLog::default();
         let death = Death {
             killer: Combatant::Hero {
+                id: crosswinds_sim::HeroInstanceId(0),
                 team: Team::Tide,
                 hero: HeroId::Brann,
             },
             victim: Combatant::Hero {
+                id: crosswinds_sim::HeroInstanceId(1),
                 team: Team::Gale,
                 hero: HeroId::Sable,
             },
