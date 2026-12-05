@@ -12,6 +12,7 @@ use crosswinds_sim::{
 mod art_textures;
 mod avatar;
 mod bindings;
+mod campaign_queue;
 mod cast_visual;
 mod deaths;
 mod debug_view;
@@ -112,6 +113,7 @@ fn main() -> AppExit {
             status_visual::StatusVisuals,
             scoreboard::Scoreboard,
         ))
+        .add_plugins(campaign_queue::CampaignQueueMenu)
         .add_plugins(screenshots)
         .add_plugins(script)
         .add_plugins(net::OnlinePlay { invite })
@@ -613,6 +615,7 @@ fn present_camera(
         | Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings
+        | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());

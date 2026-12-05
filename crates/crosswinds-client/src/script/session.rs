@@ -133,7 +133,12 @@ fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bo
 
 fn mouse_destinations(screen: Screen) -> &'static [Screen] {
     match screen {
-        Screen::Title => &[Screen::Title, Screen::TitleSettings, Screen::Heroes],
+        Screen::Title => &[
+            Screen::Title,
+            Screen::TitleSettings,
+            Screen::Heroes,
+            Screen::CampaignQueue,
+        ],
         Screen::TitleSettings => &[Screen::Title, Screen::TitleSettings],
         Screen::Heroes => &[Screen::Heroes, Screen::Title, Screen::Playing],
         Screen::EscMenu => &[
@@ -147,6 +152,7 @@ fn mouse_destinations(screen: Screen) -> &'static [Screen] {
         Screen::Playing => &[Screen::Playing],
         Screen::Loading => &[Screen::Loading],
         Screen::LoadFailed => &[Screen::LoadFailed],
+        Screen::CampaignQueue => &[Screen::CampaignQueue, Screen::Title, Screen::OnlineRoom],
         Screen::OnlineRoom => &[Screen::OnlineRoom, Screen::Title],
         Screen::OnlineLoading => &[Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],
     }

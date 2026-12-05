@@ -16,6 +16,7 @@ pub(crate) enum Screen {
     Title,
     TitleSettings,
     Heroes,
+    CampaignQueue,
     OnlineRoom,
     OnlineLoading,
     Playing,
@@ -62,7 +63,7 @@ impl Action {
     fn destination(self, screen: Screen) -> Screen {
         match self {
             Self::Heroes => Screen::Heroes,
-            Self::Online => Screen::OnlineRoom,
+            Self::Online => Screen::CampaignQueue,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -108,6 +109,8 @@ impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
             .add_computed_state::<LiveMatch>()
+            .init_resource::<MenuFade>()
+            .add_systems(Update, update_menu_fade.after(menu_input))
             .add_systems(OnEnter(Screen::Loading), show_menu)
             .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
@@ -138,10 +141,10 @@ fn show_menu(
             "Gale Reach could not load. Restart to try again.",
         ),
         Screen::Title => {
-            actions.push((Action::Heroes, "Enter", "Play offline".to_owned()));
-            actions.push((Action::Online, "", "Online Campaign".into()));
+            actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
+            actions.push((Action::Online, "", "Campaign".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
-            ("Crosswinds", "Gale Reach")
+            ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
@@ -173,7 +176,9 @@ fn show_menu(
                 MatchOutcome::InProgress => return,
             }
         }
-        Screen::Playing | Screen::OnlineRoom | Screen::OnlineLoading => return,
+        Screen::Playing | Screen::CampaignQueue | Screen::OnlineRoom | Screen::OnlineLoading => {
+            return;
+        }
     };
     let esc_menu = *screen.get() == Screen::EscMenu;
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
@@ -335,7 +340,11 @@ fn menu_input(
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
     mut online: Option<ResMut<crate::net::Online>>,
+    mut fade: ResMut<MenuFade>,
 ) {
+    if fade.blocks_input() {
+        return;
+    }
     let mut click = None;
     for (hovered, pressed, &action, mut color) in &mut buttons {
         color.set_if_neq(BackgroundColor(button_color(
@@ -383,7 +392,15 @@ fn menu_input(
         }
         _ => {}
     }
-    next.set(action.destination(*screen.get()));
+    let target = action.destination(*screen.get());
+    if matches!(
+        (*screen.get(), target),
+        (Screen::Title, Screen::Heroes | Screen::CampaignQueue) | (Screen::Heroes, Screen::Title)
+    ) {
+        fade.go(target);
+    } else {
+        next.set(target);
+    }
 }
 
 fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action> {
@@ -403,6 +420,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::LoadFailed
         | Screen::TitleSettings
         | Screen::MatchSettings
+        | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::OnlineLoading => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
@@ -443,6 +461,9 @@ mod tests {
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
         app.add_plugins((MinimalPlugins, StatesPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(17),
+            ))
             .init_resource::<crate::settings::ClientSettings>()
             .insert_resource(positions(&initial))
             .insert_resource(Game(initial))
@@ -473,6 +494,9 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .reset_all();
             app.update();
+            while app.world().resource::<MenuFade>().blocks_input() {
+                app.update();
+            }
         };
         let screen = |app: &App| *app.world().resource::<State<Screen>>().get();
         assert_eq!(screen(&app), Screen::Title);
@@ -596,5 +620,99 @@ mod tests {
                 .read(app.world().resource::<Messages<AppExit>>())
                 .any(|exit| *exit == AppExit::Success)
         );
+    }
+}
+
+#[derive(Default, Resource)]
+pub(crate) struct MenuFade {
+    stage: Option<FadeStage>,
+    elapsed: f32,
+}
+
+#[derive(Clone, Copy)]
+enum FadeStage {
+    Out(Screen),
+    Change(Screen),
+    In,
+}
+
+impl MenuFade {
+    pub(crate) fn blocks_input(&self) -> bool {
+        self.stage.is_some()
+    }
+
+    pub(crate) fn go(&mut self, target: Screen) {
+        if self.stage.is_none() {
+            self.stage = Some(FadeStage::Out(target));
+            self.elapsed = 0.0;
+        }
+    }
+}
+
+#[derive(Component)]
+struct FadeVeil;
+
+fn update_menu_fade(
+    mut commands: Commands,
+    mut fade: ResMut<MenuFade>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    time: Res<Time<Real>>,
+    mut overlays: Query<(Entity, &mut BackgroundColor), With<FadeVeil>>,
+) {
+    let Some(stage) = fade.stage else {
+        return;
+    };
+    let duration = match stage {
+        FadeStage::Out(_) => 0.16,
+        FadeStage::Change(_) => 0.0,
+        FadeStage::In => 0.24,
+    };
+    fade.elapsed += time.delta_secs().min(0.05);
+    let progress = if duration > 0.0 {
+        (fade.elapsed / duration).min(1.0)
+    } else {
+        1.0
+    };
+    let eased = progress * progress * (3.0 - 2.0 * progress);
+    let alpha = match stage {
+        FadeStage::Out(target) if progress == 1.0 => {
+            fade.stage = Some(FadeStage::Change(target));
+            next.set(target);
+            1.0
+        }
+        FadeStage::Out(_) => eased,
+        FadeStage::Change(target) => {
+            if *screen.get() == target {
+                fade.stage = Some(FadeStage::In);
+                fade.elapsed = 0.0;
+            }
+            1.0
+        }
+        FadeStage::In if progress == 1.0 => {
+            fade.stage = None;
+            for (entity, _) in &overlays {
+                commands.entity(entity).despawn();
+            }
+            return;
+        }
+        FadeStage::In => 1.0 - eased,
+    };
+    let shade = BackgroundColor(Color::srgba(0.02, 0.05, 0.08, alpha));
+    if let Ok((_, mut color)) = overlays.single_mut() {
+        *color = shade;
+    } else {
+        commands.spawn((
+            FadeVeil,
+            Pickable::IGNORE,
+            GlobalZIndex(90),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            shade,
+        ));
     }
 }
