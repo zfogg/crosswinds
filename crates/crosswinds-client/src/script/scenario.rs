@@ -59,19 +59,42 @@ pub(super) fn drive_objective(
     mut input: ResMut<PlayerInput>,
     mut look: ResMut<ShoulderLook>,
 ) {
-    let Some(objective) = &mut script.objective else {
-        return;
-    };
     let game = &game.0;
+    let face_route = script.wait_for_navigation;
+    if advance_objective(&mut script.objective, game, &mut input, &mut look, true).is_err()
+        || advance_objective(
+            &mut script.navigation,
+            game,
+            &mut input,
+            &mut look,
+            face_route,
+        )
+        .is_err()
+    {
+        script.objective = None;
+        script.navigation = None;
+        script.commands.clear();
+        input.movement = Vec3::ZERO;
+    }
+}
+
+fn advance_objective(
+    slot: &mut Option<Objective>,
+    game: &MatchState,
+    input: &mut PlayerInput,
+    look: &mut ShoulderLook,
+    face_route: bool,
+) -> Result<(), ()> {
+    let Some(objective) = slot else { return Ok(()) };
     let hero = &game.hero;
-    match objective.advance(game, &mut input, &mut look) {
+    match objective.advance(game, input, look, face_route) {
         Ok(false) => {}
         Ok(true) => {
             info!(
                 "Game script completed {:?} at {:.1}s, position {:.1}, {:.1}, health {:.0}",
                 objective.goal, game.time, hero.position.x, hero.position.z, hero.health
             );
-            script.objective = None;
+            *slot = None;
             input.movement = Vec3::ZERO;
         }
         Err(reason) => {
@@ -79,11 +102,10 @@ pub(super) fn drive_objective(
                 "Game script failed {:?} at {:.1}s near {:.1}, {:.1}: {reason}",
                 objective.goal, game.time, hero.position.x, hero.position.z
             );
-            script.objective = None;
-            script.commands.clear();
-            input.movement = Vec3::ZERO;
+            return Err(());
         }
     }
+    Ok(())
 }
 
 impl Objective {
@@ -92,6 +114,7 @@ impl Objective {
         game: &MatchState,
         input: &mut PlayerInput,
         look: &mut ShoulderLook,
+        face_route: bool,
     ) -> Result<bool, &'static str> {
         if game.outcome != MatchOutcome::InProgress {
             return Err("match ended before the objective completed");
@@ -110,7 +133,8 @@ impl Objective {
                     return Ok(true);
                 }
                 let heading = self.navigate(point, game)?;
-                steer(input, look, heading, heading);
+                let facing = if face_route { heading } else { Vec3::ZERO };
+                steer(input, look, heading, facing);
                 Ok(false)
             }
             Goal::Engage(target) => Ok(self.engage(target, game, input, look)),
@@ -286,13 +310,15 @@ mod tests {
         let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
         let script = Script::parse(source, false).unwrap();
         for instruction in script.0 {
-            let Instruction::Objective(goal) = instruction else {
-                continue;
+            let goal = match instruction {
+                Instruction::Navigate { point, .. } => Goal::Navigate(point),
+                Instruction::Objective(goal) => goal,
+                _ => continue,
             };
             let mut objective = Objective::new(goal, &game);
             loop {
                 let mut input = PlayerInput::default();
-                match objective.advance(&game, &mut input, &mut look) {
+                match objective.advance(&game, &mut input, &mut look, true) {
                     Ok(true) => {
                         println!(
                             "{goal:?} at {:.2}s, hero at {:?} with {} HP",
@@ -367,7 +393,10 @@ mod tests {
                 game.hero.position.z -= 4.0;
             }
             let mut input = PlayerInput::default();
-            if objective.advance(&game, &mut input, &mut look).unwrap() {
+            if objective
+                .advance(&game, &mut input, &mut look, true)
+                .unwrap()
+            {
                 assert!(replanned);
                 assert!(game.hero.position.xz().distance(goal) <= 0.45);
                 return;

@@ -27,6 +27,8 @@ enum Instruction {
     MouseMove(Vec2),
     Sleep(f64),
     Screenshot,
+    Navigate { point: Vec2, wait: bool },
+    JoinNavigation,
     Objective(Goal),
 }
 
@@ -102,8 +104,7 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "key" => parse_button(value, key_code),
         "mouse click" => parse_button(value, mouse_button),
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
-        "navigate" => parse_point(value, ["x", "y"])
-            .map(|point| Instruction::Objective(Goal::Navigate(point))),
+        "navigate" => parse_navigation(value),
         "engage" => {
             let target = match value.trim().to_ascii_lowercase().as_str() {
                 "bot" => Target::Bot,
@@ -129,6 +130,20 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         }
         _ => Err(format!("unknown command {command:?}")),
     }
+}
+
+fn parse_navigation(value: &str) -> Result<Instruction, String> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("wait") {
+        return Ok(Instruction::JoinNavigation);
+    }
+    let (coordinates, wait) = match value.rsplit_once(char::is_whitespace) {
+        Some((coordinates, modifier)) if modifier.eq_ignore_ascii_case("async") => {
+            (coordinates, false)
+        }
+        _ => (value, true),
+    };
+    parse_point(coordinates, ["x", "y"]).map(|point| Instruction::Navigate { point, wait })
 }
 
 fn parse_button(text: &str, resolve: fn(&str) -> Option<Button>) -> Result<Instruction, String> {
@@ -204,6 +219,8 @@ pub(crate) struct ScriptInput {
     wake: f64,
     pointer: Option<Vec2>,
     objective: Option<Objective>,
+    navigation: Option<Objective>,
+    wait_for_navigation: bool,
     pub(crate) active: bool,
 }
 
@@ -217,6 +234,8 @@ impl Plugin for Script {
                 wake: 0.0,
                 pointer: None,
                 objective: None,
+                navigation: None,
+                wait_for_navigation: false,
                 active: true,
             })
             .add_systems(PreUpdate, play_script.before(InputSystems))
@@ -284,14 +303,18 @@ fn play_script(
         error!("game script stopped because Gale Reach could not load");
         script.commands.clear();
     }
-    if script.objective.is_some() && *screen.get() != Screen::Playing {
+    if (script.objective.is_some() || script.navigation.is_some())
+        && *screen.get() != Screen::Playing
+    {
         error!("game script stopped because the match ended or was paused");
         script.objective = None;
+        script.navigation = None;
         script.commands.clear();
     }
     if (*screen.get() == Screen::Playing && game.0.time == 0.0)
         || clock.elapsed_secs_f64() < script.wake
         || script.objective.is_some()
+        || (script.wait_for_navigation && script.navigation.is_some())
     {
         return;
     }
@@ -331,6 +354,15 @@ fn play_script(
                 captures.request_from_script();
             }
         }
+        Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
+            script.navigation = Some(Objective::new(Goal::Navigate(point), &game.0));
+            script.wait_for_navigation = wait;
+        }
+        Some(Instruction::Navigate { .. }) => {
+            error!("Game script failed to navigate: navigation requires an active match");
+            script.commands.clear();
+        }
+        Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
         Some(Instruction::Objective(goal)) if *screen.get() == Screen::Playing => {
             script.objective = Some(Objective::new(goal, &game.0));
         }
@@ -338,6 +370,7 @@ fn play_script(
             error!("Game script failed {goal:?}: objectives require an active match");
             script.commands.clear();
         }
+        None if script.navigation.is_some() => {}
         None => {
             for button in script.held.drain(..) {
                 input.button(entity, button, ButtonState::Released);
@@ -351,6 +384,10 @@ fn play_script(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlayerInput;
+    use bevy::{input::InputPlugin, state::app::StatesPlugin, time::TimeUpdateStrategy};
+    use crosswinds_sim::{HeroId, MATCH_TICK_HZ, MatchState};
+    use std::time::Duration;
 
     #[test]
     fn parses_inline_and_file_commands() {
@@ -404,5 +441,76 @@ mod tests {
                 ])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn navigation_blocks_by_default_and_async_joins_after_other_input() {
+        let goal = Vec2::new(-161.256, -58.189);
+        for (body, asynchronous) in [
+            ("navigate: x=-161.256 y=-58.189|key: x down", false),
+            (
+                "navigate: x=-161.256 y=-58.189 async|key: x down|sleep: 0.2|key: y down|navigate: wait|key: x up",
+                true,
+            ),
+        ] {
+            let mut app = App::new();
+            let game = MatchState::new(HeroId::Sable);
+            app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
+                .insert_state(Screen::Playing)
+                .add_message::<CursorMoved>()
+                .insert_resource(crate::positions(&game))
+                .insert_resource(Game(game))
+                .init_resource::<PlayerInput>()
+                .init_resource::<crate::shoulder::ShoulderLook>()
+                .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    17,
+                )))
+                .add_systems(FixedUpdate, crate::tick)
+                .add_plugins(Script::parse(body, true).unwrap());
+            app.world_mut().spawn((Window::default(), PrimaryWindow));
+            let mut pressed = false;
+            let mut pressed_during_sleep_route = false;
+            for _ in 0..1500 {
+                app.update();
+                let world = app.world();
+                let keys = world.resource::<ButtonInput<KeyCode>>();
+                let arrived = world.resource::<Game>().0.hero.position.xz().distance(goal) <= 0.45;
+                if keys.just_pressed(KeyCode::KeyX) {
+                    assert_eq!(arrived, !asynchronous);
+                    pressed = true;
+                    if !asynchronous {
+                        break;
+                    }
+                }
+                if keys.just_pressed(KeyCode::KeyY) {
+                    assert!(!arrived);
+                    pressed_during_sleep_route = true;
+                }
+                if asynchronous && keys.just_released(KeyCode::KeyX) {
+                    assert!(arrived && pressed_during_sleep_route);
+                    break;
+                }
+            }
+            assert!(pressed);
+            if asynchronous {
+                assert!(pressed_during_sleep_route);
+                assert!(
+                    app.world()
+                        .resource::<Game>()
+                        .0
+                        .hero
+                        .position
+                        .xz()
+                        .distance(goal)
+                        <= 0.45
+                );
+                assert!(
+                    !app.world()
+                        .resource::<ButtonInput<KeyCode>>()
+                        .pressed(KeyCode::KeyX)
+                );
+            }
+        }
     }
 }
