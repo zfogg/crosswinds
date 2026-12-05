@@ -1,7 +1,6 @@
-use glam::Vec3;
 use serde::Deserialize;
 
-use crate::{SimEvent, Team, Terrain, decks::DeckSpec};
+use crate::{CombatBody, HeroState, SimEvent, Team, Terrain, decks::DeckSpec};
 
 #[derive(Debug, Deserialize)]
 pub struct AnchorSite {
@@ -46,12 +45,11 @@ impl AnchorState {
         }
     }
 
-    pub(crate) fn update(
+    pub(crate) fn update<'a>(
         &mut self,
         dt: f32,
         map: &Terrain,
-        tide: Option<Vec3>,
-        gale: Option<Vec3>,
+        heroes: impl IntoIterator<Item = &'a HeroState>,
         events: &mut Vec<SimEvent>,
     ) {
         let site = map.anchor();
@@ -76,12 +74,15 @@ impl AnchorState {
                 remaining: remaining - dt,
             },
             Self::Ready | Self::Capturing { .. } => {
-                let in_zone = |point| map.anchor_contains(point);
-                let team = match (tide.is_some_and(in_zone), gale.is_some_and(in_zone)) {
-                    (true, false) => Team::Tide,
-                    (false, true) => Team::Gale,
-                    _ => return *self = Self::Ready,
+                let mut occupants = heroes
+                    .into_iter()
+                    .filter(|hero| hero.is_alive() && map.anchor_contains(hero.position));
+                let Some(team) = occupants.next().map(|hero| hero.team) else {
+                    return *self = Self::Ready;
                 };
+                if occupants.any(|hero| hero.team != team) {
+                    return *self = Self::Ready;
+                }
                 let remaining = match *self {
                     Self::Capturing {
                         team: active,
@@ -97,5 +98,43 @@ impl AnchorState {
                 }
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HeroId;
+    use glam::Vec3;
+
+    #[test]
+    fn any_living_hero_can_capture_and_an_opponent_contests() {
+        let map = crate::test_arena();
+        let mut tide = HeroState::at_spawn(HeroId::Sable, Team::Tide, map);
+        let mut ally = HeroState::at_spawn(HeroId::Sable, Team::Tide, map);
+        let mut gale = HeroState::at_spawn(HeroId::Sable, Team::Gale, map);
+        let position = Vec3::from_array(map.anchor().position) + Vec3::Y;
+        ally.position = position;
+        gale.position = position;
+        let mut anchor = AnchorState::Ready;
+        let mut events = Vec::new();
+        anchor.update(
+            map.anchor().capture_seconds,
+            map,
+            [&tide, &ally, &gale],
+            &mut events,
+        );
+        assert_eq!(anchor, AnchorState::Ready);
+        assert!(events.is_empty());
+        gale.health = 0.0;
+        tide.health = 0.0;
+        anchor.update(
+            map.anchor().capture_seconds,
+            map,
+            [&tide, &ally, &gale],
+            &mut events,
+        );
+        assert_eq!(anchor, AnchorState::Scheduled { team: Team::Tide });
+        assert_eq!(events, [SimEvent::AnchorCaptured(Team::Tide)]);
     }
 }

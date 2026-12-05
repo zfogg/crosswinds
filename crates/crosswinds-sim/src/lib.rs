@@ -308,41 +308,11 @@ impl MatchState {
     }
 
     pub fn on_map(hero: HeroId, map: &'static Terrain) -> Self {
-        let definition = HeroDefinition::for_id(hero);
-        let enemy_definition = HeroDefinition::for_id(HeroId::Sable);
         Self {
             map,
             time: 0.0,
-            hero: HeroState {
-                health: definition.health,
-                mana: definition.mana,
-                ability_states: initial_ability_states(&definition),
-                definition,
-                team: Team::Tide,
-                position: map.hero_spawn(Team::Tide),
-                facing: map.spawn_heading(Team::Tide),
-                level: 1,
-                xp: 0.0,
-                skill_points: 0,
-                attack_cooldown: 0.0,
-                statuses: Vec::new(),
-                respawn_at: None,
-            },
-            enemy: HeroState {
-                health: enemy_definition.health,
-                mana: enemy_definition.mana,
-                ability_states: initial_ability_states(&enemy_definition),
-                definition: enemy_definition,
-                team: Team::Gale,
-                position: map.hero_spawn(Team::Gale),
-                facing: map.spawn_heading(Team::Gale),
-                level: 1,
-                xp: 0.0,
-                skill_points: 0,
-                attack_cooldown: 0.0,
-                statuses: Vec::new(),
-                respawn_at: None,
-            },
+            hero: HeroState::at_spawn(hero, Team::Tide, map),
+            enemy: HeroState::at_spawn(HeroId::Sable, Team::Gale, map),
             anchor: AnchorState::Ready,
             events: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
@@ -376,13 +346,8 @@ impl MatchState {
         for hero in [&mut self.hero, &mut self.enemy] {
             hero.tick_vitals(dt, self.map.core_position(hero.team) + Vec3::Y);
         }
-        self.anchor.update(
-            dt,
-            self.map,
-            (self.hero.health > 0.0).then_some(self.hero.position),
-            (self.enemy.health > 0.0).then_some(self.enemy.position),
-            &mut self.events,
-        );
+        self.anchor
+            .update(dt, self.map, [&self.hero, &self.enemy], &mut self.events);
         let wave = self.waves.tick(
             dt,
             self.map,
@@ -404,12 +369,9 @@ impl MatchState {
         self.advance_basic_attack(self.hero.team, dt);
         self.advance_cast();
         for tower in &mut self.towers {
-            let hero = if tower.team == self.hero.team {
-                &self.enemy
-            } else {
-                &self.hero
-            };
-            if let Some(bolt) = tower.shoot(dt, self.map, hero, &self.waves.units) {
+            if let Some(bolt) =
+                tower.shoot(dt, self.map, [&self.hero, &self.enemy], &self.waves.units)
+            {
                 self.bolts.push(bolt);
             }
         }
@@ -981,6 +943,27 @@ impl MatchState {
                     self.waves.defend_hero(self.map, damage, attacker.position);
                 }
             }
+        }
+    }
+}
+
+impl HeroState {
+    fn at_spawn(id: HeroId, team: Team, map: &Terrain) -> Self {
+        let definition = HeroDefinition::for_id(id);
+        Self {
+            health: definition.health,
+            mana: definition.mana,
+            ability_states: initial_ability_states(&definition),
+            definition,
+            team,
+            position: map.hero_spawn(team),
+            facing: map.spawn_heading(team),
+            level: 1,
+            xp: 0.0,
+            skill_points: 0,
+            attack_cooldown: 0.0,
+            statuses: Vec::new(),
+            respawn_at: None,
         }
     }
 }
