@@ -16,6 +16,8 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent
 SIZE = 256
+MASTER_SIZE = 1024
+DETAIL_SIZE = 512
 
 HEROES = {
     "brann": ("#387b96", "#efba76", "#99f3df", "shell"),
@@ -49,6 +51,43 @@ def tint(color, amount):
     return tuple(max(0, min(255, round(channel + amount))) for channel in color)
 
 
+class Brush:
+    """Rasterize strokes in 256-unit design space at the master texture size."""
+
+    def __init__(self, image):
+        self.scale = image.width / SIZE
+        self.draw = ImageDraw.Draw(image)
+
+    def coordinates(self, points):
+        if isinstance(points[0], (tuple, list)):
+            return [self.coordinates(point) for point in points]
+        return tuple(value * self.scale for value in points)
+
+    def line(self, points, fill, width=1):
+        self.draw.line(self.coordinates(points), fill=fill, width=max(1, round(width * self.scale)))
+
+    def arc(self, bounds, start, end, fill, width=1):
+        self.draw.arc(self.coordinates(bounds), start, end, fill=fill,
+                      width=max(1, round(width * self.scale)))
+
+    def ellipse(self, bounds, fill=None, outline=None, width=1):
+        self.draw.ellipse(self.coordinates(bounds), fill=fill, outline=outline,
+                          width=max(1, round(width * self.scale)))
+
+    def polygon(self, points, fill):
+        self.draw.polygon(self.coordinates(points), fill=fill)
+
+    def rounded_rectangle(self, bounds, radius, fill):
+        self.draw.rounded_rectangle(self.coordinates(bounds), radius=radius * self.scale, fill=fill)
+
+    def rectangle(self, bounds, fill):
+        self.draw.rectangle(self.coordinates(bounds), fill=fill)
+
+    def point(self, point, fill):
+        x, y = point
+        self.ellipse((x - .4, y - .4, x + .4, y + .4), fill=fill)
+
+
 def mark(draw, at, radius, color, motif):
     x, y = at
     r = radius
@@ -78,12 +117,19 @@ def hero_texture(hero, surface):
         "steel": tint(coat, -25), "leather": rgb("#625066"),
         "shadow": rgb("#24334e"), "rune": light,
     }[surface]
-    image = Image.new("RGB", (SIZE, SIZE))
-    draw = ImageDraw.Draw(image)
-    for y in range(SIZE):
-        glow = 16 * math.cos((y / SIZE - .26) * math.tau) + 9 - y * .07
-        draw.line([(0, y), (SIZE - 1, y)], fill=tint(color, glow))
+    resolution = MASTER_SIZE if surface in ("fabric", "seam", "trim") else DETAIL_SIZE
+    image = Image.new("RGB", (resolution, resolution))
+    draw = Brush(image)
+    for row in range(resolution):
+        y = row / resolution
+        glow = 16 * math.cos((y - .26) * math.tau) + 9 - y * 18
+        draw.draw.line((0, row, resolution - 1, row), fill=tint(color, glow))
     if surface in ("fabric", "seam"):
+        # Interlaced threads, with a small shadow against each raised strand.
+        for y in range(3, SIZE, 3):
+            for x in range(3 + (y // 3 % 2) * 2, SIZE, 4):
+                draw.line((x, y, x + 1.6, y), fill=tint(color, 22), width=.44)
+                draw.line((x, y + .62, x + 1.5, y + .62), fill=tint(color, -25), width=.33)
         for y in range(12, SIZE, 19):
             for x in range(8 + (y // 19 % 2) * 10, SIZE, 21):
                 draw.line((x, y, x + 3, y + 2), fill=tint(color, 19), width=2)
@@ -91,6 +137,7 @@ def hero_texture(hero, surface):
             draw.line((0, y, SIZE, y), fill=tint(color, -31), width=8)
             for x in range(4, SIZE, 12):
                 draw.line((x, y, x + 5, y), fill=tint(gold, -10), width=3)
+                draw.line((x + .6, y - .7, x + 4.4, y - .7), fill=tint(gold, 30), width=.42)
         mark(draw, (128, 119), 37, tint(color, -37), motif)
         mark(draw, (128, 114), 29, gold, motif)
         for x in (56, 200):
@@ -108,8 +155,8 @@ def hero_texture(hero, surface):
 
 
 def eye_texture(hero):
-    image = Image.new("RGB", (SIZE, SIZE), "#263750")
-    draw = ImageDraw.Draw(image)
+    image = Image.new("RGB", (DETAIL_SIZE, DETAIL_SIZE), "#263750")
+    draw = Brush(image)
     for x in (64, 192):
         draw.rounded_rectangle((x - 36, 28, x + 36, 226), radius=28,
                                fill=HEROES[hero][2])
@@ -117,20 +164,20 @@ def eye_texture(hero):
     return image
 
 
-def terrain_texture(color, style):
+def terrain_texture(color, style, resolution=DETAIL_SIZE):
     color = rgb(color)
     rng = random.Random(81)
-    image = Image.new("RGB", (SIZE, SIZE), tint(color, -38))
-    draw = ImageDraw.Draw(image)
+    image = Image.new("RGB", (resolution, resolution), tint(color, -38))
+    draw = Brush(image)
     if style == "moss":
         pixels = []
-        for y in range(SIZE):
-            v = y / SIZE * math.tau
-            for x in range(SIZE):
-                u = x / SIZE * math.tau
+        angles = [sample / resolution * math.tau for sample in range(resolution)]
+        for v in angles:
+            for u in angles:
                 patches = math.sin(u + 1.5 * math.sin(v)) + math.cos(2 * v - u)
                 edge = math.sin(3 * u + 2 * v) * math.cos(3 * v - u)
-                pixels.append(tint(color, 8 * patches + 3 * edge))
+                grass = math.sin(u * 57 + v * 23) * math.cos(v * 31 - u * 41)
+                pixels.append(tint(color, 8 * patches + 3 * edge + 2 * grass))
         image.putdata(pixels)
         for i in range(90):
             x, y = rng.randrange(10, 246), rng.randrange(10, 246)
@@ -143,6 +190,7 @@ def terrain_texture(color, style):
                     bloom = rng.choice(((229, 175, 194), (228, 213, 161), (178, 174, 214)))
                     for dx, dy in ((0, -3), (-3, 0), (3, 0)):
                         draw.ellipse((x + dx - 2, y + dy - 2, x + dx + 2, y + dy + 2), fill=bloom)
+                        draw.line((x + dx, y + dy, x, y), fill=tint(bloom, -20), width=.4)
                     draw.point((x, y), fill=(246, 221, 157))
     elif style == "stone":
         for row in range(4):
@@ -162,18 +210,24 @@ def terrain_texture(color, style):
             for i in range(4):
                 offset = 8 + i * 9
                 phase = rng.uniform(0, math.tau)
-                points = [(x, y + offset + 4 * math.sin(x / SIZE * math.tau + phase))
-                          for x in range(SIZE + 1)]
+                points = [(x / 2, y + offset + 4 * math.sin(x / (2 * SIZE) * math.tau + phase))
+                          for x in range(2 * SIZE + 1)]
                 draw.line(points, fill=tint(shade, -13 + 8 * i), width=2)
+                draw.line([(x, y + 2.1) for x, y in points], fill=tint(shade, 9), width=.38)
             if style == "wood":
                 x = 44 + (row % 3) * 77
                 draw.ellipse((x - 14, y + 18, x + 14, y + 32), outline=tint(shade, -21), width=2)
     else:
-        for y in range(SIZE):
-            shine = math.sin(y / SIZE * math.tau) * 12 + math.cos(y / SIZE * math.tau * 3) * 5
-            draw.line((0, y, SIZE, y), fill=tint(color, shine))
+        for row in range(resolution):
+            angle = row / resolution * math.tau
+            shine = math.sin(angle) * 12 + math.cos(angle * 3) * 5
+            draw.draw.line((0, row, resolution - 1, row), fill=tint(color, shine))
         for x, y in ((64, 64), (192, 192), (64, 192), (192, 64)):
             mark(draw, (x, y), 25, tint(color, 32), "star")
+    for _ in range(260):
+        x, y = rng.uniform(2, 254), rng.uniform(2, 254)
+        bump = rng.uniform(.3, 1.1)
+        draw.ellipse((x, y, x + bump * 1.8, y + bump), fill=tint(color, rng.randint(-14, 14)))
     for i in range(34):
         x, y = rng.randrange(7, 248), rng.randrange(7, 248)
         edge = abs((y % 64) - 32)
@@ -275,8 +329,10 @@ def landscape():
     model = Model(ROOT / "maps/gale_reach.glb")
     materials = model.doc["materials"]
     for material in materials:
-        color, style = TERRAIN[material["name"]]
-        model.paint(material, terrain_texture(color, style), .78 if style == "stone" else .65)
+        name = material["name"]
+        color, style = TERRAIN[name]
+        resolution = MASTER_SIZE if name in ("basalt", "high stone", "causeway", "dock wood") else DETAIL_SIZE
+        model.paint(material, terrain_texture(color, style, resolution), .78 if style == "stone" else .65)
     for mesh in model.doc["meshes"]:
         for primitive in mesh["primitives"]:
             attributes = primitive["attributes"]

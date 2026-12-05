@@ -7,7 +7,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
-SIZE = 512
+SIZE = 1024
 # Cube texture layer order is +X, -X, +Y, -Y, +Z, -Z.
 FACES = (
     lambda u, v: (1, -v, -u),
@@ -61,7 +61,8 @@ def sky(x, y, z):
     along, across = x * 0.86 + z * 0.51, z * 0.86 - x * 0.51
     base = noise(along * 2.7 + 3, y * 9.1 + 8, across * 5.7 - 4)
     detail = noise(along * 7.4 - 7, y * 18.7, across * 11.6 + 7)
-    density = base * .83 + detail * .17
+    wisps = noise(along * 19.6 + 2, y * 37.2 - 2, across * 28.0 + 14)
+    density = base * .81 + detail * .16 + wisps * .03
     puffs = smooth(.47, .66, density) * smooth(-.08, .14, y)
     silk = smooth(.39, .52, density) * (1 - smooth(.52, .62, density))
     for index, (shade, light) in enumerate(zip((.70, .62, .79), (1., .91, .88))):
