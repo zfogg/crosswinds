@@ -2,7 +2,8 @@ use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
     image::{CompressedImageFormats, ImageFilterMode, ImageSampler, ImageType},
     prelude::*,
-    render::render_resource::TextureFormat,
+    render::render_resource::{TextureDataOrder, TextureDimension, TextureFormat},
+    window::{PrimaryWindow, WindowBackendScaleFactorChanged, WindowCreated},
 };
 
 pub(crate) struct ArtTextures;
@@ -10,7 +11,30 @@ pub(crate) struct ArtTextures;
 impl Plugin for ArtTextures {
     fn build(&self, app: &mut App) {
         app.init_resource::<PropTextures>()
+            .add_systems(Update, report_display_density)
             .add_systems(PostUpdate, filter_model_textures.after(AssetEventSystems));
+    }
+}
+
+fn report_display_density(
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut created: MessageReader<WindowCreated>,
+    mut scale_changed: MessageReader<WindowBackendScaleFactorChanged>,
+) {
+    let Ok((id, window)) = windows.single() else {
+        return;
+    };
+    let opened = created.read().any(|event| event.window == id);
+    let changed = scale_changed.read().any(|event| event.window == id);
+    if opened || changed {
+        // Winit updates this to the current monitor's OS scale, independently of
+        // any logical-size override. Texture LOD uses physical framebuffer pixels.
+        info!(
+            "Display scale {:.0}%, framebuffer {}x{}, native texture detail",
+            window.resolution.base_scale_factor() * 100.0,
+            window.physical_width(),
+            window.physical_height(),
+        );
     }
 }
 
@@ -65,13 +89,12 @@ fn filter_model_textures(
     }
 }
 
-fn build_mips(image: &mut Image) {
+pub(crate) fn build_mips(image: &mut Image) {
     let descriptor = &mut image.texture_descriptor;
-    let [mut width, mut height] =
-        [descriptor.size.width, descriptor.size.height].map(|n| n as usize);
+    let [width, height] = [descriptor.size.width, descriptor.size.height].map(|n| n as usize);
     if descriptor.format != TextureFormat::Rgba8UnormSrgb
+        || descriptor.dimension != TextureDimension::D2
         || descriptor.mip_level_count != 1
-        || descriptor.size.depth_or_array_layers != 1
         || !width.is_power_of_two()
         || !height.is_power_of_two()
     {
@@ -80,6 +103,11 @@ fn build_mips(image: &mut Image) {
     let Some(data) = &mut image.data else {
         return;
     };
+    let layers = descriptor.size.depth_or_array_layers as usize;
+    let layer_size = width * height * 4;
+    if data.len() != layer_size * layers {
+        return;
+    }
     let linear = std::array::from_fn::<_, 256, _>(|i| {
         let value = i as f32 / 255.0;
         if value <= 0.04045 {
@@ -89,7 +117,43 @@ fn build_mips(image: &mut Image) {
         }
     });
 
-    let mut offset = 0;
+    let levels = width.max(height).ilog2() + 1;
+    let mip_bytes: usize = (1..levels)
+        .map(|level| (width >> level).max(1) * (height >> level).max(1) * 4)
+        .sum();
+    if layers == 1 {
+        data.reserve_exact(mip_bytes);
+        append_mips(data, 0, width, height, &linear);
+    } else {
+        // Cubemap PNG faces arrive consecutively. Keep each face and all of its
+        // levels together for the GPU upload.
+        let faces = std::mem::take(data);
+        data.reserve_exact(faces.len() + mip_bytes * layers);
+        for face in faces.chunks_exact(layer_size) {
+            let offset = data.len();
+            data.extend_from_slice(face);
+            append_mips(data, offset, width, height, &linear);
+        }
+        image.data_order = TextureDataOrder::LayerMajor;
+    }
+    descriptor.mip_level_count = levels;
+
+    // Sample the original artwork on close or high-density surfaces. The hardware
+    // automatically selects lower levels for smaller projected texel footprints.
+    let sampler = image.sampler.get_or_init_descriptor();
+    sampler.mag_filter = ImageFilterMode::Linear;
+    sampler.min_filter = ImageFilterMode::Linear;
+    sampler.mipmap_filter = ImageFilterMode::Linear;
+    sampler.anisotropy_clamp = 4;
+}
+
+fn append_mips(
+    data: &mut Vec<u8>,
+    mut offset: usize,
+    mut width: usize,
+    mut height: usize,
+    linear: &[f32; 256],
+) {
     while width > 1 || height > 1 {
         let next_offset = data.len();
         for y in (0..height).step_by(2) {
@@ -118,20 +182,12 @@ fn build_mips(image: &mut Image) {
         width = (width / 2).max(1);
         height = (height / 2).max(1);
         offset = next_offset;
-        descriptor.mip_level_count += 1;
     }
-
-    // Trilinear mip selection plus anisotropy keeps lane patterns stable at grazing angles.
-    let sampler = image.sampler.get_or_init_descriptor();
-    sampler.mag_filter = ImageFilterMode::Linear;
-    sampler.min_filter = ImageFilterMode::Linear;
-    sampler.mipmap_filter = ImageFilterMode::Linear;
-    sampler.anisotropy_clamp = 4;
 }
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::render_resource::{Extent3d, TextureDimension};
+    use bevy::render::render_resource::Extent3d;
 
     use super::*;
 
@@ -151,5 +207,28 @@ mod tests {
         build_mips(&mut image);
         assert_eq!(image.texture_descriptor.mip_level_count, 3);
         assert_eq!(&image.data.unwrap()[16..], &[188, 188, 188, 255].repeat(3));
+    }
+
+    #[test]
+    fn cubemap_mips_keep_faces_separate() {
+        let mut image = Image::new(
+            Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 6,
+            },
+            TextureDimension::D2,
+            (0..6)
+                .flat_map(|face| [face * 45, 0, 0, 255].repeat(4))
+                .collect(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        build_mips(&mut image);
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(image.data_order, TextureDataOrder::LayerMajor);
+        for (face, pixels) in image.data.unwrap().chunks_exact(20).enumerate() {
+            assert_eq!(pixels, [face as u8 * 45, 0, 0, 255].repeat(5));
+        }
     }
 }

@@ -416,8 +416,14 @@ fn refresh(
                 format!("{}  {key}", control.name())
             }
             Label::Resolution => format!(
-                "Resolution   {} x {}",
-                values.window_width, values.window_height
+                "{}   {} x {}",
+                if values.window_mode == DisplayMode::Fullscreen {
+                    "Resolution"
+                } else {
+                    "Window size"
+                },
+                values.window_width,
+                values.window_height
             ),
             Label::Vsync => format!("VSync   {}", enabled(values.vsync)),
             Label::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),

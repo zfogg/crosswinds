@@ -13,7 +13,7 @@ use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
 
 use crate::{
     Game,
-    art_textures::PropTextures,
+    art_textures::{PropTextures, build_mips},
     loading::{InitialScene, scene_ready},
 };
 
@@ -30,6 +30,7 @@ pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
     image
         .reinterpret_stacked_2d_as_array(6)
         .expect("storm sky contains six stacked faces");
+    build_mips(&mut image);
     image.texture_view_descriptor = Some(TextureViewDescriptor {
         dimension: Some(TextureViewDimension::Cube),
         ..default()

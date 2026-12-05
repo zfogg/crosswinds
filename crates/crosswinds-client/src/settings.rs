@@ -298,7 +298,9 @@ pub(crate) fn apply_display_mode(
         DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
             set_windowed_mode(&mut window, requested == DisplayMode::FullscreenWindowed);
             if requested == DisplayMode::Windowed {
-                window.resolution.set_physical_resolution(size.x, size.y);
+                // Keep the configured window size in logical units. On a dense
+                // display the surface gets more pixels for the same window size.
+                window.resolution.set(size.x as f32, size.y as f32);
             }
         }
         DisplayMode::Fullscreen => {
@@ -342,6 +344,24 @@ fn set_windowed_mode(window: &mut Window, maximized: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windowed_size_uses_the_backend_display_scale() {
+        let settings = ClientSettings::default();
+        let (width, height) = (settings.values.window_width, settings.values.window_height);
+        let mut window = settings.window();
+        window.resolution.set_scale_factor(2.0);
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .add_systems(Update, apply_display_mode);
+        let id = app.world_mut().spawn((window, PrimaryWindow)).id();
+
+        app.update();
+
+        let window = app.world().get::<Window>(id).unwrap();
+        assert_eq!(window.physical_size(), UVec2::new(width * 2, height * 2));
+        assert_eq!(window.size(), Vec2::new(width as f32, height as f32));
+    }
 
     #[test]
     fn remapped_controls_and_other_preferences_round_trip() {
