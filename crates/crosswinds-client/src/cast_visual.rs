@@ -4,7 +4,9 @@ use crosswinds_sim::{
     Terrain,
 };
 
-use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_reticle};
+use crate::{
+    Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_position, render_hero_position,
+};
 
 pub(crate) fn present(
     game: Res<Game>,
@@ -13,6 +15,7 @@ pub(crate) fn present(
     previous: Res<PreviousPositions>,
     fixed: Res<Time<Fixed>>,
     mut gizmos: Gizmos,
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     let game = &game.0;
     let bridge = game.shortcut_active();
@@ -27,14 +30,28 @@ pub(crate) fn present(
         );
         draw_enemy_windup(&mut gizmos, origin, windup, bridge);
     }
-    if let Some(cast) = game.cast_view(before_tick).filter(|cast| cast.windup) {
+    let hero = seats
+        .as_ref()
+        .map_or(&game.hero, |seats| seats.viewed(game));
+    let alpha = fixed.overstep_fraction();
+    let position = if hero.instance == game.hero.instance {
+        previous
+            .hero
+            .lerp(Vec3::from_array(hero.position.to_array()), alpha)
+    } else {
+        render_hero_position(hero, alpha)
+    };
+    if let Some(cast) = game
+        .cast_view_for(hero.instance, before_tick)
+        .filter(|cast| cast.windup)
+    {
         if let Some(placement) = cast.ground {
             let color = if placement.ready {
                 Color::srgb(0.82, 0.57, 1.0)
             } else {
                 Color::srgb(0.99, 0.41, 0.24)
             };
-            draw_placement(&mut gizmos, game, cast.ability, placement, color);
+            draw_placement(&mut gizmos, game, cast.ability, placement, color, position);
             placement_ring(
                 &mut gizmos,
                 game,
@@ -44,20 +61,23 @@ pub(crate) fn present(
                 color,
             );
         }
-        let hero = previous.hero.lerp(
-            Vec3::from_array(game.hero.position.to_array()),
-            fixed.overstep_fraction(),
-        );
-        draw_charge(&mut gizmos, hero, game.hero.definition.id, cast, bridge);
+        draw_charge(&mut gizmos, position, hero.definition.id, cast, bridge);
     } else if let Some(ability) = input.placement.filter(|_| look.captured)
-        && let Some(placement) = game.preview_placement(ability, aim_at_reticle(game, &look).point)
+        && seats
+            .as_ref()
+            .is_none_or(|seats| seats.controlled(game).instance == hero.instance)
+        && let Some(placement) = game.preview_placement_for(
+            hero.instance,
+            ability,
+            aim_at_position(game, Vec3::from_array(hero.position.to_array()), &look).point,
+        )
     {
         let color = if placement.ready {
             Color::srgb(0.52, 0.89, 1.0)
         } else {
             Color::srgb(0.99, 0.41, 0.24)
         };
-        draw_placement(&mut gizmos, game, ability, placement, color);
+        draw_placement(&mut gizmos, game, ability, placement, color, position);
     }
 }
 
@@ -89,13 +109,14 @@ fn draw_placement(
     ability: AbilityId,
     placement: PlacementPreview,
     color: Color,
+    origin: Vec3,
 ) {
     let center = Vec3::from_array(placement.center.to_array());
     placement_ring(gizmos, game, ability, center, placement.radius, color);
     gizmos.line(center + Vec3::Y * 0.035, center + Vec3::Y * 0.25, color);
     if ability == AbilityId::IoneArcingOrb {
         gizmos.linestrip(
-            game.orb_preview_path(placement.center)
+            MatchState::orb_preview_path_from(origin.to_array().into(), placement.center)
                 .map(|point| Vec3::from_array(point.to_array())),
             color.with_alpha(0.72),
         );

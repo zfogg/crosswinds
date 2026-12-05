@@ -387,6 +387,21 @@ impl MatchState {
         state
     }
 
+    pub fn squad_practice(hero: HeroId) -> Self {
+        let allies = [
+            hero,
+            HeroId::Brann,
+            HeroId::Ione,
+            HeroId::Brann,
+            HeroId::Sable,
+        ];
+        let mut game = Self::campaign(allies, [HeroId::Sable; CAMPAIGN_TEAM_SIZE]);
+        for role in TeamRole::ALL {
+            game.give_control_to_bot(role.hero(Team::Gale));
+        }
+        game
+    }
+
     pub fn heroes(&self) -> impl Iterator<Item = &HeroState> {
         [&self.hero, &self.enemy]
             .into_iter()

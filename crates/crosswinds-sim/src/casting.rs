@@ -33,22 +33,35 @@ pub struct CastView {
 
 impl MatchState {
     pub fn orb_preview_path(&self, ground: Vec3) -> impl Iterator<Item = Vec3> + use<> {
-        OrbArc::new(self.hero.position, ground).markers()
+        Self::orb_preview_path_from(self.hero.position, ground)
+    }
+
+    pub fn orb_preview_path_from(origin: Vec3, ground: Vec3) -> impl Iterator<Item = Vec3> {
+        OrbArc::new(origin, ground).markers()
     }
 
     pub fn preview_placement(&self, ability: AbilityId, aim: Vec3) -> Option<PlacementPreview> {
+        self.preview_placement_for(self.hero.instance, ability, aim)
+    }
+
+    pub fn preview_placement_for(
+        &self,
+        id: HeroInstanceId,
+        ability: AbilityId,
+        aim: Vec3,
+    ) -> Option<PlacementPreview> {
         if !ability.uses_ground_target() {
             return None;
         }
-        let (definition, state) = self
-            .hero
+        let hero = self.hero_instance(id)?;
+        let (definition, state) = hero
             .abilities()
             .find(|(definition, _)| definition.id == ability)?;
         let rank = state
             .rank
             .checked_sub(1)
             .and_then(|index| definition.ranks.get(index));
-        let (center, reachable) = self.placement_contact(self.hero.position, ability, aim)?;
+        let (center, reachable) = self.placement_contact(hero.position, ability, aim)?;
         let power = rank.map_or(1.0, |rank| rank.power);
         let radius = Self::placement_radius(ability, power);
         Some(PlacementPreview {
@@ -56,10 +69,10 @@ impl MatchState {
             radius,
             ready: reachable
                 && rank.is_some()
-                && self.hero.is_alive()
-                && self.hero.ability_action.is_none()
-                && self.hero.pending_attack.is_none()
-                && self.hero.mana >= definition.mana
+                && hero.is_alive()
+                && hero.ability_action.is_none()
+                && hero.pending_attack.is_none()
+                && hero.mana >= definition.mana
                 && state.cooldown <= 0.0,
         })
     }

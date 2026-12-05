@@ -243,6 +243,7 @@ fn sample_input(
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
     if !look.captured {
         if look.hud_cursor {
@@ -269,9 +270,10 @@ fn sample_input(
         return;
     }
     let mut casts = [None; 4];
-    for (index, ability) in game
-        .0
-        .hero
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    for (index, ability) in hero
         .definition
         .abilities
         .iter()
@@ -293,7 +295,7 @@ fn sample_input(
             input.placement = Some(id);
         }
     }
-    for (slot, ability) in game.0.hero.definition.abilities.iter().enumerate() {
+    for (slot, ability) in hero.definition.abilities.iter().enumerate() {
         if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
@@ -306,7 +308,7 @@ fn sample_input(
         return;
     }
 
-    let target = aim_at_reticle(&game.0, &look);
+    let target = aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look);
     input.pending.push(MatchCommand::AimAt {
         point: target.point.to_array(),
     });
@@ -320,6 +322,14 @@ fn sample_input(
 
 fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
     let origin = Vec3::from_array(game.hero.position.to_array());
+    aim_at_position(game, origin, look)
+}
+
+fn aim_at_position(
+    game: &MatchState,
+    origin: Vec3,
+    look: &ShoulderLook,
+) -> crosswinds_sim::AimContact {
     let camera = look.aim_camera(origin, game.shortcut_active());
     game.aim_contact(
         camera.translation.to_array(),
@@ -353,6 +363,7 @@ fn tick(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
     online: Option<Res<net::Online>>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
@@ -365,11 +376,36 @@ fn tick(
         let facing = MatchCommand::Face {
             direction: input.facing.to_array(),
         };
-        game.0.step(
-            [movement, facing]
-                .into_iter()
-                .chain(input.pending.drain(..)),
-        );
+        let primary = game.0.hero.instance;
+        let actor = seats
+            .as_ref()
+            .map_or(primary, |seats| seats.controlled(&game.0).instance);
+        let commands = [movement, facing]
+            .into_iter()
+            .chain(input.pending.drain(..));
+        let background = seats.as_ref().and_then(|seats| seats.background.as_ref());
+        if actor == primary && background.is_none() {
+            game.0.step(commands);
+        } else {
+            let background = background.into_iter().flat_map(|(id, input)| {
+                [
+                    (
+                        *id,
+                        MatchCommand::Move {
+                            direction: input.movement.to_array(),
+                        },
+                    ),
+                    (
+                        *id,
+                        MatchCommand::Face {
+                            direction: input.facing.to_array(),
+                        },
+                    ),
+                ]
+            });
+            game.0
+                .step_campaign(commands.map(|command| (actor, command)).chain(background));
+        }
     } else {
         input.pending.clear();
         game.0.step([]);
@@ -405,11 +441,11 @@ fn present_actors(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
-    online: Option<Res<net::Online>>,
+    (online, seats): (Option<Res<net::Online>>, Option<Res<script::ScriptSeats>>),
     mut actors: Query<(
         &Actor,
         &avatar::Avatar,
-        Has<avatar::NetworkAvatar>,
+        Has<avatar::MatchAvatar>,
         &mut Transform,
         &mut Visibility,
     )>,
@@ -423,15 +459,23 @@ fn present_actors(
         .as_secs_f32();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
+    let viewed = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+    let viewed_position = if viewed.instance == game.0.hero.instance {
+        hero
+    } else {
+        render_hero_position(viewed, alpha)
+    };
     let close_to_hero = camera.single().is_ok_and(|camera| {
         camera
             .translation
-            .distance_squared(hero + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
+            .distance_squared(viewed_position + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
             < 1.15_f32.powi(2)
     });
     let online = online.is_some_and(|session| session.round.is_some());
-    for (&actor, avatar, network_avatar, mut transform, mut visibility) in &mut actors {
-        if network_avatar != online {
+    for (&actor, avatar, dynamic, mut transform, mut visibility) in &mut actors {
+        if dynamic != (online || matches!(actor, Actor::Remote(_))) {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -443,18 +487,11 @@ fn present_actors(
                     visibility.set_if_neq(Visibility::Hidden);
                     continue;
                 };
-                let old = Vec3::from_array(state.previous_position().to_array());
-                let current = Vec3::from_array(state.position.to_array());
-                let position = if old.distance_squared(current) < 9.0 {
-                    old.lerp(current, alpha)
-                } else {
-                    current
-                };
-                (state, position)
+                (state, render_hero_position(state, alpha))
             }
         };
         let hide_avatar =
-            avatar.0 != state.definition.id || (close_to_hero && matches!(actor, Actor::Player));
+            avatar.0 != state.definition.id || (close_to_hero && viewed.instance == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
         } else {
@@ -479,6 +516,10 @@ fn present_actors(
         }
         match actor {
             Actor::Player => {
+                let local_look = seats
+                    .as_ref()
+                    .map(|seats| seats.look_for(&game.0, state, &look));
+                let look = local_look.as_ref().unwrap_or(&look);
                 let windup = state.attack_pose(seconds_before_tick);
                 let (heading, lean) = game.0.cast_view(seconds_before_tick).map_or(
                     (look.heading(), windup * 0.35),
@@ -525,6 +566,16 @@ fn present_actors(
     }
 }
 
+fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
+    let old = Vec3::from_array(hero.previous_position().to_array());
+    let current = Vec3::from_array(hero.position.to_array());
+    if old.distance_squared(current) < 9.0 {
+        old.lerp(current, alpha)
+    } else {
+        current
+    }
+}
+
 fn coast_camera(terrain: &Terrain) -> Transform {
     let court = Vec3::from_array(terrain.anchor().position);
     Transform::from_translation(court + Vec3::new(-57.0, 121.0, 105.0))
@@ -538,6 +589,7 @@ fn present_camera(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
@@ -569,8 +621,21 @@ fn present_camera(
         | Screen::Results
         | Screen::OnlineLoading => {
             let current = Vec3::from_array(game.0.hero.position.to_array());
-            let hero = previous.hero.lerp(current, time.overstep_fraction());
-            *transform = look.camera(hero, game.0.shortcut_active());
+            let alpha = time.overstep_fraction();
+            let hero = previous.hero.lerp(current, alpha);
+            if let Some(seats) = seats.as_ref() {
+                let viewed = seats.viewed(&game.0);
+                let position = if viewed.instance == game.0.hero.instance {
+                    hero
+                } else {
+                    render_hero_position(viewed, alpha)
+                };
+                *transform = seats
+                    .look_for(&game.0, viewed, &look)
+                    .camera(position, game.0.shortcut_active());
+            } else {
+                *transform = look.camera(hero, game.0.shortcut_active());
+            }
         }
     }
 }

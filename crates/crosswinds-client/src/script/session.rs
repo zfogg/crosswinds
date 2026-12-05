@@ -61,6 +61,14 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
             Instruction::QuitCrosswinds if index + 1 != commands.len() => {
                 return Err(invalid("quit: crosswinds must be the final command"));
             }
+            Instruction::SelectCamera(_)
+            | Instruction::SelectPlayer(_)
+            | Instruction::ResetCameraPlayer
+            | Instruction::ResetCameraView
+                if !screens.iter().any(|screen| screen.match_is_live()) =>
+            {
+                return Err(invalid("seat and camera commands require an active match"));
+            }
             Instruction::Button(button, Gesture::Up) => held.retain(|&key| key != button),
             Instruction::Button(button, gesture) => {
                 if !held.contains(&button) {

@@ -65,6 +65,7 @@ pub(crate) fn cli() -> Command {
             Arg::new("invite")
                 .long("invite")
                 .value_name("FILE")
+                .conflicts_with_all(["script", "script-file"])
                 .help("Join an online Campaign room using its seat invitation file.")
                 .value_parser(clap::value_parser!(PathBuf)),
         )

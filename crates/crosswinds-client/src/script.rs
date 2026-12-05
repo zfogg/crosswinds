@@ -15,17 +15,20 @@ use bevy::{
     window::{CursorMoved, PrimaryWindow},
 };
 use clap::error::ErrorKind;
+use crosswinds_sim::{MatchState, TeamRole};
 
 use crate::{
-    Game, PreviousPositions,
+    Game, PlayerInput, PreviousPositions,
     menu::{Screen, reset_bot_match},
     screenshots,
     shoulder::ShoulderLook,
 };
 
 mod scenario;
+mod seats;
 mod session;
 use scenario::{Goal, Objective, Target};
+pub(crate) use seats::ScriptSeats;
 use session::MatchMode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +40,10 @@ enum Instruction {
     Navigate { point: Vec2, wait: bool },
     JoinNavigation,
     Objective(Goal),
+    SelectCamera(TeamRole),
+    SelectPlayer(TeamRole),
+    ResetCameraPlayer,
+    ResetCameraView,
     NewGame(MatchMode),
     QuitGame,
     QuitCrosswinds,
@@ -117,6 +124,11 @@ impl Script {
 
 fn parse_instruction(line: &str) -> Result<Instruction, String> {
     let Some((command, value)) = line.split_once(':') else {
+        if let Some((command, value)) = line.split_once(char::is_whitespace)
+            && command.eq_ignore_ascii_case("sleep")
+        {
+            return parse_sleep(value);
+        }
         return if line.eq_ignore_ascii_case("screenshot")
             || line.eq_ignore_ascii_case("PrintScreen")
         {
@@ -127,6 +139,15 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
     };
     match command.trim().to_ascii_lowercase().as_str() {
         "key" => parse_button(value, key_code),
+        "key down" | "key up" => {
+            let button = key_code(value.trim()).ok_or("expected one key name")?;
+            let gesture = if command.trim().eq_ignore_ascii_case("key down") {
+                Gesture::Down
+            } else {
+                Gesture::Up
+            };
+            Ok(Instruction::Button(button, gesture))
+        }
         "mouse click" => parse_button(value, mouse_button),
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
@@ -136,6 +157,13 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             _ => Err("quit expects game or crosswinds".into()),
         },
         "navigate" => parse_navigation(value),
+        "camera select" => parse_role(value).map(Instruction::SelectCamera),
+        "player select" => parse_role(value).map(Instruction::SelectPlayer),
+        "camera reset" => match value.trim().to_ascii_lowercase().as_str() {
+            "player" => Ok(Instruction::ResetCameraPlayer),
+            "view" => Ok(Instruction::ResetCameraView),
+            _ => Err("camera reset expects player or view".into()),
+        },
         "engage" => {
             let target = match value.trim().to_ascii_lowercase().as_str() {
                 "bot" => Target::Bot,
@@ -150,17 +178,28 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             "respawn" => Ok(Instruction::Objective(Goal::Respawn)),
             _ => Err("expected death or respawn".into()),
         },
-        "sleep" => {
-            let seconds = value
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                .ok_or("sleep needs finite, non-negative seconds")?;
-            Ok(Instruction::Sleep(seconds))
-        }
+        "sleep" => parse_sleep(value),
         _ => Err(format!("unknown command {command:?}")),
     }
+}
+
+fn parse_role(value: &str) -> Result<TeamRole, String> {
+    value
+        .trim()
+        .parse()
+        .ok()
+        .and_then(TeamRole::from_number)
+        .ok_or_else(|| "expected a team role number from 1 to 5".into())
+}
+
+fn parse_sleep(value: &str) -> Result<Instruction, String> {
+    let seconds = value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .ok_or("sleep needs finite, non-negative seconds")?;
+    Ok(Instruction::Sleep(seconds))
 }
 
 fn parse_navigation(value: &str) -> Result<Instruction, String> {
@@ -281,6 +320,7 @@ impl Plugin for Script {
                 exit_capture_deadline: None,
                 active: true,
             })
+            .init_resource::<ScriptSeats>()
             .add_systems(PreUpdate, play_script.before(InputSystems))
             .add_systems(
                 FixedUpdate,
@@ -331,6 +371,9 @@ struct GameSession<'w> {
     previous: ResMut<'w, PreviousPositions>,
     next: ResMut<'w, NextState<Screen>>,
     exit: MessageWriter<'w, AppExit>,
+    seats: ResMut<'w, ScriptSeats>,
+    player_input: ResMut<'w, PlayerInput>,
+    shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
 }
 
 fn play_script(
@@ -428,7 +471,12 @@ fn play_script(
             }
         }
         Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
-            script.navigation = Some(Objective::new(Goal::Navigate(point), &session.game.0));
+            let game = &session.game.0;
+            script.navigation = Some(Objective::new(
+                Goal::Navigate(point),
+                game,
+                session.seats.controlled(game),
+            ));
             script.wait_for_navigation = wait;
         }
         Some(Instruction::Navigate { .. }) => {
@@ -436,8 +484,48 @@ fn play_script(
             script.commands.clear();
         }
         Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
+        Some(Instruction::SelectCamera(role)) if screen.get().match_is_live() => {
+            if !session.seats.select_view(&session.game.0, role) {
+                error!("Game script could not view the {} seat", role.label());
+                script.commands.clear();
+            }
+        }
+        Some(Instruction::SelectPlayer(role)) if screen.get().match_is_live() => {
+            if role.hero(session.game.0.hero.team)
+                != session.seats.controlled(&session.game.0).instance
+            {
+                release_inputs(&mut script, &mut input, entity);
+                *session.player_input = PlayerInput::default();
+            }
+            if !session
+                .seats
+                .switch_player(&session.game.0, role, &mut session.look)
+            {
+                error!("Game script could not control the {} seat", role.label());
+                script.commands.clear();
+            }
+        }
+        Some(Instruction::ResetCameraPlayer) if screen.get().match_is_live() => {
+            session.seats.reset_player();
+        }
+        Some(Instruction::ResetCameraView) if screen.get().match_is_live() => {
+            session.seats.reset_view(&session.game.0, &mut session.look);
+            if let Some(shake) = session.shake.as_deref_mut() {
+                *shake = Default::default();
+            }
+        }
+        Some(
+            Instruction::SelectCamera(_)
+            | Instruction::SelectPlayer(_)
+            | Instruction::ResetCameraPlayer
+            | Instruction::ResetCameraView,
+        ) => {
+            error!("Game script seat and camera commands require an active match");
+            script.commands.clear();
+        }
         Some(Instruction::Objective(goal)) if *screen.get() == Screen::Playing => {
-            script.objective = Some(Objective::new(goal, &session.game.0));
+            let game = &session.game.0;
+            script.objective = Some(Objective::new(goal, game, session.seats.controlled(game)));
         }
         Some(Instruction::Objective(goal)) => {
             error!("Game script failed {goal:?}: objectives require an active match");
@@ -464,6 +552,13 @@ fn play_script(
                 &mut session.look,
                 &mut session.previous,
             );
+            if script.commands.iter().take_while(|command| !matches!(command, Instruction::QuitGame)).any(
+                |command| matches!(command, Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) if *role != TeamRole::Top),
+            ) {
+                session.game.0 = MatchState::squad_practice(hero);
+                *session.previous = crate::positions(&session.game.0);
+            }
+            *session.seats = ScriptSeats::default();
             script.waiting_for_screen = Some(Screen::Playing);
             session.next.set(Screen::Playing);
         }
@@ -472,6 +567,7 @@ fn play_script(
             script.objective = None;
             script.navigation = None;
             script.wait_for_navigation = false;
+            *session.seats = ScriptSeats::default();
             if *screen.get() != Screen::Title {
                 script.waiting_for_screen = Some(Screen::Title);
                 session.next.set(Screen::Title);
@@ -482,7 +578,12 @@ fn play_script(
             session.exit.write(AppExit::Success);
         }
         None if script.navigation.is_some() => {}
-        None => finish_script(&mut script, &mut input, entity),
+        None => {
+            session
+                .seats
+                .default_player(&session.game.0, &mut session.look);
+            finish_script(&mut script, &mut input, entity);
+        }
     }
 }
 
@@ -516,6 +617,116 @@ mod tests {
     use bevy::{input::InputPlugin, state::app::StatesPlugin, time::TimeUpdateStrategy};
     use crosswinds_sim::{HeroId, MATCH_TICK_HZ, MatchState};
     use std::time::Duration;
+
+    #[test]
+    fn parses_seat_numbers_and_camera_resets() {
+        let parsed = Script::parse(
+            "new game: bot-match|camera select: 5|player select: 3|key down: w|sleep 5|key up: w|camera reset: player|camera reset: view",
+            true,
+        )
+        .unwrap();
+        assert_eq!(parsed.0[1], Instruction::SelectCamera(TeamRole::Adc));
+        assert_eq!(parsed.0[2], Instruction::SelectPlayer(TeamRole::Mid));
+        assert_eq!(
+            parsed.0[3],
+            Instruction::Button(Button::Key(KeyCode::KeyW), Gesture::Down)
+        );
+        assert_eq!(parsed.0[4], Instruction::Sleep(5.0));
+        assert_eq!(
+            parsed.0[5],
+            Instruction::Button(Button::Key(KeyCode::KeyW), Gesture::Up)
+        );
+        assert_eq!(
+            &parsed.0[6..],
+            &[Instruction::ResetCameraPlayer, Instruction::ResetCameraView]
+        );
+        for invalid in [
+            "camera select: 0",
+            "player select: 6",
+            "camera select: 1.5",
+            "camera reset: all",
+        ] {
+            assert!(
+                Script::parse_at(invalid, true, Screen::Playing).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(Script::parse("new game: bot-match|quit: game|camera select: 3", true).is_err());
+    }
+
+    #[test]
+    fn scripted_input_follows_selected_player_and_camera_switches_independently() {
+        use bevy::window::CursorOptions;
+
+        let game = MatchState::new(HeroId::Sable);
+        let primary_spawn = game.hero.position;
+        let home_camera = ShoulderLook::for_spawn(game.hero.facing.to_array())
+            .camera(Vec3::from_array(primary_spawn.to_array()), false);
+        let mid = TeamRole::Mid.hero(game.hero.team);
+        let script = "new game: bot-match|player select: 3|key down: w|sleep: 1.4|key up: w|mouse move: x=160 y=290|sleep: 0.8|screenshot|camera select: 3|sleep: 0.5|camera reset: view|sleep: 0.2|camera reset: player|camera reset: view|sleep: 0.2";
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
+            .insert_state(Screen::Title)
+            .add_message::<CursorMoved>()
+            .insert_resource(crate::positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ShoulderLook>()
+            .init_resource::<crate::settings::ClientSettings>()
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                17,
+            )))
+            .add_systems(
+                PreUpdate,
+                (crate::shoulder::update_look, crate::sample_input)
+                    .chain()
+                    .after(InputSystems)
+                    .run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)))
+            .add_systems(Update, crate::present_camera)
+            .add_plugins(Script::parse(script, true).unwrap());
+        app.world_mut()
+            .spawn((Window::default(), CursorOptions::default(), PrimaryWindow));
+        let camera = app
+            .world_mut()
+            .spawn((crate::CameraRig, Transform::IDENTITY))
+            .id();
+        let mut initial_mid = None;
+        let mut moved_while_viewing_home = false;
+        let mut viewed_mid = false;
+        let mut reset_while_viewing_mid = false;
+        let mut returned_home = false;
+        for _ in 0..340 {
+            app.update();
+            let world = app.world();
+            let game = &world.resource::<Game>().0;
+            let Some(hero) = game.hero_instance(mid) else {
+                continue;
+            };
+            let (start, facing) = *initial_mid.get_or_insert((hero.position, hero.facing));
+            let seats = world.resource::<ScriptSeats>();
+            let view = world.get::<Transform>(camera).unwrap();
+            if seats.viewed(game).instance == mid {
+                viewed_mid = true;
+                assert_eq!(seats.controlled(game).instance, mid);
+                assert!(view.translation.distance(home_camera.translation) > 1.0);
+                let neutral = ShoulderLook::for_spawn(hero.facing.to_array())
+                    .camera(Vec3::from_array(hero.position.to_array()), false);
+                reset_while_viewing_mid |= view.rotation.dot(neutral.rotation).abs() > 0.99999;
+            } else if *world.resource::<State<Screen>>().get() == Screen::Playing {
+                assert!(view.translation.abs_diff_eq(home_camera.translation, 0.001));
+                assert!(view.rotation.dot(home_camera.rotation).abs() > 0.99999);
+                if hero.position.distance(start) > 2.0 && hero.facing.dot(facing) < 0.9 {
+                    moved_while_viewing_home = true;
+                }
+                returned_home |= viewed_mid;
+            }
+            assert_eq!(game.hero.position, primary_spawn);
+        }
+        assert!(moved_while_viewing_home && viewed_mid && reset_while_viewing_mid && returned_home);
+    }
 
     #[test]
     fn parses_inline_and_file_commands() {

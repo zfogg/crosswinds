@@ -24,7 +24,7 @@ impl Plugin for OnlinePlay {
                     connect::connect,
                     connect::exchange,
                     lobby::update,
-                    crate::avatar::sync_network_avatars,
+                    crate::avatar::sync_match_avatars,
                 )
                     .chain(),
             )

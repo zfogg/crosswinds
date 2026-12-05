@@ -59,8 +59,15 @@ pub(crate) fn apply_shake(
     shake: Res<CameraShake>,
     look: Res<ShoulderLook>,
     mut camera: Query<&mut Transform, With<CameraRig>>,
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     if look.orbiting() || !settings.values().camera_shake || shake.strength == 0.0 {
+        return;
+    }
+    if seats
+        .as_ref()
+        .is_some_and(|seats| seats.viewed(&game.0).instance != game.0.hero.instance)
+    {
         return;
     }
     let drawn_at = game.0.time
@@ -92,7 +99,7 @@ pub(crate) fn apply_shake(
     }
 }
 
-#[derive(Resource)]
+#[derive(Clone, Resource)]
 pub(crate) struct ShoulderLook {
     view: LookAngles,
     orbit: Option<LookAngles>,
@@ -178,6 +185,15 @@ impl ShoulderLook {
         }
     }
 
+    pub(crate) fn reset_view(&mut self, facing: [f32; 3]) {
+        self.view = Self::for_spawn(facing).view;
+        self.orbit = None;
+    }
+
+    pub(crate) fn settle_script_turn(&mut self, seconds: f32) {
+        self.turn(Vec2::ZERO, false, seconds);
+    }
+
     pub(crate) fn heading(&self) -> Quat {
         Quat::from_rotation_y(self.view.yaw)
     }
@@ -226,7 +242,7 @@ impl ShoulderLook {
 
     #[cfg(test)]
     pub(crate) fn step_script_turn(&mut self, seconds: f32) {
-        self.turn(Vec2::ZERO, false, seconds);
+        self.settle_script_turn(seconds);
     }
 }
 

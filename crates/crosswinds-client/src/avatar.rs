@@ -48,31 +48,28 @@ impl Plugin for HeroArt {
 pub(crate) struct Avatar(pub HeroId);
 
 #[derive(Component)]
-pub(crate) struct NetworkAvatar(HeroInstanceId, Team);
+pub(crate) struct MatchAvatar(HeroInstanceId, Team);
 
-pub(crate) fn sync_network_avatars(
+pub(crate) fn sync_match_avatars(
     mut commands: Commands,
     online: Res<crate::net::Online>,
     game: Res<Game>,
     assets: Res<AssetServer>,
-    existing: Query<(Entity, &NetworkAvatar, &Avatar)>,
+    existing: Query<(Entity, &MatchAvatar, &Avatar)>,
 ) {
-    if online.round.is_none() {
-        for (entity, _, _) in &existing {
-            commands.entity(entity).despawn();
-        }
-        return;
-    }
+    let dynamic =
+        |id| online.round.is_some() || (id != game.0.hero.instance && id != game.0.enemy.instance);
     for (entity, marker, avatar) in &existing {
-        if !game
-            .0
-            .hero_instance(marker.0)
-            .is_some_and(|hero| hero.definition.id == avatar.0 && hero.team == marker.1)
+        if !dynamic(marker.0)
+            || !game
+                .0
+                .hero_instance(marker.0)
+                .is_some_and(|hero| hero.definition.id == avatar.0 && hero.team == marker.1)
         {
             commands.entity(entity).despawn();
         }
     }
-    for hero in game.0.heroes() {
+    for hero in game.0.heroes().filter(|hero| dynamic(hero.instance)) {
         if existing.iter().any(|(_, marker, avatar)| {
             marker.0 == hero.instance && marker.1 == hero.team && avatar.0 == hero.definition.id
         }) {
@@ -93,7 +90,7 @@ pub(crate) fn sync_network_avatars(
             .spawn((
                 Avatar(id),
                 actor,
-                NetworkAvatar(hero.instance, hero.team),
+                MatchAvatar(hero.instance, hero.team),
                 WorldAssetRoot(scene),
                 InitialScene::default(),
                 Transform::from_translation(Vec3::from_array(hero.position.to_array())),
@@ -174,7 +171,7 @@ fn bind_scene(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
-    actors: Query<(&Actor, &Avatar, Option<&NetworkAvatar>)>,
+    actors: Query<(&Actor, &Avatar, Option<&MatchAvatar>)>,
     nodes: Query<(&Name, &Transform)>,
     surfaces: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
