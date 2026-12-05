@@ -163,7 +163,7 @@ pub(crate) struct CapturePlan {
 impl CapturePlan {
     fn path_for(&self, label: &str) -> PathBuf {
         let now = DateTime::<Utc>::from(SystemTime::now());
-        let timestamp = now.format("%Y%m%dT%H%M%S%.3fZ");
+        let timestamp = now.format("%Y-%m-%dT%H-%M-%S%.3fZ");
         let hash = Uuid::new_v4().simple();
         self.directory
             .join(format!("crosswinds-{timestamp}-{hash}-{label}.png"))

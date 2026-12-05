@@ -112,7 +112,7 @@ You can use scheduled captures in the same run. In this example, one PNG comes f
 cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
 ```
 
-All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a Windows-safe ISO 8601 UTC timestamp and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
+All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a UTC timestamp like `2026-12-05T09-40-38.369Z` and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
 
 ## Troubleshooting
 
