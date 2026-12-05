@@ -2,8 +2,8 @@ use glam::Vec3;
 use parry3d::shape::Ball;
 
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team, Terrain,
-    terrain::cast_fraction,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroInstanceId, HeroState, SimEvent,
+    Team, Terrain, terrain::cast_fraction,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
@@ -41,6 +41,7 @@ pub(crate) fn intercept(
 
 #[derive(Debug)]
 pub(crate) struct Bolt {
+    pub id: u32,
     pub team: Team,
     pub source: Combatant,
     pub position: Vec3,
@@ -59,15 +60,15 @@ pub(crate) enum BoltEffect {
     #[default]
     Stop,
     Pierce {
-        hit_hero: bool,
+        hit_heroes: Vec<HeroInstanceId>,
         hit_minions: Vec<u32>,
     },
     Snare(f32),
 }
 
 impl BoltEffect {
-    pub fn can_hit_hero(&self) -> bool {
-        !matches!(self, Self::Pierce { hit_hero: true, .. })
+    pub fn can_hit_hero(&self, id: HeroInstanceId) -> bool {
+        !matches!(self, Self::Pierce { hit_heroes, .. } if hit_heroes.contains(&id))
     }
 
     pub fn can_hit_minion(&self, id: u32) -> bool {
@@ -77,6 +78,7 @@ impl BoltEffect {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectileFrame {
+    pub id: u32,
     pub previous: [f32; 3],
     pub position: [f32; 3],
     pub direction: [f32; 3],
@@ -85,6 +87,7 @@ pub struct ProjectileFrame {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProjectileImpact {
+    pub source: Combatant,
     pub from: Vec3,
     pub center: Vec3,
     pub direction: Vec3,
@@ -106,6 +109,7 @@ impl Bolt {
     ) {
         let center = self.position.lerp(end, contact);
         events.push(SimEvent::ProjectileImpact(ProjectileImpact {
+            source: self.source,
             from: self.position,
             center,
             direction: self.direction,
@@ -119,6 +123,7 @@ impl Bolt {
 
     pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
         Self {
+            id: 0,
             team: hero.team,
             source: hero.combatant(),
             position: hero.position,

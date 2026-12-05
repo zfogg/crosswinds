@@ -1,0 +1,175 @@
+//! Read-only match views for clients presenting an authoritative game.
+
+use glam::Vec3;
+pub use glam::Vec3 as Position;
+
+use crate::{
+    AbilityState, AnchorState, CastView, Combatant, HeroId, HeroInstanceId, HeroState, MatchState,
+    Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
+};
+
+pub struct HeroView {
+    pub id: HeroInstanceId,
+    pub kit: HeroId,
+    pub team: Team,
+    pub position: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub mana: f32,
+    pub shield: f32,
+    pub slowed: bool,
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub respawn_seconds: f32,
+    pub attack_cooldown: f32,
+    pub abilities: [AbilityState; 4],
+    pub cast: Option<CastView>,
+}
+
+pub struct MinionView {
+    pub id: u32,
+    pub team: Team,
+    pub position: Vec3,
+    pub previous: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub pose: f32,
+    pub slowed: bool,
+}
+
+pub struct TowerView {
+    pub id: u32,
+    pub health: f32,
+    pub telegraph: Option<(Vec3, f32)>,
+}
+
+pub struct ZoneView {
+    pub id: u32,
+    pub owner: Combatant,
+    pub center: Vec3,
+    pub radius: f32,
+    pub remaining: f32,
+    pub kind: ZoneKind,
+}
+
+pub struct ShockwaveView {
+    pub id: u32,
+    pub owner: Combatant,
+    pub origin: Vec3,
+    pub radius: f32,
+    pub max_radius: f32,
+}
+
+impl MatchState {
+    pub fn replace_hero_views(
+        &mut self,
+        local: HeroView,
+        remotes: impl IntoIterator<Item = HeroView>,
+    ) {
+        let apply = |hero: &mut HeroState, frame: HeroView| {
+            if hero.instance != frame.id
+                || hero.definition.id != frame.kit
+                || hero.team != frame.team
+            {
+                *hero = HeroState::at_spawn(frame.id, frame.kit, frame.team, self.map);
+            }
+            hero.previous_position = hero.position;
+            hero.position = frame.position;
+            hero.facing = frame.facing;
+            hero.health = frame.health;
+            hero.mana = frame.mana;
+            hero.level = frame.level;
+            hero.xp = frame.xp;
+            hero.skill_points = frame.skill_points;
+            hero.respawn_at = (frame.health <= 0.0).then_some(self.time + frame.respawn_seconds);
+            hero.attack_cooldown = frame.attack_cooldown;
+            for (state, view) in hero.ability_states.iter_mut().zip(frame.abilities) {
+                *state = view;
+            }
+            hero.replica_cast = frame.cast;
+            hero.statuses.clear();
+            if frame.shield > 0.0 {
+                hero.statuses.push(StatusEffect::Shield {
+                    amount: frame.shield,
+                    remaining: 1.0,
+                });
+            }
+            if frame.slowed {
+                hero.statuses.push(StatusEffect::Slowed {
+                    multiplier: 0.45,
+                    remaining: 1.0,
+                });
+            }
+        };
+        apply(&mut self.hero, local);
+        let mut remotes = remotes.into_iter();
+        if let Some(first) = remotes.next() {
+            apply(&mut self.enemy, first);
+        } else {
+            self.enemy.health = 0.0;
+        }
+        let mut count = 0;
+        for frame in remotes {
+            if count == self.other_heroes.len() {
+                self.other_heroes.push(HeroState::at_spawn(
+                    frame.id, frame.kit, frame.team, self.map,
+                ));
+            }
+            apply(&mut self.other_heroes[count], frame);
+            count += 1;
+        }
+        self.other_heroes.truncate(count);
+    }
+
+    pub fn replace_field_views(
+        &mut self,
+        anchor: AnchorState,
+        cores: [(f32, bool); 2],
+        minions: impl IntoIterator<Item = MinionView>,
+        towers: impl IntoIterator<Item = TowerView>,
+        projectiles: impl IntoIterator<Item = ProjectileFrame>,
+        zones: impl IntoIterator<Item = ZoneView>,
+    ) {
+        self.anchor = anchor;
+        [self.tide_core, self.gale_core] = cores.map(|(health, _)| health);
+        self.replica_core_protection = Some(cores.map(|(_, protected)| protected));
+        self.waves.units.clear();
+        self.waves
+            .units
+            .extend(minions.into_iter().map(Minion::replica));
+        self.waves.units.sort_unstable_by_key(Minion::id);
+        for tower in &mut self.towers {
+            tower.mirror(0.0, None);
+        }
+        for frame in towers {
+            if let Some(tower) = self.towers.get_mut(frame.id as usize) {
+                tower.mirror(frame.health, frame.telegraph);
+            }
+        }
+        self.replica_projectiles.clear();
+        self.replica_projectiles.extend(projectiles);
+        self.zones.clear();
+        self.zones.extend(zones.into_iter().map(|frame| PlacedZone {
+            id: frame.id,
+            center: frame.center,
+            radius: frame.radius,
+            remaining: frame.remaining,
+            kind: frame.kind,
+            owner: frame.owner,
+            until_pulse: 0.0,
+            damage: 0.0,
+        }));
+    }
+
+    pub fn replace_shockwave_views(&mut self, waves: impl IntoIterator<Item = ShockwaveView>) {
+        self.shockwaves.clear();
+        self.shockwaves.extend(waves.into_iter().map(|view| {
+            let mut wave = Shockwave::new(view.origin, 1.0, view.owner);
+            wave.id = view.id;
+            wave.radius = view.radius;
+            wave.max_radius = view.max_radius;
+            wave
+        }));
+    }
+}

@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use glam::{IVec2, Vec3, Vec3Swizzles};
 
 use crate::{
-    CombatBody, Combatant, Damage, HeroState, Hurtbox, SimEvent, Team, Terrain, Tower, TowerLine,
+    CombatBody, Combatant, Damage, HeroInstanceId, HeroState, Hurtbox, SimEvent, Team, Terrain,
+    Tower, TowerLine,
 };
 
 const WAVE_INTERVAL: f32 = 12.0;
@@ -37,6 +38,7 @@ pub struct Minion {
     waypoint: usize,
     attack_cooldown: f32,
     attack: Option<(WaveTarget, f32)>,
+    replica_pose: Option<f32>,
     focus: Option<HeroFocus>,
     rally: Option<Vec3>,
 }
@@ -56,6 +58,9 @@ impl Minion {
 
     /// Negative while drawing back, one at release, zero at rest.
     pub fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
+        if let Some(pose) = self.replica_pose {
+            return pose;
+        }
         if self.attack_cooldown <= 0.0 {
             return 0.0;
         }
@@ -67,6 +72,26 @@ impl Minion {
             -0.55 * load * load * (3.0 - 2.0 * load) + 1.55 * strike.powi(2)
         } else {
             (1.0 - (elapsed - ATTACK_WINDUP) / 0.25).max(0.0).powi(2)
+        }
+    }
+
+    pub(crate) fn replica(frame: crate::presentation::MinionView) -> Self {
+        Self {
+            id: frame.id,
+            slow_remaining: if frame.slowed { 1.0 } else { 0.0 },
+            position: frame.position,
+            previous: frame.previous,
+            facing: frame.facing,
+            previous_facing: frame.facing,
+            team: frame.team,
+            health: frame.health,
+            lane: 0,
+            waypoint: 0,
+            attack_cooldown: 0.0,
+            attack: None,
+            replica_pose: Some(frame.pose),
+            focus: None,
+            rally: None,
         }
     }
 
@@ -149,13 +174,14 @@ pub(crate) struct WaveDamage {
 #[derive(Clone, Copy, Debug)]
 enum WaveTarget {
     Minion(u32),
-    Hero(Team),
+    Hero(HeroInstanceId),
     Tower(usize),
     Core(Team),
 }
 
 #[derive(Clone, Copy, Debug)]
 struct HeroFocus {
+    hero: HeroInstanceId,
     team: Team,
     expires_in: f32,
     unseen_for: f32,
@@ -184,8 +210,12 @@ impl Default for Waves {
 
 impl Waves {
     pub fn defend_hero(&mut self, map: &Terrain, damage: Damage, attacker_position: Vec3) {
-        let (Combatant::Hero { team: attacker, .. }, Combatant::Hero { team: defender, .. }) =
-            (damage.source, damage.target)
+        let (
+            Combatant::Hero {
+                id, team: attacker, ..
+            },
+            Combatant::Hero { team: defender, .. },
+        ) = (damage.source, damage.target)
         else {
             return;
         };
@@ -200,6 +230,7 @@ impl Waves {
                 && unit.can_chase(map, attacker_position, 1.0)
             {
                 unit.focus = Some(HeroFocus {
+                    hero: id,
                     team: attacker,
                     expires_in: AGGRO_SECONDS,
                     unseen_for: 0.0,
@@ -246,6 +277,7 @@ impl Waves {
                         waypoint: 1,
                         attack_cooldown: 0.0,
                         attack: None,
+                        replica_pose: None,
                         focus: None,
                         rally: None,
                     });
@@ -297,9 +329,9 @@ impl Waves {
                             ..other.hurtbox()
                         })
                     }
-                    WaveTarget::Hero(team) => heroes
+                    WaveTarget::Hero(id) => heroes
                         .iter()
-                        .find(|hero| hero.team == team && hero.is_alive())
+                        .find(|hero| hero.instance == id && hero.is_alive())
                         .map(|hero| hero.hurtbox()),
                     WaveTarget::Tower(index) => towers
                         .get(index)
@@ -313,7 +345,7 @@ impl Waves {
                 }
             };
             let focus = unit.focus.and_then(|mut focus| {
-                let body = body_at(WaveTarget::Hero(focus.team))?;
+                let body = body_at(WaveTarget::Hero(focus.hero))?;
                 let within_leash = unit.position.distance_squared(body.position)
                     <= AGGRO_RANGE * AGGRO_RANGE
                     && unit.rally.is_none_or(|rally| {
@@ -359,7 +391,7 @@ impl Waves {
                 })
                 .flatten();
             let target = if let Some((focus, _)) = focus {
-                Some(WaveTarget::Hero(focus.team))
+                Some(WaveTarget::Hero(focus.hero))
             } else {
                 nearby()
                     .filter(|other| {
@@ -407,7 +439,7 @@ impl Waves {
                 .and_then(body_at)
                 .map(|body| body.position);
             let attack = unit.attack.filter(|(kind, _)| match (kind, focus) {
-                (WaveTarget::Hero(locked), Some((focus, _))) => *locked == focus.team,
+                (WaveTarget::Hero(locked), Some((focus, _))) => *locked == focus.hero,
                 (WaveTarget::Hero(_), None) | (_, Some(_)) => false,
                 (_, None) => true,
             });
@@ -498,8 +530,8 @@ impl Waves {
                         self.units[index].receive_hit_at(source, 30.0, tick_fraction, events);
                     }
                 }
-                WaveTarget::Hero(team) => {
-                    if let Some(target) = heroes.iter_mut().find(|hero| hero.team == team) {
+                WaveTarget::Hero(id) => {
+                    if let Some(target) = heroes.iter_mut().find(|hero| hero.instance == id) {
                         target.receive_hit_at(source, 12.0, tick_fraction, events);
                     }
                 }
@@ -795,19 +827,22 @@ mod tests {
         );
         assert!(matches!(
             waves.units[g].attack,
-            Some((WaveTarget::Hero(Team::Tide), _))
+            Some((WaveTarget::Hero(HeroInstanceId(0)), _))
         ));
 
+        let mut ally = state.hero.clone();
+        ally.instance = HeroInstanceId(2);
         state.hero.position = Vec3::new(-12.0, 1.0, 6.0);
         waves.tick(
             ATTACK_WINDUP,
             map,
-            &mut [&mut state.hero, &mut state.enemy],
+            &mut [&mut ally, &mut state.hero, &mut state.enemy],
             &mut events,
             &mut [],
         );
         assert_eq!(waves.units[g].focused_hero(), None);
         assert_eq!(state.hero.health, state.hero.definition.health);
+        assert_eq!(ally.health, ally.definition.health);
         assert!(matches!(
             waves.units[g].attack,
             Some((WaveTarget::Minion(_), _))
@@ -867,10 +902,12 @@ mod tests {
         unit.position = Vec3::new(-2.5, MINION_RADIUS, 0.0);
         let damage = Damage {
             source: Combatant::Hero {
+                id: HeroInstanceId(0),
                 team: Team::Tide,
                 hero: HeroId::Sable,
             },
             target: Combatant::Hero {
+                id: HeroInstanceId(1),
                 team: Team::Gale,
                 hero: HeroId::Sable,
             },

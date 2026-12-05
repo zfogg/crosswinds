@@ -1,8 +1,9 @@
 use glam::Vec3;
 
 use crate::{
-    AbilityId, AbilityRank, Bolt, BoltEffect, CombatBody, MatchOutcome, MatchState, PlacedZone,
-    PlacementPreview, Shockwave, SimEvent, StatusEffect, ZoneKind, brann, projectiles::OrbArc,
+    AbilityId, AbilityRank, Bolt, BoltEffect, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
+    PlacedZone, PlacementPreview, Shockwave, SimEvent, StatusEffect, ZoneKind, brann,
+    projectiles::OrbArc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -11,7 +12,7 @@ pub(crate) struct QueuedCast {
     pub rank: AbilityRank,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AbilityAction {
     pub id: AbilityId,
     pub direction: Vec3,
@@ -32,22 +33,35 @@ pub struct CastView {
 
 impl MatchState {
     pub fn orb_preview_path(&self, ground: Vec3) -> impl Iterator<Item = Vec3> + use<> {
-        OrbArc::new(self.hero.position, ground).markers()
+        Self::orb_preview_path_from(self.hero.position, ground)
+    }
+
+    pub fn orb_preview_path_from(origin: Vec3, ground: Vec3) -> impl Iterator<Item = Vec3> {
+        OrbArc::new(origin, ground).markers()
     }
 
     pub fn preview_placement(&self, ability: AbilityId, aim: Vec3) -> Option<PlacementPreview> {
+        self.preview_placement_for(self.hero.instance, ability, aim)
+    }
+
+    pub fn preview_placement_for(
+        &self,
+        id: HeroInstanceId,
+        ability: AbilityId,
+        aim: Vec3,
+    ) -> Option<PlacementPreview> {
         if !ability.uses_ground_target() {
             return None;
         }
-        let (definition, state) = self
-            .hero
+        let hero = self.hero_instance(id)?;
+        let (definition, state) = hero
             .abilities()
             .find(|(definition, _)| definition.id == ability)?;
         let rank = state
             .rank
             .checked_sub(1)
             .and_then(|index| definition.ranks.get(index));
-        let (center, reachable) = self.placement_contact(ability, aim)?;
+        let (center, reachable) = self.placement_contact(hero.position, ability, aim)?;
         let power = rank.map_or(1.0, |rank| rank.power);
         let radius = Self::placement_radius(ability, power);
         Some(PlacementPreview {
@@ -55,10 +69,10 @@ impl MatchState {
             radius,
             ready: reachable
                 && rank.is_some()
-                && self.hero.is_alive()
-                && self.ability_action.is_none()
-                && self.pending_attack.is_none()
-                && self.hero.mana >= definition.mana
+                && hero.is_alive()
+                && hero.ability_action.is_none()
+                && hero.pending_attack.is_none()
+                && hero.mana >= definition.mana
                 && state.cooldown <= 0.0,
         })
     }
@@ -72,9 +86,17 @@ impl MatchState {
     }
 
     pub fn cast_view(&self, seconds_before_tick: f32) -> Option<CastView> {
-        let action = self.ability_action.as_ref()?;
-        let index = self.hero.ability_index(action.id)?;
-        let definition = &self.hero.definition.abilities[index];
+        self.cast_view_for(self.hero.instance, seconds_before_tick)
+    }
+
+    pub fn cast_view_for(&self, id: HeroInstanceId, seconds_before_tick: f32) -> Option<CastView> {
+        let hero = self.hero_instance(id)?;
+        if let Some(cast) = hero.replica_cast {
+            return Some(cast);
+        }
+        let action = hero.ability_action.as_ref()?;
+        let index = hero.ability_index(action.id)?;
+        let definition = &hero.definition.abilities[index];
         let now = self.time - seconds_before_tick.max(0.0);
         let windup = now < action.release_at;
         let pose = if windup {
@@ -91,17 +113,22 @@ impl MatchState {
         })
     }
 
-    fn placement_contact(&self, ability: AbilityId, aim: Vec3) -> Option<(Vec3, bool)> {
+    fn placement_contact(
+        &self,
+        origin: Vec3,
+        ability: AbilityId,
+        aim: Vec3,
+    ) -> Option<(Vec3, bool)> {
         let bridge = self.shortcut_active();
         let center = self.map.ground_point(aim, bridge)?;
-        let in_range = center.distance_squared(self.hero.position) <= 16.5 * 16.5;
+        let in_range = center.distance_squared(origin) <= 16.5 * 16.5;
         let clear = in_range
             && if ability == AbilityId::IoneArcingOrb {
-                OrbArc::new(self.hero.position, center).terrain_clear(self.map, bridge)
+                OrbArc::new(origin, center).terrain_clear(self.map, bridge)
             } else {
                 self.map
                     .sphere_cast_in_match(
-                        self.hero.position.to_array(),
+                        origin.to_array(),
                         (center + Vec3::Y * 0.2).to_array(),
                         0.05,
                         bridge,
@@ -111,26 +138,38 @@ impl MatchState {
         Some((center, clear))
     }
 
-    fn locked_placement_clear(&self, ability: AbilityId, placement: PlacementPreview) -> bool {
-        self.placement_contact(ability, placement.center)
+    fn locked_placement_clear(
+        &self,
+        origin: Vec3,
+        ability: AbilityId,
+        placement: PlacementPreview,
+    ) -> bool {
+        self.placement_contact(origin, ability, placement.center)
             .is_some_and(|(ground, clear)| {
                 clear && ground.distance_squared(placement.center) < 0.01
             })
     }
 
     pub fn cast(&mut self, ability: AbilityId) -> bool {
+        self.cast_for(self.hero.instance, ability)
+    }
+
+    pub(crate) fn cast_for(&mut self, id: HeroInstanceId, ability: AbilityId) -> bool {
+        let Some(hero) = self.hero_instance(id) else {
+            return false;
+        };
         if self.outcome != MatchOutcome::InProgress
-            || !self.hero.is_alive()
-            || self.ability_action.is_some()
-            || self.pending_attack.is_some()
+            || !hero.is_alive()
+            || hero.ability_action.is_some()
+            || hero.pending_attack.is_some()
         {
             return false;
         }
-        let Some(index) = self.hero.ability_index(ability) else {
+        let Some(index) = hero.ability_index(ability) else {
             return false;
         };
-        let definition = &self.hero.definition.abilities[index];
-        let state = &self.hero.ability_states[index];
+        let definition = &hero.definition.abilities[index];
+        let state = &hero.ability_states[index];
         let Some(&rank) = state
             .rank
             .checked_sub(1)
@@ -142,15 +181,15 @@ impl MatchState {
         if state.cooldown > 0.0 {
             return false;
         }
-        if self.hero.mana < definition.mana {
+        if hero.mana < definition.mana {
             self.events.push(SimEvent::NotEnoughMana);
             return false;
         }
         let ground = if ability.uses_ground_target() {
-            let aim = self
+            let aim = hero
                 .aim_position
-                .unwrap_or(self.hero.position + self.aim_direction * 12.0);
-            let Some((point, true)) = self.placement_contact(ability, aim) else {
+                .unwrap_or(hero.position + hero.aim_direction * 12.0);
+            let Some((point, true)) = self.placement_contact(hero.position, ability, aim) else {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 return false;
             };
@@ -162,74 +201,103 @@ impl MatchState {
         } else {
             None
         };
-        let direction = self.aim_direction;
+        let direction = hero.aim_direction;
         let release_at = self.time + definition.windup;
-        self.ability_action = Some(AbilityAction {
+        let action = AbilityAction {
             id: ability,
             direction,
             ground,
             release_at,
             ready_at: release_at + definition.recovery,
             queued: Some(QueuedCast { index, rank }),
-        });
+        };
+        self.hero_instance_mut(id)
+            .expect("active caster")
+            .ability_action = Some(action);
         self.events.push(SimEvent::AbilityStarted(ability));
         true
     }
 
-    pub(crate) fn advance_cast(&mut self) {
-        let Some(mut action) = self.ability_action.take() else {
+    pub(crate) fn advance_cast_for(&mut self, id: HeroInstanceId) {
+        let hero = self.hero_instance_mut(id).expect("active caster");
+        let Some(mut action) = hero.ability_action.take() else {
             return;
         };
         let ability = action.id;
-        if !self.hero.is_alive() {
+        if !hero.is_alive() {
             if action.queued.is_some() {
                 self.events.push(SimEvent::AbilityCanceled(ability));
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: false,
+                });
             }
             return;
         }
+        let position = hero.position;
         if action.queued.is_some()
             && let Some(placement) = &mut action.ground
         {
-            placement.ready = self.locked_placement_clear(ability, *placement);
+            placement.ready = self.locked_placement_clear(position, ability, *placement);
         }
         if self.time < action.release_at {
-            self.ability_action = Some(action);
+            self.hero_instance_mut(id)
+                .expect("active caster")
+                .ability_action = Some(action);
             return;
         }
         if let Some(cast) = action.queued.take() {
-            let definition = &self.hero.definition.abilities[cast.index];
-            if self.hero.mana < definition.mana {
+            let hero = self.hero_instance(id).expect("active caster");
+            let definition = &hero.definition.abilities[cast.index];
+            if hero.mana < definition.mana {
                 self.events.push(SimEvent::NotEnoughMana);
                 self.events.push(SimEvent::AbilityCanceled(ability));
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: false,
+                });
                 return;
             }
             if action.ground.is_some_and(|placement| !placement.ready) {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 self.events.push(SimEvent::AbilityCanceled(ability));
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: false,
+                });
                 return;
             }
             action.release_at = self.time;
             action.ready_at = self.time + definition.recovery;
-            self.release_cast(&action, cast);
+            self.release_cast(id, &action, cast);
         }
         if self.time < action.ready_at {
-            self.ability_action = Some(action);
+            self.hero_instance_mut(id)
+                .expect("active caster")
+                .ability_action = Some(action);
         }
     }
 
-    fn release_cast(&mut self, action: &AbilityAction, cast: QueuedCast) {
-        self.hero.mana -= self.hero.definition.abilities[cast.index].mana;
-        self.hero.ability_states[cast.index].cooldown = cast.rank.cooldown;
+    fn release_cast(&mut self, id: HeroInstanceId, action: &AbilityAction, cast: QueuedCast) {
+        let hero = self.hero_instance_mut(id).expect("active caster");
+        hero.mana -= hero.definition.abilities[cast.index].mana;
+        hero.ability_states[cast.index].cooldown = cast.rank.cooldown;
+        let origin = hero.position;
+        let facing = hero.facing;
+        let killer = hero.combatant();
         let power = cast.rank.power;
         let ability = action.id;
         let direction = action.direction;
-        let planar = || {
-            direction
-                .with_y(0.0)
-                .try_normalize()
-                .unwrap_or(self.hero.facing)
-        };
+        let planar = || direction.with_y(0.0).try_normalize().unwrap_or(facing);
         self.events.push(SimEvent::AbilityReleased(ability));
+        self.events.push(SimEvent::CastEnded {
+            caster: id,
+            ability,
+            released: true,
+        });
         match ability {
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
@@ -239,12 +307,12 @@ impl MatchState {
                     forward
                 };
                 let map = self.map;
-                let start = self.hero.position;
+                let start = origin;
                 let end =
                     map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
-                self.hero.position = end;
+                self.hero_instance_mut(id).expect("active caster").position = end;
                 if ability == AbilityId::BrannShoulderCharge {
-                    self.strike_hostile_units(45.0 * power, |target| {
+                    self.strike_hostile_units(killer, 45.0 * power, |target| {
                         brann::charge_hits(map, start, end, target)
                     });
                 }
@@ -252,39 +320,37 @@ impl MatchState {
             }
             AbilityId::BrannAnchorSweep => {
                 let map = self.map;
-                let origin = self.hero.position;
                 let aim = planar();
-                self.strike_hostile_units(76.0 * power, |target| {
+                self.strike_hostile_units(killer, 76.0 * power, |target| {
                     brann::sweep_hits(map, origin, aim, target)
                 });
             }
             AbilityId::BrannShockwave => {
-                self.shockwaves.push(Shockwave::new(
-                    self.hero.position,
-                    power,
-                    self.hero.combatant(),
-                ));
+                self.shockwaves.push(Shockwave::new(origin, power, killer));
                 self.events.push(SimEvent::ShockwaveReleased);
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {
-                self.hero.statuses.push(StatusEffect::Shield {
-                    amount: self.hero.definition.health * 0.18 * power,
+                let hero = self.hero_instance_mut(id).expect("active caster");
+                hero.statuses.push(StatusEffect::Shield {
+                    amount: hero.definition.health * 0.18 * power,
                     remaining: 2.5,
                 });
                 self.events.push(SimEvent::ShieldApplied);
             }
             AbilityId::SablePiercingShot => {
-                let mut bolt = Bolt::basic(&self.hero, direction);
+                let mut bolt =
+                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 1.65 * power;
                 bolt.speed = 38.0;
                 bolt.effect = BoltEffect::Pierce {
-                    hit_hero: false,
+                    hit_heroes: Vec::new(),
                     hit_minions: Vec::new(),
                 };
                 self.bolts.push(bolt);
             }
             AbilityId::SableSnaringLine => {
-                let mut bolt = Bolt::basic(&self.hero, direction);
+                let mut bolt =
+                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 0.7 * power;
                 bolt.effect = BoltEffect::Snare(2.0 * power);
                 self.bolts.push(bolt);
@@ -292,15 +358,18 @@ impl MatchState {
             AbilityId::SableVolley => {
                 for angle in [-0.24_f32, -0.12, 0.0, 0.12, 0.24] {
                     let direction = glam::Quat::from_rotation_y(angle) * direction;
-                    let mut bolt = Bolt::basic(&self.hero, direction);
+                    let mut bolt =
+                        Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                     bolt.damage *= 0.85 * power;
                     self.bolts.push(bolt);
                 }
             }
             AbilityId::IoneArcingOrb => {
                 let center = action.ground.expect("the orb has a ground target").center;
-                let arc = OrbArc::new(self.hero.position, center);
-                self.bolts.push(Bolt::arcing_orb(&self.hero, arc, power));
+                let arc = OrbArc::new(origin, center);
+                let bolt =
+                    Bolt::arcing_orb(self.hero_instance(id).expect("active caster"), arc, power);
+                self.bolts.push(bolt);
             }
             AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
                 let center = action.ground.expect("the zone has a ground target").center;
@@ -309,7 +378,8 @@ impl MatchState {
                 } else {
                     ZoneKind::GroundSlow
                 };
-                self.zones.push(PlacedZone::new(kind, center, power));
+                self.zones
+                    .push(PlacedZone::new(kind, center, power, killer));
                 self.events.push(SimEvent::ZoneCreated);
             }
         }

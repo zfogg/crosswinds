@@ -24,6 +24,7 @@ pub enum TowerLine {
 
 #[derive(Debug)]
 pub struct Tower {
+    pub id: u32,
     pub team: Team,
     pub line: TowerLine,
     pub position: Vec3,
@@ -35,7 +36,10 @@ pub struct Tower {
 
 impl CombatBody for Tower {
     fn combatant(&self) -> Combatant {
-        Combatant::Tower { team: self.team }
+        Combatant::Tower {
+            team: self.team,
+            id: self.id,
+        }
     }
 
     fn hurtbox(&self) -> Hurtbox {
@@ -77,8 +81,14 @@ impl Tower {
             .map(|(remaining, target)| (target, 1.0 - remaining / CHARGE))
     }
 
-    pub(crate) fn new(site: &TowerSite) -> Self {
+    pub(crate) fn mirror(&mut self, health: f32, telegraph: Option<(Vec3, f32)>) {
+        self.health = health;
+        self.charging = telegraph.map(|(target, pose)| ((1.0 - pose) * CHARGE, target));
+    }
+
+    pub(crate) fn new(site: &TowerSite, id: u32) -> Self {
         Self {
+            id,
             team: site.team,
             line: site.line,
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
@@ -89,11 +99,11 @@ impl Tower {
         }
     }
 
-    pub(crate) fn shoot(
+    pub(crate) fn shoot<'a>(
         &mut self,
         dt: f32,
         map: &Terrain,
-        hero: &HeroState,
+        heroes: impl IntoIterator<Item = &'a HeroState>,
         minions: &[Minion],
     ) -> Option<Bolt> {
         if self.health <= 0.0 {
@@ -110,6 +120,7 @@ impl Tower {
             let origin = self.muzzle();
             let offset = target - origin;
             return Some(Bolt {
+                id: 0,
                 team: self.team,
                 source: self.combatant(),
                 position: origin,
@@ -154,7 +165,17 @@ impl Tower {
                 if clear(lead) { lead } else { target }
             })
             .or_else(|| {
-                (hero.health > 0.0 && can_target(hero.position)).then_some(hero.position)
+                heroes
+                    .into_iter()
+                    .filter(|hero| {
+                        hero.team != self.team && hero.is_alive() && can_target(hero.position)
+                    })
+                    .min_by(|a, b| {
+                        self.position
+                            .distance_squared(a.position)
+                            .total_cmp(&self.position.distance_squared(b.position))
+                    })
+                    .map(|hero| hero.position)
             })?;
         self.charging = Some((CHARGE, target));
         self.cooldown = COOLDOWN;
@@ -185,19 +206,22 @@ mod tests {
         game.waves.units.retain(|unit| unit.id() == id);
         game.hero.position = position + Vec3::Y + Vec3::X * 2.0;
         game.towers.clear();
-        game.towers.push(Tower::new(&TowerSite {
-            team: Team::Gale,
-            line: TowerLine::Outer,
-            lane: None,
-            position: position.to_array(),
-            range: 12.0,
-        }));
+        game.towers.push(Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: position.to_array(),
+                range: 12.0,
+            },
+            0,
+        ));
         let health = game.hero.health;
         let hit = (0..60).any(|_| {
             game.tick(dt);
             game.events.iter().any(|event| {
                 matches!(event, SimEvent::Damage(hit)
-                    if hit.source == (Combatant::Tower { team: Team::Gale })
+                    if hit.source == (Combatant::Tower { team: Team::Gale, id: 0 })
                     && hit.target == (Combatant::Minion { team: Team::Tide, id }))
             })
         });
@@ -215,24 +239,57 @@ mod tests {
             .iter()
             .find(|unit| unit.team == Team::Tide)
             .unwrap();
-        let mut tower = Tower::new(&TowerSite {
-            team: Team::Gale,
-            line: TowerLine::Outer,
-            lane: None,
-            position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
-            range: 3.2,
-        });
+        let mut tower = Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: (unit.position + Vec3::X * 2.0).with_y(0.0).to_array(),
+                range: 3.2,
+            },
+            0,
+        );
         let mut hero = game.hero.clone();
         hero.position = tower.position - Vec3::X * 0.8;
         assert!(
             tower
-                .shoot(1.0 / 60.0, map, &hero, std::slice::from_ref(unit))
+                .shoot(1.0 / 60.0, map, [&hero], std::slice::from_ref(unit))
                 .is_none()
         );
         let target = unit.position + Vec3::Y * MINION_MODEL_LIFT;
         assert_eq!(tower.attack_telegraph().unwrap().0, target);
-        let bolt = tower.shoot(CHARGE, map, &hero, &[]).unwrap();
+        let bolt = tower.shoot(CHARGE, map, [&hero], &[]).unwrap();
         assert_eq!(bolt.position, tower.muzzle());
         assert!(bolt.direction.dot((target - bolt.position).normalize()) > 0.999);
+    }
+
+    #[test]
+    fn the_tower_considers_every_living_opponent_in_range() {
+        let map = crate::test_arena();
+        let mut tower = Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: [1.0, 0.0, 0.0],
+                range: 9.0,
+            },
+            0,
+        );
+        let mut ally =
+            HeroState::at_spawn(crate::HeroInstanceId(0), HeroId::Brann, Team::Gale, map);
+        ally.position = tower.position + Vec3::Z;
+        let mut opponent =
+            HeroState::at_spawn(crate::HeroInstanceId(1), HeroId::Brann, Team::Tide, map);
+        opponent.position = tower.position + Vec3::Z * 3.0;
+        let mut nearer = opponent.clone();
+        nearer.instance = crate::HeroInstanceId(2);
+        nearer.position = tower.position + Vec3::Z * 2.0;
+        assert!(
+            tower
+                .shoot(0.02, map, [&opponent, &ally, &nearer], &[])
+                .is_none()
+        );
+        assert_eq!(tower.attack_telegraph().unwrap().0, nearer.position);
     }
 }

@@ -22,9 +22,11 @@ mod loading;
 mod menu;
 mod minimap;
 mod minion_visual;
+mod net;
 mod renderer;
 mod reticle;
 mod scenery;
+mod scoreboard;
 mod screenshots;
 mod script;
 mod settings;
@@ -57,10 +59,11 @@ struct PreviousPositions {
     enemy: Vec3,
 }
 
-#[derive(Component)]
+#[derive(Clone, Copy, Component, Eq, PartialEq, Hash)]
 enum Actor {
     Player,
     Enemy,
+    Remote(crosswinds_sim::HeroInstanceId),
 }
 
 #[derive(Component)]
@@ -72,6 +75,7 @@ struct TowerVisual(usize);
 
 fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
+    let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
@@ -106,9 +110,11 @@ fn main() -> AppExit {
             art_textures::ArtTextures,
             zone_visual::ZoneVisuals,
             status_visual::StatusVisuals,
+            scoreboard::Scoreboard,
         ))
         .add_plugins(screenshots)
         .add_plugins(script)
+        .add_plugins(net::OnlinePlay { invite })
         .insert_resource(settings)
         .insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight {
@@ -239,6 +245,7 @@ fn sample_input(
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
     if !look.captured {
         if look.hud_cursor {
@@ -265,9 +272,10 @@ fn sample_input(
         return;
     }
     let mut casts = [None; 4];
-    for (index, ability) in game
-        .0
-        .hero
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    for (index, ability) in hero
         .definition
         .abilities
         .iter()
@@ -289,7 +297,7 @@ fn sample_input(
             input.placement = Some(id);
         }
     }
-    for (slot, ability) in game.0.hero.definition.abilities.iter().enumerate() {
+    for (slot, ability) in hero.definition.abilities.iter().enumerate() {
         if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
@@ -302,7 +310,7 @@ fn sample_input(
         return;
     }
 
-    let target = aim_at_reticle(&game.0, &look);
+    let target = aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look);
     input.pending.push(MatchCommand::AimAt {
         point: target.point.to_array(),
     });
@@ -316,6 +324,14 @@ fn sample_input(
 
 fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
     let origin = Vec3::from_array(game.hero.position.to_array());
+    aim_at_position(game, origin, look)
+}
+
+fn aim_at_position(
+    game: &MatchState,
+    origin: Vec3,
+    look: &ShoulderLook,
+) -> crosswinds_sim::AimContact {
     let camera = look.aim_camera(origin, game.shortcut_active());
     game.aim_contact(
         camera.translation.to_array(),
@@ -348,7 +364,12 @@ fn tick(
     mut previous: ResMut<PreviousPositions>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
+    online: Option<Res<net::Online>>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
+    if online.is_some_and(|session| session.round.is_some()) {
+        return;
+    }
     *previous = positions(&game.0);
     if *screen.get() == Screen::Playing {
         let movement = MatchCommand::Move {
@@ -357,11 +378,36 @@ fn tick(
         let facing = MatchCommand::Face {
             direction: input.facing.to_array(),
         };
-        game.0.step(
-            [movement, facing]
-                .into_iter()
-                .chain(input.pending.drain(..)),
-        );
+        let primary = game.0.hero.instance;
+        let actor = seats
+            .as_ref()
+            .map_or(primary, |seats| seats.controlled(&game.0).instance);
+        let commands = [movement, facing]
+            .into_iter()
+            .chain(input.pending.drain(..));
+        let background = seats.as_ref().and_then(|seats| seats.background.as_ref());
+        if actor == primary && background.is_none() {
+            game.0.step(commands);
+        } else {
+            let background = background.into_iter().flat_map(|(id, input)| {
+                [
+                    (
+                        *id,
+                        MatchCommand::Move {
+                            direction: input.movement.to_array(),
+                        },
+                    ),
+                    (
+                        *id,
+                        MatchCommand::Face {
+                            direction: input.facing.to_array(),
+                        },
+                    ),
+                ]
+            });
+            game.0
+                .step_campaign(commands.map(|command| (actor, command)).chain(background));
+        }
     } else {
         input.pending.clear();
         game.0.step([]);
@@ -393,13 +439,19 @@ fn hide_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
 }
 
 fn present_actors(
-    time: Res<Time<Fixed>>,
-    game: Res<Game>,
+    (time, game): (Res<Time<Fixed>>, Res<Game>),
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
-    mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
-    mut standing_rotations: Local<[Quat; 2]>,
+    (online, seats): (Option<Res<net::Online>>, Option<Res<script::ScriptSeats>>),
+    mut actors: Query<(
+        &Actor,
+        &avatar::Avatar,
+        Has<avatar::MatchAvatar>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+    mut standing_rotations: Local<std::collections::HashMap<Actor, Quat>>,
 ) {
     let current = positions(&game.0);
     let alpha = time.overstep_fraction();
@@ -409,19 +461,39 @@ fn present_actors(
         .as_secs_f32();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
+    let viewed = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+    let viewed_position = if viewed.instance == game.0.hero.instance {
+        hero
+    } else {
+        render_hero_position(viewed, alpha)
+    };
     let close_to_hero = camera.single().is_ok_and(|camera| {
         camera
             .translation
-            .distance_squared(hero + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
+            .distance_squared(viewed_position + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
             < 1.15_f32.powi(2)
     });
-    for (actor, avatar, mut transform, mut visibility) in &mut actors {
-        let (state, index, position) = match actor {
-            Actor::Player => (&game.0.hero, 0, hero),
-            Actor::Enemy => (&game.0.enemy, 1, enemy),
+    let online = online.is_some_and(|session| session.round.is_some());
+    for (&actor, avatar, dynamic, mut transform, mut visibility) in &mut actors {
+        if dynamic != (online || matches!(actor, Actor::Remote(_))) {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let (state, position) = match actor {
+            Actor::Player => (&game.0.hero, hero),
+            Actor::Enemy => (&game.0.enemy, enemy),
+            Actor::Remote(id) => {
+                let Some(state) = game.0.hero_instance(id) else {
+                    visibility.set_if_neq(Visibility::Hidden);
+                    continue;
+                };
+                (state, render_hero_position(state, alpha))
+            }
         };
         let hide_avatar =
-            avatar.0 != state.definition.id || (close_to_hero && matches!(actor, Actor::Player));
+            avatar.0 != state.definition.id || (close_to_hero && viewed.instance == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
         } else {
@@ -436,13 +508,20 @@ fn present_actors(
                 - state.respawn_time_remaining(game.0.time)
                 - seconds_before_tick;
             let fall = (elapsed / 0.68).clamp(0.0, 1.0).powi(2);
-            transform.rotation = standing_rotations[index]
+            transform.rotation = standing_rotations
+                .get(&actor)
+                .copied()
+                .unwrap_or(Quat::IDENTITY)
                 * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
             transform.translation.y -= 0.75 * fall;
             continue;
         }
         match actor {
             Actor::Player => {
+                let local_look = seats
+                    .as_ref()
+                    .map(|seats| seats.look_for(&game.0, state, &look));
+                let look = local_look.as_ref().unwrap_or(&look);
                 let windup = state.attack_pose(seconds_before_tick);
                 let (heading, lean) = game.0.cast_view(seconds_before_tick).map_or(
                     (look.heading(), windup * 0.35),
@@ -467,8 +546,35 @@ fn present_actors(
                     transform.look_to(facing, Vec3::Y);
                 }
             }
+            Actor::Remote(id) => {
+                let facing = Vec3::from_array(state.facing.to_array());
+                let cast = game.0.cast_view_for(id, 0.0);
+                let direction = cast.map_or(facing, |cast| {
+                    Vec3::from_array(cast.direction.to_array())
+                        .with_y(0.0)
+                        .normalize_or(facing)
+                });
+                transform.look_to(direction, Vec3::Y);
+                transform.rotate_local_z(
+                    -0.25
+                        * cast.map_or_else(
+                            || state.attack_pose(seconds_before_tick),
+                            |cast| cast.pose,
+                        ),
+                );
+            }
         }
-        standing_rotations[index] = transform.rotation;
+        standing_rotations.insert(actor, transform.rotation);
+    }
+}
+
+fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
+    let old = Vec3::from_array(hero.previous_position().to_array());
+    let current = Vec3::from_array(hero.position.to_array());
+    if old.distance_squared(current) < 9.0 {
+        old.lerp(current, alpha)
+    } else {
+        current
     }
 }
 
@@ -485,6 +591,7 @@ fn present_camera(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
+    seats: Option<Res<script::ScriptSeats>>,
 ) {
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
@@ -493,9 +600,11 @@ fn present_camera(
         && let Some(mut fog) = fog
     {
         fog.falloff = match screen.get() {
-            Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
-                MATCH_FOG
-            }
+            Screen::Playing
+            | Screen::EscMenu
+            | Screen::MatchSettings
+            | Screen::Results
+            | Screen::OnlineLoading => MATCH_FOG,
             _ => COAST_FOG,
         };
     }
@@ -504,13 +613,31 @@ fn present_camera(
         | Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings
+        | Screen::OnlineRoom
         | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());
         }
-        Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
+        Screen::Playing
+        | Screen::EscMenu
+        | Screen::MatchSettings
+        | Screen::Results
+        | Screen::OnlineLoading => {
             let current = Vec3::from_array(game.0.hero.position.to_array());
-            let hero = previous.hero.lerp(current, time.overstep_fraction());
-            *transform = look.camera(hero, game.0.shortcut_active());
+            let alpha = time.overstep_fraction();
+            let hero = previous.hero.lerp(current, alpha);
+            if let Some(seats) = seats.as_ref() {
+                let viewed = seats.viewed(&game.0);
+                let position = if viewed.instance == game.0.hero.instance {
+                    hero
+                } else {
+                    render_hero_position(viewed, alpha)
+                };
+                *transform = seats
+                    .look_for(&game.0, viewed, &look)
+                    .camera(position, game.0.shortcut_active());
+            } else {
+                *transform = look.camera(hero, game.0.shortcut_active());
+            }
         }
     }
 }

@@ -11,7 +11,9 @@ fn target_health_is_reported_for_the_first_visible_contact() {
     game.enemy.position.x = -6.0;
     game.enemy.health = 185.0;
     let visible = game.aim_contact(from, end).target.unwrap();
-    assert!(matches!(visible.kind, crosswinds_sim::TargetKind::Hero));
+    assert!(
+        matches!(visible.kind, crosswinds_sim::TargetKind::Hero(id) if id == game.enemy.instance)
+    );
     assert_eq!(visible.health, 185.0);
     assert_eq!(visible.max_health, game.enemy.definition.health);
 }

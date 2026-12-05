@@ -175,10 +175,14 @@ fn refresh(
             [246, 177, 82, 255]
         },
     );
-    if game.0.enemy.health > 0.0 {
-        let enemy = project(map, game.0.enemy.position.to_array());
-        dot(pixels, enemy, 3, [255, 235, 212, 255]);
-        dot(pixels, enemy, 2, team_ink(game.0.enemy.team));
+    for hero in game
+        .0
+        .heroes()
+        .filter(|hero| hero.instance != game.0.hero.instance && hero.health > 0.0)
+    {
+        let marker = project(map, hero.position.to_array());
+        dot(pixels, marker, 3, [255, 235, 212, 255]);
+        dot(pixels, marker, 2, team_ink(hero.team));
     }
     if game.0.hero.health > 0.0 {
         let hero = game.0.hero.position;

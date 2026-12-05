@@ -1,0 +1,342 @@
+use crosswinds_protocol::{
+    AbilityFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals, MinionFrame,
+    NetEntityId, PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame,
+    ZoneFrame, sim::ability_slot,
+};
+use crosswinds_sim::{AttackOutcome, CombatBody, Combatant, SimEvent, Team, ZoneKind};
+
+use crate::match_host::LiveRound;
+
+pub(crate) struct Visibility {
+    visible: fn(PlayerId, NetEntityId) -> bool,
+}
+
+impl Default for Visibility {
+    fn default() -> Self {
+        Self {
+            visible: |_, _| true,
+        }
+    }
+}
+
+impl Visibility {
+    pub fn snapshot(
+        &self,
+        round: &LiveRound,
+        player: PlayerId,
+        tick: ServerTick,
+        last_input: Option<u32>,
+    ) -> Snapshot {
+        let sim = &round.sim;
+        let viewer_team = sim.hero_instance(player.into()).map(|hero| hero.team);
+        let visible = |entity| (self.visible)(player, entity);
+        Snapshot {
+            match_id: round.id,
+            tick,
+            last_input,
+            time: sim.time,
+            heroes: sim
+                .heroes()
+                .filter(|hero| visible(NetEntityId::Hero(hero.instance.into())))
+                .map(|hero| {
+                    let mut abilities = [AbilityFrame::default(); 4];
+                    for ((_, state), output) in hero.abilities().zip(&mut abilities) {
+                        *output = AbilityFrame {
+                            rank: state.rank as u8,
+                            cooldown: state.cooldown,
+                        };
+                    }
+                    let cast = sim.cast_view_for(hero.instance, 0.0).and_then(|cast| {
+                        Some(CastFrame {
+                            slot: ability_slot(hero, cast.ability)?,
+                            direction: cast.direction.to_array(),
+                            pose: cast.pose,
+                            windup: cast.windup,
+                            ground: cast
+                                .ground
+                                .map(|ground| (ground.center.to_array(), ground.radius)),
+                        })
+                    });
+                    HeroFrame {
+                        player: hero.instance.into(),
+                        pick: hero.definition.id.into(),
+                        team: hero.team.into(),
+                        position: hero.position.to_array(),
+                        facing: hero.facing.to_array(),
+                        alive: hero.is_alive(),
+                        vitals: viewer_team
+                            .filter(|&team| sim.can_scout_hero(team, hero))
+                            .map(|_| HeroVitals {
+                                health: hero.health,
+                                mana: hero.mana,
+                                shield: hero.shield_amount(),
+                            }),
+                        stats: hero.stats,
+                        level: hero.level,
+                        xp: hero.xp,
+                        skill_points: hero.skill_points,
+                        attack_cooldown: hero.attack_cooldown,
+                        attack_pose: hero.attack_pose(0.0),
+                        respawn_seconds: hero.respawn_time_remaining(sim.time),
+                        slowed: hero.is_slowed(),
+                        speed_multiplier: hero.speed_multiplier(),
+                        abilities,
+                        cast,
+                    }
+                })
+                .collect(),
+            minions: sim
+                .minions()
+                .iter()
+                .filter(|unit| visible(NetEntityId::Minion(unit.id())))
+                .map(|unit| MinionFrame {
+                    id: unit.id(),
+                    team: unit.team.into(),
+                    position: unit.position.to_array(),
+                    facing: unit.facing.to_array(),
+                    health: unit.health,
+                    attack_pose: unit.attack_pose(0.0),
+                    slowed: unit.is_slowed(),
+                })
+                .collect(),
+            towers: sim
+                .towers()
+                .iter()
+                .filter(|tower| visible(NetEntityId::Tower(tower.id)))
+                .map(|tower| TowerFrame {
+                    id: tower.id,
+                    health: tower.health,
+                    telegraph: tower
+                        .attack_telegraph()
+                        .map(|(target, pose)| (target.to_array(), pose)),
+                })
+                .collect(),
+            cores: [(Team::Tide, sim.tide_core), (Team::Gale, sim.gale_core)].map(
+                |(team, health)| CoreFrame {
+                    team: team.into(),
+                    health,
+                    protected: sim.core_is_protected(team),
+                },
+            ),
+            anchor: sim.anchor.into(),
+            bridge_effective_tick: round.bridge_effective_tick,
+            projectiles: sim
+                .projectile_frames()
+                .filter(|frame| visible(NetEntityId::Projectile(frame.id)))
+                .map(|frame| ProjectileFrame {
+                    id: frame.id,
+                    team: frame.team.into(),
+                    position: frame.position,
+                    direction: frame.direction,
+                })
+                .collect(),
+            zones: sim
+                .zones()
+                .iter()
+                .filter_map(|zone| {
+                    let Combatant::Hero { id, .. } = zone.owner else {
+                        return None;
+                    };
+                    visible(NetEntityId::Zone(zone.id)).then_some(ZoneFrame {
+                        id: zone.id,
+                        owner: id.into(),
+                        center: zone.center.to_array(),
+                        radius: zone.radius,
+                        remaining: zone.remaining,
+                        storm: zone.kind == ZoneKind::Storm,
+                    })
+                })
+                .collect(),
+            shockwaves: sim
+                .shockwaves()
+                .iter()
+                .filter_map(|wave| {
+                    let Combatant::Hero { id, .. } = wave.owner() else {
+                        return None;
+                    };
+                    visible(NetEntityId::Shockwave(wave.id)).then_some(ShockwaveFrame {
+                        id: wave.id,
+                        owner: id.into(),
+                        origin: wave.origin.to_array(),
+                        radius: wave.radius,
+                        max_radius: wave.max_radius,
+                    })
+                })
+                .collect(),
+            events: round
+                .events
+                .iter()
+                .filter(|event| match event.effect {
+                    GameplayEvent::Attack { source, .. } | GameplayEvent::Impact { source, .. } => {
+                        visible(source)
+                    }
+                    GameplayEvent::Death { source, victim, .. } => {
+                        visible(source) && visible(victim)
+                    }
+                    GameplayEvent::Damage { source, target, .. } => {
+                        visible(source) && visible(target)
+                    }
+                    GameplayEvent::CastRequest { player: caster, .. }
+                    | GameplayEvent::CastEnded { player: caster, .. } => caster == player,
+                    GameplayEvent::Bridge { .. } => true,
+                    GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(id)),
+                })
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
+    match event {
+        SimEvent::AttackStarted { source, position } => Some(GameplayEvent::Attack {
+            source: source.into(),
+            team: source.team().into(),
+            position: position.to_array(),
+        }),
+        SimEvent::Death(death) => Some(GameplayEvent::Death {
+            source: death.killer.into(),
+            victim: death.victim.into(),
+            teams: [death.killer.team().into(), death.victim.team().into()],
+            position: death.position.to_array(),
+        }),
+        SimEvent::Damage(hit) => Some(GameplayEvent::Damage {
+            source: hit.source.into(),
+            target: hit.target.into(),
+            teams: [hit.source.team().into(), hit.target.team().into()],
+            position: hit.position.to_array(),
+            amount: hit.amount,
+            tick_fraction: hit.tick_fraction,
+        }),
+        SimEvent::ProjectileImpact(hit) => Some(GameplayEvent::Impact {
+            source: hit.source.into(),
+            from: hit.from.to_array(),
+            position: hit.center.to_array(),
+            direction: hit.direction.to_array(),
+            team: hit.team.into(),
+            hit: hit.outcome == AttackOutcome::Hit,
+            blocked: hit.outcome == AttackOutcome::Blocked,
+            stopped: hit.stopped,
+            tick_fraction: hit.tick_fraction,
+        }),
+        SimEvent::AnchorOpened => Some(GameplayEvent::Bridge { open: true }),
+        SimEvent::AnchorClosed => Some(GameplayEvent::Bridge { open: false }),
+        SimEvent::MinionStrike {
+            id,
+            position,
+            landed,
+            tick_fraction,
+        } => Some(GameplayEvent::MinionStrike {
+            id,
+            position: position.to_array(),
+            landed,
+            tick_fraction,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lobby::{Lobby, SEAT_COUNT};
+    use crosswinds_protocol::{AbilitySlot, HeroPick, MatchEvent, MatchId};
+
+    #[test]
+    fn snapshots_scope_hero_state_and_cast_responses_before_sending() {
+        let viewer = PlayerId(0);
+        let enemy = PlayerId(5);
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        round.events.extend([
+            MatchEvent {
+                tick: 1,
+                ordinal: 0,
+                effect: GameplayEvent::Attack {
+                    source: NetEntityId::Hero(enemy),
+                    team: crosswinds_protocol::Team::Gale,
+                    position: [5.0, 1.0, 2.0],
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 1,
+                effect: GameplayEvent::CastRequest {
+                    player: enemy,
+                    sequence: 7,
+                    slot: AbilitySlot::First,
+                    accepted: false,
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 2,
+                effect: GameplayEvent::Bridge { open: true },
+            },
+        ]);
+        let visibility = Visibility {
+            visible: |viewer, entity| {
+                viewer != PlayerId(0) || entity != NetEntityId::Hero(PlayerId(5))
+            },
+        };
+        let own = visibility.snapshot(&round, viewer, 1, None);
+        assert!(own.heroes.iter().any(|hero| hero.player == viewer));
+        assert!(!own.heroes.iter().any(|hero| hero.player == enemy));
+        assert_eq!(
+            own.events
+                .iter()
+                .map(|event| event.ordinal)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        let enemy_view = visibility.snapshot(&round, enemy, 1, None);
+        assert!(enemy_view.heroes.iter().any(|hero| hero.player == enemy));
+        assert_eq!(enemy_view.events.len(), 3);
+    }
+
+    #[test]
+    fn scoreboard_visibility_uses_the_viewers_team_at_each_snapshot() {
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let team = crosswinds_sim::Team::Tide;
+        let ally = crosswinds_sim::TeamRole::Support.hero(team);
+        let enemy = round.sim.enemy.instance.into();
+        let viewer = round.sim.hero.instance.into();
+        let visibility = Visibility::default();
+        let enemy_vitals = |round: &LiveRound, tick| {
+            visibility
+                .snapshot(round, viewer, tick, None)
+                .heroes
+                .into_iter()
+                .find(|hero| hero.player == enemy)
+                .unwrap()
+                .vitals
+        };
+        let opposing_base = round.sim.enemy.position;
+        round.sim.enemy.health = 233.0;
+        round.sim.enemy.mana = 77.0;
+        assert_eq!(enemy_vitals(&round, 1), None);
+        round.sim.hero.position.x += 100.0;
+        round.sim.enemy.position = round.sim.hero_instance(ally).unwrap().position;
+        assert_eq!(
+            enemy_vitals(&round, 2),
+            Some(HeroVitals {
+                health: 233.0,
+                mana: 77.0,
+                shield: 0.0,
+            })
+        );
+        round.sim.enemy.position = opposing_base;
+        assert_eq!(enemy_vitals(&round, 3), None);
+    }
+}

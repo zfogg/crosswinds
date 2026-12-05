@@ -16,6 +16,8 @@ pub(crate) enum Screen {
     Title,
     TitleSettings,
     Heroes,
+    OnlineRoom,
+    OnlineLoading,
     Playing,
     EscMenu,
     MatchSettings,
@@ -24,7 +26,10 @@ pub(crate) enum Screen {
 
 impl Screen {
     pub(crate) fn match_is_live(self) -> bool {
-        matches!(self, Self::Playing | Self::EscMenu | Self::MatchSettings)
+        matches!(
+            self,
+            Self::Playing | Self::EscMenu | Self::MatchSettings | Self::OnlineLoading
+        )
     }
 }
 
@@ -43,6 +48,7 @@ impl ComputedStates for LiveMatch {
 #[derive(Clone, Copy, Component)]
 enum Action {
     Heroes,
+    Online,
     Title,
     Play(HeroId),
     OpenEscMenu,
@@ -56,6 +62,7 @@ impl Action {
     fn destination(self, screen: Screen) -> Screen {
         match self {
             Self::Heroes => Screen::Heroes,
+            Self::Online => Screen::OnlineRoom,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -117,7 +124,12 @@ impl Plugin for MatchMenu {
     }
 }
 
-fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>) {
+fn show_menu(
+    mut commands: Commands,
+    screen: Res<State<Screen>>,
+    game: Res<Game>,
+    online: Option<Res<crate::net::Online>>,
+) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
         Screen::Loading => ("Crosswinds", "Loading Gale Reach"),
@@ -127,8 +139,9 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         ),
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Play offline".to_owned()));
+            actions.push((Action::Online, "", "Online Campaign".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
-            ("Crosswinds", "Gale Reach / One player versus bots")
+            ("Crosswinds", "Gale Reach")
         }
         Screen::Heroes => {
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
@@ -147,15 +160,20 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         }
         Screen::TitleSettings | Screen::MatchSettings => return,
         Screen::Results => {
-            actions.push((Action::Rematch, "R", "Play again".into()));
-            actions.push((Action::Heroes, "H", "Hero select".into()));
+            if online.is_some_and(|session| session.round.is_some()) {
+                actions.push((Action::Rematch, "R", "Return to room".into()));
+                actions.push((Action::Title, "", "Exit match".into()));
+            } else {
+                actions.push((Action::Rematch, "R", "Play again".into()));
+                actions.push((Action::Heroes, "H", "Hero select".into()));
+            }
             match game.0.outcome {
                 MatchOutcome::TideVictory => ("Tide wins", "Gale's core has fallen."),
                 MatchOutcome::GaleVictory => ("Gale wins", "Tide's core has fallen."),
                 MatchOutcome::InProgress => return,
             }
         }
-        Screen::Playing => return,
+        Screen::Playing | Screen::OnlineRoom | Screen::OnlineLoading => return,
     };
     let esc_menu = *screen.get() == Screen::EscMenu;
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
@@ -309,11 +327,14 @@ fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
-    mut game: ResMut<Game>,
-    mut look: ResMut<ShoulderLook>,
-    mut previous: ResMut<PreviousPositions>,
+    (mut game, mut look, mut previous): (
+        ResMut<Game>,
+        ResMut<ShoulderLook>,
+        ResMut<PreviousPositions>,
+    ),
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
+    mut online: Option<ResMut<crate::net::Online>>,
 ) {
     let mut click = None;
     for (hovered, pressed, &action, mut color) in &mut buttons {
@@ -335,6 +356,26 @@ fn menu_input(
             return;
         }
         Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
+        Action::Title => {
+            if let Some(session) = &mut online
+                && session.round.is_some()
+            {
+                session.leave();
+            }
+        }
+        Action::Rematch | Action::Heroes
+            if *screen.get() == Screen::Results
+                && online
+                    .as_ref()
+                    .is_some_and(|session| session.round.is_some()) =>
+        {
+            if let Some(session) = &mut online {
+                session
+                    .outgoing
+                    .push(crosswinds_protocol::ClientRoomMessage::ReturnToRoom);
+            }
+            return;
+        }
         Action::Rematch => {
             game.0.apply_command(MatchCommand::Rematch);
             *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
@@ -358,9 +399,12 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
     match screen {
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
-        Screen::Loading | Screen::LoadFailed | Screen::TitleSettings | Screen::MatchSettings => {
-            None
-        }
+        Screen::Loading
+        | Screen::LoadFailed
+        | Screen::TitleSettings
+        | Screen::MatchSettings
+        | Screen::OnlineRoom
+        | Screen::OnlineLoading => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
         Screen::Heroes => HERO_SHORTCUTS
             .into_iter()

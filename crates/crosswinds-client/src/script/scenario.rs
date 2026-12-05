@@ -1,12 +1,12 @@
 use bevy::prelude::*;
 use crosswinds_sim::{
-    AbilityId, CombatBody, Combatant, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome, MatchState,
-    Navigator, SimEvent, Terrain,
+    AbilityId, CombatBody, Combatant, HeroInstanceId, HeroState, MATCH_TICK_SECONDS, MatchCommand,
+    MatchOutcome, MatchState, Navigator, SimEvent, Terrain,
 };
 
 use crate::{Game, PlayerInput, shoulder::ShoulderLook};
 
-use super::ScriptInput;
+use super::{ScriptInput, ScriptSeats};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Goal {
@@ -24,6 +24,7 @@ pub(super) enum Target {
 }
 
 pub(super) struct Objective {
+    actor: HeroInstanceId,
     goal: Goal,
     started_at: f32,
     deadline: f32,
@@ -37,12 +38,13 @@ pub(super) struct Objective {
 }
 
 impl Objective {
-    pub(super) fn new(goal: Goal, game: &MatchState) -> Self {
+    pub(super) fn new(goal: Goal, game: &MatchState, hero: &HeroState) -> Self {
         let timeout = match goal {
-            Goal::Navigate(point) => 45.0 + point.distance(game.hero.position.xz()) / 3.0,
+            Goal::Navigate(point) => 45.0 + point.distance(hero.position.xz()) / 3.0,
             _ => 80.0,
         };
         Self {
+            actor: hero.instance,
             goal,
             started_at: game.time,
             deadline: game.time + timeout,
@@ -62,15 +64,18 @@ pub(super) fn drive_objective(
     game: Res<Game>,
     mut input: ResMut<PlayerInput>,
     mut look: ResMut<ShoulderLook>,
+    mut seats: ResMut<ScriptSeats>,
 ) {
     let game = &game.0;
     let face_route = script.wait_for_navigation;
+    seats.background = None;
     if advance_objective(&mut script.objective, game, &mut input, &mut look, true).is_err()
-        || advance_objective(
+        || advance_navigation(
             &mut script.navigation,
             game,
             &mut input,
             &mut look,
+            &mut seats,
             face_route,
         )
         .is_err()
@@ -82,6 +87,35 @@ pub(super) fn drive_objective(
     }
 }
 
+fn advance_navigation(
+    navigation: &mut Option<Objective>,
+    game: &MatchState,
+    input: &mut PlayerInput,
+    look: &mut ShoulderLook,
+    seats: &mut ScriptSeats,
+    face_route: bool,
+) -> Result<(), ()> {
+    if let Some(actor) = navigation.as_ref().map(|objective| objective.actor)
+        && actor != seats.controlled(game).instance
+        && let Some(hero) = game.hero_instance(actor)
+    {
+        let mut other_look = seats.look_for(game, hero, look);
+        other_look.settle_script_turn(MATCH_TICK_SECONDS);
+        let mut other_input = PlayerInput::default();
+        advance_objective(
+            navigation,
+            game,
+            &mut other_input,
+            &mut other_look,
+            face_route,
+        )?;
+        seats.store_background(actor, other_look, other_input);
+        Ok(())
+    } else {
+        advance_objective(navigation, game, input, look, face_route)
+    }
+}
+
 fn advance_objective(
     slot: &mut Option<Objective>,
     game: &MatchState,
@@ -90,7 +124,7 @@ fn advance_objective(
     face_route: bool,
 ) -> Result<(), ()> {
     let Some(objective) = slot else { return Ok(()) };
-    let hero = &game.hero;
+    let hero = game.hero_instance(objective.actor).ok_or(())?;
     match objective.advance(game, input, look, face_route) {
         Ok(false) => {}
         Ok(true) => {
@@ -126,7 +160,9 @@ impl Objective {
         if game.time > self.deadline {
             return Err("timed out");
         }
-        let hero = &game.hero;
+        let hero = game
+            .hero_instance(self.actor)
+            .ok_or("the selected player left the match")?;
         match self.goal {
             Goal::Death => Ok(!hero.is_alive()),
             Goal::Respawn => Ok(hero.is_alive()),
@@ -147,7 +183,10 @@ impl Objective {
 
     fn navigate(&mut self, point: Vec2, game: &MatchState) -> Result<Vec3, &'static str> {
         let map = Terrain::gale_reach();
-        let position = game.hero.position;
+        let position = game
+            .hero_instance(self.actor)
+            .ok_or("the selected player left the match")?
+            .position;
         let bridge = game.shortcut_active();
         let mut heading = self
             .navigation
@@ -192,7 +231,9 @@ impl Objective {
         input: &mut PlayerInput,
         look: &mut ShoulderLook,
     ) -> Result<bool, &'static str> {
-        let hero = &game.hero;
+        let hero = game
+            .hero_instance(self.actor)
+            .ok_or("the selected player left the match")?;
         if game.time > self.started_at
             && let Some(death) = game.events.iter().find_map(|event| {
                 let SimEvent::Death(death) = event else {
@@ -201,7 +242,7 @@ impl Objective {
                 let matches_goal = match (target, death.victim) {
                     (Target::Bot, Combatant::Hero { team, .. })
                     | (Target::Minion, Combatant::Minion { team, .. })
-                    | (Target::Tower, Combatant::Tower { team }) => team != hero.team,
+                    | (Target::Tower, Combatant::Tower { team, .. }) => team != hero.team,
                     _ => false,
                 };
                 (matches_goal && death.killer == hero.combatant()).then_some(death)
@@ -346,7 +387,7 @@ mod tests {
                 Instruction::Objective(goal) => goal,
                 _ => continue,
             };
-            let mut objective = Objective::new(goal, &game);
+            let mut objective = Objective::new(goal, &game, &game.hero);
             loop {
                 look.step_script_turn(MATCH_TICK_SECONDS);
                 let mut input = PlayerInput::default();
@@ -406,6 +447,7 @@ mod tests {
     #[test]
     fn kills_minions_and_the_outer_tower() {
         let game = example("kill-minions");
+        assert!(game.hero.stats.minion_kills > 0);
         assert!(
             game.towers()
                 .iter()
@@ -417,7 +459,7 @@ mod tests {
     fn navigation_recovers_after_a_sideways_displacement() {
         let mut game = MatchState::new(HeroId::Sable);
         let goal = Vec2::new(-161.256, -58.189);
-        let mut objective = Objective::new(Goal::Navigate(goal), &game);
+        let mut objective = Objective::new(Goal::Navigate(goal), &game, &game.hero);
         let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
         let mut replanned = false;
         for tick in 0..1100 {

@@ -1,0 +1,785 @@
+use std::collections::VecDeque;
+
+use bevy::prelude::*;
+use crosswinds_protocol::{
+    AbilitySlot, Action, Aim, GameplayEvent, HeroFrame, InputChannel, InputFrame, MatchEvent,
+    MatchId, NetEntityId, PlayerId, RoomPhase, Snapshot, Team,
+};
+use crosswinds_sim::{
+    AbilityState, AttackOutcome, CastView, Combatant, Damage, Death, HeroId, MATCH_TICK_HZ,
+    MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
+    ProjectileImpact, SimEvent, Terrain, ZoneKind,
+    presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
+};
+use lightyear::prelude::{Connected, MessageSender};
+
+use crate::{Game, PlayerInput, PreviousPositions, loading::MatchFrames, menu::Screen, positions};
+
+use super::Online;
+
+const DISPLAY_DELAY: f64 = 7.0;
+const INPUT_LEAD: u64 = 5;
+const INPUT_HISTORY: usize = 96;
+
+pub(crate) struct Playback {
+    player: PlayerId,
+    pub id: MatchId,
+    snapshots: VecDeque<Snapshot>,
+    received: f64,
+    input_sequence: u32,
+    last_submitted_tick: Option<u64>,
+    submitted: VecDeque<InputFrame>,
+    queued_actions: VecDeque<(Action, Option<Aim>)>,
+    pending_events: VecDeque<MatchEvent>,
+    last_event: Option<(u64, u16)>,
+    predicted_cast: Option<(u32, AbilitySlot, u64)>,
+}
+
+impl Playback {
+    pub(super) fn new(snapshot: Snapshot, player: PlayerId, received: f64) -> Self {
+        let id = snapshot.match_id;
+        let input_sequence = snapshot.last_input.map_or(0, |seq| seq.wrapping_add(1));
+        let last_event = snapshot
+            .events
+            .last()
+            .map(|event| (event.tick, event.ordinal));
+        Self {
+            player,
+            id,
+            received,
+            input_sequence,
+            last_event,
+            snapshots: VecDeque::from([snapshot]),
+            last_submitted_tick: None,
+            submitted: VecDeque::new(),
+            queued_actions: VecDeque::new(),
+            pending_events: VecDeque::new(),
+            predicted_cast: None,
+        }
+    }
+
+    pub(super) fn local_pick(&self) -> Option<HeroId> {
+        self.snapshots
+            .back()?
+            .heroes
+            .iter()
+            .find(|hero| hero.player == self.player)
+            .map(|hero| hero.pick.into())
+    }
+
+    pub(crate) fn latest_hero(&self, player: PlayerId) -> Option<&HeroFrame> {
+        self.snapshots
+            .back()?
+            .heroes
+            .iter()
+            .find(|hero| hero.player == player)
+    }
+
+    pub(super) fn has_defeated_core(&self, winner: Team) -> bool {
+        self.snapshots.back().is_some_and(|snapshot| {
+            snapshot
+                .cores
+                .iter()
+                .any(|core| core.team != winner && core.health <= 0.0)
+        })
+    }
+
+    pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) {
+        let newest = self.snapshots.back().expect("baseline");
+        if snapshot.match_id != self.id || snapshot.tick <= newest.tick {
+            return;
+        }
+        if let Some(last) = snapshot.last_input {
+            self.submitted
+                .retain(|frame| matches!(frame.sequence.wrapping_sub(last), 1..=0x7fff_ffff));
+        }
+        self.submitted
+            .retain(|frame| snapshot.tick.saturating_sub(frame.tick) <= 12);
+        for event in &snapshot.events {
+            let id = (event.tick, event.ordinal);
+            if self.last_event.is_none_or(|last| id > last) {
+                self.last_event = Some(id);
+                self.pending_events.push_back(event.clone());
+                match event.effect {
+                    GameplayEvent::CastRequest {
+                        sequence,
+                        accepted: false,
+                        ..
+                    }
+                    | GameplayEvent::CastEnded { sequence, .. }
+                        if self
+                            .predicted_cast
+                            .is_some_and(|(started, _, _)| started == sequence) =>
+                    {
+                        self.predicted_cast = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.received = received;
+        self.snapshots.push_back(snapshot);
+        while self.snapshots.len() > 12 {
+            self.snapshots.pop_front();
+        }
+    }
+
+    fn estimated_server_tick(&self, now: f64) -> f64 {
+        self.snapshots.back().expect("baseline").tick as f64
+            + (now - self.received).max(0.0) * f64::from(MATCH_TICK_HZ)
+    }
+
+    fn make_input(
+        &mut self,
+        game: &MatchState,
+        input: &mut PlayerInput,
+        active: bool,
+        now: f64,
+    ) -> Option<InputFrame> {
+        let newest = self.snapshots.back().expect("baseline");
+        let tick = self.estimated_server_tick(now) as u64 + INPUT_LEAD;
+        let forward = if active && input.facing.length_squared() > 0.99 {
+            input.facing
+        } else {
+            Vec3::from_array(game.hero.facing.to_array())
+        }
+        .normalize_or_zero();
+        let movement = if active {
+            input.movement.clamp_length_max(1.0)
+        } else {
+            Vec3::ZERO
+        };
+        let mut aim = Aim::Direction(forward.to_array());
+        let mut attack_held = false;
+        if !active {
+            input.pending.clear();
+            self.queued_actions.clear();
+        }
+        if self
+            .last_submitted_tick
+            .is_some_and(|submitted| tick <= submitted)
+        {
+            return None;
+        }
+        for command in input.pending.drain(..) {
+            match command {
+                MatchCommand::AimAt { point } => aim = Aim::GroundPoint(point),
+                MatchCommand::Aim { direction } => aim = Aim::Direction(direction),
+                MatchCommand::BasicAttack => attack_held = true,
+                MatchCommand::Cast { ability } => {
+                    if let Some(slot) = crosswinds_protocol::sim::ability_slot(&game.hero, ability)
+                    {
+                        self.queued_actions
+                            .push_back((Action::Cast(slot), Some(aim)));
+                    }
+                }
+                MatchCommand::RankUp { ability } => {
+                    if let Some(slot) = crosswinds_protocol::sim::ability_slot(&game.hero, ability)
+                    {
+                        self.queued_actions.push_back((Action::RankUp(slot), None));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let queued = self.queued_actions.pop_front();
+        let frame = InputFrame {
+            match_id: self.id,
+            sequence: self.input_sequence,
+            tick,
+            movement: [movement.x, movement.z],
+            facing: [forward.x, forward.z],
+            aim: queued.and_then(|(_, cast_aim)| cast_aim).unwrap_or(aim),
+            attack_held,
+            action: queued.map(|(action, _)| action),
+        };
+        self.input_sequence = self.input_sequence.wrapping_add(1);
+        self.last_submitted_tick = Some(tick);
+        if let Some(Action::Cast(slot)) = frame.action
+            && let Some(hero) = newest.heroes.iter().find(|hero| hero.player == self.player)
+            && hero.alive
+            && hero.cast.is_none()
+            && hero.abilities[slot.index()].rank > 0
+            && hero.abilities[slot.index()].cooldown <= 0.0
+            && hero.vitals.is_some_and(|vitals| {
+                vitals.mana >= game.hero.definition.abilities[slot.index()].mana
+            })
+        {
+            self.predicted_cast = Some((frame.sequence, slot, tick));
+        }
+        self.submitted.push_back(frame);
+        while self.submitted.len() > INPUT_HISTORY {
+            self.submitted.pop_front();
+        }
+        Some(frame)
+    }
+
+    pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
+        let newest = self.snapshots.back().expect("baseline");
+        let target = (self.estimated_server_tick(now) - DISPLAY_DELAY).clamp(
+            self.snapshots.front().expect("baseline").tick as f64,
+            newest.tick as f64,
+        );
+        let before = self
+            .snapshots
+            .iter()
+            .rfind(|frame| frame.tick as f64 <= target)
+            .unwrap_or(newest);
+        let after = self
+            .snapshots
+            .iter()
+            .find(|frame| frame.tick as f64 >= target)
+            .unwrap_or(newest);
+        let blend = if after.tick == before.tick {
+            0.0
+        } else {
+            ((target - before.tick as f64) / (after.tick - before.tick) as f64) as f32
+        };
+        let Some(local) = newest.heroes.iter().find(|hero| hero.player == self.player) else {
+            return;
+        };
+        let mut hero = hero_view(local);
+        if hero.health > 0.0 {
+            let map = Terrain::gale_reach();
+            let current_bridge =
+                matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
+            for frame in &self.submitted {
+                let bridge = if frame.tick < newest.bridge_effective_tick {
+                    self.snapshots
+                        .iter()
+                        .rfind(|snapshot| snapshot.tick <= frame.tick)
+                        .map_or(!current_bridge, |snapshot| {
+                            matches!(
+                                snapshot.anchor,
+                                crosswinds_protocol::AnchorFrame::Open { .. }
+                            )
+                        })
+                } else {
+                    current_bridge
+                };
+                hero.position = map.predict_hero_movement(
+                    hero.position,
+                    [frame.movement[0], 0.0, frame.movement[1]].into(),
+                    MATCH_TICK_SECONDS,
+                    local.speed_multiplier,
+                    bridge,
+                );
+            }
+        }
+        if hero.cast.is_none()
+            && let Some((_, slot, started)) = self.predicted_cast
+            && (self.estimated_server_tick(now) - started as f64) < 27.0
+        {
+            hero.cast = cast_preview(game, slot);
+        }
+        game.time = before.time + (after.time - before.time) * blend;
+        let remotes = before
+            .heroes
+            .iter()
+            .filter(|hero| hero.player != self.player)
+            .map(|frame| {
+                let mut view = hero_view(frame);
+                if let Some(next) = after.heroes.iter().find(|hero| hero.player == frame.player)
+                    && frame.alive
+                    && next.alive
+                    && (Vec3::from_array(frame.position) - Vec3::from_array(next.position))
+                        .length_squared()
+                        < 9.0
+                {
+                    view.position = sim_vec(
+                        Vec3::from_array(frame.position)
+                            .lerp(Vec3::from_array(next.position), blend),
+                    );
+                    view.facing = sim_vec(
+                        Vec3::from_array(frame.facing)
+                            .lerp(Vec3::from_array(next.facing), blend)
+                            .normalize_or(Vec3::NEG_Z),
+                    );
+                }
+                view
+            });
+        game.replace_hero_views(hero, remotes);
+        let minions = before
+            .minions
+            .iter()
+            .map(|unit| {
+                let previous = game
+                    .minion(unit.id)
+                    .map_or(sim_vec(Vec3::from_array(unit.position)), |previous| {
+                        previous.position
+                    });
+                let next = after
+                    .minions
+                    .iter()
+                    .find(|next| next.id == unit.id)
+                    .unwrap_or(unit);
+                MinionView {
+                    id: unit.id,
+                    team: unit.team.into(),
+                    previous,
+                    position: sim_vec(
+                        Vec3::from_array(unit.position)
+                            .lerp(Vec3::from_array(next.position), blend),
+                    ),
+                    facing: sim_vec(
+                        Vec3::from_array(unit.facing)
+                            .lerp(Vec3::from_array(next.facing), blend)
+                            .normalize_or(Vec3::NEG_Z),
+                    ),
+                    health: unit.health,
+                    pose: unit.attack_pose + (next.attack_pose - unit.attack_pose) * blend,
+                    slowed: unit.slowed,
+                }
+            })
+            .collect::<Vec<_>>();
+        game.replace_field_views(
+            newest.anchor.into(),
+            newest.cores.map(|core| (core.health, core.protected)),
+            minions,
+            before.towers.iter().map(|frame| TowerView {
+                id: frame.id,
+                health: frame.health,
+                telegraph: frame.telegraph.map(|(point, pose)| (point.into(), pose)),
+            }),
+            before.projectiles.iter().map(|frame| {
+                let next = after
+                    .projectiles
+                    .iter()
+                    .find(|next| frame.id == next.id)
+                    .unwrap_or(frame);
+                ProjectileFrame {
+                    id: frame.id,
+                    team: frame.team.into(),
+                    previous: frame.position,
+                    position: Vec3::from_array(frame.position)
+                        .lerp(Vec3::from_array(next.position), blend)
+                        .to_array(),
+                    direction: frame.direction,
+                }
+            }),
+            before.zones.iter().filter_map(|zone| {
+                let owner = before
+                    .heroes
+                    .iter()
+                    .find(|hero| hero.player == zone.owner)?;
+                Some(ZoneView {
+                    id: zone.id,
+                    owner: Combatant::Hero {
+                        id: owner.player.into(),
+                        team: owner.team.into(),
+                        hero: owner.pick.into(),
+                    },
+                    center: zone.center.into(),
+                    radius: zone.radius,
+                    remaining: zone.remaining,
+                    kind: if zone.storm {
+                        ZoneKind::Storm
+                    } else {
+                        ZoneKind::GroundSlow
+                    },
+                })
+            }),
+        );
+        game.replace_shockwave_views(before.shockwaves.iter().filter_map(|wave| {
+            let owner = before
+                .heroes
+                .iter()
+                .find(|hero| hero.player == wave.owner)?;
+            let next = after
+                .shockwaves
+                .iter()
+                .find(|next| next.id == wave.id)
+                .unwrap_or(wave);
+            Some(ShockwaveView {
+                id: wave.id,
+                owner: Combatant::Hero {
+                    id: owner.player.into(),
+                    team: owner.team.into(),
+                    hero: owner.pick.into(),
+                },
+                origin: wave.origin.into(),
+                radius: wave.radius + (next.radius - wave.radius) * blend,
+                max_radius: wave.max_radius,
+            })
+        }));
+        game.events.clear();
+        while self
+            .pending_events
+            .front()
+            .is_some_and(|event| event.tick as f64 <= target)
+        {
+            let event = self.pending_events.pop_front().expect("front event");
+            if let Some(event) = convert_event(&event.effect, before) {
+                game.events.push(event);
+            }
+        }
+    }
+}
+
+fn hero_view(frame: &HeroFrame) -> HeroView {
+    let kit: HeroId = frame.pick.into();
+    let cast = frame.cast.and_then(|cast| {
+        let hero = crosswinds_sim::HeroDefinition::roster()
+            .iter()
+            .find(|hero| hero.id == kit)?;
+        Some(CastView {
+            ability: hero.abilities.get(cast.slot.index())?.id,
+            direction: cast.direction.into(),
+            pose: cast.pose,
+            windup: cast.windup,
+            ground: cast.ground.map(|(center, radius)| PlacementPreview {
+                center: center.into(),
+                radius,
+                ready: true,
+            }),
+        })
+    });
+    let health = frame
+        .vitals
+        .map_or(if frame.alive { 1.0 } else { 0.0 }, |vitals| vitals.health);
+    HeroView {
+        id: frame.player.into(),
+        kit,
+        team: frame.team.into(),
+        position: frame.position.into(),
+        facing: frame.facing.into(),
+        health,
+        mana: frame.vitals.map_or(0.0, |vitals| vitals.mana),
+        shield: frame.vitals.map_or(0.0, |vitals| vitals.shield),
+        slowed: frame.slowed,
+        level: frame.level,
+        xp: frame.xp,
+        skill_points: frame.skill_points,
+        respawn_seconds: frame.respawn_seconds,
+        attack_cooldown: frame.attack_cooldown,
+        abilities: frame.abilities.map(|a| AbilityState {
+            rank: usize::from(a.rank),
+            cooldown: a.cooldown,
+        }),
+        cast,
+    }
+}
+
+fn cast_preview(game: &MatchState, slot: AbilitySlot) -> Option<CastView> {
+    Some(CastView {
+        ability: game.hero.definition.abilities.get(slot.index())?.id,
+        direction: game.hero.facing,
+        pose: 0.18,
+        windup: true,
+        ground: None,
+    })
+}
+
+// Bevy and the simulation use different minor releases of glam.
+fn sim_vec(vector: Vec3) -> crosswinds_sim::presentation::Position {
+    vector.to_array().into()
+}
+
+fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
+    let actor = |id, team: Team| match id {
+        NetEntityId::Hero(player) => {
+            let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
+            Some(Combatant::Hero {
+                team: team.into(),
+                id: player.into(),
+                hero: hero.pick.into(),
+            })
+        }
+        NetEntityId::Minion(id) => Some(Combatant::Minion {
+            team: team.into(),
+            id,
+        }),
+        NetEntityId::Tower(id) => Some(Combatant::Tower {
+            team: team.into(),
+            id,
+        }),
+        _ => None,
+    };
+    match *event {
+        GameplayEvent::Attack {
+            source,
+            team,
+            position,
+        } => Some(SimEvent::AttackStarted {
+            source: actor(source, team)?,
+            position: position.into(),
+        }),
+        GameplayEvent::Death {
+            source,
+            victim,
+            teams,
+            position,
+        } => Some(SimEvent::Death(Death {
+            killer: actor(source, teams[0])?,
+            victim: actor(victim, teams[1])?,
+            position: position.into(),
+        })),
+        GameplayEvent::Damage {
+            source,
+            target,
+            teams,
+            position,
+            amount,
+            tick_fraction,
+        } => Some(SimEvent::Damage(Damage {
+            source: actor(source, teams[0])?,
+            target: actor(target, teams[1])?,
+            position: position.into(),
+            amount,
+            tick_fraction,
+        })),
+        GameplayEvent::Impact {
+            source,
+            from,
+            position,
+            direction,
+            team,
+            hit,
+            blocked,
+            stopped,
+            tick_fraction,
+        } => {
+            let outcome = if hit {
+                AttackOutcome::Hit
+            } else if blocked {
+                AttackOutcome::Blocked
+            } else {
+                AttackOutcome::Missed
+            };
+            Some(SimEvent::ProjectileImpact(ProjectileImpact {
+                source: actor(source, team)?,
+                from: from.into(),
+                center: position.into(),
+                direction: direction.into(),
+                team: team.into(),
+                tick_fraction,
+                stopped,
+                outcome,
+            }))
+        }
+        GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
+        GameplayEvent::Bridge { open: false } => Some(SimEvent::AnchorClosed),
+        GameplayEvent::MinionStrike {
+            id,
+            position,
+            landed,
+            tick_fraction,
+        } => Some(SimEvent::MinionStrike {
+            id,
+            position: position.into(),
+            landed,
+            tick_fraction,
+        }),
+        _ => None,
+    }
+}
+
+pub(super) fn advance(
+    mut online: ResMut<Online>,
+    (mut game, mut input, mut previous): (
+        ResMut<Game>,
+        ResMut<PlayerInput>,
+        ResMut<PreviousPositions>,
+    ),
+    screen: Res<State<Screen>>,
+    time: Res<Time<Real>>,
+    frames: Option<Res<MatchFrames>>,
+    mut links: Query<&mut MessageSender<InputFrame>, With<Connected>>,
+) {
+    if !matches!(
+        online.roster.as_ref().map(|room| room.phase),
+        Some(RoomPhase::Playing { .. })
+    ) || !screen.get().match_is_live()
+        || !crate::loading::match_frame_ready(frames)
+    {
+        return;
+    }
+    let Some(link) = online.link else { return };
+    let Ok(mut sender) = links.get_mut(link) else {
+        return;
+    };
+    let Some(round) = &mut online.round else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    let active = *screen.get() == Screen::Playing;
+    if let Some(frame) = round.make_input(&game.0, &mut input, active, now) {
+        let redundancy = round.submitted.iter().rev().skip(1).take(2);
+        for input in redundancy {
+            sender.send::<InputChannel>(*input);
+        }
+        sender.send::<InputChannel>(frame);
+    }
+    *previous = positions(&game.0);
+    round.present(&mut game.0, now);
+    if previous
+        .hero
+        .distance_squared(Vec3::from_array(game.0.hero.position.to_array()))
+        > 9.0
+    {
+        previous.hero = Vec3::from_array(game.0.hero.position.to_array());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crosswinds_protocol::{
+        AbilityFrame, AnchorFrame, CoreFrame, HeroPick, HeroVitals, MinionFrame,
+    };
+
+    use super::*;
+
+    fn world(tick: u64) -> Snapshot {
+        let map = Terrain::gale_reach();
+        let hero = |player, team: crosswinds_sim::Team| HeroFrame {
+            player: PlayerId(player),
+            team: team.into(),
+            pick: HeroPick::Sable,
+            position: map.hero_spawn(team).to_array(),
+            facing: [1.0, 0.0, 0.0],
+            alive: true,
+            vitals: Some(HeroVitals {
+                health: 480.0,
+                mana: 340.0,
+                shield: 0.0,
+            }),
+            stats: Default::default(),
+            level: 1,
+            xp: 0.0,
+            skill_points: 0,
+            attack_cooldown: 0.0,
+            attack_pose: 0.0,
+            respawn_seconds: 0.0,
+            slowed: false,
+            speed_multiplier: 1.0,
+            abilities: [AbilityFrame {
+                rank: 1,
+                cooldown: 0.0,
+            }; 4],
+            cast: None,
+        };
+        Snapshot {
+            match_id: MatchId(1),
+            tick,
+            time: tick as f32 * MATCH_TICK_SECONDS,
+            last_input: None,
+            heroes: vec![
+                hero(0, crosswinds_sim::Team::Tide),
+                hero(5, crosswinds_sim::Team::Gale),
+            ],
+            minions: Vec::new(),
+            towers: Vec::new(),
+            cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
+                team,
+                health: crosswinds_sim::CORE_MAX_HEALTH,
+                protected: true,
+            }),
+            anchor: AnchorFrame::Ready,
+            bridge_effective_tick: 0,
+            projectiles: Vec::new(),
+            zones: Vec::new(),
+            shockwaves: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn movement_predicts_immediately_and_replays_only_unacknowledged_input() {
+        let baseline = world(100);
+        let start = baseline.heroes[0].position.into();
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        let map = Terrain::gale_reach();
+        let movement = [1.0, 0.0, 0.0].into();
+        let expected = map.predict_hero_movement(start, movement, MATCH_TICK_SECONDS, 1.0, false);
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.hero.position, expected);
+        assert_ne!(game.hero.position, start);
+        playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        let mut correction = world(106);
+        let authority = map.predict_hero_movement(
+            start,
+            [0.0, 0.0, 1.0].into(),
+            MATCH_TICK_SECONDS,
+            1.0,
+            false,
+        );
+        correction.heroes[0].position = authority.to_array();
+        correction.last_input = Some(first.sequence);
+        playback.push(correction, 0.1);
+        playback.present(&mut game, 0.1);
+        assert_eq!(
+            game.hero.position,
+            map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
+        );
+        assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn a_cast_queued_behind_rank_up_keeps_its_placement_point() {
+        let mut baseline = world(100);
+        baseline.heroes[0].pick = HeroPick::Ione;
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let game = MatchState::new(HeroId::Ione);
+        let ability = crosswinds_sim::AbilityId::IoneGroundSlow;
+        let point = [17.0, 2.0, -29.0];
+        let mut input = PlayerInput {
+            facing: Vec3::X,
+            pending: vec![
+                MatchCommand::RankUp { ability },
+                MatchCommand::AimAt { point },
+                MatchCommand::Cast { ability },
+            ],
+            ..default()
+        };
+        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        assert_eq!(first.action, Some(Action::RankUp(AbilitySlot::Second)));
+        let second = playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        assert_eq!(second.action, Some(Action::Cast(AbilitySlot::Second)));
+        assert_eq!(second.aim, Aim::GroundPoint(point));
+    }
+
+    #[test]
+    fn interpolates_across_a_lost_snapshot_and_plays_bridge_event_once() {
+        let mut baseline = world(100);
+        baseline.minions.push(MinionFrame {
+            id: 1,
+            team: Team::Tide,
+            position: [0.0; 3],
+            facing: [1.0, 0.0, 0.0],
+            health: 60.0,
+            attack_pose: 0.0,
+            slowed: false,
+        });
+        let mut next = baseline.clone();
+        let remote_start = baseline.heroes[1].position[0];
+        next.tick = 106;
+        next.heroes[1].position[0] += 1.0;
+        next.minions[0].position[0] = 2.0;
+        next.anchor = AnchorFrame::Open { remaining: 33.0 };
+        next.bridge_effective_tick = 103;
+        next.events.push(MatchEvent {
+            tick: 103,
+            ordinal: 0,
+            effect: GameplayEvent::Bridge { open: true },
+        });
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        playback.push(next.clone(), 0.100);
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.167);
+        assert!((game.enemy.position.x - remote_start - 0.5).abs() < 0.01);
+        assert!((game.minion(1).unwrap().position.x - 1.0).abs() < 0.01);
+        assert!(game.shortcut_active());
+        assert_eq!(game.events, [SimEvent::AnchorOpened]);
+        next.tick = 109;
+        playback.push(next, 0.2);
+        playback.present(&mut game, 0.25);
+        assert!(game.events.is_empty());
+    }
+}

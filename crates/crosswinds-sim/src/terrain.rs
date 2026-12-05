@@ -218,6 +218,25 @@ impl Terrain {
                 .is_none()
     }
 
+    pub fn predict_hero_movement(
+        &self,
+        position: Vec3,
+        direction: Vec3,
+        seconds: f32,
+        speed_multiplier: f32,
+        bridge_open: bool,
+    ) -> Vec3 {
+        let Some(heading) = direction.with_y(0.0).try_normalize() else {
+            return position;
+        };
+        self.move_capsule(
+            position,
+            heading * crate::commands::PLAYER_SPEED * seconds * speed_multiplier,
+            true,
+            bridge_open,
+        )
+    }
+
     pub(crate) fn move_capsule(
         &self,
         start: Vec3,

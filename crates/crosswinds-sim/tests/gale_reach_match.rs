@@ -205,7 +205,7 @@ fn the_bot_can_win_an_unanswered_gale_reach_push() {
         damaged_tower |= game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
                 if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
-                    && matches!(hit.target, Combatant::Tower { team: Team::Tide }))
+                    && matches!(hit.target, Combatant::Tower { team: Team::Tide, .. }))
         });
         if game.tide_core < CORE_MAX_HEALTH {
             assert!(!game.core_is_protected(Team::Tide));

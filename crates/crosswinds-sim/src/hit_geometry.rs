@@ -228,6 +228,7 @@ mod tests {
     #[test]
     fn shots_graze_past_the_empty_space_beside_each_model() {
         let sable = Combatant::Hero {
+            id: crate::HeroInstanceId(0),
             team: Team::Tide,
             hero: HeroId::Sable,
         };
@@ -235,7 +236,10 @@ mod tests {
             team: Team::Tide,
             id: 0,
         };
-        let tower = Combatant::Tower { team: Team::Tide };
+        let tower = Combatant::Tower {
+            team: Team::Tide,
+            id: 0,
+        };
         for (actor, height, clearance) in [
             (sable, 0.30, 0.60),
             (minion, 0.12, 0.51),
@@ -251,6 +255,7 @@ mod tests {
     #[test]
     fn the_helmet_can_be_hit_above_the_old_body_sphere() {
         let hero = Combatant::Hero {
+            id: crate::HeroInstanceId(0),
             team: Team::Tide,
             hero: HeroId::Ione,
         };

@@ -1,0 +1,1006 @@
+use super::*;
+use crosswinds_protocol::{Compatibility, Incompatible};
+use lightyear::{
+    netcode::ConnectToken,
+    prelude::client::{ClientPlugins, NetcodeClient, NetcodeConfig},
+    prelude::{Authentication, Connect, Disconnect, Disconnected, PeerAddr, UdpIo},
+};
+use std::{path::PathBuf, thread, time::Instant};
+
+struct TestClient {
+    app: App,
+    entity: Entity,
+}
+
+#[derive(Default, Resource)]
+struct Inbox(Vec<ServerRoomMessage>, Option<Snapshot>);
+
+#[derive(Resource)]
+struct ConfirmWelcome(bool);
+
+fn record_messages(
+    mut inbox: ResMut<Inbox>,
+    confirm: Res<ConfirmWelcome>,
+    mut messages: Query<(
+        &mut MessageReceiver<ServerRoomMessage>,
+        &mut MessageSender<ClientRoomMessage>,
+    )>,
+    mut baselines: Query<&mut MessageReceiver<Baseline>>,
+    mut snapshots: Query<&mut MessageReceiver<Snapshot>>,
+) {
+    for (mut receiver, mut sender) in &mut messages {
+        for message in receiver.receive() {
+            if confirm.0
+                && let ServerRoomMessage::Welcome { reconnect, .. } = &message
+            {
+                sender.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(*reconnect));
+            }
+            inbox.0.push(message);
+        }
+    }
+    for mut receiver in &mut baselines {
+        for Baseline(snapshot) in receiver.receive() {
+            inbox.1 = Some(snapshot);
+        }
+    }
+    for mut receiver in &mut snapshots {
+        for snapshot in receiver.receive() {
+            if inbox.1.as_ref().is_none_or(|latest| {
+                (snapshot.match_id, snapshot.tick) > (latest.match_id, latest.tick)
+            }) {
+                inbox.1 = Some(snapshot);
+            }
+        }
+    }
+}
+
+impl TestClient {
+    fn connect(address: SocketAddr, ticket: &[u8]) -> Self {
+        let mut app = App::new();
+        app.add_plugins((
+            ClientPlugins {
+                tick_duration: Duration::from_secs_f64(1.0 / 60.0),
+            },
+            CampaignProtocol,
+        ))
+        .init_resource::<Inbox>()
+        .insert_resource(ConfirmWelcome(true))
+        .add_systems(Update, record_messages);
+        app.finish();
+        app.cleanup();
+        let token = ConnectToken::try_from_bytes(ticket).unwrap();
+        let entity = app
+            .world_mut()
+            .spawn((
+                NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).unwrap(),
+                UdpIo::default(),
+                LocalAddr(
+                    if address.is_ipv4() {
+                        "0.0.0.0:0"
+                    } else {
+                        "[::]:0"
+                    }
+                    .parse()
+                    .unwrap(),
+                ),
+                PeerAddr(address),
+            ))
+            .id();
+        app.world_mut().trigger(Connect { entity });
+        Self { app, entity }
+    }
+
+    #[track_caller]
+    fn exchange(
+        &mut self,
+        server: &mut App,
+        compatibility: Compatibility,
+        reconnect: Option<Key>,
+    ) -> ServerRoomMessage {
+        let mut sent = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            self.app.update();
+            server.update();
+            let mut entity = self.app.world_mut().entity_mut(self.entity);
+            if !sent && entity.contains::<Connected>() {
+                entity
+                    .get_mut::<MessageSender<ClientRoomMessage>>()
+                    .unwrap()
+                    .send::<RoomChannel>(ClientRoomMessage::Hello {
+                        compatibility,
+                        reconnect,
+                    });
+                sent = true;
+            }
+            if let Some(reply) = self
+                .app
+                .world_mut()
+                .resource_mut::<Inbox>()
+                .0
+                .drain(..)
+                .find(|msg| !matches!(msg, ServerRoomMessage::Roster(_)))
+            {
+                return reply;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "server did not answer the UDP handshake (hello sent: {sent}, client disconnected: {:?}, seats: {:?})",
+            self.app.world().get::<Disconnected>(self.entity),
+            server.world().resource::<Room>().lobby.roster().seats,
+        );
+    }
+
+    fn disconnect(mut self, server: &mut App, player: PlayerId) {
+        self.app.world_mut().trigger(Disconnect {
+            entity: self.entity,
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            self.app.update();
+            server.update();
+            if !server.world().resource::<Room>().lobby.roster().seats[usize::from(player.0)]
+                .connected
+            {
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the seat was not released after disconnect");
+    }
+}
+
+#[test]
+fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let initial = ticket(address, key, player, false).unwrap();
+    let mut client = TestClient::connect(address, &initial);
+    let mut wrong = Compatibility::current();
+    wrong.version += 1;
+    assert_eq!(
+        client.exchange(&mut server, wrong, None),
+        ServerRoomMessage::Incompatible(Incompatible::ProtocolVersion)
+    );
+    let mut wrong = Compatibility::current();
+    wrong.gameplay_hash[0] ^= 1;
+    assert_eq!(
+        client.exchange(&mut server, wrong, None),
+        ServerRoomMessage::Incompatible(Incompatible::GameplayContent)
+    );
+    let ServerRoomMessage::Welcome {
+        player: admitted,
+        reconnect,
+        reconnect_ticket,
+    } = client.exchange(&mut server, Compatibility::current(), None)
+    else {
+        panic!("server did not admit a compatible client")
+    };
+    assert_eq!(admitted, player);
+    client.disconnect(&mut server, player);
+    let mut client = TestClient::connect(address, &reconnect_ticket);
+    assert_eq!(
+        client.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::JoinDenied
+    );
+    let ServerRoomMessage::Welcome {
+        player: rejoined,
+        reconnect: rotated,
+        ..
+    } = client.exchange(&mut server, Compatibility::current(), Some(reconnect))
+    else {
+        panic!("server did not admit the returning client")
+    };
+    assert_eq!(rejoined, player);
+    assert_ne!(reconnect, rotated);
+}
+
+#[test]
+fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
+    use bevy_time::TimeUpdateStrategy;
+    use crosswinds_protocol::HeroPick;
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 1,
+        snapshot_hz: 20,
+        profile: false,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invite = ticket(address, key, player, false).unwrap();
+    let mut client = TestClient::connect(address, &invite);
+    assert!(matches!(
+        client.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::Welcome { .. }
+    ));
+    {
+        let mut room = server.world_mut().resource_mut::<Room>();
+        for i in 1..SEAT_COUNT {
+            assert!(room.lobby.connect(PlayerId(i as u8)));
+        }
+        let now = room.tick;
+        let mut loading = None;
+        for i in 0..SEAT_COUNT {
+            let id = PlayerId(i as u8);
+            assert!(room.lobby.pick(id, HeroPick::Sable));
+            loading = room.lobby.ready(id, true, now);
+        }
+        let Some(Transition::Load(id)) = loading else {
+            panic!("expected a round")
+        };
+        room.apply_transition(loading);
+        for i in 0..SEAT_COUNT {
+            room.lobby.loaded(PlayerId(i as u8), id, now);
+        }
+        let RoomPhase::Scheduled { start_tick, .. } = room.lobby.roster().phase else {
+            panic!("expected scheduled start");
+        };
+        room.tick = start_tick;
+        assert_eq!(room.lobby.tick(start_tick), Some(Transition::Start(id)));
+    }
+    client.disconnect(&mut server, player);
+    let (deadline, position) = {
+        let room = server.world().resource::<Room>();
+        assert!(!room.lobby.roster().seats[0].bot);
+        (
+            room.sessions[0].reserved_until.unwrap(),
+            room.round.as_ref().unwrap().sim.hero.position,
+        )
+    };
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        f64::from(crosswinds_sim::MATCH_TICK_SECONDS),
+    )));
+    for _ in 0..240 {
+        if server.world().resource::<Room>().tick >= deadline {
+            break;
+        }
+        assert!(!server.world().resource::<Room>().lobby.roster().seats[0].bot);
+        server.update();
+    }
+    assert!(server.world().resource::<Room>().lobby.roster().seats[0].bot);
+    // The bot waits through the first four match seconds before advancing.
+    for _ in 0..300 {
+        server.update();
+    }
+    let room = server.world().resource::<Room>();
+    assert!(!room.lobby.roster().seats[0].connected);
+    assert!(
+        room.round
+            .as_ref()
+            .unwrap()
+            .sim
+            .hero
+            .position
+            .distance(position)
+            > 0.1
+    );
+}
+
+#[test]
+fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invitation = ticket(address, key, player, false).unwrap();
+    let join = |server: &mut App, ticket: &[u8], proof, confirm| {
+        let mut client = TestClient::connect(address, ticket);
+        client.app.world_mut().resource_mut::<ConfirmWelcome>().0 = confirm;
+        let ServerRoomMessage::Welcome {
+            player: admitted,
+            reconnect,
+            reconnect_ticket,
+        } = client.exchange(server, Compatibility::current(), proof)
+        else {
+            panic!("the last delivered credential should still admit its seat");
+        };
+        assert_eq!(admitted, player);
+        (client, reconnect, reconnect_ticket)
+    };
+
+    let (client, interrupted, _) = join(&mut server, &invitation, None, false);
+    client.disconnect(&mut server, player);
+    let (mut client, current, reconnect_ticket) = join(&mut server, &invitation, None, true);
+    assert_eq!(interrupted, current);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.world().resource::<Room>().sessions[0]
+        .reconnect
+        .accepts(false, None)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Welcome acknowledgement did not arrive"
+        );
+        client.app.update();
+        server.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    client.disconnect(&mut server, player);
+    let (client, pending, _) = join(&mut server, &reconnect_ticket, Some(current), false);
+    assert_ne!(pending, current);
+    client.disconnect(&mut server, player);
+    let (client, retried, pending_ticket) =
+        join(&mut server, &reconnect_ticket, Some(current), false);
+    assert_eq!(retried, pending);
+    client.disconnect(&mut server, player);
+    let (_, next, _) = join(&mut server, &pending_ticket, Some(pending), true);
+    assert_ne!(next, pending);
+    assert!(
+        !server.world().resource::<Room>().sessions[0]
+            .reconnect
+            .accepts(true, Some(current))
+    );
+}
+
+#[test]
+#[ignore = "fills selected seats in a running private room for a desktop smoke test"]
+fn desktop_smoke_peers() {
+    use crosswinds_protocol::{Aim, HeroPick, InputChannel};
+
+    let path =
+        PathBuf::from(std::env::var_os("CROSSWINDS_SMOKE_INVITES").expect("invitation directory"));
+    let address: SocketAddr = std::env::var("CROSSWINDS_SMOKE_ADDRESS")
+        .expect("room address")
+        .parse()
+        .unwrap();
+    let seats =
+        std::env::var("CROSSWINDS_SMOKE_SEATS").unwrap_or_else(|_| "2,3,4,5,6,7,8,9,10".into());
+    let mut clients: Vec<_> = seats
+        .split(',')
+        .map(|seat| {
+            let seat: u8 = seat.parse().expect("seat number");
+            let ticket = std::fs::read(path.join(format!("seat-{seat:02}.token"))).unwrap();
+            (TestClient::connect(address, &ticket), SmokeState::default())
+        })
+        .collect();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(180) {
+        for (client, smoke) in &mut clients {
+            client.app.update();
+            if client.app.world().get::<Connected>(client.entity).is_none() {
+                continue;
+            }
+            let mut messages = Vec::new();
+            if !smoke.sent_hello {
+                smoke.sent_hello = true;
+                messages.push(ClientRoomMessage::Hello {
+                    compatibility: Compatibility::current(),
+                    reconnect: None,
+                });
+            }
+            let inbox = client.app.world_mut().resource_mut::<Inbox>();
+            let Inbox(messages_in, snapshot) = inbox.into_inner();
+            for message in messages_in.drain(..) {
+                match message {
+                    ServerRoomMessage::Welcome { player, .. } => {
+                        smoke.player = Some(player);
+                        messages.extend([
+                            ClientRoomMessage::Pick(HeroPick::Sable),
+                            ClientRoomMessage::Ready(true),
+                        ]);
+                    }
+                    ServerRoomMessage::Roster(roster) => smoke.phase = Some(roster.phase),
+                    ServerRoomMessage::JoinDenied | ServerRoomMessage::Incompatible(_) => {
+                        panic!("desktop smoke peer could not join")
+                    }
+                    _ => {}
+                }
+            }
+            if let (Some(player), Some(snapshot), Some(phase)) =
+                (smoke.player, snapshot.as_ref(), smoke.phase)
+            {
+                match phase {
+                    RoomPhase::Loading { match_id }
+                        if match_id == snapshot.match_id && smoke.loaded != Some(match_id) =>
+                    {
+                        smoke.loaded = Some(match_id);
+                        messages.push(ClientRoomMessage::Loaded(match_id));
+                    }
+                    RoomPhase::Playing { match_id } => {
+                        if smoke.latest_seen != snapshot.tick {
+                            smoke.latest_seen = snapshot.tick;
+                            smoke.last_received = Some(Instant::now());
+                        }
+                        let elapsed = smoke
+                            .last_received
+                            .map_or(0, |seen| (seen.elapsed().as_secs_f64() * 60.0) as u64);
+                        let tick = snapshot.tick + elapsed + 3;
+                        if tick > smoke.last_sent {
+                            let facing = snapshot
+                                .heroes
+                                .iter()
+                                .find(|hero| hero.player == player)
+                                .unwrap()
+                                .facing;
+                            let step = if (tick / 70 + u64::from(player.0)).is_multiple_of(2) {
+                                0.8
+                            } else {
+                                -0.8
+                            };
+                            let frame = InputFrame {
+                                match_id,
+                                sequence: smoke.sequence,
+                                tick,
+                                movement: [facing[2] * step, -facing[0] * step],
+                                facing: [facing[0], facing[2]],
+                                aim: Aim::Direction(facing),
+                                attack_held: (tick + u64::from(player.0) * 8).is_multiple_of(120),
+                                action: None,
+                            };
+                            smoke.sequence = smoke.sequence.wrapping_add(1);
+                            smoke.last_sent = tick;
+                            client
+                                .app
+                                .world_mut()
+                                .get_mut::<MessageSender<InputFrame>>(client.entity)
+                                .unwrap()
+                                .send::<InputChannel>(frame);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for message in messages {
+                client
+                    .app
+                    .world_mut()
+                    .get_mut::<MessageSender<ClientRoomMessage>>(client.entity)
+                    .unwrap()
+                    .send::<RoomChannel>(message);
+            }
+        }
+        thread::sleep(Duration::from_millis(3));
+    }
+    assert!(clients.iter().all(|(_, smoke)| smoke.sequence > 0));
+}
+
+#[derive(Default)]
+struct SmokeState {
+    player: Option<PlayerId>,
+    sent_hello: bool,
+    phase: Option<RoomPhase>,
+    loaded: Option<crosswinds_protocol::MatchId>,
+    latest_seen: ServerTick,
+    last_received: Option<Instant>,
+    last_sent: ServerTick,
+    sequence: u32,
+}
+
+#[test]
+fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
+    use bevy_time::TimeUpdateStrategy;
+    use crosswinds_protocol::{
+        AbilitySlot, Action, Aim, AnchorFrame, HeroPick, InputChannel, MatchId, TEAM_SIZE, Team,
+    };
+    use crosswinds_sim::{Navigator, Terrain, TowerLine};
+    use glam::{Vec2, Vec3};
+    use lightyear::prelude::{Endpoint, LinkConditionerConfig, RecvLinkConditioner};
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: true,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let step = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
+    let shaped = std::env::var_os("CROSSWINDS_PLAYTEST_NETWORK").is_some();
+    let conditioner = LinkConditionerConfig::default()
+        .with_incoming_latency(Duration::from_millis(50))
+        .with_incoming_jitter(Duration::from_millis(8))
+        .with_fixed_loss(0.02);
+    if shaped {
+        let world = server.world_mut();
+        world
+            .query::<&mut Endpoint>()
+            .single_mut(world)
+            .unwrap()
+            .conditioner = Some(RecvLinkConditioner::new(conditioner.clone()));
+    }
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+    let mut clients: Vec<_> = (0..SEAT_COUNT)
+        .map(|i| {
+            let invite = ticket(address, key, PlayerId(i as u8), false).unwrap();
+            let mut client = TestClient::connect(address, &invite);
+            if shaped {
+                client
+                    .app
+                    .world_mut()
+                    .get_mut::<Link>(client.entity)
+                    .expect("client link")
+                    .recv
+                    .conditioner = Some(RecvLinkConditioner::new(conditioner.clone()));
+            }
+            client
+                .app
+                .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+            client
+        })
+        .collect();
+
+    let cycle = |server: &mut App, clients: &mut [TestClient]| {
+        let frame_started = Instant::now();
+        for client in clients {
+            client.app.update();
+        }
+        server.update();
+        if shaped {
+            thread::sleep(step.saturating_sub(frame_started.elapsed()));
+        }
+    };
+
+    fn send(client: &mut TestClient, message: ClientRoomMessage) {
+        client
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(client.entity)
+            .unwrap()
+            .send::<RoomChannel>(message);
+    }
+
+    let mut sent_hello = [false; SEAT_COUNT];
+    for _ in 0..360 {
+        cycle(&mut server, &mut clients);
+        for (client, sent) in clients.iter_mut().zip(&mut sent_hello) {
+            if !*sent && client.app.world().get::<Connected>(client.entity).is_some() {
+                send(
+                    client,
+                    ClientRoomMessage::Hello {
+                        compatibility: Compatibility::current(),
+                        reconnect: None,
+                    },
+                );
+                *sent = true;
+            }
+        }
+        if server
+            .world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .seats
+            .iter()
+            .all(|seat| seat.connected)
+        {
+            break;
+        }
+    }
+    assert!(
+        server
+            .world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .seats
+            .iter()
+            .all(|seat| seat.connected)
+    );
+
+    let terrain = Terrain::gale_reach();
+    let anchor = Vec3::from_array(terrain.anchor().position) + Vec3::Y;
+    let core =
+        terrain.core_position(crosswinds_sim::Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+    let defense: Vec<_> = terrain
+        .towers
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| {
+            site.team == crosswinds_sim::Team::Gale
+                && (site.lane.as_deref() == Some("stormway") || site.line == TowerLine::CoreGuard)
+        })
+        .map(|(id, site)| {
+            (
+                id as u32,
+                Vec3::from_array(site.position) + Vec3::Y * crosswinds_sim::TOWER_RADIUS,
+            )
+        })
+        .collect();
+
+    for number in 1..=2 {
+        let mut first_grant = None;
+        for client in &mut clients {
+            send(client, ClientRoomMessage::Pick(HeroPick::Sable));
+            send(client, ClientRoomMessage::Ready(true));
+        }
+        let id = MatchId(number);
+        for _ in 0..240 {
+            cycle(&mut server, &mut clients);
+            if clients.iter().all(|client| {
+                client
+                    .app
+                    .world()
+                    .resource::<Inbox>()
+                    .1
+                    .as_ref()
+                    .is_some_and(|frame| frame.match_id == id)
+            }) {
+                break;
+            }
+        }
+        for (seat, client) in clients.iter_mut().enumerate() {
+            let baseline = client
+                .app
+                .world()
+                .resource::<Inbox>()
+                .1
+                .as_ref()
+                .expect("starting baseline");
+            assert_eq!(baseline.match_id, id);
+            assert_eq!(baseline.heroes.len(), SEAT_COUNT);
+            assert_eq!(baseline.towers.len(), 22);
+            assert!(
+                baseline
+                    .cores
+                    .iter()
+                    .all(|core| core.protected && core.health == crosswinds_sim::CORE_MAX_HEALTH)
+            );
+            if number == 1 && seat == 0 {
+                first_grant =
+                    client.app.world().resource::<Inbox>().0.iter().find_map(
+                        |message| match message {
+                            ServerRoomMessage::Welcome {
+                                reconnect,
+                                reconnect_ticket,
+                                ..
+                            } => Some((*reconnect, reconnect_ticket.clone())),
+                            _ => None,
+                        },
+                    );
+            }
+            client.app.world_mut().resource_mut::<Inbox>().0.clear();
+            send(client, ClientRoomMessage::Loaded(id));
+        }
+        for _ in 0..240 {
+            cycle(&mut server, &mut clients);
+            if server.world().resource::<Room>().lobby.roster().phase
+                == (RoomPhase::Playing { match_id: id })
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            server.world().resource::<Room>().lobby.roster().phase,
+            RoomPhase::Playing { match_id: id }
+        );
+
+        let mut navigators: [Navigator; SEAT_COUNT] = std::array::from_fn(|_| Navigator::default());
+        let mut bridge_opened = [None; SEAT_COUNT];
+        let mut bridge_closed = [None; SEAT_COUNT];
+        let mut took_anchor = false;
+        let mut elapsed = 0;
+        let attempts = if number == 1 { 60 * 360 } else { 180 };
+        for sequence in 0..attempts {
+            let now = server.world().resource::<Room>().tick;
+            for (i, client) in clients.iter_mut().enumerate() {
+                let frame = client
+                    .app
+                    .world()
+                    .resource::<Inbox>()
+                    .1
+                    .as_ref()
+                    .expect("playing state");
+                let hero = frame
+                    .heroes
+                    .iter()
+                    .find(|hero| hero.player == PlayerId(i as u8))
+                    .unwrap();
+                let position = Vec3::from_array(hero.position);
+                let bridge_open = matches!(frame.anchor, AnchorFrame::Open { .. });
+                if bridge_open {
+                    bridge_opened[i].get_or_insert(frame.bridge_effective_tick);
+                } else if let Some(opened) = bridge_opened[i]
+                    && frame.bridge_effective_tick > opened
+                {
+                    bridge_closed[i].get_or_insert(frame.bridge_effective_tick);
+                }
+                took_anchor |= bridge_open;
+                let visible = |target: Vec3| {
+                    position.distance_squared(target) < 17.0f32.powi(2)
+                        && terrain
+                            .sphere_cast_in_match(
+                                position.to_array(),
+                                target.to_array(),
+                                0.12,
+                                bridge_open,
+                            )
+                            .is_none()
+                };
+                let mut destination = if i < TEAM_SIZE { anchor } else { position };
+                let mut target = None;
+                let mut flanking = false;
+                if i < TEAM_SIZE && took_anchor {
+                    let remaining = |id| {
+                        frame
+                            .towers
+                            .iter()
+                            .any(|tower| tower.id == id && tower.health > 0.0)
+                    };
+                    let tower = defense
+                        .iter()
+                        .filter(|(id, _)| remaining(*id))
+                        .map(|(_, position)| *position)
+                        .min_by(|a, b| {
+                            a.distance_squared(position)
+                                .total_cmp(&b.distance_squared(position))
+                        });
+                    destination = tower.unwrap_or(core).with_y(position.y);
+                    let attack = tower.unwrap_or(core);
+                    if tower.is_some() {
+                        let ray = attack - position;
+                        let along =
+                            ((core - position).dot(ray) / ray.length_squared()).clamp(0.0, 1.0);
+                        flanking = (position + ray * along).distance_squared(core) < 1.6f32.powi(2);
+                        if flanking {
+                            destination = (core
+                                + Vec3::new(-10.0, 0.0, (attack.z - core.z).signum() * 12.0))
+                            .with_y(position.y);
+                        }
+                    }
+                    target = (!flanking && visible(attack))
+                        .then_some(attack)
+                        .or_else(|| {
+                            frame
+                                .minions
+                                .iter()
+                                .filter(|unit| unit.team == Team::Gale)
+                                .map(|unit| {
+                                    Vec3::from_array(unit.position)
+                                        + Vec3::Y * crosswinds_sim::MINION_MODEL_LIFT
+                                })
+                                .filter(|point| visible(*point))
+                                .min_by(|a, b| {
+                                    a.distance_squared(position)
+                                        .total_cmp(&b.distance_squared(position))
+                                })
+                        });
+                }
+                // Give each player a distinct facing and feed the same UDP input path as a desktop client.
+                let steer = if i < TEAM_SIZE
+                    && hero.alive
+                    && position.distance_squared(destination) > 1.2f32.powi(2)
+                    && (flanking
+                        || target.is_none()
+                        || destination.distance_squared(position) > 15.5f32.powi(2))
+                {
+                    navigators[i]
+                        .walking_heading(
+                            terrain,
+                            position,
+                            Vec2::new(destination.x, destination.z),
+                            bridge_open,
+                        )
+                        .with_y(0.0)
+                        .normalize_or_zero()
+                } else {
+                    Vec3::ZERO
+                };
+                let facing = steer
+                    .try_normalize()
+                    .unwrap_or_else(|| Vec3::from_array(hero.facing));
+                let aim = target.map_or(Aim::Direction(facing.to_array()), |target| {
+                    Aim::GroundPoint(target.to_array())
+                });
+                let command = InputFrame {
+                    match_id: id,
+                    sequence,
+                    tick: now + 2,
+                    movement: [steer.x, steer.z],
+                    facing: [facing.x, facing.z],
+                    aim,
+                    attack_held: target.is_some(),
+                    action: if hero.skill_points > 0 {
+                        Some(Action::RankUp(AbilitySlot::First))
+                    } else if target.is_some() && sequence % 4 == 0 {
+                        Some(Action::Cast(AbilitySlot::First))
+                    } else {
+                        None
+                    },
+                };
+                client
+                    .app
+                    .world_mut()
+                    .get_mut::<MessageSender<InputFrame>>(client.entity)
+                    .unwrap()
+                    .send::<InputChannel>(command);
+            }
+            cycle(&mut server, &mut clients);
+            elapsed = sequence;
+            if number == 1 && sequence == 300 {
+                let player = PlayerId(0);
+                let (proof, ticket) = first_grant.take().expect("initial reconnect credential");
+                let client = &mut clients[0];
+                client.app.world_mut().trigger(Disconnect {
+                    entity: client.entity,
+                });
+                for _ in 0..180 {
+                    cycle(&mut server, &mut clients);
+                    if !server.world().resource::<Room>().lobby.roster().seats[0].connected {
+                        break;
+                    }
+                }
+                let room = server.world().resource::<Room>();
+                assert!(!room.lobby.roster().seats[0].connected);
+                assert!(matches!(
+                    room.lobby.roster().phase,
+                    RoomPhase::Playing { .. }
+                ));
+                let hero = room
+                    .round
+                    .as_ref()
+                    .unwrap()
+                    .sim
+                    .hero_instance(player.into())
+                    .unwrap();
+                let saved = (hero.position, hero.level, hero.xp, hero.skill_points);
+                assert!(saved.0.distance(terrain.hero_spawn(hero.team)) > 5.0);
+                let mut client = TestClient::connect(address, &ticket);
+                if shaped {
+                    client
+                        .app
+                        .world_mut()
+                        .get_mut::<Link>(client.entity)
+                        .unwrap()
+                        .recv
+                        .conditioner = Some(RecvLinkConditioner::new(conditioner.clone()));
+                }
+                client
+                    .app
+                    .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+                clients[0] = client;
+                let mut hello = false;
+                for _ in 0..240 {
+                    cycle(&mut server, &mut clients);
+                    let client = &mut clients[0];
+                    if !hello && client.app.world().get::<Connected>(client.entity).is_some() {
+                        send(
+                            client,
+                            ClientRoomMessage::Hello {
+                                compatibility: Compatibility::current(),
+                                reconnect: Some(proof),
+                            },
+                        );
+                        hello = true;
+                    }
+                    if client.app.world().resource::<Inbox>().1.is_some() {
+                        break;
+                    }
+                }
+                let received = clients[0].app.world().resource::<Inbox>();
+                assert!(received.0.iter().any(|message| matches!(message, ServerRoomMessage::Welcome { player: restored, reconnect, .. } if *restored == player && *reconnect != proof)));
+                let baseline = received.1.as_ref().expect("midmatch reconnect baseline");
+                assert_eq!(baseline.match_id, id);
+                let restored = baseline
+                    .heroes
+                    .iter()
+                    .find(|frame| frame.player == player)
+                    .unwrap();
+                assert_eq!(
+                    (
+                        Vec3::from_array(restored.position),
+                        restored.level,
+                        restored.xp,
+                        restored.skill_points
+                    ),
+                    saved
+                );
+                assert_eq!(baseline.towers.len(), 22);
+            }
+            if matches!(
+                server.world().resource::<Room>().lobby.roster().phase,
+                RoomPhase::Results { .. }
+            ) {
+                break;
+            }
+            if sequence % 120 == 0 {
+                for client in &mut clients {
+                    client.app.world_mut().resource_mut::<Inbox>().0.clear();
+                }
+            }
+        }
+        for _ in 0..20 {
+            cycle(&mut server, &mut clients);
+        }
+        if number == 2 {
+            assert!(clients.iter().all(|client| {
+                client
+                    .app
+                    .world()
+                    .resource::<Inbox>()
+                    .1
+                    .as_ref()
+                    .is_some_and(|frame| {
+                        frame.match_id == id && frame.last_input.is_some() && frame.time > 1.0
+                    })
+            }));
+            break;
+        }
+        assert!(took_anchor, "Tide did not capture the storm anchor");
+        for (title, observed) in [("opening", bridge_opened), ("closing", bridge_closed)] {
+            let tick = observed[0].expect("the first seat observed the bridge transition");
+            assert!(tick > 0);
+            assert_eq!(observed, [Some(tick); SEAT_COUNT], "bridge {title} tick");
+        }
+        let roster = server.world().resource::<Room>().lobby.roster();
+        let RoomPhase::Results { winner, .. } = roster.phase else {
+            let round = server.world().resource::<Room>().round.as_ref().unwrap();
+            panic!(
+                "no core defeat after {} ticks; tide positions {:?}; gale core {}; defenses {:?}",
+                elapsed,
+                round
+                    .sim
+                    .heroes()
+                    .filter(|hero| hero.team == crosswinds_sim::Team::Tide)
+                    .map(|hero| hero.position)
+                    .collect::<Vec<_>>(),
+                round.sim.gale_core,
+                defense
+                    .iter()
+                    .map(|(id, _)| (*id, round.sim.towers()[*id as usize].health))
+                    .collect::<Vec<_>>(),
+            );
+        };
+        assert_eq!(winner, Team::Tide);
+        let result = RoomPhase::Results {
+            match_id: id,
+            winner,
+        };
+        // The final state can span several UDP packets. Allow retransmission under loss.
+        for _ in 0..180 {
+            if clients.iter().all(|client| {
+                let inbox = client.app.world().resource::<Inbox>();
+                inbox.0.iter().any(|message| {
+                    matches!(message, ServerRoomMessage::Roster(roster) if roster.phase == result)
+                }) && inbox.1.as_ref().is_some_and(|snapshot| {
+                    snapshot.match_id == id && snapshot.cores[1].health == 0.0
+                })
+            }) {
+                break;
+            }
+            cycle(&mut server, &mut clients);
+        }
+        for client in &mut clients {
+            let inbox = client.app.world().resource::<Inbox>();
+            assert_eq!(inbox.0.iter().filter(|event| matches!(event, ServerRoomMessage::Roster(roster) if roster.phase == RoomPhase::Results { match_id: id, winner })).count(), 1);
+            assert_eq!(inbox.1.as_ref().unwrap().cores[1].health, 0.0);
+            send(client, ClientRoomMessage::ReturnToRoom);
+        }
+        for _ in 0..60 {
+            cycle(&mut server, &mut clients);
+            if server.world().resource::<Room>().lobby.roster().phase == RoomPhase::ReadyUp {
+                break;
+            }
+        }
+        assert_eq!(
+            server.world().resource::<Room>().lobby.roster().phase,
+            RoomPhase::ReadyUp
+        );
+    }
+}

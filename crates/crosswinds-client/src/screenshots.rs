@@ -60,7 +60,15 @@ impl Screenshots {
 
 pub(crate) fn cli() -> Command {
     Command::new("crosswinds-client")
-        .about("Play Crosswinds offline")
+        .about("Play Crosswinds")
+        .arg(
+            Arg::new("invite")
+                .long("invite")
+                .value_name("FILE")
+                .conflicts_with_all(["script", "script-file"])
+                .help("Join an online Campaign room using its seat invitation file.")
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
         .arg(
             Arg::new("screenshot")
                 .long("screenshot")
@@ -292,7 +300,9 @@ fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboa
         let height = pixels.height() as usize;
         let bytes = pixels
             .as_raw()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
             .collect::<Vec<_>>();
         clipboard.0.as_mut().unwrap().set_image(arboard::ImageData {

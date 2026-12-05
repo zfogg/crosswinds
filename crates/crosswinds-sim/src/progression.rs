@@ -8,6 +8,9 @@ impl MatchState {
         let enemy_xp = self.enemy.nearby_defeat_xp(&self.events);
         self.grant_xp(player_xp);
         self.enemy.gain_xp(enemy_xp);
+        for hero in &mut self.other_heroes {
+            hero.gain_xp(hero.nearby_defeat_xp(&self.events));
+        }
     }
 
     pub fn grant_xp(&mut self, amount: f32) {

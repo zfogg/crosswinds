@@ -5,4 +5,17 @@ edition.workspace = true
 
 [dependencies]
 crosswinds-sim.workspace = true
+crosswinds-protocol = { workspace = true, features = ["server", "simulation"] }
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+bevy_log = "0.20.1"
+bevy_time = "0.20.1"
+clap = { version = "4.6.10", features = ["derive"] }
+lightyear = { workspace = true, features = ["server"] }
+subtle = "2.6.1"
+
+[dev-dependencies]
+crosswinds-protocol = { workspace = true, features = ["client", "server"] }
+glam.workspace = true
+lightyear = { workspace = true, features = ["client", "server"] }
 

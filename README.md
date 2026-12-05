@@ -4,7 +4,9 @@ The bell on the far island rings just before the bridge comes in. You can see th
 
 Crosswinds is a third-person 3D MOBA set on islands held up by a dying storm. You fight from behind your hero, aiming attacks and spells across the same ground you’re trying to hold. Storm anchors can pull a crossing into place between two islands. For a little while, both teams have a new way through.
 
-The first playable build is an offline match on Gale Reach. Pick a hero, fight a bot and its minion waves, and push through three tower lines and two core guards. The roster includes a close-range anchor keeper, a ranged scout, and a storm caster.
+Play Campaign on Gale Reach in a private 5v5 room or practice offline against a bot. Pick a hero, fight for the lanes, and push through three tower lines and two core guards. The roster includes a close-range anchor keeper, a ranged scout, and a storm caster.
+
+See the [private Campaign guide](docs/private-campaign.md) to host a room, invite players, or measure a playtest.
 
 ## Development
 

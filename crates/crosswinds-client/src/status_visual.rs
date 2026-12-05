@@ -4,7 +4,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, prelude::*, render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use crosswinds_sim::{HeroId, MINION_MODEL_LIFT, Team};
+use crosswinds_sim::{CAMPAIGN_TEAM_SIZE, HeroId, MINION_MODEL_LIFT};
 
 use crate::{
     Game, PreviousPositions,
@@ -64,7 +64,7 @@ struct ShieldLooks {
 }
 
 #[derive(Component)]
-struct ShieldField(Team);
+struct ShieldField(usize);
 
 fn build_shields(
     mut commands: Commands,
@@ -78,10 +78,10 @@ fn build_shields(
         tint: Vec4::new(0.46, 0.40, 1.0, 1.0),
     });
     let field = meshes.add(Sphere::new(1.0).mesh().uv(40, 24));
-    for team in [Team::Tide, Team::Gale] {
+    for slot in 0..CAMPAIGN_TEAM_SIZE * 2 {
         commands.spawn((
             Name::new("Hero shield"),
-            ShieldField(team),
+            ShieldField(slot),
             Mesh3d(field.clone()),
             MeshMaterial3d(guard.clone()),
             Transform::from_scale(Vec3::new(0.83, 1.04, 0.83)),
@@ -106,16 +106,20 @@ fn sync_shields(
 ) {
     let in_match = screen.get().match_is_live() || *screen.get() == Screen::Results;
     for (field, mut transform, mut visibility, mut material) in &mut fields {
-        let (hero, previous) = if field.0 == game.0.hero.team {
-            (&game.0.hero, previous.hero)
-        } else {
-            (&game.0.enemy, previous.enemy)
+        let Some(hero) = game.0.heroes().nth(field.0) else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
         };
         if !in_match || hero.health <= 0.0 || hero.shield_amount() <= 0.0 {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        let here = previous.lerp(
+        let before = match field.0 {
+            0 => previous.hero,
+            1 => previous.enemy,
+            _ => Vec3::from_array(hero.previous_position().to_array()),
+        };
+        let here = before.lerp(
             Vec3::from_array(hero.position.to_array()),
             fixed.overstep_fraction(),
         );
@@ -140,12 +144,14 @@ fn draw_slows(
 ) {
     let blend = fixed.overstep_fraction();
     let phase = game.0.time * 1.8;
-    for (hero, previous) in [
-        (&game.0.hero, previous.hero),
-        (&game.0.enemy, previous.enemy),
-    ] {
+    for (index, hero) in game.0.heroes().enumerate() {
         if hero.health > 0.0 && hero.is_slowed() {
-            let center = previous.lerp(Vec3::from_array(hero.position.to_array()), blend);
+            let before = match index {
+                0 => previous.hero,
+                1 => previous.enemy,
+                _ => Vec3::from_array(hero.previous_position().to_array()),
+            };
+            let center = before.lerp(Vec3::from_array(hero.position.to_array()), blend);
             slow_bands(&mut gizmos, center - Vec3::Y * 0.70, 0.55, phase);
         }
     }

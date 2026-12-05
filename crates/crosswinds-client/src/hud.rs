@@ -218,9 +218,12 @@ fn refresh(
     settings: Res<ClientSettings>,
     mut labels: Query<(&Readout, &mut Text)>,
     mut meters: Query<(&Meter, &mut Node)>,
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     let game = &game.0;
-    let hero = &game.hero;
+    let hero = seats
+        .as_ref()
+        .map_or(&game.hero, |seats| seats.controlled(game));
     let threshold = hero.xp_goal();
     for (meter, mut node) in &mut meters {
         let ratio = match meter {
@@ -259,7 +262,7 @@ fn refresh(
                 let status = if hero.health <= 0.0 {
                     format!("Respawn {:.1}s", hero.respawn_time_remaining(game.time))
                 } else if hero.skill_points > 0 {
-                    format!("{} SP  Tab to rank", hero.skill_points)
+                    format!("{} SP", hero.skill_points)
                 } else {
                     format!("XP {:.0}/{threshold:.0}", hero.xp)
                 };
@@ -289,7 +292,7 @@ fn refresh(
                                 |rank| format!("Lv {}", rank.level),
                             )
                         } else if game
-                            .cast_view(0.0)
+                            .cast_view_for(hero.instance, 0.0)
                             .is_some_and(|cast| cast.ability == definition.id && cast.windup)
                         {
                             "Windup".to_owned()
@@ -335,9 +338,12 @@ fn rank_buttons(
     look: Res<ShoulderLook>,
     mut input: ResMut<PlayerInput>,
     mut buttons: RankButtons,
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
     for (button, hovered, pressed, mut node, mut color) in &mut buttons {
-        let hero = &game.0.hero;
         let Some((ability, _)) = hero.abilities().nth(button.0) else {
             continue;
         };
@@ -373,6 +379,10 @@ fn target_health(
     mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
     mut label: Query<&mut Text, With<TargetText>>,
     mut fill: Query<&mut Node, (With<TargetMeter>, Without<TargetPanel>)>,
+    (seats, online): (
+        Option<Res<crate::script::ScriptSeats>>,
+        Option<Res<crate::net::Online>>,
+    ),
 ) {
     let Ok((mut visible, mut root)) = root.single_mut() else {
         return;
@@ -387,10 +397,22 @@ fn target_health(
         root.justify_content = alignment;
         root.padding.left = Val::Px(if compact { 12.0 } else { 0.0 });
     }
-    let target = look
-        .captured
-        .then(|| crate::aim_at_reticle(&game.0, &look))
-        .and_then(|contact| contact.target);
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    let aiming_from_view = seats
+        .as_ref()
+        .is_none_or(|seats| seats.viewed(&game.0).instance == hero.instance);
+    let round = online.as_ref().and_then(|online| online.round.as_ref());
+    let target = (look.captured && aiming_from_view)
+        .then(|| crate::aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look))
+        .and_then(|contact| contact.target)
+        .and_then(|mut target| {
+            if let (TargetKind::Hero(id), Some(round)) = (target.kind, round) {
+                target.health = round.latest_hero(id.into())?.vitals?.health;
+            }
+            Some(target)
+        });
     visible.set_if_neq(if target.is_some() {
         Visibility::Visible
     } else {
@@ -402,7 +424,10 @@ fn target_health(
         return;
     };
     let name = match target.kind {
-        TargetKind::Hero => game.0.enemy.definition.name.as_str(),
+        TargetKind::Hero(id) => game
+            .0
+            .hero_instance(id)
+            .map_or("Enemy hero", |hero| hero.definition.name.as_str()),
         TargetKind::Minion => "Gale minion",
         TargetKind::Tower(TowerLine::Outer) => "Outer tower",
         TargetKind::Tower(TowerLine::Middle) => "Middle tower",
