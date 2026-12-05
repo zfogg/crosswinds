@@ -253,24 +253,13 @@ pub(super) fn exchange(
                 online.status = "Preparing Gale Reach…".into();
             }
             ServerRoomMessage::Roster(roster) => {
-                match roster.phase {
-                    RoomPhase::ReadyUp => {
-                        if online.round.take().is_some()
-                            || matches!(screen.get(), Screen::OnlineLoading)
-                        {
-                            online.loading = None;
-                            online.acked_load = None;
-                            next.set(Screen::OnlineRoom);
-                        }
-                    }
-                    RoomPhase::Results { winner, .. } => {
-                        view.0.0.outcome = match winner {
-                            Team::Tide => crosswinds_sim::MatchOutcome::TideVictory,
-                            Team::Gale => crosswinds_sim::MatchOutcome::GaleVictory,
-                        };
-                        next.set(Screen::Results);
-                    }
-                    _ => {}
+                if roster.phase == RoomPhase::ReadyUp
+                    && (online.round.take().is_some()
+                        || matches!(screen.get(), Screen::OnlineLoading))
+                {
+                    online.loading = None;
+                    online.acked_load = None;
+                    next.set(Screen::OnlineRoom);
                 }
                 online.roster = Some(roster);
             }
@@ -287,7 +276,6 @@ pub(super) fn exchange(
             let Some(hero) = round.local_pick() else {
                 continue;
             };
-            let outcome = view.0.0.outcome;
             view.0.0 = crosswinds_sim::MatchState::new(hero);
             round.present(&mut view.0.0, time.elapsed_secs_f64());
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
@@ -299,8 +287,6 @@ pub(super) fn exchange(
                 .is_some_and(|roster| matches!(roster.phase, RoomPhase::Results { .. }));
             if !at_results {
                 next.set(Screen::OnlineLoading);
-            } else {
-                view.0.0.outcome = outcome;
             }
         } else if let Some(round) = &mut online.round {
             round.push(snapshot, time.elapsed_secs_f64());
@@ -313,12 +299,26 @@ pub(super) fn exchange(
             round.push(snapshot, time.elapsed_secs_f64());
         }
     }
-    if *screen.get() != Screen::OnlineLoading || !crate::loading::match_frame_ready(frames) {
-        return;
-    }
     let Some(phase) = online.roster.as_ref().map(|roster| roster.phase) else {
         return;
     };
+    if let RoomPhase::Results { match_id, winner } = phase
+        && *screen.get() != Screen::Results
+        && let Some(round) = &mut online.round
+        && round.id == match_id
+        && round.has_defeated_core(winner)
+    {
+        round.present(&mut view.0.0, time.elapsed_secs_f64());
+        view.0.0.outcome = match winner {
+            Team::Tide => crosswinds_sim::MatchOutcome::TideVictory,
+            Team::Gale => crosswinds_sim::MatchOutcome::GaleVictory,
+        };
+        next.set(Screen::Results);
+        return;
+    }
+    if *screen.get() != Screen::OnlineLoading || !crate::loading::match_frame_ready(frames) {
+        return;
+    }
     match phase {
         RoomPhase::Loading { match_id } if online.acked_load != Some(match_id) => {
             online.acked_load = Some(match_id);

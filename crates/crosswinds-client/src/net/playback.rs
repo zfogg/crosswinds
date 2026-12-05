@@ -67,6 +67,15 @@ impl Playback {
             .map(|hero| hero.pick.into())
     }
 
+    pub(super) fn has_defeated_core(&self, winner: Team) -> bool {
+        self.snapshots.back().is_some_and(|snapshot| {
+            snapshot
+                .cores
+                .iter()
+                .any(|core| core.team != winner && core.health <= 0.0)
+        })
+    }
+
     pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) {
         let newest = self.snapshots.back().expect("baseline");
         if snapshot.match_id != self.id || snapshot.tick <= newest.tick {

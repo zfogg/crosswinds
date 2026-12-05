@@ -311,9 +311,6 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
             changed |= finished;
         }
     }
-    if changed || transition.is_some() {
-        broadcast(&room, &mut connections, [false; SEAT_COUNT], transition);
-    }
     let snapshot_hz = u64::from(room.snapshot_hz);
     let tick_hz = u64::from(MATCH_TICK_HZ);
     let snapshot_due = now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
@@ -334,6 +331,10 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
                 snapshots.send::<SnapshotChannel>(snapshot);
             }
         }
+    }
+    if changed || transition.is_some() {
+        // Deliver the final baseline before making Results actionable.
+        broadcast(&room, &mut connections, [false; SEAT_COUNT], transition);
     }
     if let Some(started) = started
         && let Some((id, minions)) = room

@@ -796,6 +796,24 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
             );
         };
         assert_eq!(winner, Team::Tide);
+        let result = RoomPhase::Results {
+            match_id: id,
+            winner,
+        };
+        // The final state can span several UDP packets. Allow retransmission under loss.
+        for _ in 0..180 {
+            if clients.iter().all(|client| {
+                let inbox = client.app.world().resource::<Inbox>();
+                inbox.0.iter().any(|message| {
+                    matches!(message, ServerRoomMessage::Roster(roster) if roster.phase == result)
+                }) && inbox.1.as_ref().is_some_and(|snapshot| {
+                    snapshot.match_id == id && snapshot.cores[1].health == 0.0
+                })
+            }) {
+                break;
+            }
+            cycle(&mut server, &mut clients);
+        }
         for client in &mut clients {
             let inbox = client.app.world().resource::<Inbox>();
             assert_eq!(inbox.0.iter().filter(|event| matches!(event, ServerRoomMessage::Roster(roster) if roster.phase == RoomPhase::Results { match_id: id, winner })).count(), 1);
