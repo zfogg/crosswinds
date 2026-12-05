@@ -1,0 +1,83 @@
+# Scripted play
+
+You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after Gale Reach loads. If you want it to begin a match, include the menu inputs too. `Enter` opens hero select, and `2` picks Sable with the current roster.
+
+## Run a script
+
+For a quick check, pass a single quoted value to `--script`. Use `|` between commands. Quoting the value keeps the shell from treating the pipes as pipelines.
+
+```sh
+cargo run -p crosswinds-client -- --script "Enter|2|key: w down|sleep: 2.5|key: w up|screenshot"
+```
+
+For anything you plan to keep or edit, use a UTF-8 file with one command per line.
+
+```sh
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.script
+```
+
+Choose one flag per launch. The client rejects a command line with both. Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+
+## Keys, mouse, and timing
+
+| Command | What it does |
+| --- | --- |
+| `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12` | Tap a key. A tap presses on one update and releases on the next. |
+| `key: w down`, `key: w up` | Hold a physical key until its release. The client uses your current bindings. |
+| `mouse move: x=587 y=612` | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
+| `mouse click: left` | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`. |
+| `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released. |
+| `sleep: 5.2` | Pause the script for 5.2 real-time seconds. The match and any background navigation keep running. |
+
+A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two keys together, use two `down` commands and release each explicitly. The script releases its remaining held inputs when it ends, and the game stays open.
+
+Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you share a script that uses pixel offsets for precise aiming, include the settings you used. For a route across the map, use world coordinates instead.
+
+## Navigate the map
+
+`navigate: x=-161.256 y=-58.189` walks to a point on the map. The two coordinates are world X and world Z, as seen from above. They are independent of the window resolution. This example leaves Tide's approach and heads to the Stormway junction.
+
+A plain `navigate` waits for the hero to arrive before the next command runs. The client follows the same A* navigation graph as the bot and steers with the normal movement rules. It samples progress every 0.6 simulation seconds and replans if the hero stalls or is displaced. Opening or closing the storm shortcut invalidates routes that depend on its previous state. If the hero dies en route or repeated replans fail, the script stops at that step.
+
+Add `async` when you want other commands to run while walking. Use `navigate: wait` where the next step needs the hero to be at the destination.
+
+```text
+Enter
+2
+screenshot
+navigate: x=-161.256 y=-58.189 async
+sleep: 3
+screenshot
+navigate: wait
+screenshot
+navigate: x=-178.533 y=-219.822
+screenshot
+```
+
+The second capture is taken during the walk. The third marks arrival at Stormway, and the last shows the route into High Road. If navigation has already arrived, `navigate: wait` continues immediately. A new `navigate` replaces the current destination. While an async route is active, the route controls movement and you can still move the camera or fire. Even if you omit the final wait, the route keeps running after the last command.
+
+When you pick coordinates, start with a known landmark on a lane. A point over open water or inside a wall may be unreachable. The bundled [walk.script](../share/scripts/examples/walk.script) includes a loop near the Tide base and a longer run between two lanes.
+
+## Combat and respawns
+
+`engage: bot`, `engage: minion`, and `engage: tower` approach and attack a target using the hero's usual range, windup, damage, and cooldowns. The script advances only when the player is credited with the kill. Navigate to the fight first and use `engage` to finish it.
+
+- [bot-combat.script](../share/scripts/examples/bot-combat.script) meets the enemy hero on Stormway and takes a screenshot after the kill.
+- [kill-minions.script](../share/scripts/examples/kill-minions.script) last-hits three enemy minions, then destroys the outer tower.
+- Use `wait for: death` to wait until the player is down. Follow it with `screenshot` to capture the death state, or with `wait for: respawn` to continue from base.
+
+## Save screenshots
+
+Put `screenshot` after the action you want to see. For a projectile in flight, add a short sleep after the attack input so the windup has time to finish. For arrival, take the screenshot after a blocking `navigate` or `navigate: wait`.
+
+You can use scheduled captures in the same run. In this example, one PNG comes from the first rendered match tick, another comes 2.5 seconds later, and the script saves its own numbered PNGs.
+
+```sh
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
+```
+
+All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
+
+## Troubleshooting
+
+If a script seems stuck, first check whether it is still loading, waiting for a route, or waiting for a combat result. Set `RUST_LOG=info` to log completed goals, kills, and screenshot paths. The “Game script failed” message includes the goal and the hero's position. A route failure prevents later commands from running, so a post-arrival screenshot only appears when the route actually finishes.
