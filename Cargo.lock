@@ -3161,6 +3161,7 @@ dependencies = [
  "blake3",
  "clap",
  "crosswinds-protocol",
+ "dotenvy",
  "serde",
  "serde_json",
  "skillratings",

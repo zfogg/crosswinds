@@ -1,4 +1,11 @@
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{ErrorKind, Read},
+    net::Ipv4Addr,
+    path::Path,
+    time::Duration,
+};
 
 use crosswinds_matchmaker::storage;
 use sqlx::{
@@ -89,8 +96,34 @@ async fn connect(options: PgConnectOptions, schema: &str) -> sqlx::Result<PgPool
 }
 
 fn check_configuration() -> TestResult {
-    // Inspect exported variables for mistakes. The connection always uses the
-    // fixed Compose database and never loads dotenv files.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize()?;
+    let workspace = manifest.join("../..").canonicalize()?;
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    let mut directories = BTreeSet::from([cwd.as_path(), workspace.as_path()]);
+    directories.extend(
+        manifest
+            .ancestors()
+            .take_while(|dir| dir.starts_with(&workspace)),
+    );
+    directories.extend(
+        cwd.ancestors()
+            .take_while(|dir| dir.starts_with(&workspace)),
+    );
+    for directory in directories {
+        for name in [".env", ".env.local"] {
+            let path = directory.join(name);
+            match File::open(&path) {
+                Ok(file) => check_dotenv(&path, file)?,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("Cannot check {}: {error}", path.display()).into());
+                }
+            }
+        }
+    }
+
+    // All configuration is checked for mistakes. The connection still uses
+    // the fixed Compose database and never imports dotenv values.
     for variable in [DATABASE_NAME_VARIABLE, "PGDATABASE"] {
         let Some(name) = std::env::var_os(variable) else {
             continue;
@@ -109,4 +142,44 @@ fn check_configuration() -> TestResult {
         return Err("Unset DATABASE_URL before running database tests. Tests use the Compose crosswinds_test database.".into());
     }
     Ok(())
+}
+
+fn check_dotenv(path: &Path, contents: impl Read) -> TestResult {
+    for entry in dotenvy::from_read_iter(contents) {
+        let (key, value) = entry.map_err(|_| format!("Cannot parse {}", path.display()))?;
+        if key == DATABASE_NAME_VARIABLE && value != TEST_DATABASE {
+            return Err(format!(
+                "{DATABASE_NAME_VARIABLE} in {} must be {TEST_DATABASE} for tests",
+                path.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dotenv_database_names_must_match_the_fixed_test_database() {
+    for filename in [".env", ".env.local"] {
+        let path = Path::new(filename);
+        for valid in [
+            "",
+            "# CROSSWINDS_DATABASE_NAME=crosswinds\n",
+            "export CROSSWINDS_DATABASE_NAME='crosswinds_test'\n",
+        ] {
+            check_dotenv(path, valid.as_bytes()).unwrap();
+        }
+        for invalid in [
+            "CROSSWINDS_DATABASE_NAME=crosswinds\n",
+            "CROSSWINDS_DATABASE_NAME=\n",
+            "CROSSWINDS_DATABASE_NAME=crosswinds\nCROSSWINDS_DATABASE_NAME=crosswinds_test\n",
+        ] {
+            let error = check_dotenv(path, invalid.as_bytes()).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("in {filename} must be crosswinds_test"))
+            );
+        }
+    }
 }
