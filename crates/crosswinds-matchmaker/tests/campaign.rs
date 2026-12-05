@@ -56,6 +56,33 @@ fn an_incompatible_oldest_does_not_block_two_balanced_teams() {
     assert!(!pair.tickets.contains(&tickets[0].id));
 }
 
+#[test]
+fn waiting_widens_skill_and_keeps_a_party_and_its_ping_cap_intact() {
+    let mut second = player(2, 1, 45);
+    second.entry.secondary = Some(2);
+    let first = pairing::Ticket {
+        id: Uuid::from_u128(100),
+        queued_at: 10,
+        players: vec![player(1, 1, 40), second],
+    };
+    let mut tickets = vec![first];
+    for (index, role) in [3, 4, 5, 1, 2, 3, 4, 5].into_iter().enumerate() {
+        let mut member = player(3 + index as u128, role, 30);
+        member.rating = 50.0;
+        tickets.push(pairing::Ticket {
+            id: Uuid::from_u128(101 + index as u128),
+            queued_at: 20,
+            players: vec![member],
+        });
+    }
+    assert!(pairing::find(&tickets, 25).is_none());
+    let pair = pairing::find(&tickets, 120).expect("wait widens skill range");
+    assert_eq!(&pair.seats[..2], &[Uuid::from_u128(1), Uuid::from_u128(2)]);
+    assert_eq!((pair.primary_roles, pair.secondary_roles), (9, 1));
+    tickets[0].players[1].entry.max_ping_ms = 44;
+    assert!(pairing::find(&tickets, 1_000).is_none());
+}
+
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "requires a disposable PostgreSQL database with CREATE DATABASE access"]
 async fn campaign_reservations_survive_retry_decline_and_expiration(

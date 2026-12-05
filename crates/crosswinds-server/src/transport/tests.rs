@@ -1061,7 +1061,7 @@ impl CampaignDriver {
             attack_held: target.is_some(),
             action: if hero.skill_points > 0 {
                 Some(Action::RankUp(AbilitySlot::First))
-            } else if target.is_some() && sequence % 4 == 0 {
+            } else if target.is_some() && sequence.is_multiple_of(4) {
                 Some(Action::Cast(AbilitySlot::First))
             } else {
                 None
