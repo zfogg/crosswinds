@@ -74,6 +74,9 @@ const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
 #[derive(Component)]
 struct Overlay;
 
+pub(crate) const MATCH_MENU_PANEL: Color = Color::srgba(0.025, 0.065, 0.09, 0.70);
+pub(crate) const MATCH_MENU_VEIL: Color = Color::srgba(0.02, 0.05, 0.08, 0.24);
+
 pub(crate) struct MatchMenu;
 
 impl Plugin for MatchMenu {
@@ -119,7 +122,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         Screen::Paused => {
             actions.push((Action::Resume, "Esc", "Back to game".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
-            actions.push((Action::Title, "", "Exit game".into()));
+            actions.push((Action::Title, "", "Exit match".into()));
             actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
             ("Match paused", "")
         }
@@ -135,10 +138,8 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         }
         Screen::Playing => return,
     };
-    let veil = if matches!(
-        screen.get(),
-        Screen::Title | Screen::Heroes | Screen::Paused
-    ) {
+    let paused = *screen.get() == Screen::Paused;
+    let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
         1.0
@@ -154,7 +155,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: if *screen.get() == Screen::Paused {
+                justify_content: if paused {
                     JustifyContent::Center
                 } else {
                     JustifyContent::Start
@@ -162,7 +163,11 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
+            BackgroundColor(if paused {
+                MATCH_MENU_VEIL
+            } else {
+                Color::srgba(0.02, 0.05, 0.08, veil)
+            }),
         ))
         .with_children(|root| {
             root.spawn((
@@ -174,7 +179,11 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                     padding: UiRect::all(Val::Px(22.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+                BackgroundColor(if paused {
+                    MATCH_MENU_PANEL
+                } else {
+                    Color::srgb(0.035, 0.105, 0.15)
+                }),
             ))
             .with_children(|panel| {
                 panel.spawn((

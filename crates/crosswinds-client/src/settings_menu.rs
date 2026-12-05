@@ -1,6 +1,6 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
-    menu::Screen,
+    menu::{MATCH_MENU_PANEL, MATCH_MENU_VEIL, Screen},
     settings::{ClientSettings, DisplayMode, PlayerSettings},
 };
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
@@ -195,7 +195,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
         .spawn((
             SettingsOverlay,
             GlobalZIndex(20),
-            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.24)),
+            BackgroundColor(MATCH_MENU_VEIL),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -209,7 +209,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
         .with_children(|overlay| {
             overlay
                 .spawn((
-                    BackgroundColor(Color::srgba(0.025, 0.065, 0.09, 0.70)),
+                    BackgroundColor(MATCH_MENU_PANEL),
                     Node {
                         width: Val::Percent(100.0),
                         max_width: Val::Px(576.0),
