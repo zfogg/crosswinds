@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, net::Ipv4Addr, path::Path, time::Duration};
+use std::{net::Ipv4Addr, time::Duration};
 
 use crosswinds_matchmaker::storage;
 use sqlx::{
@@ -89,19 +89,8 @@ async fn connect(options: PgConnectOptions, schema: &str) -> sqlx::Result<PgPool
 }
 
 fn check_configuration() -> TestResult {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace = manifest.join("../..");
-    let directories = BTreeSet::from([
-        workspace.canonicalize()?,
-        manifest.canonicalize()?,
-        std::env::current_dir()?.canonicalize()?,
-    ]);
-    for directory in directories {
-        for file in [".env", ".env.local"] {
-            reject_dotenv_database_name(&directory.join(file))?;
-        }
-    }
-
+    // Inspect exported variables for mistakes. The connection always uses the
+    // fixed Compose database and never loads dotenv files.
     for variable in [DATABASE_NAME_VARIABLE, "PGDATABASE"] {
         let Some(name) = std::env::var_os(variable) else {
             continue;
@@ -118,27 +107,6 @@ fn check_configuration() -> TestResult {
     }
     if std::env::var_os("DATABASE_URL").is_some() {
         return Err("Unset DATABASE_URL before running database tests. Tests use the Compose crosswinds_test database.".into());
-    }
-    Ok(())
-}
-
-fn reject_dotenv_database_name(path: &Path) -> TestResult {
-    let entries = match dotenvy::from_path_iter(path) {
-        Ok(entries) => entries,
-        Err(dotenvy::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(());
-        }
-        Err(_) => return Err(format!("Could not check {}", path.display()).into()),
-    };
-    for entry in entries {
-        let (key, _) = entry.map_err(|_| format!("Could not check {}", path.display()))?;
-        if key == DATABASE_NAME_VARIABLE {
-            return Err(format!(
-                "{DATABASE_NAME_VARIABLE} in {} is forbidden for database tests. Remove the entry and rerun.",
-                path.display()
-            )
-            .into());
-        }
     }
     Ok(())
 }
