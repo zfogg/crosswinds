@@ -16,10 +16,13 @@ license = "MIT"
 bevy = { version = "0.20.1", features = ["bevy_audio", "vorbis"] }
 avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32"] }
 bevy_ecs = "0.20.1"
+bevy_app = "0.20.1"
 bevy_math = "0.20.1"
 parry3d = "0.31.1"
 pathfinding = "4.16"
 crosswinds-sim = { path = "crates/crosswinds-sim" }
+crosswinds-protocol = { path = "crates/crosswinds-protocol" }
+lightyear = { version = "0.31.0", default-features = false, features = ["std", "netcode", "udp"] }
 serde = { version = "1.0", features = ["derive"] }
 ron = "0.12.3"
 glam = "0.33.12"

@@ -74,6 +74,7 @@ pub enum ServerRoomMessage {
     Welcome {
         player: PlayerId,
         reconnect: [u8; 32],
+        reconnect_ticket: Vec<u8>,
     },
     Incompatible(Incompatible),
     JoinDenied,
