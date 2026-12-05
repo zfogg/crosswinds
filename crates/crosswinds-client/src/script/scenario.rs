@@ -447,6 +447,7 @@ mod tests {
     #[test]
     fn kills_minions_and_the_outer_tower() {
         let game = example("kill-minions");
+        assert!(game.hero.stats.minion_kills > 0);
         assert!(
             game.towers()
                 .iter()

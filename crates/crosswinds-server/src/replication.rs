@@ -294,4 +294,36 @@ mod tests {
         assert!(enemy_view.heroes.iter().any(|hero| hero.player == enemy));
         assert_eq!(enemy_view.events.len(), 3);
     }
+
+    #[test]
+    fn scoreboard_visibility_uses_the_viewers_team_at_each_snapshot() {
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let team = crosswinds_sim::Team::Tide;
+        let ally = crosswinds_sim::TeamRole::Support.hero(team);
+        let enemy = round.sim.enemy.instance.into();
+        let viewer = round.sim.hero.instance.into();
+        let visibility = Visibility::default();
+        let enemy_scouted = |round: &LiveRound, tick| {
+            visibility
+                .snapshot(round, viewer, tick, None)
+                .heroes
+                .into_iter()
+                .find(|hero| hero.player == enemy)
+                .unwrap()
+                .scouted
+        };
+        let opposing_base = round.sim.enemy.position;
+        assert!(!enemy_scouted(&round, 1));
+        round.sim.hero.position.x += 100.0;
+        round.sim.enemy.position = round.sim.hero_instance(ally).unwrap().position;
+        assert!(enemy_scouted(&round, 2));
+        round.sim.enemy.position = opposing_base;
+        assert!(!enemy_scouted(&round, 3));
+    }
 }

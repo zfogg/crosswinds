@@ -45,6 +45,6 @@ cargo test --locked -p crosswinds-server ten_udp_clients -- --nocapture
 
 The loopback test drives join, load, storm bridge opening and closing, a midmatch reconnect, core defeat, and a rematch. Set `CROSSWINDS_PLAYTEST_NETWORK=1` for a real-time run with 50 ms of added latency in each direction, jitter, and 2% packet loss. A real-time run takes several minutes.
 
-In a ten-seat Linux container run with up to 126 active minions, the highest logged p95 was 0.93 ms. One of 5,688 measured gameplay ticks exceeded the 16.67 ms processing budget, with a maximum of 26.27 ms. Near the end of the round, encrypted UDP payload averaged 4.5–4.6 kB/s into the server and about 119 kB/s out per seat. The tick timer measures server gameplay and snapshot preparation, and the bandwidth sample measures UDP payload.
+In the ten-seat Linux container run after adding scoreboard state, the server handled up to 126 active minions. The highest logged p95 was 0.54 ms and the maximum was 5.40 ms. None of the 5,697 measured gameplay ticks exceeded the 16.67 ms processing budget. Near the end of the round, encrypted UDP payload averaged 4.4–4.6 kB/s into the server and about 120 kB/s out per seat. The tick timer measures server gameplay and snapshot preparation, and the bandwidth sample measures UDP payload.
 
 For a desktop feel check under the same network conditions, check strafe and dash response, whether the bridge closes on the same tick across clients, and whether reconnecting restores tower, core, and hero state.
