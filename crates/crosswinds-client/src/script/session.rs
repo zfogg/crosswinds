@@ -139,6 +139,8 @@ fn mouse_destinations(screen: Screen) -> &'static [Screen] {
         Screen::Playing => &[Screen::Playing],
         Screen::Loading => &[Screen::Loading],
         Screen::LoadFailed => &[Screen::LoadFailed],
+        Screen::OnlineRoom => &[Screen::OnlineRoom, Screen::Title],
+        Screen::OnlineLoading => &[Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],
     }
 }
 

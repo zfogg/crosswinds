@@ -1,0 +1,316 @@
+use std::{path::PathBuf, time::Duration};
+
+use bevy::prelude::*;
+use crosswinds_protocol::{
+    Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
+    RoomRoster, ServerRoomMessage, Snapshot, Team,
+};
+use lightyear::{
+    netcode::ConnectToken,
+    prelude::client::{NetcodeClient, NetcodeConfig},
+    prelude::{
+        Authentication, Connect, Connected, Disconnect, Disconnected, LocalAddr, MessageReceiver,
+        MessageSender, PeerAddr, UdpIo,
+    },
+};
+
+use crate::{Game, PreviousPositions, ShoulderLook, menu::Screen, positions};
+
+use super::playback::Playback;
+
+#[derive(Resource)]
+pub(crate) struct Online {
+    pub(crate) invite: Option<PathBuf>,
+    pub(crate) status: String,
+    pub(crate) player: Option<PlayerId>,
+    pub(crate) roster: Option<RoomRoster>,
+    pub(crate) round: Option<Playback>,
+    pub(crate) outgoing: Vec<ClientRoomMessage>,
+    pub(crate) link: Option<Entity>,
+    rejoin: Option<Rejoin>,
+    hello_sent: bool,
+    loading: Option<MatchId>,
+    acked_load: Option<MatchId>,
+    started: Duration,
+    next_attempt: Option<Duration>,
+    initial_launch: bool,
+    leaving: bool,
+}
+
+struct Rejoin {
+    proof: [u8; 32],
+    ticket: Vec<u8>,
+}
+
+impl Online {
+    pub(crate) fn new(invite: Option<PathBuf>) -> Self {
+        let initial_launch = invite.is_some();
+        Self {
+            invite,
+            status: String::new(),
+            player: None,
+            roster: None,
+            round: None,
+            outgoing: Vec::new(),
+            link: None,
+            rejoin: None,
+            hello_sent: false,
+            loading: None,
+            acked_load: None,
+            started: Duration::ZERO,
+            next_attempt: None,
+            initial_launch,
+            leaving: false,
+        }
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.leaving = true;
+        self.round = None;
+        self.roster = None;
+        self.player = None;
+        self.rejoin = None;
+        self.loading = None;
+        self.acked_load = None;
+        self.outgoing.clear();
+        self.next_attempt = None;
+        self.status.clear();
+    }
+}
+
+pub(super) fn connect(
+    mut commands: Commands,
+    mut online: ResMut<Online>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    time: Res<Time<Real>>,
+    peers: Query<(Entity, &PeerAddr), (With<NetcodeClient>, Without<LocalAddr>)>,
+) {
+    for (entity, addr) in &peers {
+        let local = if addr.0.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        commands
+            .entity(entity)
+            .insert(LocalAddr(local.parse().expect("wildcard socket address")));
+        commands.trigger(Connect { entity });
+    }
+    if std::mem::take(&mut online.leaving)
+        && let Some(entity) = online.link.take()
+    {
+        commands.trigger(Disconnect { entity });
+    }
+    if online.initial_launch && *screen.get() == Screen::Title {
+        online.initial_launch = false;
+        next.set(Screen::OnlineRoom);
+    }
+    if !matches!(screen.get(), Screen::OnlineRoom | Screen::OnlineLoading) || online.link.is_some()
+    {
+        return;
+    }
+    let bytes = if let Some(path) = online.invite.take() {
+        match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                online.status = format!("Could not open the invitation. {error}");
+                return;
+            }
+        }
+    } else if online.next_attempt.is_some_and(|at| time.elapsed() >= at) {
+        online.next_attempt = None;
+        let Some(rejoin) = &online.rejoin else { return };
+        rejoin.ticket.clone()
+    } else {
+        return;
+    };
+    let client = ConnectToken::try_from_bytes(&bytes).ok().and_then(|token| {
+        NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).ok()
+    });
+    let Some(client) = client else {
+        online.status = "The invitation file is invalid.".into();
+        return;
+    };
+    online.started = time.elapsed();
+    online.hello_sent = false;
+    online.status = if online.rejoin.is_some() {
+        "Reconnecting…".into()
+    } else {
+        "Connecting…".into()
+    };
+    online.link = Some(commands.spawn((client, UdpIo::default())).id());
+}
+
+type LinkMessages<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Has<Connected>,
+        Has<Disconnected>,
+        Option<&'static mut MessageSender<ClientRoomMessage>>,
+        Option<&'static mut MessageReceiver<ServerRoomMessage>>,
+        Option<&'static mut MessageReceiver<Baseline>>,
+        Option<&'static mut MessageReceiver<Snapshot>>,
+    ),
+>;
+
+pub(super) fn exchange(
+    mut commands: Commands,
+    mut online: ResMut<Online>,
+    time: Res<Time<Real>>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    frames: Option<Res<crate::loading::MatchFrames>>,
+    mut view: (
+        ResMut<Game>,
+        ResMut<ShoulderLook>,
+        ResMut<PreviousPositions>,
+    ),
+    mut links: LinkMessages,
+) {
+    let Some(entity) = online.link else { return };
+    let Ok((connected, disconnected, mut send, mut messages, mut baselines, mut snapshots)) =
+        links.get_mut(entity)
+    else {
+        return;
+    };
+    if !connected {
+        let elapsed = time.elapsed().saturating_sub(online.started);
+        if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
+            commands.entity(entity).despawn();
+            online.link = None;
+            online.status = "Connection lost. Reconnecting…".into();
+            if online.rejoin.is_some() {
+                online.next_attempt = Some(time.elapsed() + Duration::from_secs(1));
+            } else {
+                online.status = "Could not reach the Campaign host.".into();
+            }
+            if online.round.is_some() {
+                next.set(Screen::OnlineLoading);
+            }
+        }
+        return;
+    }
+    let Some(ref mut send) = send else { return };
+    if !online.hello_sent {
+        send.send::<RoomChannel>(ClientRoomMessage::Hello {
+            compatibility: Compatibility::current(),
+            reconnect: online.rejoin.as_ref().map(|grant| grant.proof),
+        });
+        online.hello_sent = true;
+    }
+    for message in online.outgoing.drain(..) {
+        send.send::<RoomChannel>(message);
+    }
+
+    for message in messages.iter_mut().flat_map(|receiver| receiver.receive()) {
+        match message {
+            ServerRoomMessage::Welcome {
+                player,
+                reconnect,
+                reconnect_ticket,
+            } => {
+                online.player = Some(player);
+                online.rejoin = Some(Rejoin {
+                    proof: reconnect,
+                    ticket: reconnect_ticket,
+                });
+                online.status = "Connected".into();
+            }
+            ServerRoomMessage::Incompatible(reason) => {
+                commands.trigger(Disconnect { entity });
+                online.link = None;
+                online.rejoin = None;
+                online.status =
+                    format!("The invitation is for a different Crosswinds build. {reason:?}");
+            }
+            ServerRoomMessage::JoinDenied => {
+                commands.trigger(Disconnect { entity });
+                online.link = None;
+                online.rejoin = None;
+                online.status =
+                    "The seat is unavailable. Ask the host for a fresh invitation.".into();
+                online.round = None;
+                next.set(Screen::OnlineRoom);
+            }
+            ServerRoomMessage::Load { match_id, .. } => {
+                online.loading = Some(match_id);
+                online.acked_load = None;
+                online.status = "Preparing Gale Reach…".into();
+            }
+            ServerRoomMessage::Roster(roster) => {
+                match roster.phase {
+                    RoomPhase::ReadyUp => {
+                        if online.round.take().is_some()
+                            || matches!(screen.get(), Screen::OnlineLoading)
+                        {
+                            online.loading = None;
+                            online.acked_load = None;
+                            next.set(Screen::OnlineRoom);
+                        }
+                    }
+                    RoomPhase::Results { winner, .. } => {
+                        view.0.0.outcome = match winner {
+                            Team::Tide => crosswinds_sim::MatchOutcome::TideVictory,
+                            Team::Gale => crosswinds_sim::MatchOutcome::GaleVictory,
+                        };
+                        next.set(Screen::Results);
+                    }
+                    _ => {}
+                }
+                online.roster = Some(roster);
+            }
+        }
+    }
+
+    for Baseline(snapshot) in baselines.iter_mut().flat_map(|receiver| receiver.receive()) {
+        let Some(player) = online.player else {
+            continue;
+        };
+        if online.loading == Some(snapshot.match_id) {
+            online.loading = None;
+            let mut round = Playback::new(snapshot, player, time.elapsed_secs_f64());
+            let Some(hero) = round.local_pick() else {
+                continue;
+            };
+            view.0.0 = crosswinds_sim::MatchState::new(hero);
+            round.present(&mut view.0.0, time.elapsed_secs_f64());
+            *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
+            *view.2 = positions(&view.0.0);
+            online.round = Some(round);
+            let at_results = online
+                .roster
+                .as_ref()
+                .is_some_and(|roster| matches!(roster.phase, RoomPhase::Results { .. }));
+            if !at_results {
+                next.set(Screen::OnlineLoading);
+            }
+        } else if let Some(round) = &mut online.round {
+            round.push(snapshot, time.elapsed_secs_f64());
+            round.present(&mut view.0.0, time.elapsed_secs_f64());
+            *view.2 = positions(&view.0.0);
+        }
+    }
+    for snapshot in snapshots.iter_mut().flat_map(|receiver| receiver.receive()) {
+        if let Some(round) = &mut online.round {
+            round.push(snapshot, time.elapsed_secs_f64());
+        }
+    }
+    if *screen.get() != Screen::OnlineLoading || !crate::loading::match_frame_ready(frames) {
+        return;
+    }
+    let Some(phase) = online.roster.as_ref().map(|roster| roster.phase) else {
+        return;
+    };
+    match phase {
+        RoomPhase::Loading { match_id } if online.acked_load != Some(match_id) => {
+            online.acked_load = Some(match_id);
+            send.send::<RoomChannel>(ClientRoomMessage::Loaded(match_id));
+            online.status = "Waiting for the other players…".into();
+        }
+        RoomPhase::Scheduled { .. } => online.status = "Starting Campaign…".into(),
+        RoomPhase::Playing { .. } if connected => next.set(Screen::Playing),
+        _ => {}
+    }
+}

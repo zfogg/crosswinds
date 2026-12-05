@@ -60,7 +60,14 @@ impl Screenshots {
 
 pub(crate) fn cli() -> Command {
     Command::new("crosswinds-client")
-        .about("Play Crosswinds offline")
+        .about("Play Crosswinds")
+        .arg(
+            Arg::new("invite")
+                .long("invite")
+                .value_name("FILE")
+                .help("Join an online Campaign room using its seat invitation file.")
+                .value_parser(clap::value_parser!(PathBuf)),
+        )
         .arg(
             Arg::new("screenshot")
                 .long("screenshot")

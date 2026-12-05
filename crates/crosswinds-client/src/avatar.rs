@@ -7,7 +7,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfMaterialName, prelude::*,
     world_serialization::WorldInstanceReady,
 };
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, HeroInstanceId, Team};
 
 use crate::{
     Actor, Game, PreviousPositions,
@@ -46,6 +46,63 @@ impl Plugin for HeroArt {
 
 #[derive(Component)]
 pub(crate) struct Avatar(pub HeroId);
+
+#[derive(Component)]
+pub(crate) struct NetworkAvatar(HeroInstanceId, Team);
+
+pub(crate) fn sync_network_avatars(
+    mut commands: Commands,
+    online: Res<crate::net::Online>,
+    game: Res<Game>,
+    assets: Res<AssetServer>,
+    existing: Query<(Entity, &NetworkAvatar, &Avatar)>,
+) {
+    if online.round.is_none() {
+        for (entity, _, _) in &existing {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
+    for (entity, marker, avatar) in &existing {
+        if !game
+            .0
+            .hero_instance(marker.0)
+            .is_some_and(|hero| hero.definition.id == avatar.0 && hero.team == marker.1)
+        {
+            commands.entity(entity).despawn();
+        }
+    }
+    for hero in game.0.heroes() {
+        if existing.iter().any(|(_, marker, avatar)| {
+            marker.0 == hero.instance && marker.1 == hero.team && avatar.0 == hero.definition.id
+        }) {
+            continue;
+        }
+        let id = hero.definition.id;
+        let (_, path, _) = MODELS
+            .iter()
+            .find(|model| model.0 == id)
+            .expect("hero model");
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("embedded://{path}")));
+        let actor = if hero.instance == game.0.hero.instance {
+            Actor::Player
+        } else {
+            Actor::Remote(hero.instance)
+        };
+        commands
+            .spawn((
+                Avatar(id),
+                actor,
+                NetworkAvatar(hero.instance, hero.team),
+                WorldAssetRoot(scene),
+                InitialScene::default(),
+                Transform::from_translation(Vec3::from_array(hero.position.to_array())),
+                Visibility::Hidden,
+            ))
+            .observe(bind_scene)
+            .observe(scene_ready);
+    }
+}
 
 #[derive(Component)]
 pub(crate) struct Joint {
@@ -117,12 +174,12 @@ fn bind_scene(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
-    actors: Query<(&Actor, &Avatar)>,
+    actors: Query<(&Actor, &Avatar, Option<&NetworkAvatar>)>,
     nodes: Query<(&Name, &Transform)>,
     surfaces: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Ok((actor, avatar)) = actors.get(ready.entity) else {
+    let Ok((actor, avatar, network)) = actors.get(ready.entity) else {
         return;
     };
     let mut joints = 0;
@@ -139,8 +196,9 @@ fn bind_scene(
             });
             joints += 1;
         }
-        if matches!(actor, Actor::Enemy)
-            && let Ok((handle, name)) = surfaces.get(entity)
+        if network.map_or(matches!(actor, Actor::Enemy), |network| {
+            network.1 == Team::Gale
+        }) && let Ok((handle, name)) = surfaces.get(entity)
             && let Some(material) = gale_material(&mut materials, &mut recolored, handle, &name.0)
         {
             commands.entity(entity).insert(MeshMaterial3d(material));
@@ -199,25 +257,35 @@ pub(crate) fn animate_joints(
         now.hero.distance(previous.hero),
         now.enemy.distance(previous.enemy),
     ];
-    let cast = game.0.cast_view(seconds_before_tick);
     for (joint, mut transform) in &mut joints {
         let Ok(actor) = avatars.get(joint.owner) else {
             continue;
         };
-        let (travel, attack) = match actor {
-            Actor::Player => (meters[0], game.0.hero.attack_pose(seconds_before_tick)),
-            Actor::Enemy => (meters[1], game.0.enemy.attack_pose(seconds_before_tick)),
+        let (state, travel) = match *actor {
+            Actor::Player => (&game.0.hero, meters[0]),
+            Actor::Enemy => (&game.0.enemy, meters[1]),
+            Actor::Remote(id) => {
+                let Some(state) = game.0.hero_instance(id) else {
+                    continue;
+                };
+                (
+                    state,
+                    state.previous_position().distance(state.position).min(0.15),
+                )
+            }
         };
+        let cast = game.0.cast_view_for(state.instance, seconds_before_tick);
+        let attack = state.attack_pose(seconds_before_tick);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let turn = match joint.kind {
             Motion::Leg => Quat::from_rotation_x(stride * 0.60),
             Motion::Arm => {
-                if let (Actor::Player, Some(cast)) = (actor, cast) {
+                if let Some(cast) = cast {
                     let (pitch, yaw) = match cast.ability {
                         AbilityId::BrannGuardStance | AbilityId::IoneShield => {
                             (1.15, -0.45 * joint.side)
                         }
-                        _ => match game.0.hero.definition.id {
+                        _ => match state.definition.id {
                             HeroId::Brann => (0.6 * joint.side, 0.75),
                             HeroId::Sable => (1.25 + joint.side * 0.30, -0.25 * joint.side),
                             HeroId::Ione => (0.95, 0.53 * joint.side),

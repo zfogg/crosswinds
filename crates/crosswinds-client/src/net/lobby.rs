@@ -1,0 +1,287 @@
+use std::path::PathBuf;
+
+use bevy::{
+    picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button,
+    window::FileDragAndDrop,
+};
+use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
+use crosswinds_sim::HeroDefinition;
+
+use super::Online;
+use crate::menu::Screen;
+
+#[derive(Component)]
+pub(super) struct RoomOverlay;
+
+#[derive(Component)]
+pub(super) struct RoomStatus;
+
+#[derive(Component)]
+pub(super) struct RosterColumn(Team);
+
+#[derive(Clone, Copy, Component)]
+pub(super) enum Control {
+    Paste,
+    Pick(HeroPick),
+    Ready,
+    Leave,
+}
+
+#[derive(Component)]
+pub(super) struct ReadyLabel;
+
+type RoomButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Control,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
+        &'static mut BackgroundColor,
+        &'static mut Node,
+    ),
+>;
+
+pub(super) fn update(
+    mut commands: Commands,
+    mut online: ResMut<Online>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut drop_files: MessageReader<FileDragAndDrop>,
+    roots: Query<Entity, With<RoomOverlay>>,
+    mut text: ParamSet<(
+        Query<&mut Text, With<RoomStatus>>,
+        Query<(&RosterColumn, &mut Text)>,
+        Query<&mut Text, With<ReadyLabel>>,
+    )>,
+    mut controls: RoomButtons,
+) {
+    if !matches!(screen.get(), Screen::OnlineRoom | Screen::OnlineLoading) {
+        for entity in &roots {
+            commands.entity(entity).despawn();
+        }
+        drop_files.clear();
+        return;
+    }
+    if roots.is_empty() {
+        spawn(&mut commands);
+    }
+    let local = online
+        .roster
+        .as_ref()
+        .zip(online.player)
+        .and_then(|(room, player)| room.seats.get(usize::from(player.0)))
+        .copied();
+    let ready_up = online
+        .roster
+        .as_ref()
+        .is_some_and(|room| room.phase == RoomPhase::ReadyUp);
+    let can_join = online.link.is_none() && online.round.is_none() && local.is_none();
+    for drop_file in drop_files.read() {
+        if can_join && let FileDragAndDrop::DroppedFile { path_buf, .. } = drop_file {
+            online.invite = Some(path_buf.clone());
+        }
+    }
+    let status = if online.status.is_empty() {
+        "Drop a seat invitation here, or paste its file path.".to_owned()
+    } else {
+        online.status.clone()
+    };
+    for mut label in &mut text.p0() {
+        label.set_if_neq(Text::new(status.clone()));
+    }
+    for (column, mut label) in &mut text.p1() {
+        let Some(roster) = &online.roster else {
+            label.0.clear();
+            continue;
+        };
+        let mut seats = Vec::new();
+        for (i, seat) in roster
+            .seats
+            .iter()
+            .filter(|seat| seat.team == column.0)
+            .enumerate()
+        {
+            let hero = seat.hero.map_or("Choose a hero", hero_name);
+            let state = if seat.bot {
+                "Bot"
+            } else if !seat.connected {
+                "Open"
+            } else if seat.loaded {
+                "Loaded"
+            } else if seat.ready {
+                "Ready"
+            } else {
+                "Picking"
+            };
+            let name = if Some(seat.player) == online.player {
+                "You".into()
+            } else {
+                format!("Seat {}", i + 1)
+            };
+            seats.push(if !seat.connected && !seat.bot {
+                format!("{name}  ·  {state}")
+            } else {
+                format!("{name}  ·  {hero}  ·  {state}")
+            });
+        }
+        label.set_if_neq(Text::new(seats.join("\n")));
+    }
+    for mut label in &mut text.p2() {
+        label.set_if_neq(Text::new(if local.is_some_and(|seat| seat.ready) {
+            "Unready"
+        } else {
+            "Ready"
+        }));
+    }
+    let mut leave = keys.just_pressed(KeyCode::Escape);
+    for (&control, hovered, pressed, mut background, mut node) in &mut controls {
+        let shown = match control {
+            Control::Paste => can_join,
+            Control::Pick(_) => ready_up && local.is_some(),
+            Control::Ready => ready_up && local.is_some_and(|seat| seat.hero.is_some()),
+            Control::Leave => true,
+        };
+        node.display = if shown { Display::Flex } else { Display::None };
+        let selected = matches!(control, Control::Pick(pick) if local.is_some_and(|seat| seat.hero == Some(pick)));
+        background.set_if_neq(BackgroundColor(if selected || hovered.get() {
+            Color::srgb(0.13, 0.33, 0.40)
+        } else {
+            Color::srgb(0.08, 0.18, 0.22)
+        }));
+        if shown && pressed.is_some_and(|pressed| pressed.is_added()) {
+            match control {
+                Control::Paste => {
+                    match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+                        Ok(path) => {
+                            online.invite = Some(PathBuf::from(path.trim().trim_matches('"')))
+                        }
+                        Err(_) => {
+                            online.status = "Copy the invitation file path, then try again.".into()
+                        }
+                    }
+                }
+                Control::Pick(pick) => online.outgoing.push(ClientRoomMessage::Pick(pick)),
+                Control::Ready => {
+                    if let Some(seat) = local {
+                        online.outgoing.push(ClientRoomMessage::Ready(!seat.ready));
+                    }
+                }
+                Control::Leave => leave = true,
+            }
+        }
+    }
+    if leave {
+        online.leave();
+        next.set(Screen::Title);
+    }
+}
+
+fn hero_name(pick: HeroPick) -> &'static str {
+    HeroDefinition::roster()
+        .iter()
+        .find(|hero| hero.id == pick.into())
+        .map_or("Hero", |hero| hero.name.as_str())
+}
+
+fn spawn(commands: &mut Commands) {
+    commands
+        .spawn((
+            RoomOverlay,
+            GlobalZIndex(24),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                padding: UiRect::all(Val::Px(16.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.55)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    max_width: Val::Px(690.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    padding: UiRect::all(Val::Px(20.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+            ))
+            .with_children(|panel| {
+                panel.spawn((Text::new("Online Campaign"), font(30.0)));
+                panel.spawn((Text::new(""), RoomStatus, font(15.0)));
+                panel
+                    .spawn(Node {
+                        column_gap: Val::Px(24.0),
+                        ..default()
+                    })
+                    .with_children(|teams| {
+                        for (team, title, color) in [
+                            (Team::Tide, "Tide", Color::srgb(0.38, 0.83, 0.94)),
+                            (Team::Gale, "Gale", Color::srgb(0.97, 0.60, 0.48)),
+                        ] {
+                            teams
+                                .spawn(Node {
+                                    flex_grow: 1.0,
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(5.0),
+                                    ..default()
+                                })
+                                .with_children(|column| {
+                                    column.spawn((Text::new(title), font(19.0), TextColor(color)));
+                                    column.spawn((Text::new(""), font(15.0), RosterColumn(team)));
+                                });
+                        }
+                    });
+                panel
+                    .spawn(Node {
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(7.0),
+                        row_gap: Val::Px(7.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (control, label) in
+                            [(Control::Paste, "Paste invite path")]
+                                .into_iter()
+                                .chain(HeroDefinition::roster().iter().map(|hero| {
+                                    (Control::Pick(hero.id.into()), hero.name.as_str())
+                                }))
+                                .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
+                        {
+                            row.spawn((
+                                control,
+                                Button,
+                                Hovered::default(),
+                                BackgroundColor(Color::srgb(0.08, 0.18, 0.22)),
+                                Node {
+                                    min_height: Val::Px(34.0),
+                                    padding: UiRect::horizontal(Val::Px(10.0)),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|button| {
+                                let mut text = button.spawn((Text::new(label), font(16.0)));
+                                if matches!(control, Control::Ready) {
+                                    text.insert(ReadyLabel);
+                                }
+                            });
+                        }
+                    });
+            });
+        });
+}
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}

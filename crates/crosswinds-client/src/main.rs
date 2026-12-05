@@ -22,6 +22,7 @@ mod loading;
 mod menu;
 mod minimap;
 mod minion_visual;
+mod net;
 mod renderer;
 mod reticle;
 mod scenery;
@@ -57,10 +58,11 @@ struct PreviousPositions {
     enemy: Vec3,
 }
 
-#[derive(Component)]
+#[derive(Clone, Copy, Component, Eq, PartialEq, Hash)]
 enum Actor {
     Player,
     Enemy,
+    Remote(crosswinds_sim::HeroInstanceId),
 }
 
 #[derive(Component)]
@@ -72,6 +74,7 @@ struct TowerVisual(usize);
 
 fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
+    let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
@@ -109,6 +112,7 @@ fn main() -> AppExit {
         ))
         .add_plugins(screenshots)
         .add_plugins(script)
+        .add_plugins(net::OnlinePlay { invite })
         .insert_resource(settings)
         .insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight {
@@ -348,7 +352,11 @@ fn tick(
     mut previous: ResMut<PreviousPositions>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
+    online: Option<Res<net::Online>>,
 ) {
+    if online.is_some_and(|session| session.round.is_some()) {
+        return;
+    }
     *previous = positions(&game.0);
     if *screen.get() == Screen::Playing {
         let movement = MatchCommand::Move {
@@ -398,8 +406,15 @@ fn present_actors(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
-    mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
-    mut standing_rotations: Local<[Quat; 2]>,
+    online: Option<Res<net::Online>>,
+    mut actors: Query<(
+        &Actor,
+        &avatar::Avatar,
+        Has<avatar::NetworkAvatar>,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+    mut standing_rotations: Local<std::collections::HashMap<Actor, Quat>>,
 ) {
     let current = positions(&game.0);
     let alpha = time.overstep_fraction();
@@ -415,10 +430,29 @@ fn present_actors(
             .distance_squared(hero + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
             < 1.15_f32.powi(2)
     });
-    for (actor, avatar, mut transform, mut visibility) in &mut actors {
-        let (state, index, position) = match actor {
-            Actor::Player => (&game.0.hero, 0, hero),
-            Actor::Enemy => (&game.0.enemy, 1, enemy),
+    let online = online.is_some_and(|session| session.round.is_some());
+    for (&actor, avatar, network_avatar, mut transform, mut visibility) in &mut actors {
+        if network_avatar != online {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let (state, position) = match actor {
+            Actor::Player => (&game.0.hero, hero),
+            Actor::Enemy => (&game.0.enemy, enemy),
+            Actor::Remote(id) => {
+                let Some(state) = game.0.hero_instance(id) else {
+                    visibility.set_if_neq(Visibility::Hidden);
+                    continue;
+                };
+                let old = Vec3::from_array(state.previous_position().to_array());
+                let current = Vec3::from_array(state.position.to_array());
+                let position = if old.distance_squared(current) < 9.0 {
+                    old.lerp(current, alpha)
+                } else {
+                    current
+                };
+                (state, position)
+            }
         };
         let hide_avatar =
             avatar.0 != state.definition.id || (close_to_hero && matches!(actor, Actor::Player));
@@ -436,7 +470,10 @@ fn present_actors(
                 - state.respawn_time_remaining(game.0.time)
                 - seconds_before_tick;
             let fall = (elapsed / 0.68).clamp(0.0, 1.0).powi(2);
-            transform.rotation = standing_rotations[index]
+            transform.rotation = standing_rotations
+                .get(&actor)
+                .copied()
+                .unwrap_or(Quat::IDENTITY)
                 * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
             transform.translation.y -= 0.75 * fall;
             continue;
@@ -467,8 +504,25 @@ fn present_actors(
                     transform.look_to(facing, Vec3::Y);
                 }
             }
+            Actor::Remote(id) => {
+                let facing = Vec3::from_array(state.facing.to_array());
+                let cast = game.0.cast_view_for(id, 0.0);
+                let direction = cast.map_or(facing, |cast| {
+                    Vec3::from_array(cast.direction.to_array())
+                        .with_y(0.0)
+                        .normalize_or(facing)
+                });
+                transform.look_to(direction, Vec3::Y);
+                transform.rotate_local_z(
+                    -0.25
+                        * cast.map_or_else(
+                            || state.attack_pose(seconds_before_tick),
+                            |cast| cast.pose,
+                        ),
+                );
+            }
         }
-        standing_rotations[index] = transform.rotation;
+        standing_rotations.insert(actor, transform.rotation);
     }
 }
 
@@ -493,9 +547,11 @@ fn present_camera(
         && let Some(mut fog) = fog
     {
         fog.falloff = match screen.get() {
-            Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
-                MATCH_FOG
-            }
+            Screen::Playing
+            | Screen::EscMenu
+            | Screen::MatchSettings
+            | Screen::Results
+            | Screen::OnlineLoading => MATCH_FOG,
             _ => COAST_FOG,
         };
     }
@@ -504,10 +560,15 @@ fn present_camera(
         | Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings
+        | Screen::OnlineRoom
         | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());
         }
-        Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
+        Screen::Playing
+        | Screen::EscMenu
+        | Screen::MatchSettings
+        | Screen::Results
+        | Screen::OnlineLoading => {
             let current = Vec3::from_array(game.0.hero.position.to_array());
             let hero = previous.hero.lerp(current, time.overstep_fraction());
             *transform = look.camera(hero, game.0.shortcut_active());
