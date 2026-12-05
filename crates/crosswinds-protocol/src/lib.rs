@@ -3,6 +3,7 @@
 mod handshake;
 mod ids;
 mod input;
+pub mod matchmaking;
 mod replication;
 mod room;
 #[cfg(feature = "simulation")]
@@ -26,4 +27,3 @@ pub use room::{
 pub use transport::{
     CampaignProtocol, InputChannel, NETCODE_PROTOCOL_ID, RoomChannel, SnapshotChannel,
 };
-pub mod matchmaking;

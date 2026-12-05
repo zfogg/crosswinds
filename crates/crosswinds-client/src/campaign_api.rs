@@ -20,6 +20,7 @@ pub(super) enum Request {
 pub(super) struct Connection {
     endpoint: String,
     credential: Uuid,
+    agent: ureq::Agent,
     pending: Option<Mutex<mpsc::Receiver<Result<QueueStatus, String>>>>,
     changing_queue: bool,
 }
@@ -48,6 +49,11 @@ impl Connection {
         Ok(Some(Self {
             endpoint,
             credential,
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .max_redirects(0)
+                .build()
+                .into(),
             pending: None,
             changing_queue: false,
         }))
@@ -67,10 +73,11 @@ impl Connection {
         }
         let endpoint = self.endpoint.clone();
         let credential = self.credential;
+        let agent = self.agent.clone();
         self.changing_queue = !matches!(request, Request::Status);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(exchange(&endpoint, credential, request));
+            let _ = sender.send(exchange(&agent, &endpoint, credential, request));
         });
         self.pending = Some(Mutex::new(receiver));
     }
@@ -93,12 +100,12 @@ impl Connection {
     }
 }
 
-fn exchange(endpoint: &str, credential: Uuid, request: Request) -> Result<QueueStatus, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
-        .max_redirects(0)
-        .build()
-        .into();
+fn exchange(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    credential: Uuid,
+    request: Request,
+) -> Result<QueueStatus, String> {
     let authorization = format!("Bearer {credential}");
     let url = format!("{endpoint}/v1/queue");
     let response = match request {
@@ -115,7 +122,7 @@ fn exchange(endpoint: &str, credential: Uuid, request: Request) -> Result<QueueS
             .header("Authorization", &authorization)
             .send_json(answer),
         Request::Join(mut entry) => {
-            entry.region_ping_ms = measure_regions(&agent, endpoint, entry.max_ping_ms)?;
+            entry.region_ping_ms = measure_regions(agent, endpoint, entry.max_ping_ms)?;
             agent
                 .post(&url)
                 .header("Authorization", &authorization)

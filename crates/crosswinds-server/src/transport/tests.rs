@@ -860,7 +860,8 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .map(|hero| hero.position)
                     .collect::<Vec<_>>(),
                 round.sim.gale_core,
-                defense
+                driver
+                    .defense
                     .iter()
                     .map(|(id, _)| (*id, round.sim.towers()[*id as usize].health))
                     .collect::<Vec<_>>(),

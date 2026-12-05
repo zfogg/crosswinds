@@ -8,7 +8,7 @@ use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
 use crosswinds_sim::HeroDefinition;
 
 use super::Online;
-use crate::menu::Screen;
+use crate::menu::{MenuFade, Screen};
 
 #[derive(Component)]
 pub(super) struct RoomOverlay;
@@ -56,7 +56,7 @@ pub(super) type RoomLabels<'w, 's> = Query<
 pub(super) fn update(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
+    (screen, mut fade): (Res<State<Screen>>, ResMut<MenuFade>),
     (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
     roots: Query<Entity, With<RoomOverlay>>,
     mut text: RoomLabels,
@@ -143,7 +143,8 @@ pub(super) fn update(
         }
         label.set_if_neq(Text::new(seats.join("\n")));
     }
-    let mut leave = keys.just_pressed(KeyCode::Escape);
+    let allow_input = !fade.blocks_input();
+    let mut leave = allow_input && keys.just_pressed(KeyCode::Escape);
     for (&control, hovered, pressed, mut background, mut node) in &mut controls {
         let shown = match control {
             Control::Paste => can_join,
@@ -158,7 +159,7 @@ pub(super) fn update(
         } else {
             Color::srgb(0.08, 0.18, 0.22)
         }));
-        if shown && pressed.is_some_and(|pressed| pressed.is_added()) {
+        if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
             match control {
                 Control::Paste => {
                     match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
@@ -187,7 +188,7 @@ pub(super) fn update(
             Screen::Title
         };
         online.leave();
-        next.set(target);
+        fade.go(target);
     }
 }
 

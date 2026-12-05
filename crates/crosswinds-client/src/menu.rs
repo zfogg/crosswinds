@@ -142,7 +142,7 @@ fn show_menu(
         ),
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
-            actions.push((Action::Online, "", "Campaign".into()));
+            actions.push((Action::Online, "C", "Campaign".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             ("Crosswinds", "Select game mode")
         }
@@ -422,6 +422,7 @@ pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
 fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<Action> {
     match screen {
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
+        Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
         | Screen::LoadFailed
@@ -442,6 +443,97 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
     }
 }
 
+#[derive(Default, Resource)]
+pub(crate) struct MenuFade {
+    stage: Option<FadeStage>,
+    elapsed: f32,
+}
+
+#[derive(Clone, Copy)]
+enum FadeStage {
+    Out(Screen),
+    Change,
+    In,
+}
+
+impl MenuFade {
+    pub(crate) fn blocks_input(&self) -> bool {
+        self.stage.is_some()
+    }
+
+    pub(crate) fn go(&mut self, target: Screen) {
+        if self.stage.is_none() {
+            self.stage = Some(FadeStage::Out(target));
+            self.elapsed = 0.0;
+        }
+    }
+}
+
+#[derive(Component)]
+struct FadeVeil;
+
+fn update_menu_fade(
+    mut commands: Commands,
+    mut fade: ResMut<MenuFade>,
+    mut next: ResMut<NextState<Screen>>,
+    time: Res<Time<Real>>,
+    mut overlays: Query<(Entity, &mut BackgroundColor), With<FadeVeil>>,
+) {
+    let Some(stage) = fade.stage else {
+        return;
+    };
+    let duration = match stage {
+        FadeStage::Out(_) => 0.16,
+        FadeStage::Change => 0.0,
+        FadeStage::In => 0.24,
+    };
+    fade.elapsed += time.delta_secs().min(0.05);
+    let progress = if duration > 0.0 {
+        (fade.elapsed / duration).min(1.0)
+    } else {
+        1.0
+    };
+    let eased = progress * progress * (3.0 - 2.0 * progress);
+    let alpha = match stage {
+        FadeStage::Out(target) if progress == 1.0 => {
+            fade.stage = Some(FadeStage::Change);
+            next.set(target);
+            1.0
+        }
+        FadeStage::Out(_) => eased,
+        FadeStage::Change => {
+            fade.stage = Some(FadeStage::In);
+            fade.elapsed = 0.0;
+            1.0
+        }
+        FadeStage::In if progress == 1.0 => {
+            fade.stage = None;
+            for (entity, _) in &overlays {
+                commands.entity(entity).despawn();
+            }
+            return;
+        }
+        FadeStage::In => 1.0 - eased,
+    };
+    let shade = BackgroundColor(Color::srgba(0.02, 0.05, 0.08, alpha));
+    if let Ok((_, mut color)) = overlays.single_mut() {
+        *color = shade;
+    } else {
+        commands.spawn((
+            FadeVeil,
+            Pickable::IGNORE,
+            GlobalZIndex(90),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            shade,
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +550,10 @@ mod tests {
             keyboard_action(Screen::Title, &keys),
             Some(Action::Heroes)
         ));
+        assert_eq!(
+            keyboard_destination(Screen::Title, KeyCode::KeyC),
+            Screen::CampaignQueue
+        );
     }
 
     #[test]
@@ -627,99 +723,5 @@ mod tests {
                 .read(app.world().resource::<Messages<AppExit>>())
                 .any(|exit| *exit == AppExit::Success)
         );
-    }
-}
-
-#[derive(Default, Resource)]
-pub(crate) struct MenuFade {
-    stage: Option<FadeStage>,
-    elapsed: f32,
-}
-
-#[derive(Clone, Copy)]
-enum FadeStage {
-    Out(Screen),
-    Change(Screen),
-    In,
-}
-
-impl MenuFade {
-    pub(crate) fn blocks_input(&self) -> bool {
-        self.stage.is_some()
-    }
-
-    pub(crate) fn go(&mut self, target: Screen) {
-        if self.stage.is_none() {
-            self.stage = Some(FadeStage::Out(target));
-            self.elapsed = 0.0;
-        }
-    }
-}
-
-#[derive(Component)]
-struct FadeVeil;
-
-fn update_menu_fade(
-    mut commands: Commands,
-    mut fade: ResMut<MenuFade>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
-    time: Res<Time<Real>>,
-    mut overlays: Query<(Entity, &mut BackgroundColor), With<FadeVeil>>,
-) {
-    let Some(stage) = fade.stage else {
-        return;
-    };
-    let duration = match stage {
-        FadeStage::Out(_) => 0.16,
-        FadeStage::Change(_) => 0.0,
-        FadeStage::In => 0.24,
-    };
-    fade.elapsed += time.delta_secs().min(0.05);
-    let progress = if duration > 0.0 {
-        (fade.elapsed / duration).min(1.0)
-    } else {
-        1.0
-    };
-    let eased = progress * progress * (3.0 - 2.0 * progress);
-    let alpha = match stage {
-        FadeStage::Out(target) if progress == 1.0 => {
-            fade.stage = Some(FadeStage::Change(target));
-            next.set(target);
-            1.0
-        }
-        FadeStage::Out(_) => eased,
-        FadeStage::Change(target) => {
-            if *screen.get() == target {
-                fade.stage = Some(FadeStage::In);
-                fade.elapsed = 0.0;
-            }
-            1.0
-        }
-        FadeStage::In if progress == 1.0 => {
-            fade.stage = None;
-            for (entity, _) in &overlays {
-                commands.entity(entity).despawn();
-            }
-            return;
-        }
-        FadeStage::In => 1.0 - eased,
-    };
-    let shade = BackgroundColor(Color::srgba(0.02, 0.05, 0.08, alpha));
-    if let Ok((_, mut color)) = overlays.single_mut() {
-        *color = shade;
-    } else {
-        commands.spawn((
-            FadeVeil,
-            Pickable::IGNORE,
-            GlobalZIndex(90),
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            shade,
-        ));
     }
 }
