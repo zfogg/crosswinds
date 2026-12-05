@@ -29,7 +29,7 @@ pub(crate) struct Playback {
     input_sequence: u32,
     last_submitted_tick: Option<u64>,
     submitted: VecDeque<InputFrame>,
-    queued_actions: VecDeque<Action>,
+    queued_actions: VecDeque<(Action, Option<Aim>)>,
     pending_events: VecDeque<MatchEvent>,
     last_event: Option<(u64, u16)>,
     predicted_cast: Option<(u32, AbilitySlot, u64)>,
@@ -169,27 +169,29 @@ impl Playback {
                 MatchCommand::Cast { ability } => {
                     if let Some(slot) = crosswinds_protocol::sim::ability_slot(&game.hero, ability)
                     {
-                        self.queued_actions.push_back(Action::Cast(slot));
+                        self.queued_actions
+                            .push_back((Action::Cast(slot), Some(aim)));
                     }
                 }
                 MatchCommand::RankUp { ability } => {
                     if let Some(slot) = crosswinds_protocol::sim::ability_slot(&game.hero, ability)
                     {
-                        self.queued_actions.push_back(Action::RankUp(slot));
+                        self.queued_actions.push_back((Action::RankUp(slot), None));
                     }
                 }
                 _ => {}
             }
         }
+        let queued = self.queued_actions.pop_front();
         let frame = InputFrame {
             match_id: self.id,
             sequence: self.input_sequence,
             tick,
             movement: [movement.x, movement.z],
             facing: [forward.x, forward.z],
-            aim,
+            aim: queued.and_then(|(_, cast_aim)| cast_aim).unwrap_or(aim),
             attack_held,
-            action: self.queued_actions.pop_front(),
+            action: queued.map(|(action, _)| action),
         };
         self.input_sequence = self.input_sequence.wrapping_add(1);
         self.last_submitted_tick = Some(tick);
@@ -708,6 +710,30 @@ mod tests {
             map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
         );
         assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn a_cast_queued_behind_rank_up_keeps_its_placement_point() {
+        let mut baseline = world(100);
+        baseline.heroes[0].pick = HeroPick::Ione;
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let game = MatchState::new(HeroId::Ione);
+        let ability = crosswinds_sim::AbilityId::IoneGroundSlow;
+        let point = [17.0, 2.0, -29.0];
+        let mut input = PlayerInput {
+            facing: Vec3::X,
+            pending: vec![
+                MatchCommand::RankUp { ability },
+                MatchCommand::AimAt { point },
+                MatchCommand::Cast { ability },
+            ],
+            ..default()
+        };
+        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        assert_eq!(first.action, Some(Action::RankUp(AbilitySlot::Second)));
+        let second = playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        assert_eq!(second.action, Some(Action::Cast(AbilitySlot::Second)));
+        assert_eq!(second.aim, Aim::GroundPoint(point));
     }
 
     #[test]
