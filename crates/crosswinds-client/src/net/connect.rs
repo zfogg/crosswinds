@@ -79,6 +79,35 @@ impl Online {
         self.next_attempt = None;
         self.status.clear();
     }
+
+    fn update_roster(&mut self, roster: RoomRoster, screen: Screen) -> bool {
+        let mut return_to_room = false;
+        if roster.phase == RoomPhase::ReadyUp {
+            let was_loading = self.loading.take().is_some();
+            let had_round = self.round.take().is_some();
+            self.acked_load = None;
+            return_to_room = had_round || screen == Screen::OnlineLoading;
+            if was_loading || return_to_room {
+                self.status = "Ready up for Campaign.".into();
+            }
+        }
+        self.roster = Some(roster);
+        return_to_room
+    }
+
+    fn expects_baseline(&self, id: MatchId) -> bool {
+        self.loading == Some(id)
+            && self
+                .roster
+                .as_ref()
+                .is_some_and(|roster| match roster.phase {
+                    RoomPhase::Loading { match_id }
+                    | RoomPhase::Scheduled { match_id, .. }
+                    | RoomPhase::Playing { match_id }
+                    | RoomPhase::Results { match_id, .. } => match_id == id,
+                    RoomPhase::ReadyUp => false,
+                })
+    }
 }
 
 pub(super) type PendingSockets<'w, 's> =
@@ -253,15 +282,9 @@ pub(super) fn exchange(
                 online.status = "Preparing Gale Reach…".into();
             }
             ServerRoomMessage::Roster(roster) => {
-                if roster.phase == RoomPhase::ReadyUp
-                    && (online.round.take().is_some()
-                        || matches!(screen.get(), Screen::OnlineLoading))
-                {
-                    online.loading = None;
-                    online.acked_load = None;
+                if online.update_roster(roster, *screen.get()) {
                     next.set(Screen::OnlineRoom);
                 }
-                online.roster = Some(roster);
             }
         }
     }
@@ -270,7 +293,7 @@ pub(super) fn exchange(
         let Some(player) = online.player else {
             continue;
         };
-        if online.loading == Some(snapshot.match_id) {
+        if online.expects_baseline(snapshot.match_id) {
             online.loading = None;
             let mut round = Playback::new(snapshot, player, time.elapsed_secs_f64());
             let Some(hero) = round.local_pick() else {
@@ -328,5 +351,47 @@ pub(super) fn exchange(
         RoomPhase::Scheduled { .. } => online.status = "Starting Campaign…".into(),
         RoomPhase::Playing { .. } if connected => next.set(Screen::Playing),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosswinds_protocol::Seat;
+
+    #[test]
+    fn ready_up_invalidates_a_baseline_that_arrives_in_the_same_update() {
+        let mut online = Online::new(None);
+        let roster = |phase| RoomRoster {
+            phase,
+            seats: std::array::from_fn(|i| Seat {
+                player: PlayerId(i as u8),
+                team: Team::Tide,
+                connected: true,
+                hero: None,
+                ready: false,
+                loaded: false,
+                bot: false,
+            }),
+        };
+        let id = MatchId(1);
+        online.update_roster(
+            roster(RoomPhase::Loading { match_id: id }),
+            Screen::OnlineRoom,
+        );
+        online.loading = Some(id);
+        assert!(online.expects_baseline(id));
+        assert!(!online.update_roster(roster(RoomPhase::ReadyUp), Screen::OnlineRoom));
+        assert!(!online.expects_baseline(id));
+        assert_eq!(online.loading, None);
+
+        let next = MatchId(2);
+        online.update_roster(
+            roster(RoomPhase::Loading { match_id: next }),
+            Screen::OnlineRoom,
+        );
+        online.loading = Some(next);
+        assert!(!online.expects_baseline(id));
+        assert!(online.expects_baseline(next));
     }
 }
