@@ -167,6 +167,10 @@ fn key_code(name: &str) -> Option<Button> {
         _ if name.eq_ignore_ascii_case("Spacebar") => "Space".into(),
         _ if name.eq_ignore_ascii_case("Esc") => "Escape".into(),
         _ if name.eq_ignore_ascii_case("Return") => "Enter".into(),
+        _ if name.eq_ignore_ascii_case("LeftAlt") => "AltLeft".into(),
+        _ if name.eq_ignore_ascii_case("RightAlt") => "AltRight".into(),
+        _ if name.eq_ignore_ascii_case("LeftShift") => "ShiftLeft".into(),
+        _ if name.eq_ignore_ascii_case("RightShift") => "ShiftRight".into(),
         _ => name.into(),
     };
     let variants = KeyCode::type_info().as_enum().ok()?.variant_names();

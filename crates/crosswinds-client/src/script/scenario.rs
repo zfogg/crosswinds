@@ -32,6 +32,8 @@ pub(super) struct Objective {
     navigation_sample: Option<(Vec3, Vec3)>,
     next_navigation_check: f32,
     blocked_since: Option<f32>,
+    pursuit: Option<Vec2>,
+    next_pursuit_check: f32,
 }
 
 impl Objective {
@@ -49,6 +51,8 @@ impl Objective {
             navigation_sample: None,
             next_navigation_check: game.time,
             blocked_since: None,
+            pursuit: None,
+            next_pursuit_check: game.time,
         }
     }
 }
@@ -137,7 +141,7 @@ impl Objective {
                 steer(input, look, heading, facing);
                 Ok(false)
             }
-            Goal::Engage(target) => Ok(self.engage(target, game, input, look)),
+            Goal::Engage(target) => self.engage(target, game, input, look),
         }
     }
 
@@ -167,7 +171,7 @@ impl Objective {
                 if game.time - since > 8.0 {
                     return Err("no progress after replanning the route");
                 }
-                self.navigation = Navigator::default();
+                self.navigation.replan_walking(map, position, bridge);
                 heading = self
                     .navigation
                     .walking_heading(map, position, point, bridge);
@@ -187,7 +191,7 @@ impl Objective {
         game: &MatchState,
         input: &mut PlayerInput,
         look: &mut ShoulderLook,
-    ) -> bool {
+    ) -> Result<bool, &'static str> {
         let hero = &game.hero;
         if game.time > self.started_at
             && let Some(death) = game.events.iter().find_map(|event| {
@@ -204,9 +208,20 @@ impl Objective {
             })
         {
             info!("Game script defeated {:?}", death.victim);
-            return true;
+            return Ok(true);
         }
         let position = hero.position;
+        let terrain = Terrain::gale_reach();
+        let visible = |point: Vec3| {
+            terrain
+                .sphere_cast_in_match(
+                    position.to_array(),
+                    point.to_array(),
+                    0.12,
+                    game.shortcut_active(),
+                )
+                .is_none()
+        };
         let nearest = |a: Vec3, b: Vec3| {
             position
                 .distance_squared(a)
@@ -227,7 +242,14 @@ impl Objective {
                         && unit.is_alive()
                         && (unit.position.y - position.y).abs() < 2.0
                 })
-                .min_by(|a, b| nearest(a.position, b.position))
+                .min_by(|a, b| {
+                    let in_sight = |point: Vec3| {
+                        position.distance_squared(point) < 25.0_f32.powi(2) && visible(point)
+                    };
+                    in_sight(b.position)
+                        .cmp(&in_sight(a.position))
+                        .then_with(|| nearest(a.position, b.position))
+                })
                 .map(|unit| {
                     (
                         unit.position,
@@ -247,31 +269,40 @@ impl Objective {
         };
         let Some((target_position, velocity)) = target_position else {
             input.movement = Vec3::ZERO;
-            return false;
+            return Ok(false);
         };
         let offset = target_position - position;
         // Lead moving targets through the attack windup and projectile flight.
         let distance = offset.length();
         let lead = hero.definition.attack_windup + distance / 30.0;
         let aim = target_position + velocity.clamp_length_max(15.0) * lead;
-        let terrain = Terrain::gale_reach();
-        let clear = terrain
-            .sphere_cast_in_match(
-                position.to_array(),
-                target_position.to_array(),
-                0.12,
-                game.shortcut_active(),
-            )
-            .is_none();
+        let clear = visible(target_position);
         let attack_range =
             hero.definition.attack_range * if target == Target::Bot { 0.55 } else { 0.84 };
         let movement = if distance > attack_range || !clear {
-            offset
+            if game.time >= self.next_pursuit_check {
+                self.next_pursuit_check = game.time + 0.6;
+                let destination = target_position.xz();
+                if self
+                    .pursuit
+                    .is_none_or(|previous| previous.distance_squared(destination) > 2.0_f32.powi(2))
+                {
+                    self.pursuit = Some(destination);
+                }
+            }
+            self.navigate(self.pursuit.unwrap_or(target_position.xz()), game)?
         } else {
+            self.blocked_since = None;
             Vec3::ZERO
         };
-        steer(input, look, movement, aim - position);
-        if clear && distance < hero.definition.attack_range * 0.97 {
+        let camera = look.aim_camera(position, game.shortcut_active());
+        let direction = (aim - camera.translation).normalize_or_zero();
+        steer(input, look, movement, direction);
+        if clear
+            && distance < hero.definition.attack_range * 0.97
+            && !look.orbiting()
+            && camera.forward().dot(direction) > 0.999
+        {
             input.pending.push(MatchCommand::AimAt {
                 point: aim.to_array(),
             });
@@ -287,7 +318,7 @@ impl Objective {
             }
             input.pending.push(MatchCommand::BasicAttack);
         }
-        false
+        Ok(false)
     }
 }
 
@@ -317,6 +348,7 @@ mod tests {
             };
             let mut objective = Objective::new(goal, &game);
             loop {
+                look.step_script_turn(MATCH_TICK_SECONDS);
                 let mut input = PlayerInput::default();
                 match objective.advance(&game, &mut input, &mut look, true) {
                     Ok(true) => {
@@ -393,6 +425,7 @@ mod tests {
                 game.hero.position.z -= 4.0;
             }
             let mut input = PlayerInput::default();
+            look.step_script_turn(MATCH_TICK_SECONDS);
             if objective
                 .advance(&game, &mut input, &mut look, true)
                 .unwrap()

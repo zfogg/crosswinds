@@ -33,6 +33,22 @@ A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two k
 
 Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you share a script that uses pixel offsets for precise aiming, include the settings you used. For a route across the map, use world coordinates instead.
 
+### Look at your hero
+
+Hold Left Alt and Left Shift together to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
+
+```text
+key: LeftAlt down
+key: LeftShift down
+mouse move: x=1737 y=300
+sleep: 0.65
+screenshot
+key: LeftShift up
+key: LeftAlt up
+```
+
+This move turns the camera about 180° in a 960 × 600 window with the default sensitivity. Change the X coordinate if you use a different window width or sensitivity.
+
 ## Navigate the map
 
 `navigate: x=-161.256 y=-58.189` walks to a point on the map. The two coordinates are world X and world Z, as seen from above. They are independent of the window resolution. This example leaves Tide's approach and heads to the Stormway junction.

@@ -238,6 +238,10 @@ fn sample_input(
             pressed(Control::Back) - pressed(Control::Forward),
         );
     input.placement = None;
+    if look.orbiting() {
+        input.held_ground_slots = [false; 4];
+        return;
+    }
     let mut casts = [None; 4];
     for (index, ability) in game
         .0
@@ -290,7 +294,7 @@ fn sample_input(
 
 fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
     let origin = Vec3::from_array(game.hero.position.to_array());
-    let camera = look.camera(origin, game.shortcut_active());
+    let camera = look.aim_camera(origin, game.shortcut_active());
     game.aim_contact(
         camera.translation.to_array(),
         (camera.translation + *camera.forward() * 55.0).to_array(),

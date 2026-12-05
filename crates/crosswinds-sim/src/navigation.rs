@@ -77,6 +77,23 @@ impl Navigator {
         self.heading_with_tolerance(map, from, goal, bridge_open, 0.38, true)
     }
 
+    /// Recover locally where possible, then let the next heading rebuild the full route.
+    pub fn replan_walking(&mut self, map: &Terrain, from: Vec3, bridge_open: bool) {
+        if let Some(path) = &mut self.plan
+            && path.bridge_open == bridge_open
+        {
+            for (index, &waypoint) in path.points.iter().take(3).enumerate() {
+                let mut detour = route(map, from, waypoint, bridge_open);
+                if !detour.is_empty() {
+                    detour.extend(path.points.drain(index + 1..));
+                    path.points = detour;
+                    return;
+                }
+            }
+        }
+        self.plan = None;
+    }
+
     fn heading_with_tolerance(
         &mut self,
         map: &Terrain,

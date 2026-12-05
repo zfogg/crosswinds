@@ -53,7 +53,7 @@ pub(crate) fn update_reticle(
     else {
         return;
     };
-    if look.captured {
+    if look.captured && !look.orbiting() {
         node.left = Val::Px((window.width() - SIZE) * 0.5);
         node.top = Val::Px((window.height() - SIZE) * 0.5);
         *visibility = Visibility::Visible;
