@@ -228,3 +228,67 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lobby::{Lobby, SEAT_COUNT};
+    use crosswinds_protocol::{AbilitySlot, HeroPick, MatchEvent, MatchId};
+
+    #[test]
+    fn snapshots_scope_hero_state_and_cast_responses_before_sending() {
+        let viewer = PlayerId(0);
+        let enemy = PlayerId(5);
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        round.events.extend([
+            MatchEvent {
+                tick: 1,
+                ordinal: 0,
+                effect: GameplayEvent::Attack {
+                    source: NetEntityId::Hero(enemy),
+                    team: crosswinds_protocol::Team::Gale,
+                    position: [5.0, 1.0, 2.0],
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 1,
+                effect: GameplayEvent::CastRequest {
+                    player: enemy,
+                    sequence: 7,
+                    slot: AbilitySlot::First,
+                    accepted: false,
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 2,
+                effect: GameplayEvent::Bridge { open: true },
+            },
+        ]);
+        let visibility = Visibility {
+            visible: |viewer, entity| {
+                viewer != PlayerId(0) || entity != NetEntityId::Hero(PlayerId(5))
+            },
+        };
+        let own = visibility.snapshot(&round, viewer, 1, None);
+        assert!(own.heroes.iter().any(|hero| hero.player == viewer));
+        assert!(!own.heroes.iter().any(|hero| hero.player == enemy));
+        assert_eq!(
+            own.events
+                .iter()
+                .map(|event| event.ordinal)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        let enemy_view = visibility.snapshot(&round, enemy, 1, None);
+        assert!(enemy_view.heroes.iter().any(|hero| hero.player == enemy));
+        assert_eq!(enemy_view.events.len(), 3);
+    }
+}

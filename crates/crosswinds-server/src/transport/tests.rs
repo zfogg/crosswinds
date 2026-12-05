@@ -527,6 +527,8 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         );
 
         let mut navigators: [Navigator; SEAT_COUNT] = std::array::from_fn(|_| Navigator::default());
+        let mut bridge_opened = [None; SEAT_COUNT];
+        let mut bridge_closed = [None; SEAT_COUNT];
         let mut took_anchor = false;
         let mut elapsed = 0;
         let attempts = if number == 1 { 60 * 360 } else { 180 };
@@ -547,6 +549,13 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .unwrap();
                 let position = Vec3::from_array(hero.position);
                 let bridge_open = matches!(frame.anchor, AnchorFrame::Open { .. });
+                if bridge_open {
+                    bridge_opened[i].get_or_insert(frame.bridge_effective_tick);
+                } else if let Some(opened) = bridge_opened[i]
+                    && frame.bridge_effective_tick > opened
+                {
+                    bridge_closed[i].get_or_insert(frame.bridge_effective_tick);
+                }
                 took_anchor |= bridge_open;
                 let visible = |target: Vec3| {
                     position.distance_squared(target) < 17.0f32.powi(2)
@@ -769,13 +778,11 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
             break;
         }
         assert!(took_anchor, "Tide did not capture the storm anchor");
-        assert!(
-            clients.iter().all(|client| {
-                let snapshot = client.app.world().resource::<Inbox>().1.as_ref().unwrap();
-                snapshot.bridge_effective_tick > 0
-            }),
-            "all seats receive the authoritative bridge transition tick"
-        );
+        for (title, observed) in [("opening", bridge_opened), ("closing", bridge_closed)] {
+            let tick = observed[0].expect("the first seat observed the bridge transition");
+            assert!(tick > 0);
+            assert_eq!(observed, [Some(tick); SEAT_COUNT], "bridge {title} tick");
+        }
         let roster = server.world().resource::<Room>().lobby.roster();
         let RoomPhase::Results { winner, .. } = roster.phase else {
             let round = server.world().resource::<Room>().round.as_ref().unwrap();
