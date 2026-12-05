@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use crosswinds_sim::{AttackOutcome, PROJECTILE_RADIUS, ProjectileImpact, SimEvent, Team};
 
-use crate::{Game, menu::Screen, presentation_time, tick, tick_event_time};
+use crate::{Game, menu::LiveMatch, presentation_time, tick, tick_event_time};
 
 #[derive(Component)]
 struct Fireball(Team);
@@ -47,10 +47,10 @@ impl Plugin for Fireballs {
         app.init_resource::<FireballPool>()
             .init_resource::<Impacts>()
             .add_systems(Startup, load_fireballs)
-            .add_systems(OnEnter(Screen::Playing), reset_impacts)
+            .add_systems(OnEnter(LiveMatch), reset_impacts)
             .add_systems(
                 FixedUpdate,
-                record_impacts.after(tick).run_if(in_state(Screen::Playing)),
+                record_impacts.after(tick).run_if(in_state(LiveMatch)),
             )
             .add_systems(
                 Update,

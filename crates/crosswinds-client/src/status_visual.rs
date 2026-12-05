@@ -6,7 +6,10 @@ use bevy::{
 };
 use crosswinds_sim::{HeroId, MINION_MODEL_LIFT, Team};
 
-use crate::{Game, PreviousPositions, menu::Screen};
+use crate::{
+    Game, PreviousPositions,
+    menu::{LiveMatch, Screen},
+};
 
 pub(crate) struct StatusVisuals;
 
@@ -25,7 +28,7 @@ impl Plugin for StatusVisuals {
             .add_systems(Startup, build_shields)
             .add_systems(
                 Update,
-                (sync_shields, draw_slows.run_if(in_state(Screen::Playing))),
+                (sync_shields, draw_slows.run_if(in_state(LiveMatch))),
             );
     }
 }
@@ -101,10 +104,7 @@ fn sync_shields(
         &mut MeshMaterial3d<ShieldMaterial>,
     )>,
 ) {
-    let in_match = matches!(
-        screen.get(),
-        Screen::Playing | Screen::Paused | Screen::PauseSettings | Screen::Results
-    );
+    let in_match = screen.get().match_is_live() || *screen.get() == Screen::Results;
     for (field, mut transform, mut visibility, mut material) in &mut fields {
         let (hero, previous) = if field.0 == game.0.hero.team {
             (&game.0.hero, previous.hero)

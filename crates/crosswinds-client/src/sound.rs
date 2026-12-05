@@ -58,10 +58,10 @@ pub(crate) fn mix_ambience(
         sink.set_volume(Volume::SILENT);
         return;
     }
-    let target = match screen.get() {
-        Screen::Playing if game.0.shortcut_active() => 0.26,
-        Screen::Playing => 0.19,
-        _ => 0.085,
+    let target = if screen.get().match_is_live() {
+        if game.0.shortcut_active() { 0.26 } else { 0.19 }
+    } else {
+        0.085
     } * master;
     let current = sink.volume().to_linear();
     let blend = 1.0 - (-2.0 * time.delta_secs()).exp();

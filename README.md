@@ -23,7 +23,7 @@ A bare `--screenshot` and `--screenshot 0` count as the same delay. Without `--s
 
 See the [scripting guide](docs/scripting.md) for recorded inputs, async routes, combat, and screenshots.
 
-Open Settings from the title or pause menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
+Open Settings from the title or Esc menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.
 - F10 selects `FullscreenWindowed`, a maximized window with a native title bar and borders. The client renders at the resulting physical client-area size.
@@ -37,7 +37,7 @@ Settings are saved as you change them. Set `CROSSWINDS_SETTINGS` to use a differ
 - macOS — `~/Library/Application Support/crosswinds/settings.ron`
 - Linux — `$XDG_CONFIG_HOME/crosswinds/settings.ron`, usually `~/.config/crosswinds/settings.ron`
 
-Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Esc toggles the pause menu, where you can resume, open Settings, return to the main menu, or quit Crosswinds. Both menus release the mouse and pause gameplay input. PrintScreen saves the current view, copies the image to the clipboard, and shows the destination folder.
+Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Esc opens the match menu, where you can return to play, open Settings, exit the match, or quit Crosswinds. The match keeps running behind both menus while they have control of the mouse and keyboard. PrintScreen saves the current view, copies the image to the clipboard, and shows the destination folder.
 
 Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 

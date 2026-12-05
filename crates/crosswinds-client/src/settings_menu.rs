@@ -16,15 +16,15 @@ impl Plugin for SettingsMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<SettingsPage>()
             .add_systems(OnEnter(Screen::TitleSettings), spawn)
-            .add_systems(OnEnter(Screen::PauseSettings), spawn)
+            .add_systems(OnEnter(Screen::MatchSettings), spawn)
             .add_systems(OnExit(Screen::TitleSettings), despawn)
-            .add_systems(OnExit(Screen::PauseSettings), despawn)
+            .add_systems(OnExit(Screen::MatchSettings), despawn)
             .add_systems(
                 Update,
                 (interact, refresh)
                     .chain()
                     .run_if(|state: Res<State<Screen>>| {
-                        matches!(state.get(), Screen::TitleSettings | Screen::PauseSettings)
+                        matches!(state.get(), Screen::TitleSettings | Screen::MatchSettings)
                     }),
             );
     }
@@ -422,8 +422,8 @@ fn interact(
 }
 
 fn back(screen: Screen, next: &mut NextState<Screen>) {
-    next.set(if screen == Screen::PauseSettings {
-        Screen::Paused
+    next.set(if screen == Screen::MatchSettings {
+        Screen::EscMenu
     } else {
         Screen::Title
     });

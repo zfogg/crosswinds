@@ -36,7 +36,7 @@ mod storm_bridge;
 mod water;
 mod zone_visual;
 use bindings::Control;
-use menu::Screen;
+use menu::{LiveMatch, Screen};
 use shoulder::ShoulderLook;
 
 #[derive(Resource)]
@@ -137,7 +137,7 @@ fn main() -> AppExit {
                 present_actors.after(shoulder::apply_shake),
                 present_camera,
                 present_shockwaves,
-                cast_visual::present.run_if(in_state(Screen::Playing)),
+                cast_visual::present.run_if(in_state(LiveMatch)),
                 present_towers,
                 avatar::animate_joints,
                 scenery::animate_cores,
@@ -167,7 +167,7 @@ fn main() -> AppExit {
             (tick, (sound::play, shoulder::record_shake))
                 .chain()
                 .run_if(loading::match_frame_ready)
-                .run_if(in_state(Screen::Playing)),
+                .run_if(in_state(LiveMatch)),
         )
         .run()
 }
@@ -346,20 +346,26 @@ fn tick(
     mut game: ResMut<Game>,
     mut input: ResMut<PlayerInput>,
     mut previous: ResMut<PreviousPositions>,
-    mut screen: ResMut<NextState<Screen>>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
 ) {
     *previous = positions(&game.0);
-    let movement = MatchCommand::Move {
-        direction: input.movement.to_array(),
-    };
-    let facing = MatchCommand::Face {
-        direction: input.facing.to_array(),
-    };
-    game.0.step(
-        [movement, facing]
-            .into_iter()
-            .chain(input.pending.drain(..)),
-    );
+    if *screen.get() == Screen::Playing {
+        let movement = MatchCommand::Move {
+            direction: input.movement.to_array(),
+        };
+        let facing = MatchCommand::Face {
+            direction: input.facing.to_array(),
+        };
+        game.0.step(
+            [movement, facing]
+                .into_iter()
+                .chain(input.pending.drain(..)),
+        );
+    } else {
+        input.pending.clear();
+        game.0.step([]);
+    }
     for event in &game.0.events {
         if let SimEvent::HeroRespawned(team) = event {
             if *team == game.0.hero.team {
@@ -370,7 +376,7 @@ fn tick(
         }
     }
     if game.0.outcome != MatchOutcome::InProgress {
-        screen.set(Screen::Results);
+        next.set(Screen::Results);
     }
 }
 
@@ -487,7 +493,9 @@ fn present_camera(
         && let Some(mut fog) = fog
     {
         fog.falloff = match screen.get() {
-            Screen::Playing | Screen::Paused | Screen::PauseSettings | Screen::Results => MATCH_FOG,
+            Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
+                MATCH_FOG
+            }
             _ => COAST_FOG,
         };
     }
@@ -499,12 +507,11 @@ fn present_camera(
         | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());
         }
-        Screen::Playing | Screen::Results => {
+        Screen::Playing | Screen::EscMenu | Screen::MatchSettings | Screen::Results => {
             let current = Vec3::from_array(game.0.hero.position.to_array());
             let hero = previous.hero.lerp(current, time.overstep_fraction());
             *transform = look.camera(hero, game.0.shortcut_active());
         }
-        Screen::Paused | Screen::PauseSettings => {}
     }
 }
 
@@ -596,7 +603,7 @@ fn present_towers(
         } else {
             Visibility::Hidden
         });
-        if !alive || *screen.get() != Screen::Playing {
+        if !alive || !screen.get().match_is_live() {
             continue;
         }
         if let Some((target, buildup)) = tower.attack_telegraph() {
@@ -731,6 +738,7 @@ mod input_tests {
         let mut app = App::new();
         app.insert_resource(positions(&game))
             .insert_resource(Game(game))
+            .insert_resource(State::new(Screen::Playing))
             .init_resource::<PlayerInput>()
             .init_resource::<NextState<Screen>>()
             .add_systems(FixedUpdate, tick);
@@ -849,6 +857,7 @@ mod input_tests {
             )))
             .insert_resource(positions(&game))
             .insert_resource(Game(game))
+            .insert_resource(State::new(Screen::Playing))
             .init_resource::<settings::ClientSettings>()
             .init_resource::<ShoulderLook>()
             .init_resource::<PlayerInput>()

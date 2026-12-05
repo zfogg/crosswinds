@@ -1,23 +1,20 @@
 use bevy::{prelude::*, text::FontSize, ui::widget::TextShadow};
 use crosswinds_sim::{Combatant, SimEvent, Terrain};
 
-use crate::{CameraRig, Game, menu::Screen, presentation_time, tick, tick_event_time};
+use crate::{CameraRig, Game, menu::LiveMatch, presentation_time, tick, tick_event_time};
 
 pub(crate) struct DamageReadouts;
 
 impl Plugin for DamageReadouts {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            FixedUpdate,
-            spawn.after(tick).run_if(in_state(Screen::Playing)),
-        )
-        .add_systems(
-            PostUpdate,
-            present
-                .after(bevy::transform::TransformSystems::Propagate)
-                .run_if(in_state(Screen::Playing)),
-        )
-        .add_systems(OnExit(Screen::Playing), clear);
+        app.add_systems(FixedUpdate, spawn.after(tick).run_if(in_state(LiveMatch)))
+            .add_systems(
+                PostUpdate,
+                present
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(in_state(LiveMatch)),
+            )
+            .add_systems(OnExit(LiveMatch), clear);
     }
 }
 

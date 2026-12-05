@@ -7,7 +7,7 @@ use bevy::{
 };
 use crosswinds_sim::{Team, Terrain};
 
-use crate::{Game, MatchHud, menu::Screen};
+use crate::{Game, MatchHud, menu::LiveMatch};
 
 const WIDTH: u32 = 220;
 const HEIGHT: u32 = 170;
@@ -26,7 +26,7 @@ pub(crate) struct Minimap;
 impl Plugin for Minimap {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn)
-            .add_systems(Update, refresh.run_if(in_state(Screen::Playing)));
+            .add_systems(Update, refresh.run_if(in_state(LiveMatch)));
     }
 }
 

@@ -321,7 +321,7 @@ fn extract_match_tick(
 ) {
     if start.0.get().is_none() {
         commands.insert_resource(RenderedMatchTick(
-            *screen.get() == Screen::Playing && game.0.time > 0.0,
+            screen.get().match_is_live() && game.0.time > 0.0,
         ));
     }
 }

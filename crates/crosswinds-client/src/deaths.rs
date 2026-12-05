@@ -3,7 +3,11 @@ use std::collections::VecDeque;
 use bevy::{prelude::*, text::FontSize};
 use crosswinds_sim::{Combatant, Death, HeroDefinition, SimEvent, Team};
 
-use crate::{Game, menu::Screen, tick};
+use crate::{
+    Game,
+    menu::{LiveMatch, Screen},
+    tick,
+};
 
 const FEED_SECONDS: f64 = 60.0;
 const ANNOUNCEMENT_SECONDS: f64 = 2.6;
@@ -17,11 +21,8 @@ impl Plugin for DeathFeedback {
     fn build(&self, app: &mut App) {
         app.init_resource::<DeathLog>()
             .add_systems(Startup, spawn_labels)
-            .add_systems(OnEnter(Screen::Playing), reset_for_new_match)
-            .add_systems(
-                FixedUpdate,
-                record.after(tick).run_if(in_state(Screen::Playing)),
-            )
+            .add_systems(OnEnter(LiveMatch), reset_for_new_match)
+            .add_systems(FixedUpdate, record.after(tick).run_if(in_state(LiveMatch)))
             .add_systems(Update, present);
     }
 }
@@ -189,7 +190,7 @@ fn present(
 ) {
     let visible = matches!(
         screen.get(),
-        Screen::Playing | Screen::Paused | Screen::Results
+        Screen::Playing | Screen::EscMenu | Screen::Results
     );
     log.advance(real.elapsed_secs_f64());
     let pages = log.feed.len().div_ceil(PAGE_SIZE).max(1);

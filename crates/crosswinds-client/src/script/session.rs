@@ -85,7 +85,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
 }
 
 fn settings(screen: Screen) -> bool {
-    matches!(screen, Screen::TitleSettings | Screen::PauseSettings)
+    matches!(screen, Screen::TitleSettings | Screen::MatchSettings)
 }
 
 fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bool) {
@@ -106,7 +106,7 @@ fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bo
                     include(if screen == Screen::TitleSettings {
                         Screen::Title
                     } else {
-                        Screen::Paused
+                        Screen::EscMenu
                     });
                 } else {
                     include(keyboard_destination(screen, key));
@@ -128,13 +128,13 @@ fn mouse_destinations(screen: Screen) -> &'static [Screen] {
         Screen::Title => &[Screen::Title, Screen::TitleSettings, Screen::Heroes],
         Screen::TitleSettings => &[Screen::Title, Screen::TitleSettings],
         Screen::Heroes => &[Screen::Heroes, Screen::Title, Screen::Playing],
-        Screen::Paused => &[
-            Screen::Paused,
-            Screen::PauseSettings,
+        Screen::EscMenu => &[
+            Screen::EscMenu,
+            Screen::MatchSettings,
             Screen::Playing,
-            Screen::Heroes,
+            Screen::Title,
         ],
-        Screen::PauseSettings => &[Screen::PauseSettings, Screen::Paused],
+        Screen::MatchSettings => &[Screen::MatchSettings, Screen::EscMenu],
         Screen::Results => &[Screen::Results, Screen::Heroes, Screen::Playing],
         Screen::Playing => &[Screen::Playing],
         Screen::Loading => &[Screen::Loading],
@@ -143,7 +143,7 @@ fn mouse_destinations(screen: Screen) -> &'static [Screen] {
 }
 
 fn allow_results(screens: &mut Vec<Screen>) {
-    if screens.contains(&Screen::Playing) && !screens.contains(&Screen::Results) {
+    if screens.iter().any(|screen| screen.match_is_live()) && !screens.contains(&Screen::Results) {
         screens.push(Screen::Results);
     }
 }

@@ -365,7 +365,7 @@ fn play_script(
     if (script.objective.is_some() || script.navigation.is_some())
         && *screen.get() != Screen::Playing
     {
-        error!("game script stopped because the match ended or was paused");
+        error!("game script stopped because gameplay controls are unavailable");
         script.objective = None;
         script.navigation = None;
         script.commands.clear();

@@ -7,7 +7,7 @@ use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, SimEvent, Team};
 use crate::{
     Game,
     deaths::{DeathLog, MINION_FALL_SECONDS},
-    menu::Screen,
+    menu::LiveMatch,
     presentation_time, tick, tick_event_time,
 };
 
@@ -20,10 +20,10 @@ impl Plugin for MinionVisuals {
     fn build(&self, app: &mut App) {
         app.init_resource::<MinionCombatCues>()
             .add_systems(Startup, build_assets)
-            .add_systems(OnEnter(Screen::Playing), clear_hits)
+            .add_systems(OnEnter(LiveMatch), clear_hits)
             .add_systems(
                 FixedUpdate,
-                record_hits.after(tick).run_if(in_state(Screen::Playing)),
+                record_hits.after(tick).run_if(in_state(LiveMatch)),
             )
             .add_systems(Update, (present_minions, animate_combat).chain());
     }

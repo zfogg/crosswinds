@@ -17,9 +17,27 @@ pub(crate) enum Screen {
     TitleSettings,
     Heroes,
     Playing,
-    Paused,
-    PauseSettings,
+    EscMenu,
+    MatchSettings,
     Results,
+}
+
+impl Screen {
+    pub(crate) fn match_is_live(self) -> bool {
+        matches!(self, Self::Playing | Self::EscMenu | Self::MatchSettings)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct LiveMatch;
+
+impl ComputedStates for LiveMatch {
+    type SourceStates = Screen;
+    const ALLOW_SAME_STATE_TRANSITIONS: bool = false;
+
+    fn compute(screen: Screen) -> Option<Self> {
+        screen.match_is_live().then_some(Self)
+    }
 }
 
 #[derive(Clone, Copy, Component)]
@@ -27,7 +45,7 @@ enum Action {
     Heroes,
     Title,
     Play(HeroId),
-    Pause,
+    OpenEscMenu,
     Resume,
     Rematch,
     Settings,
@@ -40,8 +58,8 @@ impl Action {
             Self::Heroes => Screen::Heroes,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
-            Self::Pause => Screen::Paused,
-            Self::Settings if screen == Screen::Paused => Screen::PauseSettings,
+            Self::OpenEscMenu => Screen::EscMenu,
+            Self::Settings if screen == Screen::EscMenu => Screen::MatchSettings,
             Self::Settings => Screen::TitleSettings,
             Self::ExitCrosswinds => screen,
         }
@@ -82,16 +100,17 @@ pub(crate) struct MatchMenu;
 impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
+            .add_computed_state::<LiveMatch>()
             .add_systems(OnEnter(Screen::Loading), show_menu)
             .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
             .add_systems(OnEnter(Screen::Heroes), show_menu)
-            .add_systems(OnEnter(Screen::Paused), show_menu)
+            .add_systems(OnEnter(Screen::EscMenu), show_menu)
             .add_systems(OnEnter(Screen::Results), show_menu)
             .add_systems(OnExit(Screen::Title), clear_menu)
             .add_systems(OnExit(Screen::Loading), clear_menu)
             .add_systems(OnExit(Screen::Heroes), clear_menu)
-            .add_systems(OnExit(Screen::Paused), clear_menu)
+            .add_systems(OnExit(Screen::EscMenu), clear_menu)
             .add_systems(OnExit(Screen::Results), clear_menu)
             .add_systems(OnExit(Screen::Playing), suspend_controls)
             .add_systems(Update, menu_input);
@@ -119,14 +138,14 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             actions.push((Action::Title, "Esc", "Back".into()));
             ("Choose a hero", "Lead Tide on Gale Reach.")
         }
-        Screen::Paused => {
+        Screen::EscMenu => {
             actions.push((Action::Resume, "Esc", "Back to game".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             actions.push((Action::Title, "", "Exit match".into()));
             actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
-            ("Match paused", "")
+            ("Match menu", "")
         }
-        Screen::TitleSettings | Screen::PauseSettings => return,
+        Screen::TitleSettings | Screen::MatchSettings => return,
         Screen::Results => {
             actions.push((Action::Rematch, "R", "Play again".into()));
             actions.push((Action::Heroes, "H", "Hero select".into()));
@@ -138,7 +157,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         }
         Screen::Playing => return,
     };
-    let paused = *screen.get() == Screen::Paused;
+    let esc_menu = *screen.get() == Screen::EscMenu;
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
@@ -155,7 +174,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: if paused {
+                justify_content: if esc_menu {
                     JustifyContent::Center
                 } else {
                     JustifyContent::Start
@@ -163,7 +182,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
-            BackgroundColor(if paused {
+            BackgroundColor(if esc_menu {
                 MATCH_MENU_VEIL
             } else {
                 Color::srgba(0.02, 0.05, 0.08, veil)
@@ -179,7 +198,7 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                     padding: UiRect::all(Val::Px(22.0)),
                     ..default()
                 },
-                BackgroundColor(if paused {
+                BackgroundColor(if esc_menu {
                     MATCH_MENU_PANEL
                 } else {
                     Color::srgb(0.035, 0.105, 0.15)
@@ -337,9 +356,9 @@ pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
 
 fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<Action> {
     match screen {
-        Screen::Title | Screen::Paused if pressed(KeyCode::KeyS) => Some(Action::Settings),
+        Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
-        Screen::Loading | Screen::LoadFailed | Screen::TitleSettings | Screen::PauseSettings => {
+        Screen::Loading | Screen::LoadFailed | Screen::TitleSettings | Screen::MatchSettings => {
             None
         }
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
@@ -347,10 +366,10 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
             .into_iter()
             .zip(HeroDefinition::roster())
             .find_map(|((key, _), hero)| pressed(key).then_some(Action::Play(hero.id))),
-        Screen::Playing => pressed(KeyCode::Escape).then_some(Action::Pause),
-        Screen::Paused if pressed(KeyCode::Escape) => Some(Action::Resume),
+        Screen::Playing => pressed(KeyCode::Escape).then_some(Action::OpenEscMenu),
+        Screen::EscMenu if pressed(KeyCode::Escape) => Some(Action::Resume),
         Screen::Results if pressed(KeyCode::KeyR) => Some(Action::Rematch),
-        Screen::Paused | Screen::Results => pressed(KeyCode::KeyH).then_some(Action::Heroes),
+        Screen::EscMenu | Screen::Results => pressed(KeyCode::KeyH).then_some(Action::Heroes),
     }
 }
 
@@ -373,7 +392,10 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_flows_through_hero_select_pause_results_and_rematch() {
+    fn match_keeps_running_with_gameplay_input_disabled_in_menus() {
+        #[derive(Default, Resource)]
+        struct MatchEntries(usize);
+
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
         app.add_plugins((MinimalPlugins, StatesPlugin))
@@ -383,8 +405,17 @@ mod tests {
             .init_resource::<ShoulderLook>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<MatchEntries>()
             .add_plugins((MatchMenu, crate::settings_menu::SettingsMenu))
-            .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)));
+            .add_systems(OnEnter(LiveMatch), |mut entries: ResMut<MatchEntries>| {
+                entries.0 += 1
+            })
+            .add_systems(
+                PreUpdate,
+                crate::sample_input.run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(FixedUpdate, crate::tick.run_if(in_state(LiveMatch)));
         app.world_mut()
             .resource_mut::<NextState<Screen>>()
             .set(Screen::Title);
@@ -435,21 +466,29 @@ mod tests {
             HeroId::Brann
         );
 
+        app.world_mut().resource_mut::<ShoulderLook>().captured = true;
         press(&mut app, KeyCode::Escape);
-        assert_eq!(screen(&app), Screen::Paused);
+        assert_eq!(screen(&app), Screen::EscMenu);
         assert!(!app.world().resource::<ShoulderLook>().captured);
         let camera_heading = app.world().resource::<ShoulderLook>().heading();
-        let check_paused = |app: &mut App| {
+        let check_live_menu = |app: &mut App| {
             let before = &app.world().resource::<Game>().0;
-            let (time, position, health) = (before.time, before.hero.position, before.hero.health);
+            let (time, position) = (before.time, before.hero.position);
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
             press(app, KeyCode::KeyW);
             press(app, KeyCode::Space);
+            app.world_mut()
+                .resource_mut::<PlayerInput>()
+                .pending
+                .push(MatchCommand::Move {
+                    direction: Vec3::X.to_array(),
+                });
             app.world_mut().run_schedule(FixedUpdate);
             let game = &app.world().resource::<Game>().0;
-            assert_eq!(
-                (game.time, game.hero.position, game.hero.health),
-                (time, position, health)
-            );
+            assert!(game.time > time);
+            assert_eq!(game.hero.position, position);
             assert_eq!(
                 app.world().resource::<ShoulderLook>().heading(),
                 camera_heading
@@ -457,16 +496,24 @@ mod tests {
             let input = app.world().resource::<PlayerInput>();
             assert_eq!(input.movement, Vec3::ZERO);
             assert!(input.pending.is_empty());
+            assert_eq!(app.world().resource::<MatchEntries>().0, 1);
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .reset_all();
         };
-        check_paused(&mut app);
+        check_live_menu(&mut app);
         press(&mut app, KeyCode::KeyS);
-        assert_eq!(screen(&app), Screen::PauseSettings);
-        check_paused(&mut app);
+        assert_eq!(screen(&app), Screen::MatchSettings);
+        check_live_menu(&mut app);
         press(&mut app, KeyCode::Escape);
-        assert_eq!(screen(&app), Screen::Paused);
+        assert_eq!(screen(&app), Screen::EscMenu);
         press(&mut app, KeyCode::Escape);
         assert_eq!(screen(&app), Screen::Playing);
+        assert_eq!(app.world().resource::<MatchEntries>().0, 1);
 
+        press(&mut app, KeyCode::Escape);
+        press(&mut app, KeyCode::KeyS);
+        assert_eq!(screen(&app), Screen::MatchSettings);
         app.world_mut().resource_mut::<Game>().0.gale_core = 0.0;
         app.world_mut().run_schedule(FixedUpdate);
         app.update();

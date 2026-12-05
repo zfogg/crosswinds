@@ -14,7 +14,10 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use crate::{Game, menu::Screen};
+use crate::{
+    Game,
+    menu::{LiveMatch, Screen},
+};
 
 pub(crate) struct LoadGaleReach;
 
@@ -24,7 +27,7 @@ impl Plugin for LoadGaleReach {
         let match_frames = MatchFrames::default();
         app.insert_resource(warmup.clone())
             .insert_resource(match_frames.clone())
-            .add_systems(OnEnter(Screen::Playing), begin_match_warmup)
+            .add_systems(OnEnter(LiveMatch), begin_match_warmup)
             .add_systems(Update, finish_loading.run_if(in_state(Screen::Loading)));
         app.sub_app_mut(RenderApp)
             .insert_resource(warmup)
@@ -75,7 +78,7 @@ fn extract_match_warmup(
     screen: Extract<Res<State<Screen>>>,
     scenes: Extract<Query<&InitialScene>>,
 ) {
-    let pending = *screen.get() == Screen::Playing && !frames.0.ready();
+    let pending = screen.get().match_is_live() && !frames.0.ready();
     commands.insert_resource(ExtractedMatch {
         generation: pending.then(|| frames.0.requested.load(Ordering::Acquire)),
         scenes_ready: pending && !scenes.is_empty() && scenes.iter().all(|scene| scene.ready),
