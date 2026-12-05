@@ -31,6 +31,7 @@ enum Action {
     Resume,
     Rematch,
     Settings,
+    ExitCrosswinds,
 }
 
 impl Action {
@@ -42,6 +43,7 @@ impl Action {
             Self::Pause => Screen::Paused,
             Self::Settings if screen == Screen::Paused => Screen::PauseSettings,
             Self::Settings => Screen::TitleSettings,
+            Self::ExitCrosswinds => screen,
         }
     }
 }
@@ -115,10 +117,11 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
             ("Choose a hero", "Lead Tide on Gale Reach.")
         }
         Screen::Paused => {
-            actions.push((Action::Resume, "Esc", "Resume match".into()));
+            actions.push((Action::Resume, "Esc", "Back to game".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
-            actions.push((Action::Heroes, "H", "Hero select".into()));
-            ("Match paused", "Mouse aim resumes with the match.")
+            actions.push((Action::Title, "", "Exit game".into()));
+            actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
+            ("Match paused", "")
         }
         Screen::TitleSettings | Screen::PauseSettings => return,
         Screen::Results => {
@@ -132,7 +135,10 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
         }
         Screen::Playing => return,
     };
-    let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
+    let veil = if matches!(
+        screen.get(),
+        Screen::Title | Screen::Heroes | Screen::Paused
+    ) {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
         1.0
@@ -148,6 +154,11 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
+                justify_content: if *screen.get() == Screen::Paused {
+                    JustifyContent::Center
+                } else {
+                    JustifyContent::Start
+                },
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
@@ -174,18 +185,20 @@ fn show_menu(mut commands: Commands, screen: Res<State<Screen>>, game: Res<Game>
                     },
                     TextColor(Color::srgb(0.82, 0.96, 1.0)),
                 ));
-                panel.spawn((
-                    Text::new(detail),
-                    TextFont {
-                        font_size: FontSize::Px(15.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.64, 0.81, 0.87)),
-                    Node {
-                        margin: UiRect::bottom(Val::Px(7.0)),
-                        ..default()
-                    },
-                ));
+                if !detail.is_empty() {
+                    panel.spawn((
+                        Text::new(detail),
+                        TextFont {
+                            font_size: FontSize::Px(15.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.64, 0.81, 0.87)),
+                        Node {
+                            margin: UiRect::bottom(Val::Px(7.0)),
+                            ..default()
+                        },
+                    ));
+                }
                 for (action, key, label) in actions {
                     panel
                         .spawn((
@@ -271,6 +284,7 @@ fn menu_input(
     mut game: ResMut<Game>,
     mut look: ResMut<ShoulderLook>,
     mut previous: ResMut<PreviousPositions>,
+    mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
 ) {
     let mut click = None;
@@ -288,6 +302,10 @@ fn menu_input(
         return;
     };
     match action {
+        Action::ExitCrosswinds => {
+            exit.write(AppExit::Success);
+            return;
+        }
         Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
         Action::Rematch => {
             game.0.apply_command(MatchCommand::Rematch);
@@ -410,11 +428,31 @@ mod tests {
 
         press(&mut app, KeyCode::Escape);
         assert_eq!(screen(&app), Screen::Paused);
+        assert!(!app.world().resource::<ShoulderLook>().captured);
+        let camera_heading = app.world().resource::<ShoulderLook>().heading();
+        let check_paused = |app: &mut App| {
+            let before = &app.world().resource::<Game>().0;
+            let (time, position, health) = (before.time, before.hero.position, before.hero.health);
+            press(app, KeyCode::KeyW);
+            press(app, KeyCode::Space);
+            app.world_mut().run_schedule(FixedUpdate);
+            let game = &app.world().resource::<Game>().0;
+            assert_eq!(
+                (game.time, game.hero.position, game.hero.health),
+                (time, position, health)
+            );
+            assert_eq!(
+                app.world().resource::<ShoulderLook>().heading(),
+                camera_heading
+            );
+            let input = app.world().resource::<PlayerInput>();
+            assert_eq!(input.movement, Vec3::ZERO);
+            assert!(input.pending.is_empty());
+        };
+        check_paused(&mut app);
         press(&mut app, KeyCode::KeyS);
         assert_eq!(screen(&app), Screen::PauseSettings);
-        let time = app.world().resource::<Game>().0.time;
-        app.world_mut().run_schedule(FixedUpdate);
-        assert_eq!(app.world().resource::<Game>().0.time, time);
+        check_paused(&mut app);
         press(&mut app, KeyCode::Escape);
         assert_eq!(screen(&app), Screen::Paused);
         press(&mut app, KeyCode::Escape);
@@ -429,5 +467,34 @@ mod tests {
         let match_state = &app.world().resource::<Game>().0;
         assert_eq!(match_state.gale_core, 1000.0);
         assert_eq!(match_state.hero.definition.id, HeroId::Brann);
+
+        let click = |app: &mut App, find: fn(&Action) -> bool| {
+            let button = app
+                .world_mut()
+                .query::<(Entity, &Action)>()
+                .iter(app.world())
+                .find(|(_, action)| find(action))
+                .unwrap()
+                .0;
+            app.world_mut().entity_mut(button).insert(Pressed);
+            app.update();
+            app.update();
+        };
+        press(&mut app, KeyCode::Escape);
+        click(&mut app, |action| matches!(action, Action::Resume));
+        assert_eq!(screen(&app), Screen::Playing);
+        press(&mut app, KeyCode::Escape);
+        click(&mut app, |action| matches!(action, Action::Title));
+        assert_eq!(screen(&app), Screen::Title);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Digit1);
+        press(&mut app, KeyCode::Escape);
+        let mut exits = app.world().resource::<Messages<AppExit>>().get_cursor();
+        click(&mut app, |action| matches!(action, Action::ExitCrosswinds));
+        assert!(
+            exits
+                .read(app.world().resource::<Messages<AppExit>>())
+                .any(|exit| *exit == AppExit::Success)
+        );
     }
 }

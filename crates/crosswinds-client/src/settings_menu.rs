@@ -1,7 +1,7 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
     menu::Screen,
-    settings::{ClientSettings, DisplayMode},
+    settings::{ClientSettings, DisplayMode, PlayerSettings},
 };
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
@@ -49,12 +49,8 @@ enum Action {
     Page(Page),
     Mode(DisplayMode),
     Resolution(i32),
-    Vsync,
     Bind(Control),
-    Sensitivity(f32),
-    Volume(f32),
-    Invert,
-    Shake,
+    Change(Preference, f32),
     Back,
 }
 
@@ -62,11 +58,61 @@ enum Action {
 enum Label {
     Binding(Control),
     Resolution,
+    Preference(Preference),
+    SaveStatus,
+}
+
+#[derive(Clone, Copy)]
+enum Preference {
     Vsync,
     Volume,
     Sensitivity,
     Invert,
     Shake,
+}
+
+impl Preference {
+    fn show(self, parent: &mut ChildSpawnerCommands) {
+        let label = Label::Preference(self);
+        match self {
+            Self::Volume | Self::Sensitivity => adjustment(
+                parent,
+                label,
+                Action::Change(self, -0.1),
+                Action::Change(self, 0.1),
+            ),
+            _ => button(
+                parent,
+                "",
+                Action::Change(self, 0.0),
+                Val::Percent(100.0),
+                Some(label),
+            ),
+        }
+    }
+
+    fn change(self, values: &mut PlayerSettings, step: f32) {
+        match self {
+            Self::Vsync => values.vsync = !values.vsync,
+            Self::Volume => values.master_volume = (values.master_volume + step).clamp(0.0, 1.0),
+            Self::Sensitivity => {
+                values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0);
+            }
+            Self::Invert => values.invert_y = !values.invert_y,
+            Self::Shake => values.camera_shake = !values.camera_shake,
+        }
+    }
+
+    fn text(self, values: &PlayerSettings) -> String {
+        let enabled = |state| if state { "On" } else { "Off" };
+        match self {
+            Self::Vsync => format!("VSync   {}", enabled(values.vsync)),
+            Self::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
+            Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
+            Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
+            Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
+        }
+    }
 }
 
 #[derive(Component)]
@@ -111,6 +157,7 @@ fn button(
         .with_children(|button| {
             let mut child = button.spawn((
                 Text::new(text),
+                TextLayout::justify(Justify::Center),
                 font(13.0),
                 TextColor(Color::srgb(0.88, 0.95, 0.96)),
             ));
@@ -148,7 +195,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
         .spawn((
             SettingsOverlay,
             GlobalZIndex(20),
-            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.78)),
+            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.24)),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -162,12 +209,12 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
         .with_children(|overlay| {
             overlay
                 .spawn((
-                    BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+                    BackgroundColor(Color::srgba(0.025, 0.065, 0.09, 0.70)),
                     Node {
                         width: Val::Percent(100.0),
-                        max_width: Val::Px(490.0),
-                        padding: UiRect::all(Val::Px(12.0)),
-                        row_gap: Val::Px(6.0),
+                        max_width: Val::Px(576.0),
+                        padding: UiRect::all(Val::Px(18.0)),
+                        row_gap: Val::Px(10.0),
                         flex_direction: FlexDirection::Column,
                         ..default()
                     },
@@ -223,13 +270,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                                 Action::Resolution(-1),
                                 Action::Resolution(1),
                             );
-                            button(
-                                form,
-                                "",
-                                Action::Vsync,
-                                Val::Percent(100.0),
-                                Some(Label::Vsync),
-                            );
+                            Preference::Vsync.show(form);
                         });
                     panel
                         .spawn((
@@ -264,33 +305,25 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                             },
                         ))
                         .with_children(|form| {
-                            adjustment(
-                                form,
-                                Label::Sensitivity,
-                                Action::Sensitivity(-0.1),
-                                Action::Sensitivity(0.1),
-                            );
-                            adjustment(
-                                form,
-                                Label::Volume,
-                                Action::Volume(-0.1),
-                                Action::Volume(0.1),
-                            );
-                            button(
-                                form,
-                                "",
-                                Action::Invert,
-                                Val::Percent(100.0),
-                                Some(Label::Invert),
-                            );
-                            button(
-                                form,
-                                "",
-                                Action::Shake,
-                                Val::Percent(100.0),
-                                Some(Label::Shake),
-                            );
+                            for setting in [
+                                Preference::Sensitivity,
+                                Preference::Invert,
+                                Preference::Shake,
+                                Preference::Volume,
+                            ] {
+                                setting.show(form);
+                            }
                         });
+                    panel.spawn((
+                        Label::SaveStatus,
+                        Text::default(),
+                        font(13.0),
+                        TextColor(Color::srgb(1.0, 0.78, 0.61)),
+                        Node {
+                            display: Display::None,
+                            ..default()
+                        },
+                    ));
                     button(panel, "Back  Esc", Action::Back, Val::Percent(100.0), None);
                 });
         });
@@ -329,6 +362,22 @@ fn interact(
             }
             Action::Bind(control) => page.rebinding = Some(control),
             Action::Back => back(*screen.get(), &mut next),
+            Action::Mode(DisplayMode::Fullscreen) => {
+                if let Ok(monitor) = monitors.single() {
+                    let values = settings.values();
+                    let size = UVec2::new(values.window_width, values.window_height);
+                    if let Some(mode) = monitor.video_modes.iter().min_by_key(|mode| {
+                        u64::from(mode.physical_size.x.abs_diff(size.x))
+                            + u64::from(mode.physical_size.y.abs_diff(size.y))
+                    }) {
+                        settings.change(|values| {
+                            values.window_mode = DisplayMode::Fullscreen;
+                            values.window_width = mode.physical_size.x;
+                            values.window_height = mode.physical_size.y;
+                        });
+                    }
+                }
+            }
             Action::Mode(mode) => settings.set_display_mode(mode),
             Action::Resolution(step) => {
                 let mut sizes = vec![(640, 360), (1280, 720), (1920, 1080)];
@@ -365,15 +414,9 @@ fn interact(
                     }
                 });
             }
-            Action::Vsync => settings.change(|values| values.vsync = !values.vsync),
-            Action::Invert => settings.change(|values| values.invert_y = !values.invert_y),
-            Action::Shake => settings.change(|values| values.camera_shake = !values.camera_shake),
-            Action::Sensitivity(step) => settings.change(|values| {
-                values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0)
-            }),
-            Action::Volume(step) => settings.change(|values| {
-                values.master_volume = (values.master_volume + step).clamp(0.0, 1.0)
-            }),
+            Action::Change(preference, step) => {
+                settings.change(|values| preference.change(values, step))
+            }
         }
     }
 }
@@ -389,8 +432,8 @@ fn back(screen: Screen, next: &mut NextState<Screen>) {
 fn refresh(
     settings: Res<ClientSettings>,
     page: Res<SettingsPage>,
-    mut pages: Query<(&Page, &mut Node)>,
-    mut labels: Query<(&Label, &mut Text)>,
+    mut pages: Query<(&Page, &mut Node), Without<Label>>,
+    mut labels: Query<(&Label, &mut Text, Option<&mut Node>)>,
     mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
 ) {
     for (tab, mut node) in &mut pages {
@@ -404,8 +447,7 @@ fn refresh(
         }
     }
     let values = settings.values();
-    let enabled = |state| if state { "On" } else { "Off" };
-    for (label, mut text) in &mut labels {
+    for (label, mut text, node) in &mut labels {
         let value = match *label {
             Label::Binding(control) => {
                 let key = if page.rebinding == Some(control) {
@@ -425,11 +467,20 @@ fn refresh(
                 values.window_width,
                 values.window_height
             ),
-            Label::Vsync => format!("VSync   {}", enabled(values.vsync)),
-            Label::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
-            Label::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
-            Label::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
-            Label::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
+            Label::Preference(preference) => preference.text(values),
+            Label::SaveStatus => {
+                let display = if settings.save_failed() {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+                if let Some(mut node) = node
+                    && node.display != display
+                {
+                    node.display = display;
+                }
+                "Couldn't save settings. Retrying…".into()
+            }
         };
         if **text != value {
             **text = value;

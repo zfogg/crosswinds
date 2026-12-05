@@ -1,6 +1,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use bevy::{
@@ -22,7 +23,7 @@ pub(crate) enum DisplayMode {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct PlayerSettings {
     pub(crate) move_forward: String,
     pub(crate) move_back: String,
@@ -69,6 +70,7 @@ pub(crate) struct ClientSettings {
     bindings: Bindings,
     path: Option<PathBuf>,
     dirty: bool,
+    last_save_failure: Option<Instant>,
 }
 
 impl Default for ClientSettings {
@@ -80,6 +82,7 @@ impl Default for ClientSettings {
             bindings,
             path: None,
             dirty: false,
+            last_save_failure: None,
         }
     }
 }
@@ -136,7 +139,15 @@ impl ClientSettings {
     pub(crate) fn load() -> Self {
         let path = settings_path();
         let local = path.as_deref().and_then(read_settings);
+        let needs_save = path.as_ref().is_some_and(|path| !path.exists());
+        // Preserve preferences written before the directory name was standardized.
+        let previous = needs_save
+            .then(|| path.as_ref()?.parent()?.parent())
+            .flatten()
+            .filter(|_| std::env::var_os("CROSSWINDS_SETTINGS").is_none())
+            .and_then(|base| read_settings(&base.join("Crosswinds/settings.ron")));
         let values = local
+            .or(previous)
             .or_else(|| read_settings(Path::new("assets/settings.ron")))
             .unwrap_or_default();
         let bindings = Bindings::parse(&values).expect("read_settings validates bindings");
@@ -144,8 +155,13 @@ impl ClientSettings {
             values,
             bindings,
             path,
-            dirty: false,
+            dirty: needs_save,
+            last_save_failure: None,
         }
+    }
+
+    pub(crate) fn save_failed(&self) -> bool {
+        self.last_save_failure.is_some()
     }
 
     pub(crate) fn window(&self) -> Window {
@@ -168,16 +184,11 @@ fn settings_path() -> Option<PathBuf> {
         return Some(PathBuf::from(path));
     }
 
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let base = dirs::data_local_dir();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    base.map(|base| base.join("Crosswinds").join("settings.ron"))
+    let base = dirs::config_dir();
+    base.map(|base| base.join("crosswinds").join("settings.ron"))
 }
 
 fn read_settings(path: &Path) -> Option<PlayerSettings> {
@@ -229,15 +240,22 @@ fn save_settings(path: &Path, values: &PlayerSettings) -> io::Result<()> {
 }
 
 pub(crate) fn flush(mut settings: ResMut<ClientSettings>) {
-    if !settings.dirty {
+    if !settings.dirty
+        || settings
+            .last_save_failure
+            .is_some_and(|attempt| attempt.elapsed() < Duration::from_secs(2))
+    {
         return;
     }
     if let Some(path) = settings.path.as_deref()
         && let Err(error) = save_settings(path, &settings.values)
     {
         warn!("Could not save {}: {error}", path.display());
+        settings.last_save_failure = Some(Instant::now());
+        return;
     }
     settings.dirty = false;
+    settings.last_save_failure = None;
 }
 
 fn exact_mode(modes: &[VideoMode], size: UVec2) -> Option<VideoMode> {
