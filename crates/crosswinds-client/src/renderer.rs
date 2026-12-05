@@ -17,18 +17,18 @@ pub(crate) fn plugin() -> RenderPlugin {
 #[cfg(target_os = "windows")]
 fn platform_backends(settings: &WgpuSettings) -> Backends {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = Backends::DX12;
+    descriptor.backends = Backends::VULKAN;
     descriptor.flags = settings.instance_flags;
     descriptor.backend_options.dx12.shader_compiler = settings.dx12_shader_compiler.clone();
     let instance = wgpu::Instance::new(descriptor);
-    let adapters = bevy::tasks::block_on(instance.enumerate_adapters(Backends::DX12));
+    let adapters = bevy::tasks::block_on(instance.enumerate_adapters(Backends::VULKAN));
     if adapters
         .iter()
         .any(|adapter| adapter.get_info().device_type != wgpu::DeviceType::Cpu)
     {
-        Backends::DX12
-    } else {
         Backends::VULKAN
+    } else {
+        Backends::DX12
     }
 }
 
