@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Compatibility {

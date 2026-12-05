@@ -168,6 +168,7 @@ pub struct AbilityState {
 pub struct HeroStats {
     pub kills: u32,
     pub deaths: u32,
+    pub assists: u32,
     pub minion_kills: u32,
 }
 
@@ -183,6 +184,7 @@ pub struct HeroState {
     pub health: f32,
     pub mana: f32,
     pub stats: HeroStats,
+    recent_attackers: [Option<f32>; CAMPAIGN_TEAM_SIZE * 2],
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
@@ -547,22 +549,73 @@ impl MatchState {
 
     fn record_hero_stats(&mut self) {
         for index in 0..self.events.len() {
-            let SimEvent::Death(death) = self.events[index] else {
-                continue;
-            };
-            if let Combatant::Hero { id, .. } = death.victim
-                && let Some(hero) = self.hero_instance_mut(id)
-            {
-                hero.stats.deaths += 1;
+            match self.events[index] {
+                SimEvent::Damage(damage) => self.remember_assist_damage(damage),
+                SimEvent::Death(death) => self.record_defeat(death),
+                _ => {}
             }
-            if death.killer.team() != death.victim.team()
-                && let Combatant::Hero { id, .. } = death.killer
-                && let Some(hero) = self.hero_instance_mut(id)
-            {
-                match death.victim {
-                    Combatant::Hero { .. } => hero.stats.kills += 1,
-                    Combatant::Minion { .. } => hero.stats.minion_kills += 1,
-                    _ => {}
+        }
+    }
+
+    fn remember_assist_damage(&mut self, damage: Damage) {
+        let (
+            Combatant::Hero {
+                id: attacker, team, ..
+            },
+            Combatant::Hero {
+                id: victim,
+                team: victim_team,
+                ..
+            },
+        ) = (damage.source, damage.target)
+        else {
+            return;
+        };
+        let now = self.time;
+        if team != victim_team
+            && damage.amount > 0.0
+            && let Some(hero) = self.hero_instance_mut(victim)
+            && let Some(credit) = hero.recent_attackers.get_mut(usize::from(attacker.0))
+        {
+            *credit = Some(now);
+        }
+    }
+
+    fn record_defeat(&mut self, death: Death) {
+        const ASSIST_WINDOW_SECONDS: f32 = 10.0;
+        let recent_attackers = match death.victim {
+            Combatant::Hero { id, .. } => self.hero_instance_mut(id).map(|hero| {
+                hero.stats.deaths += 1;
+                std::mem::take(&mut hero.recent_attackers)
+            }),
+            _ => None,
+        };
+        let Combatant::Hero {
+            id: killer, team, ..
+        } = death.killer
+        else {
+            return;
+        };
+        if team == death.victim.team() {
+            return;
+        }
+        let Some(hero) = self.hero_instance_mut(killer) else {
+            return;
+        };
+        match death.victim {
+            Combatant::Hero { .. } => hero.stats.kills += 1,
+            Combatant::Minion { .. } => hero.stats.minion_kills += 1,
+            _ => {}
+        }
+        if let Some(contributions) = recent_attackers {
+            let earliest = self.time - ASSIST_WINDOW_SECONDS;
+            for role in TeamRole::ALL {
+                let contributor = role.hero(team);
+                if contributor != killer
+                    && contributions[usize::from(contributor.0)].is_some_and(|at| at >= earliest)
+                    && let Some(hero) = self.hero_instance_mut(contributor)
+                {
+                    hero.stats.assists += 1;
                 }
             }
         }
@@ -1192,6 +1245,7 @@ impl HeroState {
             health: definition.health,
             mana: definition.mana,
             stats: HeroStats::default(),
+            recent_attackers: [None; CAMPAIGN_TEAM_SIZE * 2],
             ability_states: initial_ability_states(&definition),
             definition,
             team,

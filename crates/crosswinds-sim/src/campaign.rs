@@ -2,9 +2,39 @@
 mod tests {
     use crate::{
         AbilityId, CombatBody, Combatant, HeroId, HeroInstanceId, MatchCommand, MatchState,
-        SimEvent, Team,
+        SimEvent, Team, TeamRole,
     };
     use glam::Vec3;
+
+    #[test]
+    fn assists_credit_recent_teammates_once_per_defeat() {
+        let mut state = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let killer = TeamRole::Top.hero(Team::Tide);
+        let fresh = TeamRole::Mid.hero(Team::Tide);
+        let expired = TeamRole::Jungler.hero(Team::Tide);
+        let hit = |state: &mut MatchState, id, amount| {
+            let source = state.hero_instance(id).unwrap().combatant();
+            state.events.clear();
+            state.enemy.receive_hit(source, amount, &mut state.events);
+            state.record_hero_stats();
+        };
+        hit(&mut state, expired, 1.0);
+        state.time = 11.0;
+        hit(&mut state, fresh, 1.0);
+        hit(&mut state, fresh, 1.0);
+        hit(&mut state, killer, 5000.0);
+        assert_eq!(state.hero.stats.kills, 1);
+        assert_eq!(state.hero.stats.assists, 0);
+        assert_eq!(state.enemy.stats.deaths, 1);
+        assert_eq!(state.hero_instance(fresh).unwrap().stats.assists, 1);
+        assert_eq!(state.hero_instance(expired).unwrap().stats.assists, 0);
+
+        state.enemy.health = state.enemy.definition.health;
+        hit(&mut state, killer, 5000.0);
+        assert_eq!(state.hero.stats.kills, 2);
+        assert_eq!(state.enemy.stats.deaths, 2);
+        assert_eq!(state.hero_instance(fresh).unwrap().stats.assists, 1);
+    }
 
     #[test]
     fn each_seat_can_move_and_cast_its_own_kit() {

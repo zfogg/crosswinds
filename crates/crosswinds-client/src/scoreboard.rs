@@ -31,7 +31,7 @@ const MUTED: Color = Color::srgb(0.67, 0.79, 0.81);
 const COLUMNS: [(&str, f32); 6] = [
     ("Role", 19.0),
     ("Hero", 23.0),
-    ("K / D", 15.0),
+    ("K / D / A", 15.0),
     ("Minions", 16.0),
     ("HP", 13.5),
     ("MP", 13.5),
@@ -49,10 +49,10 @@ fn spawn(mut commands: Commands) {
         .spawn((
             Board,
             Visibility::Hidden,
-            GlobalZIndex(18),
+            GlobalZIndex(50),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Percent(7.0),
+                top: Val::Percent(5.0),
                 width: Val::Percent(100.0),
                 justify_content: JustifyContent::Center,
                 ..default()
@@ -65,7 +65,7 @@ fn spawn(mut commands: Commands) {
                     BorderColor::all(Color::srgb(0.22, 0.36, 0.41)),
                     Node {
                         width: Val::Percent(94.0),
-                        max_width: Val::Px(820.0),
+                        max_width: Val::Px(700.0),
                         border: UiRect::all(Val::Px(1.0)),
                         padding: UiRect::all(Val::Px(10.0)),
                         flex_direction: FlexDirection::Column,
@@ -82,7 +82,8 @@ fn spawn(mut commands: Commands) {
                     ));
                     panel
                         .spawn(Node {
-                            column_gap: Val::Px(12.0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(10.0),
                             ..default()
                         })
                         .with_children(|teams| {
@@ -92,9 +93,6 @@ fn spawn(mut commands: Commands) {
                             ] {
                                 teams
                                     .spawn(Node {
-                                        flex_basis: Val::Percent(0.0),
-                                        flex_grow: 1.0,
-                                        min_width: Val::Px(0.0),
                                         flex_direction: FlexDirection::Column,
                                         ..default()
                                     })
@@ -107,7 +105,7 @@ fn spawn(mut commands: Commands) {
                                         ));
                                         table
                                             .spawn(Node {
-                                                min_height: Val::Px(22.0),
+                                                min_height: Val::Px(18.0),
                                                 align_items: AlignItems::Center,
                                                 ..default()
                                             })
@@ -126,7 +124,7 @@ fn spawn(mut commands: Commands) {
                                                 .spawn((
                                                     BorderColor::all(Color::srgb(0.13, 0.24, 0.28)),
                                                     Node {
-                                                        min_height: Val::Px(24.0),
+                                                        min_height: Val::Px(21.0),
                                                         border: UiRect::top(Val::Px(1.0)),
                                                         align_items: AlignItems::Center,
                                                         ..default()
@@ -173,8 +171,13 @@ fn refresh(
     online: Option<Res<Online>>,
     board: Single<&mut Visibility, With<Board>>,
     mut text: Query<(&ScoreText, &mut Text)>,
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
-    let open = *screen.get() == Screen::Playing && look.hud_cursor;
+    let game = &game.0;
+    let hero = seats
+        .as_ref()
+        .map_or(&game.hero, |seats| seats.controlled(game));
+    let open = *screen.get() == Screen::Playing && look.hud_cursor && hero.is_alive();
     board.into_inner().set_if_neq(if open {
         Visibility::Visible
     } else {
@@ -183,7 +186,6 @@ fn refresh(
     if !open {
         return;
     }
-    let game = &game.0;
     let server = online.as_ref().and_then(|online| online.round.as_ref());
     let teams = [Team::Tide, Team::Gale]
         .map(|team| TeamRole::ALL.map(|role| row(game, team, role, server)));
@@ -247,9 +249,15 @@ fn row(game: &MatchState, team: Team, role: TeamRole, server: Option<&Playback>)
             let short_name = name.split_once(',').map_or(name.as_str(), |(name, _)| name);
             format!("{short_name} {}", hero.level)
         }),
-        stats.map_or_else(empty, |HeroStats { kills, deaths, .. }| {
-            format!("{kills}/{deaths}")
-        }),
+        stats.map_or_else(
+            empty,
+            |HeroStats {
+                 kills,
+                 deaths,
+                 assists,
+                 ..
+             }| { format!("{kills}/{deaths}/{assists}") },
+        ),
         stats.map_or_else(empty, |stats| stats.minion_kills.to_string()),
         health,
         mana,
@@ -264,6 +272,49 @@ fn empty() -> String {
 mod tests {
     use super::*;
     use crosswinds_sim::HeroId;
+
+    #[test]
+    fn tab_has_both_teams_only_during_active_play() {
+        let mut app = App::new();
+        app.insert_resource(State::new(Screen::Playing))
+            .insert_resource(Game(MatchState::squad_practice(HeroId::Sable)))
+            .init_resource::<ShoulderLook>()
+            .add_plugins(Scoreboard);
+        app.world_mut().resource_mut::<ShoulderLook>().hud_cursor = true;
+        app.update();
+        let world = app.world_mut();
+        let board = world
+            .query_filtered::<Entity, With<Board>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(world.get::<Visibility>(board), Some(&Visibility::Visible));
+        for team in [Team::Tide, Team::Gale] {
+            assert_eq!(
+                world
+                    .query::<(&ScoreText, &Text)>()
+                    .iter(world)
+                    .filter(|(cell, text)| matches!(cell, ScoreText::Cell(side, role, 0)
+                    if *side == team && text.0 == role.label()))
+                    .count(),
+                TeamRole::ALL.len()
+            );
+        }
+        for screen in [Screen::EscMenu, Screen::MatchSettings] {
+            app.insert_resource(State::new(screen));
+            app.update();
+            assert_eq!(
+                app.world().get::<Visibility>(board),
+                Some(&Visibility::Hidden)
+            );
+        }
+        app.insert_resource(State::new(Screen::Playing));
+        app.world_mut().resource_mut::<Game>().0.hero.health = 0.0;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(board),
+            Some(&Visibility::Hidden)
+        );
+    }
 
     #[test]
     fn enemy_vitals_follow_any_living_teammate_in_range() {
