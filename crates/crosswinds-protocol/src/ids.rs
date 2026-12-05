@@ -14,6 +14,7 @@ pub enum NetEntityId {
     Core(crate::Team),
     Projectile(u32),
     Zone(u32),
+    Shockwave(u32),
 }
 
 pub type ServerTick = u64;

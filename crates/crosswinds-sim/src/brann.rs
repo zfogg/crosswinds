@@ -8,6 +8,7 @@ use parry3d::shape::Ball;
 
 #[derive(Debug)]
 pub struct Shockwave {
+    pub id: u32,
     pub origin: Vec3,
     pub radius: f32,
     pub max_radius: f32,
@@ -20,6 +21,7 @@ pub struct Shockwave {
 impl Shockwave {
     pub(crate) fn new(origin: Vec3, power: f32, caster: Combatant) -> Self {
         Self {
+            id: 0,
             origin,
             radius: 0.0,
             max_radius: 7.25 * power.sqrt(),
@@ -28,6 +30,10 @@ impl Shockwave {
             hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
         }
+    }
+
+    pub fn owner(&self) -> Combatant {
+        self.caster
     }
 
     pub(crate) fn step(

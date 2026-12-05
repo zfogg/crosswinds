@@ -1,6 +1,7 @@
 use crosswinds_protocol::{
     AbilityFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, MinionFrame, NetEntityId,
-    PlayerId, ProjectileFrame, ServerTick, Snapshot, TowerFrame, ZoneFrame, sim::ability_slot,
+    PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
+    sim::ability_slot,
 };
 use crosswinds_sim::{AttackOutcome, Combatant, SimEvent, Team, ZoneKind};
 
@@ -88,6 +89,7 @@ impl Visibility {
                     facing: unit.facing.to_array(),
                     health: unit.health,
                     attack_pose: unit.attack_pose(0.0),
+                    slowed: unit.is_slowed(),
                 })
                 .collect(),
             towers: sim
@@ -135,6 +137,22 @@ impl Visibility {
                         radius: zone.radius,
                         remaining: zone.remaining,
                         storm: zone.kind == ZoneKind::Storm,
+                    })
+                })
+                .collect(),
+            shockwaves: sim
+                .shockwaves()
+                .iter()
+                .filter_map(|wave| {
+                    let Combatant::Hero { id, .. } = wave.owner() else {
+                        return None;
+                    };
+                    visible(NetEntityId::Shockwave(wave.id)).then_some(ShockwaveFrame {
+                        id: wave.id,
+                        owner: id.into(),
+                        origin: wave.origin.to_array(),
+                        radius: wave.radius,
+                        max_radius: wave.max_radius,
                     })
                 })
                 .collect(),

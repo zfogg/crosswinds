@@ -9,7 +9,7 @@ use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, Combatant, Damage, Death, HeroId, MATCH_TICK_HZ,
     MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
     ProjectileImpact, SimEvent, Terrain, ZoneKind,
-    presentation::{HeroView, MinionView, TowerView, ZoneView},
+    presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
 use lightyear::prelude::{Connected, MessageSender};
 
@@ -220,8 +220,22 @@ impl Playback {
         let mut hero = hero_view(local);
         if hero.health > 0.0 {
             let map = Terrain::gale_reach();
-            let bridge = matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
+            let current_bridge =
+                matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
             for frame in &self.submitted {
+                let bridge = if frame.tick < newest.bridge_effective_tick {
+                    self.snapshots
+                        .iter()
+                        .rfind(|snapshot| snapshot.tick <= frame.tick)
+                        .map_or(!current_bridge, |snapshot| {
+                            matches!(
+                                snapshot.anchor,
+                                crosswinds_protocol::AnchorFrame::Open { .. }
+                            )
+                        })
+                } else {
+                    current_bridge
+                };
                 hero.position = map.predict_hero_movement(
                     hero.position,
                     [frame.movement[0], 0.0, frame.movement[1]].into(),
@@ -293,6 +307,7 @@ impl Playback {
                     ),
                     health: unit.health,
                     pose: unit.attack_pose + (next.attack_pose - unit.attack_pose) * blend,
+                    slowed: unit.slowed,
                 }
             })
             .collect::<Vec<_>>();
@@ -344,6 +359,28 @@ impl Playback {
                 })
             }),
         );
+        game.replace_shockwave_views(before.shockwaves.iter().filter_map(|wave| {
+            let owner = before
+                .heroes
+                .iter()
+                .find(|hero| hero.player == wave.owner)?;
+            let next = after
+                .shockwaves
+                .iter()
+                .find(|next| next.id == wave.id)
+                .unwrap_or(wave);
+            Some(ShockwaveView {
+                id: wave.id,
+                owner: Combatant::Hero {
+                    id: owner.player.into(),
+                    team: owner.team.into(),
+                    hero: owner.pick.into(),
+                },
+                origin: wave.origin.into(),
+                radius: wave.radius + (next.radius - wave.radius) * blend,
+                max_radius: wave.max_radius,
+            })
+        }));
         game.events.clear();
         while self
             .pending_events
@@ -557,5 +594,138 @@ pub(super) fn advance(
         > 9.0
     {
         previous.hero = Vec3::from_array(game.0.hero.position.to_array());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crosswinds_protocol::{AbilityFrame, AnchorFrame, CoreFrame, HeroPick, MinionFrame};
+
+    use super::*;
+
+    fn world(tick: u64) -> Snapshot {
+        let map = Terrain::gale_reach();
+        let hero = |player, team: crosswinds_sim::Team| HeroFrame {
+            player: PlayerId(player),
+            team: team.into(),
+            pick: HeroPick::Sable,
+            position: map.hero_spawn(team).to_array(),
+            facing: [1.0, 0.0, 0.0],
+            health: 480.0,
+            mana: 340.0,
+            level: 1,
+            xp: 0.0,
+            skill_points: 0,
+            attack_cooldown: 0.0,
+            attack_pose: 0.0,
+            respawn_seconds: 0.0,
+            shield: 0.0,
+            slowed: false,
+            speed_multiplier: 1.0,
+            abilities: [AbilityFrame {
+                rank: 1,
+                cooldown: 0.0,
+            }; 4],
+            cast: None,
+        };
+        Snapshot {
+            match_id: MatchId(1),
+            tick,
+            time: tick as f32 * MATCH_TICK_SECONDS,
+            last_input: None,
+            heroes: vec![
+                hero(0, crosswinds_sim::Team::Tide),
+                hero(5, crosswinds_sim::Team::Gale),
+            ],
+            minions: Vec::new(),
+            towers: Vec::new(),
+            cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
+                team,
+                health: crosswinds_sim::CORE_MAX_HEALTH,
+                protected: true,
+            }),
+            anchor: AnchorFrame::Ready,
+            bridge_effective_tick: 0,
+            projectiles: Vec::new(),
+            zones: Vec::new(),
+            shockwaves: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn movement_predicts_immediately_and_replays_only_unacknowledged_input() {
+        let baseline = world(100);
+        let start = baseline.heroes[0].position.into();
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        let map = Terrain::gale_reach();
+        let movement = [1.0, 0.0, 0.0].into();
+        let expected = map.predict_hero_movement(start, movement, MATCH_TICK_SECONDS, 1.0, false);
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.hero.position, expected);
+        assert_ne!(game.hero.position, start);
+        playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        let mut correction = world(106);
+        let authority = map.predict_hero_movement(
+            start,
+            [0.0, 0.0, 1.0].into(),
+            MATCH_TICK_SECONDS,
+            1.0,
+            false,
+        );
+        correction.heroes[0].position = authority.to_array();
+        correction.last_input = Some(first.sequence);
+        playback.push(correction, 0.1);
+        playback.present(&mut game, 0.1);
+        assert_eq!(
+            game.hero.position,
+            map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
+        );
+        assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn interpolates_across_a_lost_snapshot_and_plays_bridge_event_once() {
+        let mut baseline = world(100);
+        baseline.minions.push(MinionFrame {
+            id: 1,
+            team: Team::Tide,
+            position: [0.0; 3],
+            facing: [1.0, 0.0, 0.0],
+            health: 60.0,
+            attack_pose: 0.0,
+            slowed: false,
+        });
+        let mut next = baseline.clone();
+        let remote_start = baseline.heroes[1].position[0];
+        next.tick = 106;
+        next.heroes[1].position[0] += 1.0;
+        next.minions[0].position[0] = 2.0;
+        next.anchor = AnchorFrame::Open { remaining: 33.0 };
+        next.bridge_effective_tick = 103;
+        next.events.push(MatchEvent {
+            tick: 103,
+            ordinal: 0,
+            effect: GameplayEvent::Bridge { open: true },
+        });
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        playback.push(next.clone(), 0.100);
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.167);
+        assert!((game.enemy.position.x - remote_start - 0.5).abs() < 0.01);
+        assert!((game.minion(1).unwrap().position.x - 1.0).abs() < 0.01);
+        assert!(game.shortcut_active());
+        assert_eq!(game.events, [SimEvent::AnchorOpened]);
+        next.tick = 109;
+        playback.push(next, 0.2);
+        playback.present(&mut game, 0.25);
+        assert!(game.events.is_empty());
     }
 }

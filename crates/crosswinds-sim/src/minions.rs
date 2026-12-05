@@ -78,7 +78,7 @@ impl Minion {
     pub(crate) fn replica(frame: crate::presentation::MinionView) -> Self {
         Self {
             id: frame.id,
-            slow_remaining: 0.0,
+            slow_remaining: if frame.slowed { 1.0 } else { 0.0 },
             position: frame.position,
             previous: frame.previous,
             facing: frame.facing,

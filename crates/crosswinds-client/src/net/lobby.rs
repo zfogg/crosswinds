@@ -135,9 +135,9 @@ pub(super) fn update(
                 format!("Seat {}", i + 1)
             };
             seats.push(if !seat.connected && !seat.bot {
-                format!("{name}  ·  {state}")
+                format!("{name}  /  {state}")
             } else {
-                format!("{name}  ·  {hero}  ·  {state}")
+                format!("{name}  /  {hero}  /  {state}")
             });
         }
         label.set_if_neq(Text::new(seats.join("\n")));
@@ -189,7 +189,9 @@ fn hero_name(pick: HeroPick) -> &'static str {
     HeroDefinition::roster()
         .iter()
         .find(|hero| hero.id == pick.into())
-        .map_or("Hero", |hero| hero.name.as_str())
+        .map_or("Hero", |hero| {
+            hero.name.split(',').next().unwrap_or(&hero.name)
+        })
 }
 
 fn spawn(commands: &mut Commands) {
@@ -254,13 +256,13 @@ fn spawn(commands: &mut Commands) {
                         ..default()
                     })
                     .with_children(|row| {
-                        for (control, label) in
-                            [(Control::Paste, "Paste invite path")]
-                                .into_iter()
-                                .chain(HeroDefinition::roster().iter().map(|hero| {
-                                    (Control::Pick(hero.id.into()), hero.name.as_str())
-                                }))
-                                .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
+                        for (control, label) in [(Control::Paste, "Paste invite path")]
+                            .into_iter()
+                            .chain(HeroDefinition::roster().iter().map(|hero| {
+                                let pick = hero.id.into();
+                                (Control::Pick(pick), hero_name(pick))
+                            }))
+                            .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
                         {
                             row.spawn((
                                 control,

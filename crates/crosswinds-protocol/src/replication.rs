@@ -19,6 +19,7 @@ pub struct Snapshot {
     pub bridge_effective_tick: ServerTick,
     pub projectiles: Vec<ProjectileFrame>,
     pub zones: Vec<ZoneFrame>,
+    pub shockwaves: Vec<ShockwaveFrame>,
     pub events: Vec<MatchEvent>,
 }
 
@@ -67,6 +68,7 @@ pub struct MinionFrame {
     pub facing: [f32; 3],
     pub health: f32,
     pub attack_pose: f32,
+    pub slowed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -108,6 +110,15 @@ pub struct ZoneFrame {
     pub radius: f32,
     pub remaining: f32,
     pub storm: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ShockwaveFrame {
+    pub id: u32,
+    pub owner: PlayerId,
+    pub origin: [f32; 3],
+    pub radius: f32,
+    pub max_radius: f32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -5,7 +5,7 @@ pub use glam::Vec3 as Position;
 
 use crate::{
     AbilityState, AnchorState, CastView, Combatant, HeroId, HeroInstanceId, HeroState, MatchState,
-    Minion, PlacedZone, ProjectileFrame, StatusEffect, Team, ZoneKind,
+    Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
 };
 
 pub struct HeroView {
@@ -35,6 +35,7 @@ pub struct MinionView {
     pub facing: Vec3,
     pub health: f32,
     pub pose: f32,
+    pub slowed: bool,
 }
 
 pub struct TowerView {
@@ -50,6 +51,14 @@ pub struct ZoneView {
     pub radius: f32,
     pub remaining: f32,
     pub kind: ZoneKind,
+}
+
+pub struct ShockwaveView {
+    pub id: u32,
+    pub owner: Combatant,
+    pub origin: Vec3,
+    pub radius: f32,
+    pub max_radius: f32,
 }
 
 impl MatchState {
@@ -149,6 +158,17 @@ impl MatchState {
             owner: frame.owner,
             until_pulse: 0.0,
             damage: 0.0,
+        }));
+    }
+
+    pub fn replace_shockwave_views(&mut self, waves: impl IntoIterator<Item = ShockwaveView>) {
+        self.shockwaves.clear();
+        self.shockwaves.extend(waves.into_iter().map(|view| {
+            let mut wave = Shockwave::new(view.origin, 1.0, view.owner);
+            wave.id = view.id;
+            wave.radius = view.radius;
+            wave.max_radius = view.max_radius;
+            wave
         }));
     }
 }

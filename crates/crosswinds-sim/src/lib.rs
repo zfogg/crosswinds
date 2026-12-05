@@ -508,6 +508,7 @@ impl MatchState {
             .iter_mut()
             .map(|bolt| &mut bolt.id)
             .chain(self.zones.iter_mut().map(|zone| &mut zone.id))
+            .chain(self.shockwaves.iter_mut().map(|wave| &mut wave.id))
             .filter(|id| **id == 0)
         {
             *id = self.next_effect_id;
