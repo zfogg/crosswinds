@@ -1,0 +1,16 @@
+[package]
+name = "crosswinds-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy.workspace = true
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
+crosswinds-sim.workspace = true
+dirs = "7"
+ron.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
+

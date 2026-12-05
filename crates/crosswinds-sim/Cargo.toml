@@ -1,0 +1,15 @@
+[package]
+name = "crosswinds-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+avian3d.workspace = true
+bevy_ecs.workspace = true
+bevy_math.workspace = true
+glam.workspace = true
+serde.workspace = true
+ron.workspace = true
+parry3d.workspace = true
+pathfinding.workspace = true
+

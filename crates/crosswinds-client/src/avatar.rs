@@ -1,0 +1,264 @@
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfMaterialName, prelude::*,
+    world_serialization::WorldInstanceReady,
+};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
+
+use crate::{
+    Actor, Game, PreviousPositions,
+    loading::{InitialScene, scene_ready},
+};
+
+pub(crate) struct HeroArt;
+
+const MODELS: [(HeroId, &str, &[u8]); 3] = [
+    (
+        HeroId::Brann,
+        "heroes/brann.glb",
+        include_bytes!("../../../assets/heroes/brann.glb"),
+    ),
+    (
+        HeroId::Sable,
+        "heroes/sable.glb",
+        include_bytes!("../../../assets/heroes/sable.glb"),
+    ),
+    (
+        HeroId::Ione,
+        "heroes/ione.glb",
+        include_bytes!("../../../assets/heroes/ione.glb"),
+    ),
+];
+
+impl Plugin for HeroArt {
+    fn build(&self, app: &mut App) {
+        let registry = app.world().resource::<EmbeddedAssetRegistry>();
+        for (_, path, bytes) in MODELS {
+            registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
+        }
+        app.add_systems(Startup, spawn_avatars);
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct Avatar(pub HeroId);
+
+#[derive(Component)]
+pub(crate) struct Joint {
+    owner: Entity,
+    rest: Quat,
+    side: f32,
+    kind: Motion,
+}
+
+enum Motion {
+    Leg,
+    Arm,
+    Mantle,
+}
+
+impl Motion {
+    fn from_node(name: &str) -> Option<(Self, f32)> {
+        let (joint, side) = name.split_once('.')?;
+        let side = match side {
+            "-1" => -1.0,
+            "1" => 1.0,
+            _ => return None,
+        };
+        let motion = match joint {
+            "Leg" => Self::Leg,
+            "Arm" => Self::Arm,
+            "Mantle" => Self::Mantle,
+            _ => return None,
+        };
+        Some((motion, side))
+    }
+}
+
+fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Game>) {
+    for hero in HeroDefinition::roster() {
+        let (_, path, _) = MODELS
+            .iter()
+            .find(|model| model.0 == hero.id)
+            .expect("roster hero must have an embedded model");
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("embedded://{path}")));
+        commands
+            .spawn((
+                Avatar(hero.id),
+                Actor::Player,
+                WorldAssetRoot(scene.clone()),
+                InitialScene::default(),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .observe(bind_scene)
+            .observe(scene_ready);
+        if hero.id == game.0.enemy.definition.id {
+            commands
+                .spawn((
+                    Avatar(hero.id),
+                    Actor::Enemy,
+                    WorldAssetRoot(scene),
+                    InitialScene::default(),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                ))
+                .observe(bind_scene)
+                .observe(scene_ready);
+        }
+    }
+}
+
+fn bind_scene(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    actors: Query<(&Actor, &Avatar)>,
+    nodes: Query<(&Name, &Transform)>,
+    surfaces: Query<(&MeshMaterial3d<StandardMaterial>, &GltfMaterialName)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Ok((actor, avatar)) = actors.get(ready.entity) else {
+        return;
+    };
+    let mut joints = 0;
+    let mut recolored = HashMap::new();
+    for entity in children.iter_descendants(ready.entity) {
+        if let Ok((name, transform)) = nodes.get(entity)
+            && let Some((kind, side)) = Motion::from_node(name.as_str())
+        {
+            commands.entity(entity).insert(Joint {
+                owner: ready.entity,
+                rest: transform.rotation,
+                side,
+                kind,
+            });
+            joints += 1;
+        }
+        if matches!(actor, Actor::Enemy)
+            && let Ok((handle, name)) = surfaces.get(entity)
+            && let Some(material) = gale_material(&mut materials, &mut recolored, handle, &name.0)
+        {
+            commands.entity(entity).insert(MeshMaterial3d(material));
+        }
+    }
+
+    let expected = if avatar.0 == HeroId::Brann { 4 } else { 6 };
+    if joints != expected {
+        error!(hero = ?avatar.0, joints, expected, "hero model has an incomplete animation rig");
+    } else {
+        debug!(hero = ?avatar.0, joints, "hero animation rig is ready");
+    }
+}
+
+fn gale_material(
+    materials: &mut Assets<StandardMaterial>,
+    cache: &mut HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
+    source: &MeshMaterial3d<StandardMaterial>,
+    name: &str,
+) -> Option<Handle<StandardMaterial>> {
+    let color = match name {
+        "fabric" => Color::srgb(0.62, 0.22, 0.13),
+        "seam" => Color::srgb(0.30, 0.091, 0.058),
+        "trim" => Color::srgb(0.91, 0.59, 0.29),
+        "rune" => Color::srgb(1.0, 0.32, 0.10),
+        _ => return None,
+    };
+    let id = source.0.id();
+    if let Some(handle) = cache.get(&id) {
+        return Some(handle.clone());
+    }
+    let mut material = materials.get(id)?.clone();
+    material.base_color = color;
+    if name == "rune" {
+        material.emissive = LinearRgba::rgb(2.0, 0.20, 0.048);
+    }
+    let handle = materials.add(material);
+    cache.insert(id, handle.clone());
+    Some(handle)
+}
+
+pub(crate) fn animate_joints(
+    game: Res<Game>,
+    fixed: Res<Time<Fixed>>,
+    previous: Res<PreviousPositions>,
+    avatars: Query<&Actor, With<Avatar>>,
+    mut joints: Query<(&Joint, &mut Transform), Without<Avatar>>,
+) {
+    let seconds_before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    let phase = game.0.time - seconds_before_tick;
+    let now = crate::positions(&game.0);
+    let meters = [
+        now.hero.distance(previous.hero),
+        now.enemy.distance(previous.enemy),
+    ];
+    let cast = game.0.cast_view(seconds_before_tick);
+    for (joint, mut transform) in &mut joints {
+        let Ok(actor) = avatars.get(joint.owner) else {
+            continue;
+        };
+        let (travel, attack) = match actor {
+            Actor::Player => (meters[0], game.0.hero.attack_pose(seconds_before_tick)),
+            Actor::Enemy => (meters[1], game.0.enemy.attack_pose(seconds_before_tick)),
+        };
+        let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
+        let turn = match joint.kind {
+            Motion::Leg => Quat::from_rotation_x(stride * 0.60),
+            Motion::Arm => {
+                if let (Actor::Player, Some(cast)) = (actor, cast) {
+                    let (pitch, yaw) = match cast.ability {
+                        AbilityId::BrannGuardStance | AbilityId::IoneShield => {
+                            (1.15, -0.45 * joint.side)
+                        }
+                        _ => match game.0.hero.definition.id {
+                            HeroId::Brann => (0.6 * joint.side, 0.75),
+                            HeroId::Sable => (1.25 + joint.side * 0.30, -0.25 * joint.side),
+                            HeroId::Ione => (0.95, 0.53 * joint.side),
+                        },
+                    };
+                    Quat::from_rotation_y(yaw * cast.pose)
+                        * Quat::from_rotation_x(-pitch * cast.pose)
+                } else {
+                    Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+                }
+            }
+            Motion::Mantle => {
+                Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
+            }
+        };
+        transform.rotation = joint.rest * turn;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gale_tint_does_not_change_the_tide_model_material() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let tide = Color::srgb(0.24, 0.60, 0.43);
+        let source = MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: tide,
+            ..default()
+        }));
+        let mut cache = HashMap::new();
+        let gale = gale_material(&mut materials, &mut cache, &source, "fabric").unwrap();
+        assert_eq!(materials.get(source.0.id()).unwrap().base_color, tide);
+        assert_eq!(
+            materials.get(gale.id()).unwrap().base_color,
+            Color::srgb(0.62, 0.22, 0.13)
+        );
+        assert_eq!(
+            gale_material(&mut materials, &mut cache, &source, "fabric"),
+            Some(gale)
+        );
+    }
+}

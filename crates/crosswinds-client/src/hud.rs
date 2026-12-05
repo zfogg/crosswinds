@@ -1,0 +1,492 @@
+use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
+use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
+use crosswinds_sim::{AnchorState, MatchCommand, TargetKind, TowerLine};
+
+use crate::{
+    Game, MatchHud, PlayerInput, bindings::Control, menu::Screen, settings::ClientSettings,
+    shoulder::ShoulderLook,
+};
+
+pub(crate) struct CombatHud;
+
+impl Plugin for CombatHud {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, spawn)
+            .add_systems(
+                Update,
+                (refresh, rank_buttons, target_health).run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(OnExit(Screen::Playing), hide_target);
+    }
+}
+
+#[derive(Component)]
+enum Readout {
+    Summary,
+    Vitals,
+    Ability(usize),
+    RankBinding(usize),
+}
+
+#[derive(Component, Clone, Copy)]
+enum Meter {
+    Health,
+    Mana,
+    Experience,
+}
+
+#[derive(Component)]
+struct RankButton(usize);
+
+#[derive(Component)]
+struct TargetPanel;
+
+#[derive(Component)]
+struct TargetText;
+
+#[derive(Component)]
+struct TargetMeter;
+
+const PANEL: Color = Color::srgba(0.025, 0.065, 0.094, 0.94);
+const CARD: Color = Color::srgb(0.082, 0.151, 0.184);
+const TEXT: Color = Color::srgb(0.91, 0.95, 0.95);
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+fn spawn(mut commands: Commands) {
+    commands
+        .spawn((
+            MatchHud,
+            Visibility::Hidden,
+            BackgroundColor(PANEL),
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: Val::Px(12.0),
+                left: Val::Px(12.0),
+                width: Val::Percent(64.0),
+                max_width: Val::Px(654.0),
+                padding: UiRect::all(Val::Px(10.0)),
+                row_gap: Val::Px(5.0),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+        ))
+        .with_children(|panel| {
+            panel.spawn((
+                Readout::Summary,
+                Text::default(),
+                font(16.0),
+                TextColor(TEXT),
+            ));
+            for (meter, color) in [
+                (Meter::Health, Color::srgb(0.24, 0.76, 0.65)),
+                (Meter::Mana, Color::srgb(0.34, 0.61, 0.94)),
+                (Meter::Experience, Color::srgb(0.95, 0.68, 0.29)),
+            ] {
+                panel
+                    .spawn((
+                        BackgroundColor(CARD),
+                        Node {
+                            height: Val::Px(4.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|strip| {
+                        strip.spawn((
+                            meter,
+                            BackgroundColor(color),
+                            Node {
+                                width: Val::Percent(0.0),
+                                ..default()
+                            },
+                        ));
+                    });
+            }
+            panel.spawn((
+                Readout::Vitals,
+                Text::default(),
+                font(12.0),
+                TextColor(TEXT),
+            ));
+            panel
+                .spawn(Node {
+                    column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(5.0),
+                    flex_wrap: FlexWrap::Wrap,
+                    ..default()
+                })
+                .with_children(|row| {
+                    for index in 0..4 {
+                        row.spawn((
+                            BackgroundColor(CARD),
+                            Node {
+                                flex_basis: Val::Percent(22.5),
+                                flex_grow: 1.0,
+                                min_width: Val::Px(78.0),
+                                flex_direction: FlexDirection::Column,
+                                padding: UiRect::all(Val::Px(5.0)),
+                                row_gap: Val::Px(4.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|card| {
+                            card.spawn((
+                                Readout::Ability(index),
+                                Text::default(),
+                                font(12.0),
+                                TextColor(TEXT),
+                            ));
+                            card.spawn((
+                                Button,
+                                Hovered::default(),
+                                RankButton(index),
+                                BackgroundColor(PANEL),
+                                Node {
+                                    display: Display::None,
+                                    justify_content: JustifyContent::Center,
+                                    padding: UiRect::vertical(Val::Px(2.0)),
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|button| {
+                                button.spawn((
+                                    Readout::RankBinding(index),
+                                    Text::default(),
+                                    font(11.0),
+                                    TextColor(TEXT),
+                                ));
+                            });
+                        });
+                    }
+                });
+        });
+    commands
+        .spawn((
+            TargetPanel,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                top: Val::Px(14.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|row| {
+            row.spawn((
+                BackgroundColor(PANEL),
+                Node {
+                    width: Val::Px(236.0),
+                    max_width: Val::Percent(46.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    padding: UiRect::all(Val::Px(8.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|panel| {
+                panel.spawn((TargetText, Text::default(), font(14.0), TextColor(TEXT)));
+                panel
+                    .spawn((
+                        BackgroundColor(CARD),
+                        Node {
+                            height: Val::Px(5.0),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|strip| {
+                        strip.spawn((
+                            TargetMeter,
+                            BackgroundColor(Color::srgb(0.97, 0.37, 0.25)),
+                            Node {
+                                width: Val::Percent(0.0),
+                                ..default()
+                            },
+                        ));
+                    });
+            });
+        });
+}
+
+fn refresh(
+    game: Res<Game>,
+    settings: Res<ClientSettings>,
+    mut labels: Query<(&Readout, &mut Text)>,
+    mut meters: Query<(&Meter, &mut Node)>,
+) {
+    let game = &game.0;
+    let hero = &game.hero;
+    let threshold = hero.xp_goal();
+    for (meter, mut node) in &mut meters {
+        let ratio = match meter {
+            Meter::Health => hero.health / hero.definition.health,
+            Meter::Mana => hero.mana / hero.definition.mana,
+            Meter::Experience => hero.xp / threshold,
+        };
+        let width = Val::Percent(ratio.clamp(0.0, 1.0) * 100.0);
+        if node.width != width {
+            node.width = width;
+        }
+    }
+    for (readout, mut text) in &mut labels {
+        let updated = match *readout {
+            Readout::Summary => {
+                let anchor = match game.anchor {
+                    AnchorState::Ready => "Anchor ready".into(),
+                    AnchorState::Scheduled { .. } => "Bridge opening".into(),
+                    AnchorState::Capturing { remaining, .. } => {
+                        format!("Capturing {remaining:.1}s")
+                    }
+                    AnchorState::Open { remaining }
+                        if remaining < crate::storm_bridge::WARNING_SECONDS =>
+                    {
+                        format!("Closing {remaining:.1}s")
+                    }
+                    AnchorState::Open { remaining } => format!("Bridge {remaining:.1}s"),
+                    AnchorState::Cooling { remaining } => format!("Anchor {remaining:.1}s"),
+                };
+                format!(
+                    "LV {}   {}   Cores {:.0} / {:.0}",
+                    hero.level, anchor, game.tide_core, game.gale_core
+                )
+            }
+            Readout::Vitals => {
+                let status = if hero.health <= 0.0 {
+                    format!("Respawn {:.1}s", hero.respawn_time_remaining(game.time))
+                } else if hero.skill_points > 0 {
+                    format!("{} SP  Tab to rank", hero.skill_points)
+                } else {
+                    format!("XP {:.0}/{threshold:.0}", hero.xp)
+                };
+                let mut vitals = format!(
+                    "HP {:.0}/{:.0}   Mana {:.0}/{:.0}   {status}",
+                    hero.health, hero.definition.health, hero.mana, hero.definition.mana
+                );
+                if hero.health > 0.0 {
+                    let shield = hero.shield_amount();
+                    if shield > 0.0 {
+                        use std::fmt::Write;
+                        let _ = write!(vitals, "   Shield {:.0}", shield.ceil());
+                    }
+                    if hero.is_slowed() {
+                        vitals.push_str("   Slowed");
+                    }
+                }
+                vitals
+            }
+            Readout::Ability(slot) => {
+                hero.abilities()
+                    .nth(slot)
+                    .map_or_else(String::new, |(definition, state)| {
+                        let status = if state.rank == 0 {
+                            definition.ranks.first().map_or_else(
+                                || "Locked".into(),
+                                |rank| format!("Lv {}", rank.level),
+                            )
+                        } else if game
+                            .cast_view(0.0)
+                            .is_some_and(|cast| cast.ability == definition.id && cast.windup)
+                        {
+                            "Windup".to_owned()
+                        } else if state.cooldown > 0.0 {
+                            format!("R{}  {:.1}s", state.rank, state.cooldown)
+                        } else {
+                            format!("R{}  {:.0} MP", state.rank, definition.mana)
+                        };
+                        format!(
+                            "{} {}\n{status}",
+                            settings.bindings().get(Control::Ability(slot)).label(),
+                            definition.name
+                        )
+                    })
+            }
+            Readout::RankBinding(slot) => {
+                format!(
+                    "+ Rank  {}",
+                    settings.bindings().get(Control::Rank(slot)).label()
+                )
+            }
+        };
+        if **text != updated {
+            **text = updated;
+        }
+    }
+}
+
+type RankButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static RankButton,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
+        &'static mut Node,
+        &'static mut BackgroundColor,
+    ),
+>;
+
+fn rank_buttons(
+    game: Res<Game>,
+    look: Res<ShoulderLook>,
+    mut input: ResMut<PlayerInput>,
+    mut buttons: RankButtons,
+) {
+    for (button, hovered, pressed, mut node, mut color) in &mut buttons {
+        let hero = &game.0.hero;
+        let Some((ability, _)) = hero.abilities().nth(button.0) else {
+            continue;
+        };
+        let eligible = hero.can_rank_up(ability.id);
+        let display = if eligible {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let tint = if look.hud_cursor && eligible && (hovered.get() || pressed.is_some()) {
+            Color::srgb(0.20, 0.43, 0.46)
+        } else {
+            PANEL
+        };
+        if color.0 != tint {
+            color.0 = tint;
+        }
+        if look.hud_cursor && eligible && pressed.is_some_and(|state| state.is_added()) {
+            input.pending.push(MatchCommand::RankUp {
+                ability: ability.id,
+            });
+        }
+    }
+}
+
+fn target_health(
+    game: Res<Game>,
+    look: Res<ShoulderLook>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
+    mut label: Query<&mut Text, With<TargetText>>,
+    mut fill: Query<&mut Node, (With<TargetMeter>, Without<TargetPanel>)>,
+) {
+    let Ok((mut visible, mut root)) = root.single_mut() else {
+        return;
+    };
+    let compact = window.single().is_ok_and(|window| window.width() < 820.0);
+    let alignment = if compact {
+        JustifyContent::FlexStart
+    } else {
+        JustifyContent::Center
+    };
+    if root.justify_content != alignment {
+        root.justify_content = alignment;
+        root.padding.left = Val::Px(if compact { 12.0 } else { 0.0 });
+    }
+    let target = look
+        .captured
+        .then(|| crate::aim_at_reticle(&game.0, &look))
+        .and_then(|contact| contact.target);
+    visible.set_if_neq(if target.is_some() {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    });
+    let (Some(target), Ok(mut label), Ok(mut fill)) =
+        (target, label.single_mut(), fill.single_mut())
+    else {
+        return;
+    };
+    let name = match target.kind {
+        TargetKind::Hero => game.0.enemy.definition.name.as_str(),
+        TargetKind::Minion => "Gale minion",
+        TargetKind::Tower(TowerLine::Outer) => "Outer tower",
+        TargetKind::Tower(TowerLine::Middle) => "Middle tower",
+        TargetKind::Tower(TowerLine::Inner) => "Inner tower",
+        TargetKind::Tower(TowerLine::CoreGuard) => "Core guard",
+        TargetKind::Core { protected: true } => "Core / Shielded",
+        TargetKind::Core { protected: false } => "Core",
+    };
+    let text = format!("{name}\n{:.0} / {:.0}", target.health, target.max_health);
+    if **label != text {
+        **label = text;
+    }
+    let width = Val::Percent((target.health / target.max_health).clamp(0.0, 1.0) * 100.0);
+    if fill.width != width {
+        fill.width = width;
+    }
+}
+
+fn hide_target(mut root: Query<&mut Visibility, With<TargetPanel>>) {
+    if let Ok(mut root) = root.single_mut() {
+        *root = Visibility::Hidden;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crosswinds_sim::{HeroId, MatchState};
+
+    use super::*;
+
+    #[test]
+    fn match_enter_shows_the_panel_while_rank_buttons_collapse() {
+        let mut app = App::new();
+        app.add_systems(Startup, (spawn, crate::show_match_hud).chain());
+        app.update();
+        let world = app.world_mut();
+        let (root, visibility) = world
+            .query_filtered::<(&Node, &Visibility), With<MatchHud>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(root.display, Display::Flex);
+        assert_eq!(*visibility, Visibility::Visible);
+        assert!(
+            world
+                .query_filtered::<&Node, With<RankButton>>()
+                .iter(world)
+                .all(|node| node.display == Display::None)
+        );
+    }
+
+    #[test]
+    fn clicking_a_rank_button_sends_a_command_only_with_the_hud_cursor() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.grant_xp(100.0);
+        let ability = game.hero.definition.abilities[0].id;
+        let mut app = App::new();
+        app.insert_resource(Game(game))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ShoulderLook>()
+            .add_systems(Update, rank_buttons);
+        let button = app
+            .world_mut()
+            .spawn((
+                RankButton(0),
+                Hovered::default(),
+                Pressed,
+                Node::default(),
+                BackgroundColor(PANEL),
+            ))
+            .id();
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().pending.is_empty());
+
+        app.world_mut().resource_mut::<ShoulderLook>().hud_cursor = true;
+        app.world_mut().entity_mut(button).remove::<Pressed>();
+        app.world_mut().entity_mut(button).insert(Pressed);
+        app.update();
+        let commands = std::mem::take(&mut app.world_mut().resource_mut::<PlayerInput>().pending);
+        assert_eq!(commands.len(), 1);
+        assert!(
+            matches!(commands[0], MatchCommand::RankUp { ability: actual } if actual == ability)
+        );
+        let mut game = app.world_mut().resource_mut::<Game>();
+        assert!(game.0.apply_command(commands[0]));
+        assert_eq!(game.0.hero.skill_points, 0);
+    }
+}

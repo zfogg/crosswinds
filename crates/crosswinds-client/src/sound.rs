@@ -1,0 +1,226 @@
+use bevy::{
+    audio::{AudioSink, AudioSinkPlayback, Volume},
+    prelude::*,
+};
+use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
+
+use crate::{Game, menu::Screen, settings::ClientSettings};
+
+const CUE_COUNT: usize = 12;
+
+#[derive(Resource)]
+pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
+
+#[derive(Component)]
+pub(crate) struct CoastAmbience;
+
+pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
+    let mut cue = |bytes: &'static [u8]| {
+        assets.add(AudioSource {
+            bytes: bytes.into(),
+        })
+    };
+    commands.insert_resource(CombatSounds([
+        cue(include_bytes!("../../../assets/audio/release.ogg")),
+        cue(include_bytes!("../../../assets/audio/hit.ogg")),
+        cue(include_bytes!("../../../assets/audio/miss.ogg")),
+        cue(include_bytes!("../../../assets/audio/cover.ogg")),
+        cue(include_bytes!("../../../assets/audio/ability.ogg")),
+        cue(include_bytes!("../../../assets/audio/rank.ogg")),
+        cue(include_bytes!("../../../assets/audio/anchor.ogg")),
+        cue(include_bytes!("../../../assets/audio/hero-fall.ogg")),
+        cue(include_bytes!("../../../assets/audio/minion-break.ogg")),
+        cue(include_bytes!("../../../assets/audio/minion-strike.ogg")),
+        cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
+        cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
+    ]));
+    commands.spawn((
+        CoastAmbience,
+        AudioPlayer::new(cue(include_bytes!(
+            "../../../assets/audio/gale-reach-ambience.ogg"
+        ))),
+        PlaybackSettings::LOOP.with_volume(Volume::SILENT),
+    ));
+}
+
+pub(crate) fn mix_ambience(
+    time: Res<Time<Real>>,
+    settings: Res<ClientSettings>,
+    screen: Res<State<Screen>>,
+    game: Res<Game>,
+    mut ambience: Query<&mut AudioSink, With<CoastAmbience>>,
+) {
+    let Ok(mut sink) = ambience.single_mut() else {
+        return;
+    };
+    let master = settings.master_volume();
+    if master == 0.0 {
+        sink.set_volume(Volume::SILENT);
+        return;
+    }
+    let target = match screen.get() {
+        Screen::Playing if game.0.shortcut_active() => 0.26,
+        Screen::Playing => 0.19,
+        _ => 0.085,
+    } * master;
+    let current = sink.volume().to_linear();
+    let blend = 1.0 - (-2.0 * time.delta_secs()).exp();
+    sink.set_volume(Volume::Linear(current + (target - current) * blend));
+}
+
+pub(crate) fn play(
+    mut commands: Commands,
+    game: Res<Game>,
+    sounds: Res<CombatSounds>,
+    settings: Res<ClientSettings>,
+) {
+    let master = settings.master_volume();
+    if master == 0.0 {
+        return;
+    }
+    let mut gains = [0.0_f32; CUE_COUNT];
+    let player = game.0.hero.combatant();
+    let position = Vec3::from_array(game.0.hero.position.to_array());
+    for event in &game.0.events {
+        let (index, gain) = match event {
+            SimEvent::AttackStarted {
+                source,
+                position: origin,
+            } if *source != player => (
+                10,
+                0.53 * nearby_attack(origin.distance(game.0.hero.position)),
+            ),
+            SimEvent::AttackReleased {
+                source,
+                position: origin,
+            } => {
+                let gain = if *source == player {
+                    0.50
+                } else {
+                    0.46 * nearby_attack(origin.distance(game.0.hero.position))
+                };
+                (0, gain)
+            }
+            SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
+            SimEvent::AbilityReleased(_) => (4, 0.60),
+            SimEvent::AbilityStarted(_) => (10, 0.40),
+            SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
+            SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
+            SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
+            SimEvent::Death(death) => match death.victim {
+                Combatant::Hero { .. } => (7, 0.70),
+                Combatant::Minion { .. } => {
+                    let distance = (death.position - game.0.hero.position).length();
+                    (8, 0.32 * (1.0 - distance / 16.0).max(0.0))
+                }
+                Combatant::Tower { .. } => continue,
+            },
+            SimEvent::MinionStrike {
+                position, landed, ..
+            } => {
+                let distance = position.distance(game.0.hero.position);
+                if *landed {
+                    (9, 0.56 * (1.0 - distance / 13.0).max(0.0))
+                } else {
+                    (2, 0.22 * (1.0 - distance / 9.0).max(0.0))
+                }
+            }
+            _ => continue,
+        };
+        gains[index] = gains[index].max(gain);
+    }
+    for (cue, gain) in sounds.0.iter().zip(gains) {
+        if gain > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(cue.clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * gain)),
+            ));
+        }
+    }
+}
+
+fn nearby_attack(distance: f32) -> f32 {
+    (1.0 - distance / 16.0).max(0.0)
+}
+
+fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (usize, f32) {
+    let (index, gain) = match attack.outcome {
+        AttackOutcome::Hit => (1, 0.58),
+        AttackOutcome::Missed => (2, 0.20),
+        AttackOutcome::Blocked => (3, 0.35),
+    };
+    if attack.source == player {
+        return (index, gain);
+    }
+    let distance = position.distance(Vec3::from_array(attack.position.to_array()));
+    let nearby = nearby_attack(distance);
+    let background = if attack.outcome == AttackOutcome::Missed {
+        0.0
+    } else {
+        0.65 * nearby
+    };
+    (index, gain * background)
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::audio::Decodable;
+
+    use super::*;
+
+    #[test]
+    fn combat_cues_distinguish_our_shots_from_nearby_and_distant_impacts() {
+        let game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        let player = game.hero.combatant();
+        let enemy = game.enemy.combatant();
+        let mut attack = AttackResolution {
+            source: player,
+            outcome: AttackOutcome::Missed,
+            position: crosswinds_sim::Terrain::gale_reach().core_position(game.enemy.team),
+        };
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (2, 0.20));
+        attack.source = enemy;
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (2, 0.0));
+        attack.outcome = AttackOutcome::Hit;
+        assert_eq!(attack_cue(attack, player, Vec3::ZERO), (1, 0.0));
+        let near = Vec3::from_array(attack.position.to_array()) + Vec3::X;
+        let (cue, gain) = attack_cue(attack, player, near);
+        assert_eq!(cue, 1);
+        assert!((0.0..0.58).contains(&gain));
+        assert!(gain > 0.0);
+    }
+
+    #[test]
+    fn shipped_cues_decode_without_an_asset_directory() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .add_systems(Startup, load);
+        app.update();
+        let sounds = app.world().resource::<CombatSounds>();
+        let assets = app.world().resource::<Assets<AudioSource>>();
+        for cue in &sounds.0 {
+            assert!(
+                assets
+                    .get(cue)
+                    .unwrap()
+                    .decoder()
+                    .any(|sample| sample != 0.0)
+            );
+        }
+        let mut ambience = app
+            .world_mut()
+            .query_filtered::<&AudioPlayer, With<CoastAmbience>>();
+        let ambience = ambience.single(app.world()).unwrap();
+        let asset = app
+            .world()
+            .resource::<Assets<AudioSource>>()
+            .get(&ambience.0)
+            .unwrap();
+        assert!(
+            asset
+                .decoder()
+                .take(48_000)
+                .any(|sample| sample.abs() > 0.02)
+        );
+    }
+}

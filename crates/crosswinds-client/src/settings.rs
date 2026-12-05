@@ -1,0 +1,485 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use bevy::{
+    prelude::*,
+    window::{
+        Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
+        VideoModeSelection, WindowMode, WindowPosition, WindowResolution,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+use crate::bindings::{Bindings, Control, KeyBinding};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum DisplayMode {
+    Windowed,
+    FullscreenWindowed,
+    Fullscreen,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlayerSettings {
+    pub(crate) move_forward: String,
+    pub(crate) move_back: String,
+    pub(crate) move_left: String,
+    pub(crate) move_right: String,
+    pub(crate) ability_keys: [String; 4],
+    pub(crate) rank_keys: [String; 4],
+    pub(crate) basic_attack: String,
+    pub(crate) mouse_sensitivity: f32,
+    pub(crate) invert_y: bool,
+    pub(crate) camera_shake: bool,
+    pub(crate) master_volume: f32,
+    pub(crate) window_width: u32,
+    pub(crate) window_height: u32,
+    pub(crate) window_mode: DisplayMode,
+    pub(crate) vsync: bool,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            move_forward: "W".into(),
+            move_back: "S".into(),
+            move_left: "A".into(),
+            move_right: "D".into(),
+            ability_keys: ["1".into(), "2".into(), "3".into(), "4".into()],
+            rank_keys: ["F1", "F2", "F3", "F4"].map(str::to_owned),
+            basic_attack: "Space".into(),
+            mouse_sensitivity: 1.0,
+            invert_y: false,
+            camera_shake: true,
+            master_volume: 0.8,
+            window_width: 1280,
+            window_height: 720,
+            window_mode: DisplayMode::Windowed,
+            vsync: false,
+        }
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct ClientSettings {
+    values: PlayerSettings,
+    bindings: Bindings,
+    path: Option<PathBuf>,
+    dirty: bool,
+}
+
+impl Default for ClientSettings {
+    fn default() -> Self {
+        let values = PlayerSettings::default();
+        let bindings = Bindings::parse(&values).expect("default controls must be valid");
+        Self {
+            values,
+            bindings,
+            path: None,
+            dirty: false,
+        }
+    }
+}
+
+impl ClientSettings {
+    pub(crate) fn set_display_mode(&mut self, mode: DisplayMode) {
+        if self.values.window_mode != mode {
+            self.values.window_mode = mode;
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn master_volume(&self) -> f32 {
+        if self.values.master_volume.is_finite() {
+            self.values.master_volume.clamp(0.0, 1.0)
+        } else {
+            PlayerSettings::default().master_volume
+        }
+    }
+
+    pub(crate) fn mouse_look(&self) -> (f32, bool) {
+        let sensitivity = self.values.mouse_sensitivity;
+        let sensitivity = if sensitivity.is_finite() {
+            sensitivity.clamp(0.05, 10.0)
+        } else {
+            1.0
+        };
+        (sensitivity, self.values.invert_y)
+    }
+
+    pub(crate) fn bindings(&self) -> Bindings {
+        self.bindings
+    }
+
+    pub(crate) fn rebind(&mut self, control: Control, key: KeyBinding) {
+        self.bindings.rebind(&mut self.values, control, key);
+        self.dirty = true;
+    }
+
+    pub(crate) fn values(&self) -> &PlayerSettings {
+        &self.values
+    }
+
+    pub(crate) fn change(&mut self, update: impl FnOnce(&mut PlayerSettings)) {
+        let mut updated = self.values.clone();
+        update(&mut updated);
+        if updated != self.values && valid(&updated) {
+            self.bindings = Bindings::parse(&updated).expect("settings validated");
+            self.values = updated;
+            self.dirty = true;
+        }
+    }
+
+    pub(crate) fn load() -> Self {
+        let path = settings_path();
+        let local = path.as_deref().and_then(read_settings);
+        let values = local
+            .or_else(|| read_settings(Path::new("assets/settings.ron")))
+            .unwrap_or_default();
+        let bindings = Bindings::parse(&values).expect("read_settings validates bindings");
+        Self {
+            values,
+            bindings,
+            path,
+            dirty: false,
+        }
+    }
+
+    pub(crate) fn window(&self) -> Window {
+        Window {
+            title: "Crosswinds - Gale Reach".into(),
+            position: WindowPosition::Centered(MonitorSelection::Primary),
+            resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
+            present_mode: if self.values.vsync {
+                PresentMode::AutoVsync
+            } else {
+                PresentMode::AutoNoVsync
+            },
+            ..default()
+        }
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("CROSSWINDS_SETTINGS") {
+        return Some(PathBuf::from(path));
+    }
+
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Library/Application Support"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    base.map(|base| base.join("Crosswinds").join("settings.ron"))
+}
+
+fn read_settings(path: &Path) -> Option<PlayerSettings> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                warn!("Could not read {}: {error}", path.display());
+            }
+            return None;
+        }
+    };
+    match ron::from_str::<PlayerSettings>(&source) {
+        Ok(settings) if valid(&settings) => Some(settings),
+        Ok(_) => {
+            warn!("Ignoring invalid settings in {}", path.display());
+            None
+        }
+        Err(error) => {
+            warn!("Could not parse {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+fn valid(settings: &PlayerSettings) -> bool {
+    settings.window_width > 0
+        && settings.window_height > 0
+        && settings.mouse_sensitivity.is_finite()
+        && (0.05..=10.0).contains(&settings.mouse_sensitivity)
+        && settings.master_volume.is_finite()
+        && (0.0..=1.0).contains(&settings.master_volume)
+        && Bindings::parse(settings).is_some()
+}
+
+fn save_settings(path: &Path, values: &PlayerSettings) -> io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let text = ron::ser::to_string_pretty(values, ron::ser::PrettyConfig::default())
+        .map_err(io::Error::other)?;
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
+pub(crate) fn flush(mut settings: ResMut<ClientSettings>) {
+    if !settings.dirty {
+        return;
+    }
+    if let Some(path) = settings.path.as_deref()
+        && let Err(error) = save_settings(path, &settings.values)
+    {
+        warn!("Could not save {}: {error}", path.display());
+    }
+    settings.dirty = false;
+}
+
+fn exact_mode(modes: &[VideoMode], size: UVec2) -> Option<VideoMode> {
+    modes
+        .iter()
+        .copied()
+        .filter(|mode| mode.physical_size == size)
+        .max_by_key(|mode| (mode.refresh_rate_millihertz, mode.bit_depth))
+}
+
+pub(crate) fn select_display_mode(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut settings: ResMut<ClientSettings>,
+) {
+    for (key, mode) in [
+        (KeyCode::F9, DisplayMode::Windowed),
+        (KeyCode::F10, DisplayMode::FullscreenWindowed),
+        (KeyCode::F11, DisplayMode::Fullscreen),
+    ] {
+        if keys.just_pressed(key) {
+            settings.set_display_mode(mode);
+        }
+    }
+}
+
+#[derive(Default, PartialEq)]
+pub(crate) enum DisplayChange {
+    #[default]
+    Pending,
+    RestoringWindow,
+    Handled(DisplayMode, UVec2),
+}
+
+pub(crate) fn apply_display_mode(
+    settings: Res<ClientSettings>,
+    monitors: Query<&Monitor, With<PrimaryMonitor>>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut change: Local<DisplayChange>,
+) {
+    let requested = settings.values.window_mode;
+    let size = UVec2::new(settings.values.window_width, settings.values.window_height);
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    let present_mode = if settings.values.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    };
+    if window.present_mode != present_mode {
+        window.present_mode = present_mode;
+    }
+    let handled = DisplayChange::Handled(requested, size);
+    if *change == handled {
+        return;
+    }
+    match requested {
+        DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
+            set_windowed_mode(&mut window, requested == DisplayMode::FullscreenWindowed);
+            if requested == DisplayMode::Windowed {
+                window.resolution.set_physical_resolution(size.x, size.y);
+            }
+        }
+        DisplayMode::Fullscreen => {
+            // Winit publishes monitor video modes after it starts.
+            let Ok(monitor) = monitors.single() else {
+                return;
+            };
+            if let Some(mode) = exact_mode(&monitor.video_modes, size) {
+                // Winit applies maximize requests after mode changes. Restore first so
+                // an exclusive Windows window cannot retain the maximized work area.
+                if cfg!(windows)
+                    && window.mode == WindowMode::Windowed
+                    && *change != DisplayChange::RestoringWindow
+                {
+                    window.set_maximized(false);
+                    *change = DisplayChange::RestoringWindow;
+                    return;
+                }
+                window.decorations = false;
+                window.mode = WindowMode::Fullscreen(
+                    MonitorSelection::Primary,
+                    VideoModeSelection::Specific(mode),
+                );
+            } else {
+                warn!(
+                    "Primary monitor has no exclusive mode at {}x{}. Keeping the current display mode.",
+                    size.x, size.y
+                );
+            }
+        }
+    }
+    *change = handled;
+}
+
+fn set_windowed_mode(window: &mut Window, maximized: bool) {
+    window.mode = WindowMode::Windowed;
+    window.decorations = true;
+    window.set_maximized(maximized);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remapped_controls_and_other_preferences_round_trip() {
+        let path = std::env::temp_dir().join(format!(
+            "crosswinds-test-settings-{}.ron",
+            std::process::id()
+        ));
+        let mut settings = ClientSettings::default();
+        settings.rebind(
+            Control::Forward,
+            KeyBinding::from_key(KeyCode::ArrowUp).unwrap(),
+        );
+        settings.rebind(
+            Control::Ability(0),
+            KeyBinding::from_key(KeyCode::KeyS).unwrap(),
+        );
+        assert_eq!(settings.bindings().get(Control::Back).label(), "1");
+        settings.rebind(Control::Rank(0), KeyBinding::from_key(KeyCode::F3).unwrap());
+        assert_eq!(settings.bindings().get(Control::Rank(2)).label(), "F1");
+        settings.change(|values| {
+            values.invert_y = true;
+            values.camera_shake = false;
+            values.master_volume = 0.43;
+            values.mouse_sensitivity = 1.3;
+            values.vsync = true;
+            values.window_mode = DisplayMode::FullscreenWindowed;
+        });
+        save_settings(&path, settings.values()).unwrap();
+        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        settings.set_display_mode(DisplayMode::Windowed);
+        save_settings(&path, settings.values()).unwrap();
+        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn fullscreen_requires_an_exact_display_mode() {
+        let size = UVec2::new(1920, 1080);
+        let mode = |physical_size, refresh_rate_millihertz| VideoMode {
+            physical_size,
+            refresh_rate_millihertz,
+            bit_depth: 24,
+        };
+        let fast = mode(size, 120_000);
+        let modes = [
+            mode(size, 60_000),
+            fast,
+            mode(UVec2::new(3840, 2160), 144_000),
+        ];
+        assert_eq!(exact_mode(&modes, size), Some(fast));
+        assert_eq!(exact_mode(&modes, UVec2::new(1280, 720)), None);
+    }
+
+    #[test]
+    fn shipped_settings_match_defaults() {
+        let shipped = include_str!("../../../assets/settings.ron");
+        let defaults: PlayerSettings = ron::from_str(shipped).unwrap();
+        assert_eq!(defaults, PlayerSettings::default());
+        assert_eq!(defaults.ability_keys, ["1", "2", "3", "4"]);
+        assert_eq!(defaults.rank_keys, ["F1", "F2", "F3", "F4"]);
+        assert!(defaults.window_width >= 640 && defaults.window_height >= 360);
+    }
+
+    #[test]
+    fn leaving_exclusive_fullscreen_restores_decorations_and_requests_maximize() {
+        let mut window = Window {
+            decorations: false,
+            mode: WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current),
+            ..default()
+        };
+        set_windowed_mode(&mut window, true);
+        assert_eq!(window.mode, WindowMode::Windowed);
+        assert!(window.decorations);
+        assert_eq!(window.internal.take_maximize_request(), Some(true));
+
+        set_windowed_mode(&mut window, false);
+        assert_eq!(window.internal.take_maximize_request(), Some(false));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn live_exclusive_mode_restores_the_window_before_changing_video_modes() {
+        let mut app = App::new();
+        let mut settings = ClientSettings::default();
+        let size = UVec2::new(settings.values.window_width, settings.values.window_height);
+        let mode = VideoMode {
+            physical_size: size,
+            refresh_rate_millihertz: 60_000,
+            bit_depth: 32,
+        };
+        settings.set_display_mode(DisplayMode::FullscreenWindowed);
+        app.insert_resource(settings)
+            .add_systems(Update, apply_display_mode);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.world_mut().spawn((
+            Monitor {
+                name: None,
+                physical_width: size.x,
+                physical_height: size.y,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(mode.refresh_rate_millihertz),
+                scale_factor: 1.0,
+                video_modes: vec![mode],
+            },
+            PrimaryMonitor,
+        ));
+        app.update();
+        let maximize_request = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .internal
+                .take_maximize_request()
+        };
+        assert_eq!(maximize_request(&mut app), Some(true));
+
+        app.world_mut()
+            .resource_mut::<ClientSettings>()
+            .set_display_mode(DisplayMode::Fullscreen);
+        app.update();
+        assert_eq!(maximize_request(&mut app), Some(false));
+        assert_eq!(
+            app.world().get::<Window>(window).unwrap().mode,
+            WindowMode::Windowed
+        );
+
+        app.update();
+        let window = app.world().get::<Window>(window).unwrap();
+        assert_eq!(
+            window.mode,
+            WindowMode::Fullscreen(
+                MonitorSelection::Primary,
+                VideoModeSelection::Specific(mode)
+            )
+        );
+        assert!(!window.decorations);
+    }
+}

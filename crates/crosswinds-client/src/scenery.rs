@@ -1,0 +1,345 @@
+use std::path::{Path, PathBuf};
+
+use bevy::{
+    asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
+    camera::Exposure,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    light::Skybox,
+    mesh::PrimitiveTopology,
+    prelude::*,
+    render::render_resource::{TextureViewDescriptor, TextureViewDimension},
+};
+use crosswinds_sim::{CORE_RADIUS, Team, Terrain};
+
+use crate::{
+    Game,
+    loading::{InitialScene, scene_ready},
+};
+
+pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
+    let mut image = Image::from_buffer(
+        include_bytes!("../../../assets/maps/storm_sky.png"),
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .expect("embedded storm sky is a valid PNG");
+    image
+        .reinterpret_stacked_2d_as_array(6)
+        .expect("storm sky contains six stacked faces");
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    Skybox {
+        image: Some(images.add(image)),
+        brightness: Exposure::default().exposure().recip(),
+        ..default()
+    }
+}
+
+pub(crate) struct GaleReachArt;
+
+impl Plugin for GaleReachArt {
+    fn build(&self, app: &mut App) {
+        app.world()
+            .resource::<EmbeddedAssetRegistry>()
+            .insert_asset(
+                PathBuf::new(),
+                Path::new("maps/gale_reach.glb"),
+                include_bytes!("../../../assets/maps/gale_reach.glb").as_slice(),
+            );
+        app.add_systems(Startup, spawn_environment);
+    }
+}
+
+fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
+    commands
+        .spawn((
+            Name::new("Gale Reach environment"),
+            WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("embedded://maps/gale_reach.glb")),
+            ),
+            InitialScene::default(),
+        ))
+        .observe(scene_ready);
+}
+
+#[derive(Component)]
+pub(crate) struct CoreModel(Team);
+
+#[derive(Component)]
+pub(crate) struct CoreCrystal;
+
+#[derive(Component)]
+pub(crate) struct CoreWard(Team);
+
+pub(crate) fn build_coast(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    map: &Terrain,
+) {
+    let slab = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let mut rock = Sphere::new(0.5).mesh().ico(0).expect("valid icosphere");
+    rock.duplicate_vertices();
+    rock.compute_flat_normals();
+    let shard = meshes.add(rock);
+    let shale = [
+        materials.add(Color::srgb(0.18, 0.23, 0.25)),
+        materials.add(Color::srgb(0.14, 0.21, 0.22)),
+        materials.add(Color::srgb(0.21, 0.29, 0.30)),
+    ];
+    let copper = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.52, 0.31, 0.15),
+        metallic: 0.54,
+        perceptual_roughness: 0.5,
+        ..default()
+    });
+    for i in 0..14 {
+        let angle = i as f32 * std::f32::consts::TAU / 14.0;
+        let distance = 1.15 * map.bounds[0].hypot(map.bounds[1]) * 0.5 + 33.0 * noise(i * 71);
+        let height = 5.0 + 14.0 * noise(i * 139);
+        shape(
+            commands,
+            &shard,
+            &shale[i % shale.len()],
+            Vec3::new(
+                angle.cos() * distance,
+                height * 0.24 - 5.5,
+                angle.sin() * distance,
+            ),
+            Vec3::new(3.5 + noise(i * 13) * 6.0, height, 4.0 + noise(i * 31) * 5.0),
+            Quat::from_rotation_y(angle * 2.0) * Quat::from_rotation_z(0.12 * angle.cos()),
+        );
+    }
+
+    dress_routes(commands, meshes, map, &shard, &shale[0]);
+    if let Some(&court) = map
+        .lanes
+        .iter()
+        .find(|lane| lane.id == "stormway")
+        .and_then(|lane| lane.waypoints.get(lane.waypoints.len() / 2))
+    {
+        commands.spawn((
+            Name::new("Bell court reflected light"),
+            PointLight {
+                color: Color::srgb(0.70, 0.82, 1.0),
+                intensity: 54_000.0,
+                range: 21.0,
+                radius: 0.8,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(Vec3::from_array(court) + Vec3::Y * 4.5),
+        ));
+    }
+
+    let pedestal = meshes.add(Cylinder::new(CORE_RADIUS, 0.28));
+    let ward_shape = meshes.add(Sphere::new(1.0));
+    for site in &map.cores {
+        let color = match site.team {
+            Team::Tide => [0.08, 0.82, 1.0],
+            Team::Gale => [1.0, 0.24, 0.10],
+        };
+        let prism = materials.add(StandardMaterial {
+            base_color: Color::srgb(color[0], color[1], color[2]),
+            emissive: LinearRgba::rgb(color[0] * 2.7, color[1] * 2.7, color[2] * 2.7),
+            metallic: 0.35,
+            perceptual_roughness: 0.35,
+            ..default()
+        });
+        let ward = materials.add(StandardMaterial {
+            base_color: Color::srgba(color[0], color[1], color[2], 0.16),
+            emissive: LinearRgba::rgb(color[0] * 0.8, color[1] * 0.8, color[2] * 0.8),
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        });
+        commands
+            .spawn((
+                CoreModel(site.team),
+                Transform::from_translation(Vec3::from_array(site.position)),
+                Visibility::Inherited,
+            ))
+            .with_children(|core| {
+                core.spawn((
+                    Mesh3d(pedestal.clone()),
+                    MeshMaterial3d(copper.clone()),
+                    Transform::from_xyz(0.0, 0.16, 0.0),
+                ));
+                core.spawn((
+                    CoreCrystal,
+                    Mesh3d(shard.clone()),
+                    MeshMaterial3d(prism),
+                    Transform::from_xyz(0.0, CORE_RADIUS + 0.22, 0.0)
+                        .with_scale(Vec3::new(1.05, 1.86, 1.05)),
+                ));
+                core.spawn((
+                    CoreWard(site.team),
+                    Mesh3d(ward_shape.clone()),
+                    MeshMaterial3d(ward),
+                    Transform::from_xyz(0.0, 1.15, 0.0).with_scale(Vec3::new(1.34, 1.22, 1.34)),
+                ));
+                for angle in [0.0_f32, 2.094, 4.188] {
+                    let axis = Vec3::new(angle.cos(), 0.0, angle.sin());
+                    core.spawn((
+                        Mesh3d(slab.clone()),
+                        MeshMaterial3d(shale[0].clone()),
+                        Transform::from_translation(axis * 0.79 + Vec3::Y * 0.53)
+                            .with_scale(Vec3::new(0.27, 0.9, 0.29))
+                            .with_rotation(
+                                Quat::from_rotation_y(-angle) * Quat::from_rotation_z(0.2),
+                            ),
+                    ));
+                }
+            });
+    }
+}
+
+fn dress_routes(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    map: &Terrain,
+    stone: &Handle<Mesh>,
+    cliff: &Handle<StandardMaterial>,
+) {
+    for (lane, route) in map.lanes.iter().enumerate() {
+        let width = [15.0, 15.5, 17.5][lane];
+        for (i, edge) in route.waypoints.windows(2).enumerate() {
+            let from_end = i.min(route.waypoints.len() - 2 - i);
+            // Leave the raised central crossings and the two stone causeways open underneath.
+            if from_end > 2 || (lane == 1 && from_end == 1) {
+                continue;
+            }
+            let a = Vec3::from_array(edge[0]);
+            let b = Vec3::from_array(edge[1]);
+            commands.spawn((
+                Mesh3d(meshes.add(cliff_face(a, b, width, lane * 13 + from_end))),
+                MeshMaterial3d(cliff.clone()),
+                Transform::IDENTITY,
+            ));
+        }
+        let sites = route.waypoints.iter().map(|p| Vec3::from_array(*p));
+        for (i, site) in sites.enumerate() {
+            if i % 2 != 0 {
+                continue;
+            }
+            let height = (site.y + 6.0).max(2.1);
+            let rock = site - Vec3::Y * (height * 0.52 + 0.6);
+            shape(
+                commands,
+                stone,
+                cliff,
+                rock,
+                Vec3::new(5.1, height, 5.4),
+                Quat::from_rotation_y(i as f32 * 0.7),
+            );
+        }
+    }
+}
+
+fn shape(
+    commands: &mut Commands,
+    mesh: &Handle<Mesh>,
+    material: &Handle<StandardMaterial>,
+    position: Vec3,
+    size: Vec3,
+    rotation: Quat,
+) {
+    commands.spawn((
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(material.clone()),
+        Transform::from_translation(position)
+            .with_scale(size)
+            .with_rotation(rotation),
+    ));
+}
+
+fn cliff_face(a: Vec3, b: Vec3, width: f32, seed: usize) -> Mesh {
+    const CORNERS: usize = 12;
+    let along = (b - a).with_y(0.0);
+    let across = along.normalize().cross(Vec3::Y) * width;
+    let center = a.lerp(b, 0.5);
+    let ring = |level: usize| {
+        std::array::from_fn::<_, CORNERS, _>(|corner| {
+            let angle = corner as f32 * std::f32::consts::TAU / CORNERS as f32;
+            let roughness = noise(seed * 19 + corner * 61);
+            let (length_scale, width_scale) = [(0.49, 0.48), (0.45, 0.49), (0.54, 0.56)][level];
+            let edge = |value: f32| value.signum() * value.abs().sqrt();
+            let along_fraction = edge(angle.cos()) * length_scale;
+            let side_fraction = edge(angle.sin()) * width_scale * (0.84 + roughness * 0.16);
+            let edge = center + along * along_fraction + across * side_fraction;
+            let top = a.lerp(b, 0.5 + along_fraction).y - 0.45;
+            let y = [top, top * 0.41 - 5.4 * 0.59 - roughness * 0.6, -6.4][level];
+            edge.with_y(y)
+        })
+    };
+    let rings = [ring(0), ring(1), ring(2)];
+    let mut vertices = Vec::with_capacity(2 * CORNERS * 6);
+    let mut colors = Vec::with_capacity(vertices.capacity());
+    for level in 0..2 {
+        for i in 0..CORNERS {
+            let next = (i + 1) % CORNERS;
+            let [a, b, c, d] = [
+                rings[level][i],
+                rings[level][next],
+                rings[level + 1][next],
+                rings[level + 1][i],
+            ];
+            for mut triangle in [[a, b, c], [a, c, d]] {
+                let normal = (triangle[1] - triangle[0]).cross(triangle[2] - triangle[0]);
+                if normal.dot(((a + b) * 0.5 - center).with_y(0.0)) < 0.0 {
+                    triangle.swap(1, 2);
+                }
+                let tint = (1.35 - level as f32 * 0.45) * (0.68 + noise(seed + i * 37) * 0.50);
+                colors.extend([[tint * 0.95, tint, tint * 1.06, 1.0]; 3]);
+                vertices.extend(triangle.map(|vertex| vertex.to_array()));
+            }
+        }
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vertices);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.compute_flat_normals();
+    mesh
+}
+
+fn noise(seed: usize) -> f32 {
+    ((seed as u32).wrapping_mul(1_109_351_893).rotate_left(13) & 1023) as f32 / 1023.0
+}
+
+pub(crate) fn animate_cores(
+    game: Res<Game>,
+    mut cores: Query<(&CoreModel, &mut Visibility), Without<CoreWard>>,
+    mut wards: Query<(&CoreWard, &mut Visibility)>,
+    mut crystals: Query<&mut Transform, With<CoreCrystal>>,
+) {
+    for (core, mut visibility) in &mut cores {
+        let hp = match core.0 {
+            Team::Tide => game.0.tide_core,
+            Team::Gale => game.0.gale_core,
+        };
+        visibility.set_if_neq(if hp > 0.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    for mut crystal in &mut crystals {
+        let phase = game.0.time;
+        crystal.translation.y = CORE_RADIUS + 0.22 + (phase * 2.4).sin() * 0.13;
+        crystal.rotation = Quat::from_rotation_y(phase * 0.45) * Quat::from_rotation_z(0.22);
+    }
+    for (ward, mut visibility) in &mut wards {
+        visibility.set_if_neq(if game.0.core_is_protected(ward.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}

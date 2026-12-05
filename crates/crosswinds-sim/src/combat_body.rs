@@ -1,0 +1,128 @@
+use glam::Vec3;
+
+use crate::{HeroId, SimEvent, Team, hit_geometry::body_contact};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Combatant {
+    Hero { team: Team, hero: HeroId },
+    Minion { team: Team, id: u32 },
+    Tower { team: Team },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttackOutcome {
+    Hit,
+    Blocked,
+    Missed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttackResolution {
+    pub source: Combatant,
+    pub outcome: AttackOutcome,
+    pub position: Vec3,
+}
+
+impl AttackResolution {
+    pub(crate) fn event(source: Combatant, outcome: AttackOutcome, position: Vec3) -> SimEvent {
+        SimEvent::AttackResolved(Self {
+            source,
+            outcome,
+            position,
+        })
+    }
+}
+
+impl Combatant {
+    pub fn team(self) -> Team {
+        match self {
+            Self::Hero { team, .. } | Self::Minion { team, .. } | Self::Tower { team } => team,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Death {
+    pub killer: Combatant,
+    pub victim: Combatant,
+    pub position: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Damage {
+    pub source: Combatant,
+    pub target: Combatant,
+    pub position: Vec3,
+    pub amount: f32,
+    /// Fraction of the fixed step when the hit made contact.
+    pub tick_fraction: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hurtbox {
+    pub position: Vec3,
+    pub radius: f32,
+    pub team: Team,
+}
+
+pub trait CombatBody {
+    fn combatant(&self) -> Combatant;
+    fn hurtbox(&self) -> Hurtbox;
+    fn is_alive(&self) -> bool;
+    fn take_damage(&mut self, amount: f32) -> f32;
+
+    fn facing(&self) -> Vec3 {
+        Vec3::NEG_Z
+    }
+
+    fn receive_hit(&mut self, killer: Combatant, amount: f32, events: &mut Vec<SimEvent>) {
+        self.receive_hit_at(killer, amount, 1.0, events);
+    }
+
+    fn receive_hit_at(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        tick_fraction: f32,
+        events: &mut Vec<SimEvent>,
+    ) {
+        if !self.is_alive() {
+            return;
+        }
+        let damage = Damage {
+            source: killer,
+            target: self.combatant(),
+            position: self.hurtbox().position,
+            amount: self.take_damage(amount),
+            tick_fraction,
+        };
+        events.push(SimEvent::Damage(damage));
+        if !self.is_alive() {
+            events.push(SimEvent::Death(Death {
+                killer,
+                victim: damage.target,
+                position: damage.position,
+            }));
+        }
+    }
+
+    fn swept_hit(
+        &self,
+        attacker: Team,
+        from: Vec3,
+        to: Vec3,
+        previous: Vec3,
+        fraction: f32,
+    ) -> Option<f32> {
+        let body = self.hurtbox();
+        if !self.is_alive() || attacker == body.team {
+            return None;
+        }
+        body_contact(
+            self.combatant(),
+            self.facing(),
+            from - previous,
+            (to - from) - (body.position - previous) * fraction,
+        )
+    }
+}

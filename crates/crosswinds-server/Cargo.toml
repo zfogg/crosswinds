@@ -1,0 +1,8 @@
+[package]
+name = "crosswinds-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+crosswinds-sim.workspace = true
+

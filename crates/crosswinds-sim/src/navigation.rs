@@ -1,0 +1,217 @@
+use std::collections::VecDeque;
+
+use glam::{IVec2, Vec3};
+use pathfinding::prelude::astar;
+
+use crate::{Team, Terrain};
+
+const GRAPH_CONNECTION_RANGE: f32 = 14.0;
+
+#[derive(Debug, Default)]
+pub(crate) struct Navigator {
+    plan: Option<Path>,
+}
+
+#[derive(Debug)]
+struct Path {
+    goal: Vec3,
+    bridge_open: bool,
+    points: VecDeque<Vec3>,
+}
+
+impl Navigator {
+    pub(crate) fn planned_points(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.plan
+            .iter()
+            .flat_map(|path| path.points.iter().copied())
+    }
+
+    pub(crate) fn heading(
+        &mut self,
+        map: &Terrain,
+        from: Vec3,
+        goal: Vec3,
+        bridge_open: bool,
+    ) -> Vec3 {
+        if !bridge_open && map.on_bridge(from) {
+            self.plan = None;
+            let [a, b] = map.shortcut_endpoints().map(|point| point + Vec3::Y);
+            let exit = |point: Vec3| from.distance(point) + point.distance(goal);
+            return if exit(a) <= exit(b) {
+                a - from
+            } else {
+                b - from
+            };
+        }
+        if from.distance_squared(goal) < GRAPH_CONNECTION_RANGE.powi(2)
+            && clear(map, from, goal, bridge_open)
+        {
+            self.plan = None;
+            return goal - from;
+        }
+        let stale = self.plan.as_ref().is_none_or(|path| {
+            path.goal.distance_squared(goal) > 1.2 * 1.2 || path.bridge_open != bridge_open
+        });
+        if stale {
+            self.plan = Some(Path {
+                goal,
+                bridge_open,
+                points: path_graph(map, from, goal, bridge_open)
+                    .unwrap_or_else(|| route(map, from, goal, bridge_open)),
+            });
+        }
+        let Some(path) = &mut self.plan else {
+            return Vec3::ZERO;
+        };
+        while path
+            .points
+            .front()
+            .is_some_and(|point| from.distance_squared(*point) <= 0.1 * 0.1)
+        {
+            path.points.pop_front();
+        }
+        path.points
+            .front()
+            .map_or(Vec3::ZERO, |point| *point - from)
+    }
+}
+
+fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Option<VecDeque<Vec3>> {
+    let mut nodes = vec![from, goal];
+    let mut neighbors = vec![Vec::new(), Vec::new()];
+    let lane_paths =
+        (0..map.lanes.len()).map(|lane| map.lane_route(lane, Team::Tide).collect::<Vec<_>>());
+    let junction_paths = map
+        .connections
+        .iter()
+        .map(|path| path.iter().copied().map(Vec3::from_array).collect());
+    let shortcut = bridge_open.then(|| map.shortcut_endpoints().to_vec());
+    for path in lane_paths.chain(junction_paths).chain(shortcut) {
+        let mut previous = None;
+        // Leave attachment points along long causeways so a bot can replan midway.
+        let steps = path.windows(2).flat_map(|edge| {
+            let [start, end] = [edge[0], edge[1]];
+            let segments = (start.distance(end) / GRAPH_CONNECTION_RANGE).ceil() as u32;
+            (0..segments).map(move |step| start.lerp(end, step as f32 / segments as f32))
+        });
+        for position in steps.chain(path.last().copied()) {
+            let point = position + Vec3::Y;
+            let index = nodes
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|(_, node)| **node == point)
+                .map(|(index, _)| index)
+                .unwrap_or_else(|| {
+                    nodes.push(point);
+                    neighbors.push(Vec::new());
+                    nodes.len() - 1
+                });
+            if let Some(last) = previous {
+                connect(&mut neighbors, &nodes, last, index);
+            }
+            previous = Some(index);
+        }
+    }
+    for endpoint in [0, 1] {
+        for index in 2..nodes.len() {
+            if nodes[endpoint].distance_squared(nodes[index]) <= GRAPH_CONNECTION_RANGE.powi(2)
+                && clear(map, nodes[endpoint], nodes[index], bridge_open)
+            {
+                connect(&mut neighbors, &nodes, endpoint, index);
+            }
+        }
+    }
+    astar(
+        &0usize,
+        |&index| neighbors[index].iter().copied(),
+        |&index| (nodes[index].distance(goal) * 100.0).floor() as u32,
+        |&index| index == 1,
+    )
+    .map(|(path, _)| path.into_iter().skip(1).map(|index| nodes[index]).collect())
+}
+
+fn connect(neighbors: &mut [Vec<(usize, u32)>], nodes: &[Vec3], a: usize, b: usize) {
+    let cost = (nodes[a].distance(nodes[b]) * 100.0).ceil() as u32;
+    neighbors[a].push((b, cost));
+    neighbors[b].push((a, cost));
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Node {
+    Start,
+    Cell(IVec2),
+    Goal,
+}
+
+const NEIGHBORS: [IVec2; 8] = [
+    IVec2::X,
+    IVec2::NEG_X,
+    IVec2::Y,
+    IVec2::NEG_Y,
+    IVec2::new(1, 1),
+    IVec2::new(-1, 1),
+    IVec2::new(1, -1),
+    IVec2::new(-1, -1),
+];
+
+fn clear(map: &Terrain, from: Vec3, to: Vec3, bridge: bool) -> bool {
+    map.move_capsule(from, to - from, false, bridge)
+        .distance_squared(to)
+        <= 0.001 * 0.001
+}
+
+fn route(map: &Terrain, start: Vec3, goal: Vec3, bridge: bool) -> VecDeque<Vec3> {
+    if start.distance_squared(goal) > 23.0 * 23.0 || (start.y - goal.y).abs() > 0.5 {
+        return VecDeque::new();
+    }
+    let cell_at = |p: Vec3| IVec2::new(p.x.round() as i32, p.z.round() as i32);
+    let point = |node: Node| match node {
+        Node::Start => start,
+        Node::Cell(cell) => Vec3::new(cell.x as f32, start.y, cell.y as f32),
+        Node::Goal => goal,
+    };
+    let search = astar(
+        &Node::Start,
+        |&node| {
+            let from = point(node);
+            let cell = cell_at(from);
+            let neighbors = NEIGHBORS
+                .into_iter()
+                .map(move |delta| Node::Cell(cell + delta));
+            neighbors
+                .chain((node == Node::Start).then_some(Node::Cell(cell)))
+                .chain((from.distance_squared(goal) <= 2.25).then_some(Node::Goal))
+                .filter_map(move |neighbor| {
+                    let to = point(neighbor);
+                    (to.distance_squared(start) < 25.0 * 25.0 && clear(map, from, to, bridge))
+                        .then_some((neighbor, (from.distance(to) * 100.0).ceil() as u32))
+                })
+        },
+        |&node| (point(node).distance(goal) * 100.0).floor() as u32,
+        |&node| node == Node::Goal,
+    );
+    search.map_or_else(VecDeque::new, |(nodes, _)| {
+        nodes.into_iter().skip(1).map(point).collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_steering_routes_around_cover() {
+        let map = crate::test_arena();
+        let start = Vec3::new(-7.0, 1.0, -2.6);
+        let goal = Vec3::new(-2.5, 1.0, -2.6);
+        assert!(!clear(map, start, goal, false));
+        let points = route(map, start, goal, false);
+        assert_eq!(points.back(), Some(&goal));
+        let mut previous = start;
+        for point in points {
+            assert!(clear(map, previous, point, false));
+            previous = point;
+        }
+    }
+}

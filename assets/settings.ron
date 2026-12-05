@@ -1,0 +1,17 @@
+(
+    move_forward: "W",
+    move_back: "S",
+    move_left: "A",
+    move_right: "D",
+    ability_keys: ("1", "2", "3", "4"),
+    rank_keys: ("F1", "F2", "F3", "F4"),
+    basic_attack: "Space",
+    mouse_sensitivity: 1.0,
+    invert_y: false,
+    camera_shake: true,
+    master_volume: 0.8,
+    window_width: 1280,
+    window_height: 720,
+    window_mode: Windowed,
+    vsync: false,
+)

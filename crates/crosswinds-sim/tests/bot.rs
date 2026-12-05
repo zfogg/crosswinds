@@ -1,0 +1,161 @@
+mod common;
+
+use crosswinds_sim::{AnchorState, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team};
+use glam::Vec3;
+
+const DT: f32 = 1.0 / 60.0;
+
+#[test]
+fn bot_shoots_through_the_normal_projectile_loop() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(1.0, 1.0, 0.0);
+    let player_aim = game.aim_direction;
+    let hit = (0..60 * 6).any(|_| {
+        game.tick(DT);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if hit.source == (Combatant::Hero { team: Team::Gale, hero: HeroId::Sable })
+                && hit.target == (Combatant::Hero { team: Team::Tide, hero: HeroId::Sable }))
+        })
+    });
+    assert!(hit);
+    assert_eq!(game.aim_direction, player_aim);
+}
+
+#[test]
+fn bot_windup_announces_the_direction_of_the_released_bolt() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(1.0, 1.0, 0.0);
+    let mut direction = None;
+    for _ in 0..60 * 6 {
+        game.tick(DT);
+        if game.events.iter().any(|event| {
+            matches!(
+                event,
+                SimEvent::AttackStarted {
+                    source: Combatant::Hero {
+                        team: Team::Gale,
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) {
+            let windup = game.basic_windup(Team::Gale, 0.0).unwrap();
+            assert!(windup.progress < 0.2);
+            assert!(game.basic_windup(Team::Tide, 0.0).is_none());
+            direction = Some(windup.direction);
+        }
+        if game.events.iter().any(|event| {
+            matches!(
+                event,
+                SimEvent::AttackReleased {
+                    source: Combatant::Hero {
+                        team: Team::Gale,
+                        ..
+                    },
+                    ..
+                }
+            )
+        }) {
+            let shot = game
+                .projectile_frames()
+                .find(|shot| shot.team == Team::Gale)
+                .unwrap();
+            assert_eq!(Vec3::from_array(shot.direction), direction.unwrap());
+            assert!(game.basic_windup(Team::Gale, 0.0).is_none());
+            return;
+        }
+    }
+    panic!("the bot never released its basic attack");
+}
+
+#[test]
+fn bot_leads_a_player_strafing_across_its_aim() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(1.0, 1.0, -3.5);
+    for _ in 0..228 {
+        game.tick(DT);
+    }
+    let hit = (0..48).any(|_| {
+        assert!(game.apply_command(MatchCommand::Move {
+            direction: Vec3::Z.to_array(),
+        }));
+        game.tick(DT);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
+                && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
+        })
+    });
+    assert!(hit, "the bot's first shot missed a steady strafe");
+}
+
+#[test]
+fn wounded_bot_retreats_to_its_core_and_recovers() {
+    let mut game = MatchState::on_map(HeroId::Brann, common::arena());
+    game.enemy.health = 60.0;
+    let start = game.enemy.position;
+    for _ in 0..60 * 7 {
+        game.tick(DT);
+    }
+    assert!(game.enemy.position.x > start.x + 5.0);
+    assert!(game.enemy.health > 60.0);
+}
+
+#[test]
+fn bot_attacks_the_wave_when_the_player_is_out_of_range() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
+    game.anchor = AnchorState::Cooling { remaining: 20.0 };
+    let farmed = (0..60 * 14).any(|_| {
+        game.tick(DT);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+            if matches!(hit.source, Combatant::Hero { team: Team::Gale, .. })
+            && matches!(hit.target, Combatant::Minion { team: Team::Tide, .. }))
+        })
+    });
+    assert_eq!(game.hero.health, game.hero.definition.health);
+    assert!(farmed);
+}
+
+#[test]
+fn bot_reaches_the_anchor_by_navigating_a_closed_crossing() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    game.hero.position = Vec3::new(-19.0, 1.0, -8.0);
+    let site = common::arena().anchor();
+    for _ in 0..60 * 20 {
+        game.tick(DT);
+        if game.anchor.is_open() {
+            break;
+        }
+    }
+    assert!(matches!(game.anchor, AnchorState::Open { .. }));
+    assert!(
+        game.enemy
+            .position
+            .distance(Vec3::from_array(site.position).with_y(1.0))
+            <= site.radius
+    );
+}
+
+#[test]
+fn bot_can_replan_to_the_anchor_from_the_middle_of_a_gale_reach_causeway() {
+    let map = crosswinds_sim::Terrain::gale_reach();
+    let stormway = map.lanes.iter().find(|lane| lane.id == "stormway").unwrap();
+    let mut game = MatchState::new(HeroId::Sable);
+    let [a, b] = [stormway.waypoints[8], stormway.waypoints[9]].map(Vec3::from_array);
+    game.enemy.position = a.lerp(b, 0.5) + Vec3::Y;
+    for _ in 0..60 * 70 {
+        game.tick(DT);
+        if game.anchor.is_open() {
+            break;
+        }
+    }
+    assert!(
+        game.anchor.is_open(),
+        "the bot reached {} without capturing the anchor",
+        game.enemy.position
+    );
+}

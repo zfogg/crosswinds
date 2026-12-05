@@ -1,0 +1,265 @@
+use glam::Vec3;
+use parry3d::shape::Ball;
+
+use crate::{
+    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroState, SimEvent, Team, Terrain,
+    terrain::cast_fraction,
+};
+
+pub const BOLT_RADIUS: f32 = 0.096;
+pub(crate) const BASIC_BOLT_SPEED: f32 = 30.0;
+const MAX_TRACKED_SPEED: f32 = 10.0;
+const ORB_TARGET_HEIGHT: f32 = 0.65;
+const ORB_GRAVITY: f32 = 19.0;
+const ORB_TRACE_STEP: f32 = 1.0 / 60.0;
+
+pub(crate) fn tracked_velocity(displacement: Vec3, dt: f32) -> Vec3 {
+    if dt <= 0.0 || displacement.length_squared() > (MAX_TRACKED_SPEED * dt).powi(2) {
+        // Dashes and respawns are discontinuities, not movement to extrapolate.
+        Vec3::ZERO
+    } else {
+        displacement / dt
+    }
+}
+
+pub(crate) fn intercept(
+    origin: Vec3,
+    target: Vec3,
+    velocity: Vec3,
+    delay: f32,
+    speed: f32,
+) -> Vec3 {
+    let offset_at_release = target + velocity * delay - origin;
+    // At interception the distance to the target equals bolt speed times flight time.
+    let speed_difference = speed.powi(2) - velocity.length_squared();
+    let motion = offset_at_release.dot(velocity);
+    let flight = (motion
+        + (motion.powi(2) + speed_difference * offset_at_release.length_squared()).sqrt())
+        / speed_difference;
+    target + velocity * (delay + flight)
+}
+
+#[derive(Debug)]
+pub(crate) struct Bolt {
+    pub team: Team,
+    pub source: Combatant,
+    pub position: Vec3,
+    pub previous: Vec3,
+    pub direction: Vec3,
+    pub speed: f32,
+    pub gravity: f32,
+    pub remaining: f32,
+    pub flight_remaining: Option<f32>,
+    pub damage: f32,
+    pub effect: BoltEffect,
+}
+
+#[derive(Default, Debug)]
+pub(crate) enum BoltEffect {
+    #[default]
+    Stop,
+    Pierce {
+        hit_hero: bool,
+        hit_minions: Vec<u32>,
+    },
+    Snare(f32),
+}
+
+impl BoltEffect {
+    pub fn can_hit_hero(&self) -> bool {
+        !matches!(self, Self::Pierce { hit_hero: true, .. })
+    }
+
+    pub fn can_hit_minion(&self, id: u32) -> bool {
+        !matches!(self, Self::Pierce { hit_minions, .. } if hit_minions.contains(&id))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectileFrame {
+    pub previous: [f32; 3],
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub team: Team,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectileImpact {
+    pub from: Vec3,
+    pub center: Vec3,
+    pub direction: Vec3,
+    pub team: Team,
+    pub tick_fraction: f32,
+    pub stopped: bool,
+    pub outcome: AttackOutcome,
+}
+
+impl Bolt {
+    pub(crate) fn resolve(
+        &self,
+        events: &mut Vec<SimEvent>,
+        end: Vec3,
+        contact: f32,
+        step_fraction: f32,
+        outcome: AttackOutcome,
+        stopped: bool,
+    ) {
+        let center = self.position.lerp(end, contact);
+        events.push(SimEvent::ProjectileImpact(ProjectileImpact {
+            from: self.position,
+            center,
+            direction: self.direction,
+            team: self.team,
+            tick_fraction: contact * step_fraction,
+            stopped,
+            outcome,
+        }));
+        events.push(AttackResolution::event(self.source, outcome, center));
+    }
+
+    pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
+        Self {
+            team: hero.team,
+            source: hero.combatant(),
+            position: hero.position,
+            previous: hero.position,
+            direction,
+            speed: BASIC_BOLT_SPEED,
+            gravity: 0.0,
+            remaining: hero.definition.attack_range,
+            flight_remaining: None,
+            damage: hero.definition.attack_damage,
+            effect: BoltEffect::Stop,
+        }
+    }
+
+    pub(crate) fn arcing_orb(hero: &HeroState, arc: OrbArc, power: f32) -> Self {
+        let direction = arc.velocity.try_normalize().unwrap_or(Vec3::NEG_Y);
+        let mut bolt = Self::basic(hero, direction);
+        bolt.speed = arc.velocity.length();
+        bolt.gravity = ORB_GRAVITY;
+        bolt.remaining = f32::INFINITY;
+        bolt.flight_remaining = Some(arc.duration);
+        bolt.damage *= 1.85 * power;
+        bolt
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OrbArc {
+    origin: Vec3,
+    velocity: Vec3,
+    duration: f32,
+}
+
+impl OrbArc {
+    pub fn new(origin: Vec3, ground: Vec3) -> Self {
+        let offset = ground + Vec3::Y * ORB_TARGET_HEIGHT - origin;
+        let duration = (offset.length() / 13.0).clamp(0.42, 1.25);
+        let velocity = offset / duration + Vec3::Y * (ORB_GRAVITY * duration * 0.5);
+        Self {
+            origin,
+            velocity,
+            duration,
+        }
+    }
+
+    pub fn terrain_clear(self, map: &Terrain, shortcut: bool) -> bool {
+        let steps = (self.duration / ORB_TRACE_STEP).ceil() as u32;
+        let mut from = self.origin;
+        for step in 1..=steps {
+            let time = (step as f32 * ORB_TRACE_STEP).min(self.duration);
+            let to = self.position_at(time);
+            if map
+                .sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut)
+                .is_some()
+            {
+                return false;
+            }
+            from = to;
+        }
+        true
+    }
+
+    pub fn markers(self) -> impl Iterator<Item = Vec3> {
+        const SEGMENTS: u32 = 24;
+        (0..=SEGMENTS)
+            .map(move |index| self.position_at(self.duration * index as f32 / SEGMENTS as f32))
+    }
+
+    fn position_at(self, time: f32) -> Vec3 {
+        self.origin + self.velocity * time - Vec3::Y * (0.5 * ORB_GRAVITY * time * time)
+    }
+}
+
+/// Tests the bolt against a moving sphere in relative space. The end of the
+/// segment is clipped to the bolt's remaining range before this query.
+#[cfg(test)]
+fn hero_hit_fraction(from: Vec3, to: Vec3, hero_from: Vec3, hero_to: Vec3) -> Option<f32> {
+    unit_hit_fraction(from, to, hero_from, hero_to, crate::HERO_CAPSULE_RADIUS)
+}
+
+pub(crate) fn unit_hit_fraction(
+    from: Vec3,
+    to: Vec3,
+    unit_from: Vec3,
+    unit_to: Vec3,
+    radius: f32,
+) -> Option<f32> {
+    cast_fraction(
+        from - unit_from,
+        (to - from) - (unit_to - unit_from),
+        &Ball::new(BOLT_RADIUS),
+        Vec3::ZERO,
+        &Ball::new(radius),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena};
+
+    #[test]
+    fn incoming_bolt_uses_the_players_movement_during_the_tick() {
+        let hero = HeroId::Ione;
+        let helmet_y = HeroSilhouette::for_hero(hero).helmet_y;
+        let run = |player_z, movement| {
+            let mut game = MatchState::on_map(hero, test_arena());
+            game.hero.position = Vec3::new(0.0, 1.0, player_z);
+            let mut bolt = Bolt::basic(&game.enemy, Vec3::X);
+            bolt.position = Vec3::new(-0.62, 1.0 + helmet_y, 0.0);
+            game.bolts.push(bolt);
+            game.step(movement);
+            game.events.into_iter().find_map(|event| match event {
+                SimEvent::ProjectileImpact(impact) => Some(impact),
+                _ => None,
+            })
+        };
+
+        let movement = |direction: Vec3| {
+            Some(MatchCommand::Move {
+                direction: direction.to_array(),
+            })
+        };
+        assert!(run(0.34, None).is_none());
+        let hit = run(0.34, movement(Vec3::NEG_Z))
+            .expect("the helmet intersects the incoming sweep during this tick");
+        assert_eq!(hit.outcome, AttackOutcome::Hit);
+        assert!((0.5..1.0).contains(&hit.tick_fraction));
+        assert_eq!(run(0.22, None).unwrap().outcome, AttackOutcome::Hit);
+        assert!(run(0.22, movement(Vec3::Z)).is_none());
+    }
+
+    #[test]
+    fn moving_target_crosses_between_ticks() {
+        let start = Vec3::ZERO;
+        let end = Vec3::X * 10.0;
+        let target = Vec3::X * 5.0;
+        assert!(
+            hero_hit_fraction(start, end, target - Vec3::Z * 4.0, target + Vec3::Z * 4.0,)
+                .is_some()
+        );
+        assert!(hero_hit_fraction(start, end, target - Vec3::Z * 8.0, target + Vec3::Z,).is_none());
+    }
+}

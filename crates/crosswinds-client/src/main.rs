@@ -1,0 +1,921 @@
+use bevy::{
+    input::InputSystems,
+    pbr::{DistanceFog, FogFalloff},
+    post_process::bloom::Bloom,
+    prelude::*,
+};
+use crosswinds_sim::{
+    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand, MatchOutcome, MatchState,
+    SimEvent, Team, Terrain,
+};
+
+mod avatar;
+mod bindings;
+mod cast_visual;
+mod deaths;
+mod debug_view;
+mod fireball;
+mod hud;
+mod impacts;
+mod loading;
+mod menu;
+mod minimap;
+mod minion_visual;
+mod renderer;
+mod reticle;
+mod scenery;
+mod screenshots;
+mod settings;
+mod settings_menu;
+mod shoulder;
+mod sound;
+mod status_visual;
+mod storm_bridge;
+mod water;
+mod zone_visual;
+use bindings::Control;
+use menu::Screen;
+use shoulder::ShoulderLook;
+
+#[derive(Resource)]
+struct Game(MatchState);
+
+#[derive(Resource, Default)]
+struct PlayerInput {
+    movement: Vec3,
+    facing: Vec3,
+    pending: Vec<MatchCommand>,
+    held_ground_slots: [bool; 4],
+    placement: Option<AbilityId>,
+}
+
+#[derive(Resource)]
+struct PreviousPositions {
+    hero: Vec3,
+    enemy: Vec3,
+}
+
+#[derive(Component)]
+enum Actor {
+    Player,
+    Enemy,
+}
+
+#[derive(Component)]
+struct CameraRig;
+#[derive(Component)]
+struct MatchHud;
+#[derive(Component)]
+struct TowerVisual(usize);
+
+fn main() {
+    let screenshots = screenshots::Screenshots::from_args().unwrap_or_else(|error| error.exit());
+    let settings = settings::ClientSettings::load();
+    let game = MatchState::new(HeroId::Sable);
+    let previous = positions(&game);
+    let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
+    App::new()
+        .add_plugins((
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(settings.window()),
+                    ..default()
+                })
+                .set(renderer::plugin()),
+            scenery::GaleReachArt,
+            storm_bridge::StormBridge,
+            water::GaleWater,
+            avatar::HeroArt,
+            menu::MatchMenu,
+            loading::LoadGaleReach,
+            settings_menu::SettingsMenu,
+            hud::CombatHud,
+            impacts::DamageReadouts,
+            minimap::Minimap,
+            fireball::Fireballs,
+            deaths::DeathFeedback,
+            debug_view::DebugViews,
+            minion_visual::MinionVisuals,
+        ))
+        .add_plugins((zone_visual::ZoneVisuals, status_visual::StatusVisuals))
+        .add_plugins(screenshots)
+        .insert_resource(settings)
+        .insert_resource(ClearColor(Color::srgb(0.15, 0.25, 0.31)))
+        .insert_resource(GlobalAmbientLight {
+            color: Color::srgb(0.64, 0.80, 0.98),
+            brightness: 200.0,
+            ..default()
+        })
+        .insert_resource(Game(game))
+        .insert_resource(previous)
+        .init_resource::<PlayerInput>()
+        .init_resource::<shoulder::CameraShake>()
+        .insert_resource(look)
+        .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+        .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
+        .add_systems(
+            PreUpdate,
+            (shoulder::update_look, sample_input)
+                .chain()
+                .after(InputSystems)
+                .run_if(in_state(Screen::Playing)),
+        )
+        .add_systems(
+            Update,
+            (
+                present_actors.after(shoulder::apply_shake),
+                present_camera,
+                present_shockwaves,
+                cast_visual::present.run_if(in_state(Screen::Playing)),
+                present_towers,
+                avatar::animate_joints,
+                scenery::animate_cores,
+                reticle::update_reticle,
+                sound::mix_ambience,
+                shoulder::apply_shake
+                    .after(present_camera)
+                    .run_if(in_state(Screen::Playing)),
+            ),
+        )
+        .add_systems(
+            Update,
+            (settings::select_display_mode, settings::apply_display_mode).chain(),
+        )
+        .add_systems(Last, settings::flush)
+        .add_systems(
+            OnEnter(Screen::Playing),
+            (
+                show_match_hud,
+                shoulder::capture_cursor,
+                shoulder::clear_shake,
+            ),
+        )
+        .add_systems(OnExit(Screen::Playing), hide_match_hud)
+        .add_systems(
+            FixedUpdate,
+            (tick, (sound::play, shoulder::record_shake))
+                .chain()
+                .run_if(in_state(Screen::Playing)),
+        )
+        .run();
+}
+
+const COAST_FOG: FogFalloff = FogFalloff::Linear {
+    start: 170.0,
+    end: 390.0,
+};
+
+const MATCH_FOG: FogFalloff = FogFalloff::Linear {
+    start: 65.0,
+    end: 190.0,
+};
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let terrain = Terrain::gale_reach();
+    commands.spawn((
+        CameraRig,
+        Camera3d::default(),
+        scenery::storm_sky(&mut images),
+        Bloom {
+            intensity: 0.11,
+            ..Bloom::NATURAL
+        },
+        DistanceFog {
+            color: Color::srgb(0.15, 0.25, 0.31),
+            falloff: COAST_FOG,
+            ..default()
+        },
+        coast_camera(terrain),
+    ));
+    commands.spawn((
+        DirectionalLight {
+            color: Color::srgb(1.0, 0.82, 0.66),
+            illuminance: 13_500.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    spawn_towers(&mut commands, &mut meshes, &mut materials, terrain);
+    scenery::build_coast(&mut commands, &mut meshes, &mut materials, terrain);
+}
+
+fn sample_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    look: Res<ShoulderLook>,
+    game: Res<Game>,
+    settings: Res<settings::ClientSettings>,
+    mut input: ResMut<PlayerInput>,
+) {
+    if !look.captured {
+        if look.hud_cursor {
+            input.movement = Vec3::ZERO;
+            input.held_ground_slots = [false; 4];
+            input.placement = None;
+        } else {
+            *input = PlayerInput::default();
+        }
+        return;
+    }
+    let bindings = settings.bindings();
+    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(&keys)));
+    input.facing = look.heading() * Vec3::NEG_Z;
+    input.movement = look.heading()
+        * Vec3::new(
+            pressed(Control::Right) - pressed(Control::Left),
+            0.0,
+            pressed(Control::Back) - pressed(Control::Forward),
+        );
+    input.placement = None;
+    let mut casts = [None; 4];
+    for (index, ability) in game
+        .0
+        .hero
+        .definition
+        .abilities
+        .iter()
+        .take(casts.len())
+        .enumerate()
+    {
+        let slot = bindings.get(Control::Ability(index));
+        let id = ability.id;
+        let pressed = slot.just_pressed(&keys);
+        if !id.uses_ground_target() {
+            casts[index] = pressed.then_some(id);
+            continue;
+        }
+        input.held_ground_slots[index] |= pressed;
+        if input.held_ground_slots[index] && !slot.pressed(&keys) {
+            input.held_ground_slots[index] = false;
+            casts[index] = Some(id);
+        } else if input.held_ground_slots[index] {
+            input.placement = Some(id);
+        }
+    }
+    for (slot, ability) in game.0.hero.definition.abilities.iter().enumerate() {
+        if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
+            input.pending.push(MatchCommand::RankUp {
+                ability: ability.id,
+            });
+        }
+    }
+    let mouse_attack = mouse.just_pressed(MouseButton::Left);
+    let keyboard_attack = bindings.get(Control::Attack).just_pressed(&keys);
+    if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
+        return;
+    }
+
+    let target = aim_at_reticle(&game.0, &look);
+    input.pending.push(MatchCommand::AimAt {
+        point: target.point.to_array(),
+    });
+    for ability in casts.into_iter().flatten() {
+        input.pending.push(MatchCommand::Cast { ability });
+    }
+    if keyboard_attack || mouse_attack {
+        input.pending.push(MatchCommand::BasicAttack);
+    }
+}
+
+fn aim_at_reticle(game: &MatchState, look: &ShoulderLook) -> crosswinds_sim::AimContact {
+    let origin = Vec3::from_array(game.hero.position.to_array());
+    let camera = look.camera(origin, game.shortcut_active());
+    game.aim_contact(
+        camera.translation.to_array(),
+        (camera.translation + *camera.forward() * 55.0).to_array(),
+    )
+}
+
+fn positions(game: &MatchState) -> PreviousPositions {
+    PreviousPositions {
+        hero: Vec3::from_array(game.hero.position.to_array()),
+        enemy: Vec3::from_array(game.enemy.position.to_array()),
+    }
+}
+
+fn tick_event_time(match_time: f32, timestep: f32, tick_fraction: f32) -> f32 {
+    match_time - timestep * (1.0 - tick_fraction)
+}
+
+fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
+    match_time
+        - fixed
+            .timestep()
+            .saturating_sub(fixed.overstep())
+            .as_secs_f32()
+}
+
+fn tick(
+    mut game: ResMut<Game>,
+    mut input: ResMut<PlayerInput>,
+    mut previous: ResMut<PreviousPositions>,
+    mut screen: ResMut<NextState<Screen>>,
+) {
+    *previous = positions(&game.0);
+    let movement = MatchCommand::Move {
+        direction: input.movement.to_array(),
+    };
+    let facing = MatchCommand::Face {
+        direction: input.facing.to_array(),
+    };
+    game.0.step(
+        [movement, facing]
+            .into_iter()
+            .chain(input.pending.drain(..)),
+    );
+    for event in &game.0.events {
+        if let SimEvent::HeroRespawned(team) = event {
+            if *team == game.0.hero.team {
+                previous.hero = Vec3::from_array(game.0.hero.position.to_array());
+            } else {
+                previous.enemy = Vec3::from_array(game.0.enemy.position.to_array());
+            }
+        }
+    }
+    if game.0.outcome != MatchOutcome::InProgress {
+        screen.set(Screen::Results);
+    }
+}
+
+fn show_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
+    for mut visibility in &mut hud {
+        *visibility = Visibility::Visible;
+    }
+}
+
+fn hide_match_hud(mut hud: Query<&mut Visibility, With<MatchHud>>) {
+    for mut visibility in &mut hud {
+        *visibility = Visibility::Hidden;
+    }
+}
+
+fn present_actors(
+    time: Res<Time<Fixed>>,
+    game: Res<Game>,
+    previous: Res<PreviousPositions>,
+    look: Res<ShoulderLook>,
+    camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
+    mut actors: Query<(&Actor, &avatar::Avatar, &mut Transform, &mut Visibility)>,
+    mut standing_rotations: Local<[Quat; 2]>,
+) {
+    let current = positions(&game.0);
+    let alpha = time.overstep_fraction();
+    let seconds_before_tick = time
+        .timestep()
+        .saturating_sub(time.overstep())
+        .as_secs_f32();
+    let hero = previous.hero.lerp(current.hero, alpha);
+    let enemy = previous.enemy.lerp(current.enemy, alpha);
+    let close_to_hero = camera.single().is_ok_and(|camera| {
+        camera
+            .translation
+            .distance_squared(hero + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT)
+            < 1.15_f32.powi(2)
+    });
+    for (actor, avatar, mut transform, mut visibility) in &mut actors {
+        let (state, index, position) = match actor {
+            Actor::Player => (&game.0.hero, 0, hero),
+            Actor::Enemy => (&game.0.enemy, 1, enemy),
+        };
+        let hide_avatar =
+            avatar.0 != state.definition.id || (close_to_hero && matches!(actor, Actor::Player));
+        visibility.set_if_neq(if hide_avatar {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        if avatar.0 != state.definition.id {
+            continue;
+        }
+        transform.translation = position;
+        if state.health <= 0.0 {
+            let elapsed = HERO_RESPAWN_SECONDS
+                - state.respawn_time_remaining(game.0.time)
+                - seconds_before_tick;
+            let fall = (elapsed / 0.68).clamp(0.0, 1.0).powi(2);
+            transform.rotation = standing_rotations[index]
+                * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 * fall);
+            transform.translation.y -= 0.75 * fall;
+            continue;
+        }
+        match actor {
+            Actor::Player => {
+                let windup = state.attack_pose(seconds_before_tick);
+                let (heading, lean) = game.0.cast_view(seconds_before_tick).map_or(
+                    (look.heading(), windup * 0.35),
+                    |cast| {
+                        let aim = Vec3::from_array(cast.direction.to_array()).with_y(0.0);
+                        let heading = aim.try_normalize().map_or(look.heading(), |aim| {
+                            Transform::IDENTITY.looking_to(aim, Vec3::Y).rotation
+                        });
+                        (look.heading().slerp(heading, cast.pose), 0.24 * cast.pose)
+                    },
+                );
+                transform.rotation = heading * Quat::from_rotation_z(-lean);
+            }
+            Actor::Enemy => {
+                let facing = Vec3::from_array(state.facing.to_array());
+                if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
+                    let aim = Vec3::from_array(windup.direction.to_array()).with_y(0.0);
+                    let heading = aim.try_normalize().unwrap_or(facing);
+                    transform.look_to(heading, Vec3::Y);
+                    transform.rotate_local_z(-0.25 * windup.progress);
+                } else {
+                    transform.look_to(facing, Vec3::Y);
+                }
+            }
+        }
+        standing_rotations[index] = transform.rotation;
+    }
+}
+
+fn coast_camera(terrain: &Terrain) -> Transform {
+    let court = Vec3::from_array(terrain.anchor().position);
+    Transform::from_translation(court + Vec3::new(-57.0, 121.0, 105.0))
+        .looking_at(court + Vec3::new(15.0, 0.0, -18.0), Vec3::Y)
+}
+
+fn present_camera(
+    screen: Res<State<Screen>>,
+    time: Res<Time<Fixed>>,
+    game: Res<Game>,
+    previous: Res<PreviousPositions>,
+    look: Res<ShoulderLook>,
+    mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
+) {
+    let Ok((mut transform, fog)) = camera.single_mut() else {
+        return;
+    };
+    if screen.is_changed()
+        && let Some(mut fog) = fog
+    {
+        fog.falloff = match screen.get() {
+            Screen::Playing | Screen::Paused | Screen::PauseSettings | Screen::Results => MATCH_FOG,
+            _ => COAST_FOG,
+        };
+    }
+    match screen.get() {
+        Screen::Loading
+        | Screen::LoadFailed
+        | Screen::Title
+        | Screen::TitleSettings
+        | Screen::Heroes => {
+            *transform = coast_camera(Terrain::gale_reach());
+        }
+        Screen::Playing | Screen::Results => {
+            let current = Vec3::from_array(game.0.hero.position.to_array());
+            let hero = previous.hero.lerp(current, time.overstep_fraction());
+            *transform = look.camera(hero, game.0.shortcut_active());
+        }
+        Screen::Paused | Screen::PauseSettings => {}
+    }
+}
+
+fn spawn_towers(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    terrain: &Terrain,
+) {
+    let stone = materials.add(Color::srgb(0.12, 0.17, 0.20));
+    let brass = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.47, 0.31, 0.16),
+        metallic: 0.5,
+        perceptual_roughness: 0.52,
+        ..default()
+    });
+    let lens = |team| {
+        let (r, g, b) = match team {
+            Team::Tide => (0.10, 0.70, 0.95),
+            Team::Gale => (0.95, 0.24, 0.10),
+        };
+        StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            emissive: LinearRgba::rgb(r * 1.5, g * 1.5, b * 1.5),
+            ..default()
+        }
+    };
+    let tide = materials.add(lens(Team::Tide));
+    let gale = materials.add(lens(Team::Gale));
+    let base = meshes.add(Cylinder::new(0.7, 0.25));
+    let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
+    let rim = meshes.add(Cylinder::new(0.58, 0.12));
+    let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
+    for (index, site) in terrain.towers.iter().enumerate() {
+        let color = if site.team == Team::Tide {
+            &tide
+        } else {
+            &gale
+        };
+        commands
+            .spawn((
+                TowerVisual(index),
+                Transform::from_translation(Vec3::from_array(site.position)),
+                Visibility::Inherited,
+            ))
+            .with_children(|tower| {
+                for (mesh, material, height) in [
+                    (&base, &stone, 0.125),
+                    (&column, &stone, 0.68),
+                    (&rim, &brass, 1.15),
+                    (&rim, &brass, 0.29),
+                ] {
+                    tower.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz(0.0, height, 0.0),
+                    ));
+                }
+                tower.spawn((
+                    Mesh3d(prism.clone()),
+                    MeshMaterial3d(color.clone()),
+                    Transform::from_xyz(0.0, 1.46, 0.0).with_rotation(Quat::from_euler(
+                        EulerRot::XYZ,
+                        0.58,
+                        0.78,
+                        0.0,
+                    )),
+                ));
+            });
+    }
+}
+
+fn present_towers(
+    game: Res<Game>,
+    screen: Res<State<Screen>>,
+    mut visuals: Query<(&TowerVisual, &mut Visibility)>,
+    mut gizmos: Gizmos,
+) {
+    for (index, mut visibility) in &mut visuals {
+        let tower = &game.0.towers()[index.0];
+        let alive = tower.health > 0.0;
+        visibility.set_if_neq(if alive {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if !alive || *screen.get() != Screen::Playing {
+            continue;
+        }
+        if let Some((target, buildup)) = tower.attack_telegraph() {
+            gizmos.line(
+                Vec3::from_array(tower.muzzle().to_array()),
+                Vec3::from_array(target.to_array()),
+                Color::srgba(1.0, 0.48 + 0.36 * buildup, 0.18, 0.24 + 0.66 * buildup),
+            );
+        }
+        let range = tower.attack_range();
+        let distance = tower.position.distance(game.0.hero.position);
+        if tower.team != game.0.hero.team && distance < range + 2.5 {
+            let center = Vec3::from_array(tower.position.to_array())
+                - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
+            let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
+            cast_visual::ground_ring(
+                &mut gizmos,
+                center,
+                range,
+                Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
+                game.0.shortcut_active(),
+            );
+        }
+    }
+}
+
+fn present_shockwaves(game: Res<Game>, mut gizmos: Gizmos) {
+    for wave in game.0.shockwaves() {
+        let center = Vec3::from_array(wave.origin.to_array()) - Vec3::Y;
+        let intensity = 1.0 - wave.radius / wave.max_radius;
+        let bright = Color::srgba(1.0, 0.72, 0.34, 0.45 + 0.55 * intensity);
+        let trace = Color::srgba(1.0, 0.28, 0.07, 0.55 * intensity);
+        for (radius, color) in [(wave.radius, bright), (wave.radius - 0.40, trace)] {
+            if radius > 0.0 {
+                cast_visual::ground_ring(
+                    &mut gizmos,
+                    center,
+                    radius,
+                    color,
+                    game.0.shortcut_active(),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use std::time::Duration;
+
+    use bevy::{
+        input::{
+            ButtonState, InputPlugin,
+            keyboard::{Key, KeyboardInput},
+            mouse::MouseButtonInput,
+        },
+        time::TimeUpdateStrategy,
+        window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_stormway_wall_pulls_the_camera_in_without_blocking_the_view_with_the_hero() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let near_wall = Vec3::new(-12.0, 1.0, 2.35);
+        game.hero.position = near_wall.to_array().into();
+        let pivot = near_wall + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
+        let mut app = App::new();
+        app.insert_resource(State::new(Screen::Playing))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .insert_resource(ShoulderLook::for_spawn(Vec3::Z.to_array()))
+            .add_systems(Update, (present_camera, present_actors).chain());
+        let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
+        let player = app
+            .world_mut()
+            .spawn((
+                Actor::Player,
+                avatar::Avatar(HeroId::Sable),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+            ))
+            .id();
+        let enemy = app
+            .world_mut()
+            .spawn((
+                Actor::Enemy,
+                avatar::Avatar(HeroId::Sable),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+            ))
+            .id();
+        app.update();
+        let near_camera = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(pivot.distance(near_camera) < 1.0, "camera at {near_camera}");
+        assert!(
+            Terrain::gale_reach()
+                .sphere_cast(pivot.to_array(), near_camera.to_array(), 0.22)
+                .is_none()
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Hidden)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(enemy),
+            Some(&Visibility::Inherited)
+        );
+
+        *app.world_mut().resource_mut::<ShoulderLook>() =
+            ShoulderLook::for_spawn(Vec3::NEG_Z.to_array());
+        app.update();
+        let clear_camera = app.world().get::<Transform>(camera).unwrap().translation;
+        assert!(
+            pivot.distance(clear_camera) > 4.5,
+            "camera at {clear_camera}"
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(player),
+            Some(&Visibility::Inherited)
+        );
+    }
+
+    #[test]
+    fn respawn_starts_a_new_interpolation_sample_at_spawn() {
+        let map = Terrain::gale_reach();
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::Y;
+        game.hero.health = 0.0;
+        let mut app = App::new();
+        app.insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<PlayerInput>()
+            .init_resource::<NextState<Screen>>()
+            .add_systems(FixedUpdate, tick);
+        app.world_mut().run_schedule(FixedUpdate);
+        assert_eq!(app.world().resource::<PreviousPositions>().hero, Vec3::Y);
+        for _ in 0..3 * MATCH_TICK_HZ {
+            app.world_mut().run_schedule(FixedUpdate);
+        }
+        let spawn = Vec3::from_array(map.hero_spawn(Team::Tide).to_array());
+        assert_eq!(
+            app.world().resource::<Game>().0.hero.position.to_array(),
+            spawn.to_array()
+        );
+        assert_eq!(app.world().resource::<PreviousPositions>().hero, spawn);
+    }
+
+    #[test]
+    fn match_input_uses_rebound_movement_cast_and_rank_keys() {
+        let mut app = App::new();
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        let mut settings = settings::ClientSettings::default();
+        settings.rebind(
+            Control::Forward,
+            bindings::KeyBinding::from_key(KeyCode::KeyE).unwrap(),
+        );
+        settings.rebind(
+            Control::Ability(0),
+            bindings::KeyBinding::from_key(KeyCode::KeyQ).unwrap(),
+        );
+        settings.rebind(
+            Control::Rank(1),
+            bindings::KeyBinding::from_key(KeyCode::F5).unwrap(),
+        );
+        app.insert_resource(look)
+            .insert_resource(settings)
+            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::KeyE);
+        keys.press(KeyCode::KeyQ);
+        keys.press(KeyCode::F5);
+        keys.press(KeyCode::F2);
+        keys.press(KeyCode::F3);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert!(input.movement.x > 0.99);
+        assert!(input.pending.iter().any(|command| matches!(
+            command,
+            MatchCommand::Cast {
+                ability: AbilityId::SablePiercingShot
+            }
+        )));
+        let upgrades: Vec<_> = input
+            .pending
+            .iter()
+            .filter_map(|command| match *command {
+                MatchCommand::RankUp { ability } => Some(ability),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            upgrades,
+            [AbilityId::SableSidestep, AbilityId::SableSnaringLine]
+        );
+    }
+
+    #[test]
+    fn ground_skill_waits_for_release_while_the_preview_is_held() {
+        let mut app = App::new();
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        app.insert_resource(look)
+            .insert_resource(Game(MatchState::new(HeroId::Ione)))
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit2);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.placement, Some(AbilityId::IoneGroundSlow));
+        assert!(input.pending.is_empty());
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Digit2);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.placement, None);
+        assert!(matches!(
+            input.pending.as_slice(),
+            [
+                MatchCommand::AimAt { .. },
+                MatchCommand::Cast {
+                    ability: AbilityId::IoneGroundSlow
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn focused_match_accepts_first_click_and_both_number_rows() {
+        let game = MatchState::new(HeroId::Sable);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, InputPlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                17,
+            )))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<ShoulderLook>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<NextState<Screen>>()
+            .add_systems(
+                PreUpdate,
+                (shoulder::update_look, sample_input)
+                    .chain()
+                    .after(InputSystems),
+            )
+            .add_systems(FixedUpdate, tick);
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: (1280, 720).into(),
+                    ..default()
+                },
+                CursorOptions::default(),
+                PrimaryWindow,
+            ))
+            .id();
+        app.update();
+        let game_window = app.world().get::<Window>(window).unwrap();
+        assert_eq!(
+            game_window.physical_cursor_position(),
+            Some(Vec2::new(640.0, 360.0))
+        );
+        assert_eq!(
+            app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+            if cfg!(windows) {
+                CursorGrabMode::Confined
+            } else {
+                CursorGrabMode::Locked
+            }
+        );
+
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window,
+        });
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Game>()
+                .0
+                .basic_windup(Team::Tide, 0.0)
+                .is_some()
+        );
+        for (key_code, label, ability) in [
+            (KeyCode::Digit1, "1", AbilityId::SablePiercingShot),
+            (KeyCode::Numpad2, "2", AbilityId::SableSidestep),
+        ] {
+            for _ in 0..40 {
+                app.update();
+            }
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(label.into()),
+                state: ButtonState::Pressed,
+                text: Some(label.into()),
+                repeat: false,
+                window,
+            });
+            app.update();
+            let view = app.world().resource::<Game>().0.cast_view(0.0).unwrap();
+            assert_eq!(view.ability, ability);
+            assert!(view.windup);
+        }
+        for _ in 0..25 {
+            app.update();
+        }
+        let game = &app.world().resource::<Game>().0;
+        assert!(
+            game.hero
+                .abilities()
+                .take(2)
+                .all(|(_, state)| state.cooldown > 0.0)
+        );
+
+        {
+            let mut game_window = app.world_mut().get_mut::<Window>(window).unwrap();
+            game_window.focused = false;
+            game_window.set_physical_cursor_position(None);
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<Window>(window)
+                .unwrap()
+                .physical_cursor_position()
+                .is_none()
+        );
+        assert!(app.world().get::<CursorOptions>(window).unwrap().visible);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<Window>(window)
+                .unwrap()
+                .physical_cursor_position(),
+            Some(Vec2::new(640.0, 360.0))
+        );
+    }
+}
