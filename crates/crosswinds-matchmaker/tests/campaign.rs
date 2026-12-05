@@ -5,6 +5,9 @@ use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "support/postgres.rs"]
+mod test_database;
+
 fn entry(primary: Option<u8>, party: Option<String>) -> QueueEntry {
     QueueEntry {
         primary,
@@ -83,11 +86,12 @@ fn waiting_widens_skill_and_keeps_a_party_and_its_ping_cap_intact() {
     assert!(pairing::find(&tickets, 1_000).is_none());
 }
 
-#[sqlx::test(migrations = "./migrations")]
-#[ignore = "requires a disposable PostgreSQL database with CREATE DATABASE access"]
-async fn campaign_reservations_survive_retry_decline_and_expiration(
-    pool: PgPool,
-) -> sqlx::Result<()> {
+#[tokio::test]
+async fn postgres_campaign_reservations_survive_retry_decline_and_expiration() {
+    test_database::run(exercise_reservations).await.unwrap();
+}
+
+async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
     let mut players = Vec::new();
     for index in 0..10 {
         let player = storage::identify(&pool, Uuid::new_v4()).await?;

@@ -18,6 +18,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
       - run: cargo fmt --all -- --check
-      - run: cargo test --locked --workspace
+      - name: Start Compose PostgreSQL
+        if: runner.os == 'Linux'
+        run: docker compose up -d --wait postgres
+      - name: Test workspace with PostgreSQL
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace
+      - name: Test workspace
+        if: runner.os != 'Linux'
+        run: cargo test --locked --workspace -- --skip postgres_
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
