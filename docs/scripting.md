@@ -1,6 +1,6 @@
 # Scripted play
 
-You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after Gale Reach loads. If you want it to begin a match, include the menu inputs too. `Enter` opens hero select, and `2` picks Sable with the current roster.
+You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after Gale Reach loads. When launched from the title screen, it must begin with `new game: bot-match`, which starts an offline match as Sable.
 
 The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
 
@@ -9,7 +9,7 @@ The game renders the initial gameplay view before starting the simulation. In-ma
 For a quick check, pass a single quoted value to `--script`. Use `|` between commands. Quoting the value keeps the shell from treating the pipes as pipelines.
 
 ```sh
-cargo run -p crosswinds-client -- --script "Enter|2|key: w down|sleep: 2.5|key: w up|screenshot"
+cargo run -p crosswinds-client -- --script "new game: bot-match|key: w down|sleep: 2.5|key: w up|screenshot"
 ```
 
 For anything you plan to keep or edit, use a UTF-8 file with one command per line.
@@ -19,6 +19,24 @@ cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-mini
 ```
 
 Choose one flag per launch. The client rejects a command line with both. Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+
+## Start and leave matches
+
+`new game: bot-match` works only from the title screen. It waits for the first simulation tick before running the next command. The client checks the script's screen transitions before opening a window and checks the actual screen again at runtime. Use `quit: game` to return to the title screen. If a menu click makes the next screen uncertain, `quit: game` gives the script a known starting point again.
+
+`quit: crosswinds` closes the application and must be the last command. It gives pending script screenshots up to five seconds to finish. If any remain, Crosswinds exits with an error.
+
+```text
+new game: bot-match
+screenshot
+quit: game
+screenshot
+new game: bot-match
+screenshot
+quit: crosswinds
+```
+
+The middle PNG in this example shows the title screen. The `campaign` and `arena` arguments are reserved for future modes.
 
 ## Keys, mouse, and timing
 
@@ -40,6 +58,7 @@ Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you
 Hold Left Alt and Left Shift together to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
 
 ```text
+new game: bot-match
 key: LeftAlt down
 key: LeftShift down
 mouse move: x=1737 y=300
@@ -60,8 +79,7 @@ A plain `navigate` waits for the hero to arrive before the next command runs. Th
 Add `async` when you want other commands to run while walking. Use `navigate: wait` where the next step needs the hero to be at the destination.
 
 ```text
-Enter
-2
+new game: bot-match
 screenshot
 navigate: x=-161.256 y=-58.189 async
 sleep: 3

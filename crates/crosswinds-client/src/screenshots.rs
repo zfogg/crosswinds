@@ -15,7 +15,7 @@ use bevy::{
         render_resource::PipelineCache,
         view::{
             ViewTarget,
-            screenshot::{Screenshot, save_to_disk},
+            screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
         },
     },
 };
@@ -54,7 +54,8 @@ impl Screenshots {
             directory,
             prefix,
             script_requests: 0,
-            script_saved: 0,
+            script_submitted: 0,
+            script_completed: 0,
         })))
     }
 }
@@ -163,12 +164,17 @@ pub(crate) struct CapturePlan {
     directory: PathBuf,
     prefix: String,
     script_requests: usize,
-    script_saved: usize,
+    script_submitted: usize,
+    script_completed: usize,
 }
 
 impl CapturePlan {
     pub(crate) fn request_from_script(&mut self) {
         self.script_requests += 1;
+    }
+
+    pub(crate) fn script_captures_pending(&self) -> bool {
+        self.script_completed < self.script_requests
     }
 }
 
@@ -227,15 +233,19 @@ fn request_screenshot(
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
 ) {
-    if plan.script_saved < plan.script_requests {
-        plan.script_saved += 1;
+    if plan.script_submitted < plan.script_requests {
+        plan.script_submitted += 1;
         let path = plan.directory.join(format!(
             "{}-script-{:03}.png",
-            plan.prefix, plan.script_saved
+            plan.prefix, plan.script_submitted
         ));
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
+        let mut save = save_to_disk(path);
+        commands.spawn(Screenshot::primary_window()).observe(
+            move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
+                save(image);
+                plan.script_completed += 1;
+            },
+        );
         return;
     }
     let Some(start) = start.0.get() else { return };

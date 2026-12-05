@@ -16,10 +16,17 @@ use bevy::{
 };
 use clap::error::ErrorKind;
 
-use crate::{Game, menu::Screen, screenshots};
+use crate::{
+    Game, PreviousPositions,
+    menu::{Screen, reset_bot_match},
+    screenshots,
+    shoulder::ShoulderLook,
+};
 
 mod scenario;
+mod session;
 use scenario::{Goal, Objective, Target};
+use session::MatchMode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Instruction {
@@ -30,6 +37,9 @@ enum Instruction {
     Navigate { point: Vec2, wait: bool },
     JoinNavigation,
     Objective(Goal),
+    NewGame(MatchMode),
+    QuitGame,
+    QuitCrosswinds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +80,10 @@ impl Script {
     }
 
     fn parse(body: &str, inline: bool) -> Result<Self, String> {
+        Self::parse_at(body, inline, Screen::Title)
+    }
+
+    fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
         let separator = if inline { '|' } else { '\n' };
         let commands = body
             .trim_start_matches('\u{feff}')
@@ -77,14 +91,23 @@ impl Script {
             .enumerate()
             .filter_map(|(index, line)| {
                 let line = line.split_once('#').map_or(line, |(code, _)| code).trim();
-                (!line.is_empty())
-                    .then(|| parse_instruction(line).map_err(|err| format!("{}: {err}", index + 1)))
+                (!line.is_empty()).then(|| {
+                    parse_instruction(line)
+                        .map(|instruction| (index + 1, instruction))
+                        .map_err(|err| format!("{}: {err}", index + 1))
+                })
             })
             .collect::<Result<Vec<_>, _>>()?;
         if commands.is_empty() {
             return Err("1: no script commands".into());
         }
-        Ok(Self(commands))
+        session::validate(&commands, initial)?;
+        Ok(Self(
+            commands
+                .into_iter()
+                .map(|(_, instruction)| instruction)
+                .collect(),
+        ))
     }
 
     pub(crate) fn has_screenshots(&self) -> bool {
@@ -104,6 +127,12 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "key" => parse_button(value, key_code),
         "mouse click" => parse_button(value, mouse_button),
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
+        "new game" => MatchMode::parse(value).map(Instruction::NewGame),
+        "quit" => match value.trim().to_ascii_lowercase().as_str() {
+            "game" => Ok(Instruction::QuitGame),
+            "crosswinds" => Ok(Instruction::QuitCrosswinds),
+            _ => Err("quit expects game or crosswinds".into()),
+        },
         "navigate" => parse_navigation(value),
         "engage" => {
             let target = match value.trim().to_ascii_lowercase().as_str() {
@@ -225,6 +254,8 @@ pub(crate) struct ScriptInput {
     objective: Option<Objective>,
     navigation: Option<Objective>,
     wait_for_navigation: bool,
+    waiting_for_screen: Option<Screen>,
+    exit_capture_deadline: Option<f64>,
     pub(crate) active: bool,
 }
 
@@ -240,6 +271,8 @@ impl Plugin for Script {
                 objective: None,
                 navigation: None,
                 wait_for_navigation: false,
+                waiting_for_screen: None,
+                exit_capture_deadline: None,
                 active: true,
             })
             .add_systems(PreUpdate, play_script.before(InputSystems))
@@ -285,11 +318,20 @@ impl VirtualInput<'_> {
     }
 }
 
+#[derive(SystemParam)]
+struct GameSession<'w> {
+    game: ResMut<'w, Game>,
+    look: ResMut<'w, ShoulderLook>,
+    previous: ResMut<'w, PreviousPositions>,
+    next: ResMut<'w, NextState<Screen>>,
+    exit: MessageWriter<'w, AppExit>,
+}
+
 fn play_script(
     mut script: ResMut<ScriptInput>,
     clock: Res<Time<Real>>,
     screen: Res<State<Screen>>,
-    game: Res<Game>,
+    mut session: GameSession,
     window: Single<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
     mut captures: Option<ResMut<screenshots::CapturePlan>>,
@@ -305,7 +347,14 @@ fn play_script(
     }
     if *screen.get() == Screen::LoadFailed {
         error!("game script stopped because Gale Reach could not load");
+        script.waiting_for_screen = None;
         script.commands.clear();
+    }
+    if let Some(expected) = script.waiting_for_screen {
+        if expected != *screen.get() {
+            return;
+        }
+        script.waiting_for_screen = None;
     }
     if (script.objective.is_some() || script.navigation.is_some())
         && *screen.get() != Screen::Playing
@@ -315,11 +364,25 @@ fn play_script(
         script.navigation = None;
         script.commands.clear();
     }
-    if (*screen.get() == Screen::Playing && game.0.time == 0.0)
+    if (*screen.get() == Screen::Playing && session.game.0.time == 0.0)
         || clock.elapsed_secs_f64() < script.wake
         || script.objective.is_some()
         || (script.wait_for_navigation && script.navigation.is_some())
     {
+        return;
+    }
+    if matches!(script.commands.front(), Some(Instruction::QuitCrosswinds))
+        && captures
+            .as_deref()
+            .is_some_and(screenshots::CapturePlan::script_captures_pending)
+    {
+        let now = clock.elapsed_secs_f64();
+        let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
+        if now >= deadline {
+            error!("Game script timed out waiting for screenshots before closing Crosswinds");
+            finish_script(&mut script, &mut input, entity);
+            session.exit.write(AppExit::error());
+        }
         return;
     }
     match script.commands.pop_front() {
@@ -359,7 +422,7 @@ fn play_script(
             }
         }
         Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
-            script.navigation = Some(Objective::new(Goal::Navigate(point), &game.0));
+            script.navigation = Some(Objective::new(Goal::Navigate(point), &session.game.0));
             script.wait_for_navigation = wait;
         }
         Some(Instruction::Navigate { .. }) => {
@@ -368,21 +431,65 @@ fn play_script(
         }
         Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
         Some(Instruction::Objective(goal)) if *screen.get() == Screen::Playing => {
-            script.objective = Some(Objective::new(goal, &game.0));
+            script.objective = Some(Objective::new(goal, &session.game.0));
         }
         Some(Instruction::Objective(goal)) => {
             error!("Game script failed {goal:?}: objectives require an active match");
             script.commands.clear();
         }
-        None if script.navigation.is_some() => {}
-        None => {
-            for button in script.held.drain(..) {
-                input.button(entity, button, ButtonState::Released);
+        Some(Instruction::NewGame(mode)) => {
+            if *screen.get() != Screen::Title {
+                error!(
+                    "Game script cannot start a new game from {:?}",
+                    screen.get()
+                );
+                script.commands.clear();
+                return;
             }
-            script.active = false;
-            info!("Game script finished");
+            let Ok(hero) = mode.starting_hero() else {
+                error!("Game script cannot start {mode:?} because it is not available yet");
+                script.commands.clear();
+                return;
+            };
+            release_inputs(&mut script, &mut input, entity);
+            reset_bot_match(
+                hero,
+                &mut session.game,
+                &mut session.look,
+                &mut session.previous,
+            );
+            script.waiting_for_screen = Some(Screen::Playing);
+            session.next.set(Screen::Playing);
         }
+        Some(Instruction::QuitGame) => {
+            release_inputs(&mut script, &mut input, entity);
+            script.objective = None;
+            script.navigation = None;
+            script.wait_for_navigation = false;
+            if *screen.get() != Screen::Title {
+                script.waiting_for_screen = Some(Screen::Title);
+                session.next.set(Screen::Title);
+            }
+        }
+        Some(Instruction::QuitCrosswinds) => {
+            finish_script(&mut script, &mut input, entity);
+            session.exit.write(AppExit::Success);
+        }
+        None if script.navigation.is_some() => {}
+        None => finish_script(&mut script, &mut input, entity),
     }
+}
+
+fn release_inputs(script: &mut ScriptInput, input: &mut VirtualInput, window: Entity) {
+    for button in script.held.drain(..) {
+        input.button(window, button, ButtonState::Released);
+    }
+}
+
+fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Entity) {
+    release_inputs(script, input, window);
+    script.active = false;
+    info!("Game script finished");
 }
 
 #[cfg(test)]
@@ -396,8 +503,8 @@ mod tests {
     #[test]
     fn parses_inline_and_file_commands() {
         let example = "Enter|PageUp|mouse move: x=100 y=200|mouse click: left|F4|3|key: w down|sleep: 5.2|key: w up|2|screenshot";
-        let inline = Script::parse(example, true).unwrap();
-        let file = Script::parse(&example.replace('|', "\r\n"), false).unwrap();
+        let inline = Script::parse_at(example, true, Screen::Playing).unwrap();
+        let file = Script::parse_at(&example.replace('|', "\r\n"), false, Screen::Playing).unwrap();
         assert_eq!(inline.0, file.0);
         assert_eq!(
             inline.0[1],
@@ -406,9 +513,10 @@ mod tests {
         assert_eq!(inline.0[7], Instruction::Sleep(5.2));
         assert!(inline.has_screenshots());
         assert_eq!(
-            Script::parse(
+            Script::parse_at(
                 "x|X|Spacebar|F12|mouse click: left down|mouse click: left up",
-                true
+                true,
+                Screen::Playing,
             )
             .unwrap()
             .0,
@@ -448,6 +556,109 @@ mod tests {
     }
 
     #[test]
+    fn validates_session_commands_before_launch() {
+        for script in [
+            "new game: bot-match|quit: game|screenshot|new game: bot-match|quit: crosswinds",
+            "new game: bot-match|quit: game|s|escape|new game: bot-match",
+            "new game: bot-match|quit: crosswinds|# end",
+        ] {
+            assert!(Script::parse(script, true).is_ok(), "{script}");
+        }
+        for (script, expected) in [
+            ("Enter|2", "1: scripts launched"),
+            ("start game: bot-match", "1: unknown command"),
+            ("new game: campaign", "1: campaign is not available"),
+            ("new game: arena", "1: arena is not available"),
+            (
+                "new game: bot-match|quit: crosswinds|screenshot",
+                "2: quit: crosswinds must be the final command",
+            ),
+            (
+                "new game: bot-match|new game: bot-match",
+                "2: a new game can only start from the title screen",
+            ),
+            (
+                "new game: bot-match|Escape|new game: bot-match",
+                "3: a new game can only start from the title screen",
+            ),
+            (
+                "new game: bot-match|Escape|H|new game: bot-match",
+                "4: a new game can only start from the title screen",
+            ),
+            (
+                "new game: bot-match|quit: game|mouse click: left|new game: bot-match",
+                "4: a new game can only start from the title screen",
+            ),
+        ] {
+            assert!(
+                Script::parse(script, true)
+                    .err()
+                    .unwrap()
+                    .starts_with(expected),
+                "{script}"
+            );
+        }
+        assert!(
+            Script::parse_at(
+                "quit: game|screenshot|new game: bot-match",
+                true,
+                Screen::Playing
+            )
+            .is_ok()
+        );
+        assert!(Script::parse_at("new game: bot-match", true, Screen::Playing).is_err());
+    }
+
+    #[test]
+    fn new_game_waits_for_a_tick_and_quit_can_return_or_exit() {
+        let mut app = App::new();
+        let game = MatchState::new(HeroId::Sable);
+        let script = "new game: bot-match|key: x down|quit: game|screenshot|new game: bot-match|key: y down|quit: crosswinds";
+        app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin))
+            .insert_state(Screen::Title)
+            .add_message::<CursorMoved>()
+            .insert_resource(crate::positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<PlayerInput>()
+            .init_resource::<ShoulderLook>()
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(4)))
+            .add_systems(FixedUpdate, crate::tick)
+            .add_plugins(Script::parse(script, true).unwrap());
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let mut first_match = false;
+        let mut returned_to_title = false;
+        let mut second_match = false;
+        let mut exited = false;
+        for _ in 0..100 {
+            app.update();
+            let world = app.world();
+            let screen = world.resource::<State<Screen>>().get();
+            let keys = world.resource::<ButtonInput<KeyCode>>();
+            if keys.just_pressed(KeyCode::KeyX) {
+                assert_eq!(*screen, Screen::Playing);
+                assert!(world.resource::<Game>().0.time > 0.0);
+                first_match = true;
+            }
+            if first_match && *screen == Screen::Title {
+                returned_to_title = true;
+            }
+            if keys.just_pressed(KeyCode::KeyY) {
+                assert!(returned_to_title && !keys.pressed(KeyCode::KeyX));
+                assert_eq!(*screen, Screen::Playing);
+                assert!(world.resource::<Game>().0.time > 0.0);
+                second_match = true;
+            }
+            if app.should_exit().is_some() {
+                assert!(second_match);
+                exited = true;
+                break;
+            }
+        }
+        assert!(exited);
+    }
+
+    #[test]
     fn navigation_blocks_by_default_and_async_joins_after_other_input() {
         let goal = Vec2::new(-161.256, -58.189);
         for (body, asynchronous) in [
@@ -471,7 +682,7 @@ mod tests {
                     17,
                 )))
                 .add_systems(FixedUpdate, crate::tick)
-                .add_plugins(Script::parse(body, true).unwrap());
+                .add_plugins(Script::parse_at(body, true, Screen::Playing).unwrap());
             app.world_mut().spawn((Window::default(), PrimaryWindow));
             let mut pressed = false;
             let mut pressed_during_sleep_route = false;

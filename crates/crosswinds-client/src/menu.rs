@@ -33,6 +33,30 @@ enum Action {
     Settings,
 }
 
+impl Action {
+    fn destination(self, screen: Screen) -> Screen {
+        match self {
+            Self::Heroes => Screen::Heroes,
+            Self::Title => Screen::Title,
+            Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
+            Self::Pause => Screen::Paused,
+            Self::Settings if screen == Screen::Paused => Screen::PauseSettings,
+            Self::Settings => Screen::TitleSettings,
+        }
+    }
+}
+
+pub(crate) fn reset_bot_match(
+    hero: HeroId,
+    game: &mut Game,
+    look: &mut ShoulderLook,
+    previous: &mut PreviousPositions,
+) {
+    game.0 = MatchState::new(hero);
+    *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+    *previous = positions(&game.0);
+}
+
 const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
     (KeyCode::Digit1, "1"),
     (KeyCode::Digit2, "2"),
@@ -263,31 +287,28 @@ fn menu_input(
     let Some(action) = action else {
         return;
     };
-    let destination = match action {
-        Action::Heroes => Screen::Heroes,
-        Action::Title => Screen::Title,
-        Action::Play(hero) => {
-            game.0 = MatchState::new(hero);
-            *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
-            *previous = positions(&game.0);
-            Screen::Playing
-        }
-        Action::Pause => Screen::Paused,
-        Action::Resume => Screen::Playing,
-        Action::Settings if *screen.get() == Screen::Paused => Screen::PauseSettings,
-        Action::Settings => Screen::TitleSettings,
+    match action {
+        Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
         Action::Rematch => {
             game.0.apply_command(MatchCommand::Rematch);
             *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
             *previous = positions(&game.0);
-            Screen::Playing
         }
-    };
-    next.set(destination);
+        _ => {}
+    }
+    next.set(action.destination(*screen.get()));
 }
 
 fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action> {
-    let pressed = |key| keys.just_pressed(key);
+    action_for_key(screen, |key| keys.just_pressed(key))
+}
+
+pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
+    action_for_key(screen, |candidate| candidate == key)
+        .map_or(screen, |action| action.destination(screen))
+}
+
+fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<Action> {
     match screen {
         Screen::Title | Screen::Paused if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),

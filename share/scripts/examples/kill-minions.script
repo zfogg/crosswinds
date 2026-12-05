@@ -1,6 +1,5 @@
 # Last-hit three enemy minions with Sable on Stormway, then attack the outer tower.
-Enter
-2
+new game: bot-match
 navigate: x=-213.087 y=-90.515
 navigate: x=-161.256 y=-58.189
 navigate: x=-109.422 y=-32.326

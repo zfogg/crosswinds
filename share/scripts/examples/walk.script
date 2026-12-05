@@ -1,6 +1,5 @@
 # Loop around the Tide approach, then take the permanent path to High Road.
-Enter
-2
+new game: bot-match
 screenshot
 navigate: x=-222 y=-112
 navigate: x=-222 y=-124

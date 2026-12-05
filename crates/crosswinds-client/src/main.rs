@@ -69,7 +69,7 @@ struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
 
-fn main() {
+fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
     let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
@@ -164,7 +164,7 @@ fn main() {
                 .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
         )
-        .run();
+        .run()
 }
 
 const COAST_FOG: FogFalloff = FogFalloff::Linear {
