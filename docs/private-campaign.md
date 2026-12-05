@@ -17,7 +17,7 @@ cargo run --locked --release -p crosswinds-server -- --bind 0.0.0.0:5000 --publi
 
 For a same-machine test, omit both address flags. The room defaults to `127.0.0.1:5000`. If players are connecting from outside your network, use a reachable address and allow the chosen UDP port through the host firewall and any router in the path.
 
-The server creates the invitation directory and writes ten seat files. Give each player one file over a private channel. Seats 01–05 are Tide, and seats 06–10 are Gale. Invitations expire after ten minutes and are used once. Everyone can keep their connection for additional matches. Start the server with a fresh invitation directory for a new room.
+The server creates the invitation directory and writes ten seat files. Give each player one file over a private channel. Seats 01–05 are Tide, and seats 06–10 are Gale. Invitations expire after ten minutes and are spent when the client confirms its reconnect grant. If the connection drops during that exchange, the client can retry with its last credential. Everyone can keep their connection for additional matches. Start the server with a fresh invitation directory for a new room.
 
 ## Join and play
 

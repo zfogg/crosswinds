@@ -15,14 +15,28 @@ struct TestClient {
 #[derive(Default, Resource)]
 struct Inbox(Vec<ServerRoomMessage>, Option<Snapshot>);
 
+#[derive(Resource)]
+struct ConfirmWelcome(bool);
+
 fn record_messages(
     mut inbox: ResMut<Inbox>,
-    mut messages: Query<&mut MessageReceiver<ServerRoomMessage>>,
+    confirm: Res<ConfirmWelcome>,
+    mut messages: Query<(
+        &mut MessageReceiver<ServerRoomMessage>,
+        &mut MessageSender<ClientRoomMessage>,
+    )>,
     mut baselines: Query<&mut MessageReceiver<Baseline>>,
     mut snapshots: Query<&mut MessageReceiver<Snapshot>>,
 ) {
-    for mut receiver in &mut messages {
-        inbox.0.extend(receiver.receive());
+    for (mut receiver, mut sender) in &mut messages {
+        for message in receiver.receive() {
+            if confirm.0
+                && let ServerRoomMessage::Welcome { reconnect, .. } = &message
+            {
+                sender.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(*reconnect));
+            }
+            inbox.0.push(message);
+        }
     }
     for mut receiver in &mut baselines {
         for Baseline(snapshot) in receiver.receive() {
@@ -50,6 +64,7 @@ impl TestClient {
             CampaignProtocol,
         ))
         .init_resource::<Inbox>()
+        .insert_resource(ConfirmWelcome(true))
         .add_systems(Update, record_messages);
         app.finish();
         app.cleanup();
@@ -189,6 +204,70 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
     };
     assert_eq!(rejoined, player);
     assert_ne!(reconnect, rotated);
+}
+
+#[test]
+fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invitation = ticket(address, key, player, false).unwrap();
+    let join = |server: &mut App, ticket: &[u8], proof, confirm| {
+        let mut client = TestClient::connect(address, ticket);
+        client.app.world_mut().resource_mut::<ConfirmWelcome>().0 = confirm;
+        let ServerRoomMessage::Welcome {
+            player: admitted,
+            reconnect,
+            reconnect_ticket,
+        } = client.exchange(server, Compatibility::current(), proof)
+        else {
+            panic!("the last delivered credential should still admit its seat");
+        };
+        assert_eq!(admitted, player);
+        (client, reconnect, reconnect_ticket)
+    };
+
+    let (client, interrupted, _) = join(&mut server, &invitation, None, false);
+    client.disconnect(&mut server, player);
+    let (mut client, current, reconnect_ticket) = join(&mut server, &invitation, None, true);
+    assert_eq!(interrupted, current);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.world().resource::<Room>().sessions[0]
+        .reconnect
+        .accepts(false, None)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Welcome acknowledgement did not arrive"
+        );
+        client.app.update();
+        server.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    client.disconnect(&mut server, player);
+    let (client, pending, _) = join(&mut server, &reconnect_ticket, Some(current), false);
+    assert_ne!(pending, current);
+    client.disconnect(&mut server, player);
+    let (client, retried, pending_ticket) =
+        join(&mut server, &reconnect_ticket, Some(current), false);
+    assert_eq!(retried, pending);
+    client.disconnect(&mut server, player);
+    let (_, next, _) = join(&mut server, &pending_ticket, Some(pending), true);
+    assert_ne!(next, pending);
+    assert!(
+        !server.world().resource::<Room>().sessions[0]
+            .reconnect
+            .accepts(true, Some(current))
+    );
 }
 
 #[test]

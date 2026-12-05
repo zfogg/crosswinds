@@ -67,6 +67,7 @@ pub enum ClientRoomMessage {
     Ready(bool),
     Loaded(MatchId),
     ReturnToRoom,
+    ConfirmReconnect([u8; 32]),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

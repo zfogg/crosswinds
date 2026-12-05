@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use bevy::prelude::*;
 use crosswinds_protocol::{
@@ -28,6 +31,7 @@ pub(crate) struct Online {
     pub(crate) outgoing: Vec<ClientRoomMessage>,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
+    joining_ticket: Option<Vec<u8>>,
     hello_sent: bool,
     loading: Option<MatchId>,
     acked_load: Option<MatchId>,
@@ -57,6 +61,7 @@ impl Online {
             outgoing: Vec::new(),
             link: None,
             rejoin: None,
+            joining_ticket: None,
             hello_sent: false,
             loading: None,
             acked_load: None,
@@ -69,10 +74,12 @@ impl Online {
 
     pub(crate) fn leave(&mut self) {
         self.leaving = true;
+        self.invite = None;
         self.round = None;
         self.roster = None;
         self.player = None;
         self.rejoin = None;
+        self.joining_ticket = None;
         self.loading = None;
         self.acked_load = None;
         self.outgoing.clear();
@@ -151,8 +158,13 @@ pub(super) fn connect(
         return;
     }
     let bytes = if let Some(path) = online.invite.take() {
+        online.next_attempt = None;
+        online.joining_ticket = None;
         match std::fs::read(path) {
-            Ok(bytes) => bytes,
+            Ok(bytes) => {
+                online.joining_ticket = Some(bytes.clone());
+                bytes
+            }
             Err(error) => {
                 online.status = format!("Could not open the invitation. {error}");
                 return;
@@ -160,14 +172,31 @@ pub(super) fn connect(
         }
     } else if online.next_attempt.is_some_and(|at| time.elapsed() >= at) {
         online.next_attempt = None;
-        let Some(rejoin) = &online.rejoin else { return };
-        rejoin.ticket.clone()
+        let ticket = online
+            .rejoin
+            .as_ref()
+            .map(|grant| &grant.ticket)
+            .or(online.joining_ticket.as_ref());
+        let Some(ticket) = ticket else { return };
+        ticket.clone()
     } else {
         return;
     };
-    let client = ConnectToken::try_from_bytes(&bytes).ok().and_then(|token| {
-        NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).ok()
-    });
+    let Ok(token) = ConnectToken::try_from_bytes(&bytes) else {
+        online.joining_ticket = None;
+        online.status = "The invitation file is invalid.".into();
+        return;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if token.expire_timestamp() <= now {
+        online.joining_ticket = None;
+        online.status = "The Campaign invitation has expired.".into();
+        return;
+    }
+    let client = NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).ok();
     let Some(client) = client else {
         online.status = "The invitation file is invalid.".into();
         return;
@@ -220,7 +249,7 @@ pub(super) fn exchange(
             commands.entity(entity).despawn();
             online.link = None;
             online.status = "Connection lost. Reconnecting…".into();
-            if online.rejoin.is_some() {
+            if online.rejoin.is_some() || online.joining_ticket.is_some() {
                 online.next_attempt = Some(time.elapsed() + Duration::from_secs(1));
             } else {
                 online.status = "Could not reach the Campaign host.".into();
@@ -256,6 +285,8 @@ pub(super) fn exchange(
                     proof: reconnect,
                     ticket: reconnect_ticket,
                 });
+                online.joining_ticket = None;
+                send.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(reconnect));
                 online.status = "Connected".into();
             }
             ServerRoomMessage::Incompatible(reason) => {
@@ -263,6 +294,7 @@ pub(super) fn exchange(
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
+                online.joining_ticket = None;
                 online.status =
                     format!("The invitation is for a different Crosswinds build. {reason:?}");
             }
@@ -271,6 +303,7 @@ pub(super) fn exchange(
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
+                online.joining_ticket = None;
                 online.status =
                     "The seat is unavailable. Ask the host for a fresh invitation.".into();
                 online.round = None;

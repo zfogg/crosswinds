@@ -42,20 +42,40 @@ pub(crate) fn ticket(
 
 #[derive(Default)]
 pub(crate) struct Reconnect {
-    secret: Option<Key>,
+    confirmed: Option<Key>,
+    pending: Option<Key>,
 }
 
 impl Reconnect {
     pub fn accepts(&self, reconnect: bool, supplied: Option<Key>) -> bool {
-        match (reconnect, self.secret, supplied) {
-            (false, None, None) => true,
-            (true, Some(expected), Some(supplied)) => expected.ct_eq(&supplied).into(),
+        match (reconnect, supplied) {
+            (false, None) => self.confirmed.is_none(),
+            (true, Some(supplied)) => {
+                self.confirmed
+                    .is_some_and(|proof| proof.ct_eq(&supplied).into())
+                    || self
+                        .pending
+                        .is_some_and(|proof| proof.ct_eq(&supplied).into())
+            }
             _ => false,
         }
     }
 
-    pub fn rotate(&mut self, next: Key) {
-        self.secret = Some(next);
+    pub fn offer(&mut self, supplied: Option<Key>, next: Key) -> Key {
+        if let Some(proof) = supplied {
+            // Rejoining with the pending proof also proves that Welcome arrived.
+            self.confirm(proof);
+        }
+        *self.pending.get_or_insert(next)
+    }
+
+    pub fn confirm(&mut self, proof: Key) {
+        if self
+            .pending
+            .is_some_and(|pending| pending.ct_eq(&proof).into())
+        {
+            self.confirmed = self.pending.take();
+        }
     }
 }
 
@@ -72,10 +92,14 @@ mod tests {
         let mut grant = Reconnect::default();
         assert!(grant.accepts(false, None));
         assert!(!grant.accepts(true, Some([1; 32])));
-        grant.rotate([1; 32]);
+        assert_eq!(grant.offer(None, [1; 32]), [1; 32]);
+        assert!(grant.accepts(false, None));
+        grant.confirm([1; 32]);
         assert!(!grant.accepts(false, None));
         assert!(grant.accepts(true, Some([1; 32])));
-        grant.rotate([2; 32]);
+        assert_eq!(grant.offer(Some([1; 32]), [2; 32]), [2; 32]);
+        assert!(grant.accepts(true, Some([1; 32])));
+        grant.confirm([2; 32]);
         assert!(!grant.accepts(true, Some([1; 32])));
         assert!(grant.accepts(true, Some([2; 32])));
     }

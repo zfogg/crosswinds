@@ -219,7 +219,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                 }
                 let session = &mut room.sessions[slot];
                 session.connection = Some(entity);
-                session.reconnect.rotate(next);
+                let next = session.reconnect.offer(proof, next);
                 session.reserved_until = None;
                 new_seats[slot] = true;
                 bevy_log::info!(seat = player.0 + 1, reconnect, "Campaign seat joined");
@@ -249,6 +249,10 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                     room.lobby.loaded(player, id, now)
                 }
                 ClientRoomMessage::ReturnToRoom => room.lobby.return_to_room(player),
+                ClientRoomMessage::ConfirmReconnect(proof) => {
+                    room.sessions[slot].reconnect.confirm(proof);
+                    None
+                }
                 ClientRoomMessage::Hello { .. } => unreachable!(),
             };
             transition = next.or(transition);
