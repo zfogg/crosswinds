@@ -239,6 +239,11 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
                                         Button,
                                         Hovered::default(),
                                         Node {
+                                            display: if action.shown(&queue) {
+                                                Display::Flex
+                                            } else {
+                                                Display::None
+                                            },
                                             min_height: Val::Px(31.0),
                                             padding: UiRect::horizontal(Val::Px(9.0)),
                                             flex_grow: 1.0,
@@ -327,9 +332,7 @@ fn controls(
     mut buttons: QueueButtons,
     mut queue: ResMut<Queue>,
 ) {
-    if fade.blocks_input() {
-        return;
-    }
+    let allow_input = !fade.blocks_input();
     let mut selected = None;
     for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
         let shown = action.shown(&queue);
@@ -340,9 +343,12 @@ fn controls(
             (false, true) => Color::srgb(0.11, 0.25, 0.32),
             (false, false) => Color::srgb(0.08, 0.17, 0.22),
         }));
-        if shown && pressed.is_some_and(|pressed| pressed.is_added()) {
+        if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
             selected = Some(action);
         }
+    }
+    if !allow_input {
+        return;
     }
     if keys.just_pressed(KeyCode::Escape) {
         selected = [
