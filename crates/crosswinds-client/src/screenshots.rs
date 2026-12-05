@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime},
 };
 
 use bevy::{
@@ -19,7 +19,9 @@ use bevy::{
         },
     },
 };
+use chrono::{DateTime, Utc};
 use clap::{Arg, ArgAction, Command, error::ErrorKind};
+use uuid::Uuid;
 
 use crate::{Game, menu::Screen};
 
@@ -41,18 +43,9 @@ impl Screenshots {
                 ),
             )
         })?;
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let prefix = format!("crosswinds-{}-{}", timestamp.as_nanos(), std::process::id());
-        let pending = delays
-            .into_iter()
-            .map(|delay| (delay, directory.join(format!("{prefix}-{delay:?}s.png"))))
-            .collect();
         Ok(Self(Some(CapturePlan {
-            pending,
+            pending: delays.into(),
             directory,
-            prefix,
             script_requests: 0,
             script_submitted: 0,
             script_completed: 0,
@@ -160,15 +153,22 @@ fn expand_home(path: &Path, home: Option<&Path>) -> Result<PathBuf, clap::Error>
 
 #[derive(Resource, Clone)]
 pub(crate) struct CapturePlan {
-    pending: VecDeque<(f64, PathBuf)>,
+    pending: VecDeque<f64>,
     directory: PathBuf,
-    prefix: String,
     script_requests: usize,
     script_submitted: usize,
     script_completed: usize,
 }
 
 impl CapturePlan {
+    fn path_for(&self, label: &str) -> PathBuf {
+        let now = DateTime::<Utc>::from(SystemTime::now());
+        let timestamp = now.format("%Y%m%dT%H%M%S%.3fZ");
+        let hash = Uuid::new_v4().simple();
+        self.directory
+            .join(format!("crosswinds-{timestamp}-{hash}-{label}.png"))
+    }
+
     pub(crate) fn request_from_script(&mut self) {
         self.script_requests += 1;
     }
@@ -235,10 +235,7 @@ fn request_screenshot(
 ) {
     if plan.script_submitted < plan.script_requests {
         plan.script_submitted += 1;
-        let path = plan.directory.join(format!(
-            "{}-script-{:03}.png",
-            plan.prefix, plan.script_submitted
-        ));
+        let path = plan.path_for(&format!("script-{:03}", plan.script_submitted));
         let mut save = save_to_disk(path);
         commands.spawn(Screenshot::primary_window()).observe(
             move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
@@ -251,7 +248,8 @@ fn request_screenshot(
     let Some(start) = start.0.get() else { return };
     let elapsed = start.elapsed().as_secs_f64();
     // Bevy accepts one screenshot per render target per frame.
-    if let Some((_, path)) = plan.pending.pop_front_if(|(delay, _)| elapsed >= *delay) {
+    if let Some(delay) = plan.pending.pop_front_if(|delay| elapsed >= *delay) {
+        let path = plan.path_for(&format!("{delay:?}s"));
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
