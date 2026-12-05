@@ -15,7 +15,8 @@ pub use ids::{MatchId, NetEntityId, PlayerId, ServerTick};
 pub use input::{AbilitySlot, Action, Aim, InputFrame};
 pub use replication::{
     AbilityFrame, AnchorFrame, Baseline, CastFrame, CoreFrame, GameplayEvent, HeroFrame,
-    MatchEvent, MinionFrame, ProjectileFrame, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
+    HeroVitals, MatchEvent, MinionFrame, ProjectileFrame, ShockwaveFrame, Snapshot, TowerFrame,
+    ZoneFrame,
 };
 pub use room::{
     CampaignMap, ClientRoomMessage, HeroPick, RoomPhase, RoomRoster, Seat, ServerRoomMessage,

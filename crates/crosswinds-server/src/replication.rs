@@ -1,9 +1,9 @@
 use crosswinds_protocol::{
-    AbilityFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, MinionFrame, NetEntityId,
-    PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
-    sim::ability_slot,
+    AbilityFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals, MinionFrame,
+    NetEntityId, PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame,
+    ZoneFrame, sim::ability_slot,
 };
-use crosswinds_sim::{AttackOutcome, Combatant, SimEvent, Team, ZoneKind};
+use crosswinds_sim::{AttackOutcome, CombatBody, Combatant, SimEvent, Team, ZoneKind};
 
 use crate::match_host::LiveRound;
 
@@ -63,17 +63,21 @@ impl Visibility {
                         team: hero.team.into(),
                         position: hero.position.to_array(),
                         facing: hero.facing.to_array(),
-                        health: hero.health,
-                        mana: hero.mana,
+                        alive: hero.is_alive(),
+                        vitals: viewer_team
+                            .filter(|&team| sim.can_scout_hero(team, hero))
+                            .map(|_| HeroVitals {
+                                health: hero.health,
+                                mana: hero.mana,
+                                shield: hero.shield_amount(),
+                            }),
                         stats: hero.stats,
-                        scouted: viewer_team.is_some_and(|team| sim.can_scout_hero(team, hero)),
                         level: hero.level,
                         xp: hero.xp,
                         skill_points: hero.skill_points,
                         attack_cooldown: hero.attack_cooldown,
                         attack_pose: hero.attack_pose(0.0),
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
-                        shield: hero.shield_amount(),
                         slowed: hero.is_slowed(),
                         speed_multiplier: hero.speed_multiplier(),
                         abilities,
@@ -309,21 +313,30 @@ mod tests {
         let enemy = round.sim.enemy.instance.into();
         let viewer = round.sim.hero.instance.into();
         let visibility = Visibility::default();
-        let enemy_scouted = |round: &LiveRound, tick| {
+        let enemy_vitals = |round: &LiveRound, tick| {
             visibility
                 .snapshot(round, viewer, tick, None)
                 .heroes
                 .into_iter()
                 .find(|hero| hero.player == enemy)
                 .unwrap()
-                .scouted
+                .vitals
         };
         let opposing_base = round.sim.enemy.position;
-        assert!(!enemy_scouted(&round, 1));
+        round.sim.enemy.health = 233.0;
+        round.sim.enemy.mana = 77.0;
+        assert_eq!(enemy_vitals(&round, 1), None);
         round.sim.hero.position.x += 100.0;
         round.sim.enemy.position = round.sim.hero_instance(ally).unwrap().position;
-        assert!(enemy_scouted(&round, 2));
+        assert_eq!(
+            enemy_vitals(&round, 2),
+            Some(HeroVitals {
+                health: 233.0,
+                mana: 77.0,
+                shield: 0.0,
+            })
+        );
         round.sim.enemy.position = opposing_base;
-        assert!(!enemy_scouted(&round, 3));
+        assert_eq!(enemy_vitals(&round, 3), None);
     }
 }

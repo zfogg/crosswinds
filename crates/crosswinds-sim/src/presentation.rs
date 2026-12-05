@@ -125,14 +125,15 @@ impl MatchState {
     pub fn replace_field_views(
         &mut self,
         anchor: AnchorState,
-        cores: [f32; 2],
+        cores: [(f32, bool); 2],
         minions: impl IntoIterator<Item = MinionView>,
         towers: impl IntoIterator<Item = TowerView>,
         projectiles: impl IntoIterator<Item = ProjectileFrame>,
         zones: impl IntoIterator<Item = ZoneView>,
     ) {
         self.anchor = anchor;
-        [self.tide_core, self.gale_core] = cores;
+        [self.tide_core, self.gale_core] = cores.map(|(health, _)| health);
+        self.replica_core_protection = Some(cores.map(|(_, protected)| protected));
         self.waves.units.clear();
         self.waves
             .units

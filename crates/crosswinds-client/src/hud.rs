@@ -380,6 +380,7 @@ fn target_health(
     mut label: Query<&mut Text, With<TargetText>>,
     mut fill: Query<&mut Node, (With<TargetMeter>, Without<TargetPanel>)>,
     seats: Option<Res<crate::script::ScriptSeats>>,
+    online: Option<Res<crate::net::Online>>,
 ) {
     let Ok((mut visible, mut root)) = root.single_mut() else {
         return;
@@ -400,9 +401,16 @@ fn target_health(
     let aiming_from_view = seats
         .as_ref()
         .is_none_or(|seats| seats.viewed(&game.0).instance == hero.instance);
+    let round = online.as_ref().and_then(|online| online.round.as_ref());
     let target = (look.captured && aiming_from_view)
         .then(|| crate::aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look))
-        .and_then(|contact| contact.target);
+        .and_then(|contact| contact.target)
+        .and_then(|mut target| {
+            if let (TargetKind::Hero(id), Some(round)) = (target.kind, round) {
+                target.health = round.latest_hero(id.into())?.vitals?.health;
+            }
+            Some(target)
+        });
     visible.set_if_neq(if target.is_some() {
         Visibility::Visible
     } else {

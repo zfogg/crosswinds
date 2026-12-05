@@ -45,21 +45,26 @@ pub struct HeroFrame {
     pub team: Team,
     pub position: [f32; 3],
     pub facing: [f32; 3],
-    pub health: f32,
-    pub mana: f32,
+    pub alive: bool,
+    pub vitals: Option<HeroVitals>,
     pub stats: crosswinds_sim::HeroStats,
-    pub scouted: bool,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
     pub attack_cooldown: f32,
     pub attack_pose: f32,
     pub respawn_seconds: f32,
-    pub shield: f32,
     pub slowed: bool,
     pub speed_multiplier: f32,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HeroVitals {
+    pub health: f32,
+    pub mana: f32,
+    pub shield: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

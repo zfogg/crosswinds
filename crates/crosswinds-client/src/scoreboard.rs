@@ -226,7 +226,7 @@ fn row(game: &MatchState, team: Team, role: TeamRole, server: Option<&Playback>)
         server.latest_hero(id.into()).map_or((None, None), |frame| {
             (
                 Some(frame.stats),
-                frame.scouted.then_some([frame.health, frame.mana]),
+                frame.vitals.map(|vitals| [vitals.health, vitals.mana]),
             )
         })
     } else {

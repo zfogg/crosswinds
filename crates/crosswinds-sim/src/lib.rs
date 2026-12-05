@@ -263,6 +263,7 @@ pub struct MatchState {
     pub events: Vec<SimEvent>,
     pub tide_core: f32,
     pub gale_core: f32,
+    replica_core_protection: Option<[bool; 2]>,
     pub outcome: MatchOutcome,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
@@ -358,6 +359,7 @@ impl MatchState {
             events: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
+            replica_core_protection: None,
             outcome: MatchOutcome::InProgress,
             zones: Vec::new(),
             shockwaves: Vec::new(),
@@ -911,7 +913,10 @@ impl MatchState {
     }
 
     pub fn core_is_protected(&self, team: Team) -> bool {
-        core_protected(&self.towers, team)
+        self.replica_core_protection.map_or_else(
+            || core_protected(&self.towers, team),
+            |protected| protected[usize::from(team == Team::Gale)],
+        )
     }
 
     fn enemy_core_center(&self) -> Vec3 {

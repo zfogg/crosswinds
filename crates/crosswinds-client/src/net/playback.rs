@@ -197,11 +197,13 @@ impl Playback {
         self.last_submitted_tick = Some(tick);
         if let Some(Action::Cast(slot)) = frame.action
             && let Some(hero) = newest.heroes.iter().find(|hero| hero.player == self.player)
-            && hero.health > 0.0
+            && hero.alive
             && hero.cast.is_none()
             && hero.abilities[slot.index()].rank > 0
             && hero.abilities[slot.index()].cooldown <= 0.0
-            && hero.mana >= game.hero.definition.abilities[slot.index()].mana
+            && hero.vitals.is_some_and(|vitals| {
+                vitals.mana >= game.hero.definition.abilities[slot.index()].mana
+            })
         {
             self.predicted_cast = Some((frame.sequence, slot, tick));
         }
@@ -278,8 +280,8 @@ impl Playback {
             .map(|frame| {
                 let mut view = hero_view(frame);
                 if let Some(next) = after.heroes.iter().find(|hero| hero.player == frame.player)
-                    && frame.health > 0.0
-                    && next.health > 0.0
+                    && frame.alive
+                    && next.alive
                     && (Vec3::from_array(frame.position) - Vec3::from_array(next.position))
                         .length_squared()
                         < 9.0
@@ -332,7 +334,7 @@ impl Playback {
             .collect::<Vec<_>>();
         game.replace_field_views(
             newest.anchor.into(),
-            newest.cores.map(|core| core.health),
+            newest.cores.map(|core| (core.health, core.protected)),
             minions,
             before.towers.iter().map(|frame| TowerView {
                 id: frame.id,
@@ -432,15 +434,18 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
             }),
         })
     });
+    let health = frame
+        .vitals
+        .map_or(if frame.alive { 1.0 } else { 0.0 }, |vitals| vitals.health);
     HeroView {
         id: frame.player.into(),
         kit,
         team: frame.team.into(),
         position: frame.position.into(),
         facing: frame.facing.into(),
-        health: frame.health,
-        mana: frame.mana,
-        shield: frame.shield,
+        health,
+        mana: frame.vitals.map_or(0.0, |vitals| vitals.mana),
+        shield: frame.vitals.map_or(0.0, |vitals| vitals.shield),
         slowed: frame.slowed,
         level: frame.level,
         xp: frame.xp,
@@ -618,7 +623,9 @@ pub(super) fn advance(
 
 #[cfg(test)]
 mod tests {
-    use crosswinds_protocol::{AbilityFrame, AnchorFrame, CoreFrame, HeroPick, MinionFrame};
+    use crosswinds_protocol::{
+        AbilityFrame, AnchorFrame, CoreFrame, HeroPick, HeroVitals, MinionFrame,
+    };
 
     use super::*;
 
@@ -630,17 +637,19 @@ mod tests {
             pick: HeroPick::Sable,
             position: map.hero_spawn(team).to_array(),
             facing: [1.0, 0.0, 0.0],
-            health: 480.0,
-            mana: 340.0,
+            alive: true,
+            vitals: Some(HeroVitals {
+                health: 480.0,
+                mana: 340.0,
+                shield: 0.0,
+            }),
             stats: Default::default(),
-            scouted: true,
             level: 1,
             xp: 0.0,
             skill_points: 0,
             attack_cooldown: 0.0,
             attack_pose: 0.0,
             respawn_seconds: 0.0,
-            shield: 0.0,
             slowed: false,
             speed_multiplier: 1.0,
             abilities: [AbilityFrame {

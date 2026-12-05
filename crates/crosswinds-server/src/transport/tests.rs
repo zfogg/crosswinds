@@ -207,6 +207,91 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
 }
 
 #[test]
+fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
+    use bevy_time::TimeUpdateStrategy;
+    use crosswinds_protocol::HeroPick;
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 1,
+        snapshot_hz: 20,
+        profile: false,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invite = ticket(address, key, player, false).unwrap();
+    let mut client = TestClient::connect(address, &invite);
+    assert!(matches!(
+        client.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::Welcome { .. }
+    ));
+    {
+        let mut room = server.world_mut().resource_mut::<Room>();
+        for i in 1..SEAT_COUNT {
+            assert!(room.lobby.connect(PlayerId(i as u8)));
+        }
+        let now = room.tick;
+        let mut loading = None;
+        for i in 0..SEAT_COUNT {
+            let id = PlayerId(i as u8);
+            assert!(room.lobby.pick(id, HeroPick::Sable));
+            loading = room.lobby.ready(id, true, now);
+        }
+        let Some(Transition::Load(id)) = loading else {
+            panic!("expected a round")
+        };
+        room.apply_transition(loading);
+        for i in 0..SEAT_COUNT {
+            room.lobby.loaded(PlayerId(i as u8), id, now);
+        }
+        let RoomPhase::Scheduled { start_tick, .. } = room.lobby.roster().phase else {
+            panic!("expected scheduled start");
+        };
+        room.tick = start_tick;
+        assert_eq!(room.lobby.tick(start_tick), Some(Transition::Start(id)));
+    }
+    client.disconnect(&mut server, player);
+    let (deadline, position) = {
+        let room = server.world().resource::<Room>();
+        assert!(!room.lobby.roster().seats[0].bot);
+        (
+            room.sessions[0].reserved_until.unwrap(),
+            room.round.as_ref().unwrap().sim.hero.position,
+        )
+    };
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        f64::from(crosswinds_sim::MATCH_TICK_SECONDS),
+    )));
+    for _ in 0..240 {
+        if server.world().resource::<Room>().tick >= deadline {
+            break;
+        }
+        assert!(!server.world().resource::<Room>().lobby.roster().seats[0].bot);
+        server.update();
+    }
+    assert!(server.world().resource::<Room>().lobby.roster().seats[0].bot);
+    for _ in 0..120 {
+        server.update();
+    }
+    let room = server.world().resource::<Room>();
+    assert!(!room.lobby.roster().seats[0].connected);
+    assert!(
+        room.round
+            .as_ref()
+            .unwrap()
+            .sim
+            .hero
+            .position
+            .distance(position)
+            > 0.1
+    );
+}
+
+#[test]
 fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
     let config = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -698,7 +783,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                 }
                 // Give each player a distinct facing and feed the same UDP input path as a desktop client.
                 let steer = if i < TEAM_SIZE
-                    && hero.health > 0.0
+                    && hero.alive
                     && position.distance_squared(destination) > 1.2f32.powi(2)
                     && (flanking
                         || target.is_none()
