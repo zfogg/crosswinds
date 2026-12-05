@@ -33,6 +33,7 @@ pub use navigation::Navigator;
 pub mod presentation;
 mod progression;
 mod projectiles;
+mod team_roles;
 mod terrain;
 mod towers;
 mod vitals;
@@ -44,6 +45,7 @@ pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use projectiles::{ProjectileFrame, ProjectileImpact};
+pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 use towers::core_protected;
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
@@ -53,7 +55,6 @@ pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
 pub const CORE_MAX_HEALTH: f32 = 1000.0;
 pub const MATCH_TICK_HZ: u32 = 60;
 pub const MATCH_TICK_SECONDS: f32 = 1.0 / MATCH_TICK_HZ as f32;
-pub const CAMPAIGN_TEAM_SIZE: usize = 5;
 
 #[cfg(test)]
 fn test_arena() -> &'static Terrain {
@@ -334,8 +335,13 @@ impl MatchState {
         Self {
             map,
             time: 0.0,
-            hero: HeroState::at_spawn(HeroInstanceId(0), hero, Team::Tide, map),
-            enemy: HeroState::at_spawn(HeroInstanceId(1), HeroId::Sable, Team::Gale, map),
+            hero: HeroState::at_spawn(TeamRole::Top.hero(Team::Tide), hero, Team::Tide, map),
+            enemy: HeroState::at_spawn(
+                TeamRole::Top.hero(Team::Gale),
+                HeroId::Sable,
+                Team::Gale,
+                map,
+            ),
             other_heroes: Vec::new(),
             campaign_bots: Vec::new(),
             anchor: AnchorState::Ready,
@@ -365,18 +371,10 @@ impl MatchState {
     ) -> Self {
         let map = Terrain::gale_reach();
         let mut state = Self::on_map(tide[0], map);
-        state.enemy = HeroState::at_spawn(
-            HeroInstanceId(CAMPAIGN_TEAM_SIZE as u8),
-            gale[0],
-            Team::Gale,
-            map,
-        );
-        for (team_index, (team, picks)) in [(Team::Tide, tide), (Team::Gale, gale)]
-            .into_iter()
-            .enumerate()
-        {
-            for (slot, pick) in picks.into_iter().enumerate().skip(1) {
-                let id = HeroInstanceId((team_index * CAMPAIGN_TEAM_SIZE + slot) as u8);
+        state.enemy = HeroState::at_spawn(TeamRole::Top.hero(Team::Gale), gale[0], Team::Gale, map);
+        for (team, picks) in [(Team::Tide, tide), (Team::Gale, gale)] {
+            for (slot, (role, pick)) in TeamRole::ALL.into_iter().zip(picks).enumerate().skip(1) {
+                let id = role.hero(team);
                 let mut hero = HeroState::at_spawn(id, pick, team, map);
                 let space = map.spawn_heading(team).cross(Vec3::Y);
                 let offset = [0.0, -1.6, 1.6, -3.2, 3.2][slot];

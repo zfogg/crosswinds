@@ -1,7 +1,7 @@
 use crate::{Compatibility, Incompatible, MatchId, PlayerId, ServerTick};
 use serde::{Deserialize, Serialize};
 
-pub const TEAM_SIZE: usize = 5;
+pub use crosswinds_sim::CAMPAIGN_TEAM_SIZE as TEAM_SIZE;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Team {

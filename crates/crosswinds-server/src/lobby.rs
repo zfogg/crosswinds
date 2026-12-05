@@ -29,11 +29,11 @@ impl Lobby {
                 phase: RoomPhase::ReadyUp,
                 seats: std::array::from_fn(|i| Seat {
                     player: PlayerId(i as u8),
-                    team: if i < TEAM_SIZE {
-                        Team::Tide
-                    } else {
-                        Team::Gale
-                    },
+                    team: crosswinds_sim::HeroInstanceId(i as u8)
+                        .team_role()
+                        .expect("valid Campaign seat")
+                        .0
+                        .into(),
                     connected: false,
                     hero: None,
                     ready: false,

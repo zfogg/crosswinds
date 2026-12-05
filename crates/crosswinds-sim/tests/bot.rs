@@ -14,7 +14,7 @@ fn bot_shoots_through_the_normal_projectile_loop() {
         game.tick(DT);
         game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
-                if hit.source == (Combatant::Hero { id: crosswinds_sim::HeroInstanceId(1), team: Team::Gale, hero: HeroId::Sable })
+                if hit.source == (Combatant::Hero { id: crosswinds_sim::TeamRole::Top.hero(Team::Gale), team: Team::Gale, hero: HeroId::Sable })
                 && hit.target == (Combatant::Hero { id: crosswinds_sim::HeroInstanceId(0), team: Team::Tide, hero: HeroId::Sable }))
         })
     });
