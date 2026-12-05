@@ -22,4 +22,7 @@ pub struct Config {
     /// Maximum frequency of authoritative updates sent to each client.
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=60))]
     pub snapshot_hz: u32,
+    /// Report Campaign tick durations, budget overruns, and UDP bandwidth by seat.
+    #[arg(long)]
+    pub profile: bool,
 }

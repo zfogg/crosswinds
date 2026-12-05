@@ -1,4 +1,4 @@
-use bevy_app::{App, FixedUpdate, ScheduleRunnerPlugin, Update};
+use bevy_app::{App, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update};
 use bevy_ecs::prelude::*;
 use bevy_time::TimePlugin;
 use crosswinds_protocol::{
@@ -9,13 +9,16 @@ use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
     netcode::{Key, try_generate_key},
     prelude::server::{NetcodeConfig, NetcodeServer, ServerPlugins, ServerUdpIo, Start},
-    prelude::{Connected, Linked, LocalAddr, MessageReceiver, MessageSender, PeerId, RemoteId},
+    prelude::{
+        Connected, ConnectionSystems, Link, LinkSystems, Linked, LocalAddr, MessageReceiver,
+        MessageSender, PeerId, RemoteId,
+    },
 };
 use std::{
     fs,
     io::{self, Write},
     net::SocketAddr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -47,6 +50,7 @@ struct Room {
     round: Option<LiveRound>,
     visibility: Visibility,
     snapshot_hz: u32,
+    metrics: Option<super::metrics::CampaignMetrics>,
 }
 
 type Connections<'w, 's> = Query<
@@ -123,9 +127,26 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         round: None,
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
+        metrics: config
+            .profile
+            .then(super::metrics::CampaignMetrics::default),
     })
     .add_systems(Update, receive)
     .add_systems(FixedUpdate, tick_room);
+    if config.profile {
+        app.add_systems(
+            PreUpdate,
+            measure_receive
+                .after(LinkSystems::Receive)
+                .before(ConnectionSystems::Receive),
+        )
+        .add_systems(
+            PostUpdate,
+            measure_send
+                .after(ConnectionSystems::Send)
+                .before(LinkSystems::Send),
+        );
+    }
 
     let netcode = NetcodeConfig::default()
         .with_protocol_id(NETCODE_PROTOCOL_ID)
@@ -201,6 +222,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                 session.reconnect.rotate(next);
                 session.reserved_until = None;
                 new_seats[slot] = true;
+                bevy_log::info!(seat = player.0 + 1, reconnect, "Campaign seat joined");
                 sender.send::<RoomChannel>(ServerRoomMessage::Welcome {
                     player,
                     reconnect: next,
@@ -247,6 +269,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
 }
 
 fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
+    let started = room.metrics.as_ref().map(|_| Instant::now());
     room.tick += 1;
     let now = room.tick;
     let grace = room.grace_ticks;
@@ -311,6 +334,66 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
                 snapshots.send::<SnapshotChannel>(snapshot);
             }
         }
+    }
+    if let Some(started) = started
+        && let Some((id, minions)) = room
+            .round
+            .as_ref()
+            .map(|round| (round.id, round.sim.minions().len()))
+        && (finished || matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
+    {
+        room.metrics.as_mut().expect("profiling enabled").record(
+            started.elapsed(),
+            id,
+            minions,
+            finished,
+        );
+    }
+}
+
+fn measure_receive(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
+    if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
+        return;
+    }
+    let mut packets = Vec::new();
+    let mut received = [0; SEAT_COUNT];
+    for (i, session) in room.sessions.iter().enumerate() {
+        if let Some(entity) = session.connection
+            && let Ok(mut link) = links.get_mut(entity)
+        {
+            packets.extend(link.recv.drain());
+            received[i] = packets.iter().map(|packet| packet.len()).sum();
+            for packet in packets.drain(..) {
+                link.recv.push_raw(packet);
+            }
+        }
+    }
+    let metrics = room.metrics.as_mut().expect("profiling enabled");
+    for (total, bytes) in metrics.inbound.iter_mut().zip(received) {
+        *total += bytes;
+    }
+}
+
+fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
+    if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
+        return;
+    }
+    let mut packets = Vec::new();
+    let mut sent = [0; SEAT_COUNT];
+    for (i, session) in room.sessions.iter().enumerate() {
+        if let Some(entity) = session.connection
+            && let Ok(mut link) = links.get_mut(entity)
+        {
+            packets.extend(link.send.drain());
+            sent[i] = packets.iter().map(|packet| packet.len()).sum();
+            for packet in packets.drain(..) {
+                link.send.push(packet);
+            }
+        }
+    }
+    let metrics = room.metrics.as_mut().expect("profiling enabled");
+    for (total, bytes) in metrics.outbound.iter_mut().zip(sent) {
+        *total += bytes;
     }
 }
 
@@ -510,6 +593,7 @@ mod tests {
             load_timeout: 45,
             reconnect_grace: 90,
             snapshot_hz: 20,
+            profile: false,
         };
         let key = fresh_key().unwrap();
         let (mut server, address) = build_room(&config, key).unwrap();
@@ -565,6 +649,7 @@ mod tests {
             load_timeout: 45,
             reconnect_grace: 90,
             snapshot_hz: 20,
+            profile: true,
         };
         let key = fresh_key().unwrap();
         let (mut server, address) = build_room(&config, key).unwrap();
