@@ -274,7 +274,8 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         server.update();
     }
     assert!(server.world().resource::<Room>().lobby.roster().seats[0].bot);
-    for _ in 0..120 {
+    // The bot waits through the first four match seconds before advancing.
+    for _ in 0..300 {
         server.update();
     }
     let room = server.world().resource::<Room>();

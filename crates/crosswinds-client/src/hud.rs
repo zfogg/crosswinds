@@ -379,8 +379,10 @@ fn target_health(
     mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
     mut label: Query<&mut Text, With<TargetText>>,
     mut fill: Query<&mut Node, (With<TargetMeter>, Without<TargetPanel>)>,
-    seats: Option<Res<crate::script::ScriptSeats>>,
-    online: Option<Res<crate::net::Online>>,
+    (seats, online): (
+        Option<Res<crate::script::ScriptSeats>>,
+        Option<Res<crate::net::Online>>,
+    ),
 ) {
     let Ok((mut visible, mut root)) = root.single_mut() else {
         return;
