@@ -59,6 +59,22 @@ impl Rooms {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
+            match fs::read_to_string(directory.join("abandoned")).await {
+                Ok(seats) => {
+                    let seats = seats
+                        .split_whitespace()
+                        .map(str::parse::<i16>)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if seats.is_empty() || seats.iter().any(|seat| !(0..10).contains(seat)) {
+                        return Err("invalid departing Campaign seats".into());
+                    }
+                    self.stop(room.id).await;
+                    storage::abandon_room(&service.pool, room.id, &seats).await?;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let alive =
             self.children.contains_key(&room.id) || fresh(&directory.join("heartbeat")).await;

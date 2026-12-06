@@ -4,7 +4,7 @@ Crosswinds opens on mode select. **Bot Match** goes straight to hero select. **C
 
 Choose a primary and optionally a secondary role, or leave both open to queue as Flex. The role order is Top, Jungler, Mid, Support, and ADC. Set a ping limit before searching. **Join a private room** opens the invitation flow.
 
-To queue together, select a party size, create and copy the invite, and share it. Everyone pastes the same invite, sets their own roles and ping limit, and presses **Find match**. The search begins once the party is full. If a ready check fails, the party that declined or missed the check leaves the queue. Other players keep their place.
+To queue together, select a party size, create and copy the invite, and share it. Everyone pastes the same invite, sets their own roles and ping limit, and presses **Find match**. The search begins once the party is full. If a ready check fails, only the players who declined or missed the check leave the queue. Their teammates keep searching together with their original queue time.
 
 ## Run the queue locally
 

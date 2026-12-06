@@ -87,6 +87,88 @@ fn waiting_widens_skill_and_keeps_a_party_and_its_ping_cap_intact() {
 }
 
 #[tokio::test]
+async fn postgres_departing_party_member_keeps_teammates_in_queue() {
+    test_database::run(|pool| async move {
+        let party = format!("2-{}", Uuid::new_v4());
+        let mut players = Vec::new();
+        for i in 0..10 {
+            let player = storage::identify(&pool, Uuid::new_v4()).await?;
+            let code = (i < 2).then(|| party.clone());
+            assert!(storage::join(&pool, player, entry(None, code)).await?);
+            players.push(player);
+        }
+        let waiting = storage::waiting(&pool).await?;
+        let original = waiting
+            .iter()
+            .find(|ticket| ticket.players.len() == 2)
+            .unwrap();
+        let ready = storage::reserve(&pool, &pairing::find(&waiting, storage::now()).unwrap())
+            .await?
+            .unwrap();
+        assert!(storage::answer(&pool, players[0], ready, false).await?);
+        let waiting = storage::waiting(&pool).await?;
+        let survivor = waiting
+            .iter()
+            .find(|ticket| ticket.id == original.id)
+            .unwrap();
+        assert_eq!(survivor.queued_at, original.queued_at);
+        assert_eq!(survivor.players.len(), 1);
+        assert_eq!(survivor.players[0].id, players[1]);
+        assert!(matches!(
+            storage::status(&pool, players[0]).await?,
+            QueueStatus::Idle
+        ));
+
+        assert!(storage::join(&pool, players[0], entry(None, None)).await?);
+        let waiting = storage::waiting(&pool).await?;
+        let plan = pairing::find(&waiting, storage::now()).unwrap();
+        let room = storage::reserve(&pool, &plan).await?.unwrap();
+        for &player in &players {
+            assert!(storage::answer(&pool, player, room, true).await?);
+        }
+        storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
+        let seat = storage::assigned_seat(&pool, room, players[1])
+            .await?
+            .unwrap();
+        storage::abandon_room(&pool, room, &[seat]).await?;
+        assert!(matches!(
+            storage::status(&pool, players[1]).await?,
+            QueueStatus::Idle
+        ));
+        assert_eq!(storage::waiting(&pool).await?.len(), 9);
+        assert!(!storage::result(&pool, room, 0).await?);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_waiting_includes_tickets_past_the_first_96() {
+    test_database::run(|pool| async move {
+        for i in 0..106 {
+            let player = storage::identify(&pool, Uuid::new_v4()).await?;
+            let mut preferences = entry(None, None);
+            if i < 96 {
+                preferences.region_ping_ms = BTreeMap::from([("other".into(), 100)]);
+            }
+            assert!(storage::join(&pool, player, preferences).await?);
+        }
+        sqlx::query("UPDATE tickets SET queued_at=queued_at-60 WHERE id IN (
+                        SELECT ticket_id FROM queue_players WHERE preferences->'region_ping_ms' ? 'other'
+                    )")
+            .execute(&pool)
+            .await?;
+        let waiting = storage::waiting(&pool).await?;
+        assert_eq!(waiting.len(), 106);
+        assert_eq!(pairing::find(&waiting, storage::now()).unwrap().region, "near");
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_campaign_reservations_survive_retry_decline_and_expiration() {
     test_database::run(exercise_reservations).await.unwrap();
 }

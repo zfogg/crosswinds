@@ -591,6 +591,21 @@ fn managed_room(
     managed.heartbeat = Instant::now();
     let phase = room.lobby.roster().phase;
     managed.started |= matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. });
+    if !managed.started {
+        let seats = (0..room.lobby.roster().seats.len())
+            .filter(|seat| managed.path.join(format!("leave-{seat}")).is_file())
+            .map(|seat| seat.to_string())
+            .collect::<Vec<_>>();
+        if !seats.is_empty() {
+            match atomic_write(&managed.path.join("abandoned"), seats.join(" ").as_bytes()) {
+                Ok(()) => {
+                    exit.write(AppExit::Success);
+                    return;
+                }
+                Err(error) => bevy_log::warn!(%error, "Could not confirm Campaign room leave"),
+            }
+        }
+    }
     let age = managed.launched.elapsed();
     if managed
         .result_written

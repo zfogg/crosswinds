@@ -7,7 +7,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::{get, post},
 };
@@ -102,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .route("/v1/regions", get(regions_list))
                 .route("/v1/queue", get(status).post(join).delete(cancel))
                 .route("/v1/ready", post(ready))
+                .route("/v1/queue/{match_id}/leave", post(leave_assignment))
                 .with_state(state.clone());
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
@@ -256,6 +257,28 @@ async fn cancel(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiR
     storage::cancel(&service.pool, player)
         .await
         .map_err(database_error)?;
+    queue_status(&service, player).await
+}
+
+async fn leave_assignment(
+    State(service): State<Arc<Service>>,
+    Path(room): Path<Uuid>,
+    headers: HeaderMap,
+) -> ApiResult<QueueStatus> {
+    let player = identify(&service, &headers).await?;
+    if let Some(seat) = storage::assigned_seat(&service.pool, room, player)
+        .await
+        .map_err(database_error)?
+    {
+        let path = service
+            .room_dir
+            .join(room.to_string())
+            .join(format!("leave-{seat}"));
+        tokio::fs::write(path, b"").await.map_err(|error| {
+            eprintln!("Could not request Campaign room leave: {error}");
+            (StatusCode::SERVICE_UNAVAILABLE, "Campaign room unavailable")
+        })?;
+    }
     queue_status(&service, player).await
 }
 

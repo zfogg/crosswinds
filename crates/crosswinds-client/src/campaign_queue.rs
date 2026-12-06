@@ -25,7 +25,7 @@ impl Plugin for CampaignQueueMenu {
 }
 
 #[derive(Resource)]
-struct Queue {
+pub(crate) struct Queue {
     connection: Option<Connection>,
     status: QueueStatus,
     error: Option<String>,
@@ -35,6 +35,8 @@ struct Queue {
     next_poll: f64,
     known: bool,
     action: Option<Request>,
+    assignment: Option<String>,
+    leaving_assignment: Option<String>,
 }
 
 impl Default for Queue {
@@ -52,7 +54,15 @@ impl Default for Queue {
             next_poll: 0.0,
             known: false,
             action: None,
+            assignment: None,
+            leaving_assignment: None,
         }
+    }
+}
+
+impl Queue {
+    pub(crate) fn leave_assignment(&mut self) {
+        self.leaving_assignment = self.assignment.take();
     }
 }
 
@@ -119,6 +129,7 @@ impl QueueControl {
                     && matches!(queue.status, QueueStatus::Idle)
                     && queue.entry.party.is_some()
             }
+            Self::Back if queue.leaving_assignment.is_some() => true,
             Self::Back | Self::PrivateRoom => {
                 matches!(queue.status, QueueStatus::Idle)
                     && queue.action.is_none()
@@ -279,6 +290,13 @@ fn update(
     if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
         match result {
             Ok(status) => {
+                if queue.leaving_assignment.is_some()
+                    && !matches!(&status, QueueStatus::Assigned { match_id, .. }
+                        if Some(match_id) == queue.leaving_assignment.as_ref())
+                {
+                    queue.leaving_assignment = None;
+                    queue.error = None;
+                }
                 queue.known = true;
                 queue.status = status;
                 queue.observed_at = now;
@@ -290,11 +308,16 @@ fn update(
     if fade.blocks_input() {
         return;
     }
-    if matches!(queue.status, QueueStatus::Assigned { .. })
+    if queue.leaving_assignment.is_none()
+        && matches!(queue.status, QueueStatus::Assigned { .. })
         && let QueueStatus::Assigned {
-            role, invitation, ..
+            match_id,
+            role,
+            invitation,
+            ..
         } = std::mem::take(&mut queue.status)
     {
+        queue.assignment = Some(match_id);
         online.assign(
             invitation,
             format!("{} assigned. Connecting...", role_name(Some(role), "Role")),
@@ -303,10 +326,15 @@ fn update(
         return;
     }
     if !queue.connection.as_ref().is_some_and(Connection::busy) {
-        let request = queue
-            .action
-            .take()
-            .or_else(|| (now >= queue.next_poll).then_some(Request::Status));
+        let request = queue.action.take().or_else(|| {
+            (now >= queue.next_poll).then(|| {
+                queue
+                    .leaving_assignment
+                    .as_ref()
+                    .map(|id| Request::LeaveAssignment(id.clone()))
+                    .unwrap_or(Request::Status)
+            })
+        });
         if let (Some(request), Some(connection)) = (request, &mut queue.connection) {
             connection.send(request);
         }
@@ -469,6 +497,7 @@ fn refresh_labels(
     let busy = queue.connection.as_ref().is_some_and(Connection::busy);
     let mut notice = match queue.status {
         _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
+        _ if queue.leaving_assignment.is_some() => "Leaving your Campaign room...".into(),
         QueueStatus::Idle if !queue.known => "Connecting to Campaign...".into(),
         QueueStatus::Idle if busy => "Checking Campaign...".into(),
         QueueStatus::Idle if queue.entry.party.is_some() => format!(

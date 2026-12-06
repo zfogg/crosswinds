@@ -28,7 +28,37 @@ pub fn now() -> i64 {
 }
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!().run(pool).await
+    use sqlx::migrate::{Migrate, MigrateError};
+
+    let migrator = sqlx::migrate!();
+    let mut connection = pool.acquire().await?;
+    let result = migrator.run(&mut *connection).await;
+    if result.is_err() {
+        // SQLx retains its session lock on migration failure.
+        connection.close_on_drop();
+    }
+    if !matches!(result, Err(MigrateError::VersionMismatch(1))) {
+        return result;
+    }
+
+    // The pre-LF Windows checkout applied identical SQL with mixed line endings.
+    const LF: &str = "97696cf280e0b6495cf77549ca0219d5ca58cc9f3f062267730e6352efa955870b4a0c4c9cb4d088e608ca442c91b37b";
+    const MIXED: &str = "916f354dec71ba9a3d04161ca17bd1d6a862082a5c2a0f4fb09248a768bfffca7996ca62b8811bc873ba12fd98fb4c34";
+    let embedded = migrator
+        .iter()
+        .find(|migration| migration.version == 1)
+        .map(|migration| migration.checksum.as_ref());
+    sqlx::query(
+        "UPDATE _sqlx_migrations SET checksum=decode($1,'hex')
+         WHERE version=1 AND success AND checksum=decode($2,'hex') AND decode($1,'hex')=$3",
+    )
+    .bind(LF)
+    .bind(MIXED)
+    .bind(embedded)
+    .execute(&mut *connection)
+    .await?;
+    connection.unlock().await?;
+    migrator.run(&mut *connection).await
 }
 
 // A transaction holds this lock only while it updates queue membership, never
@@ -180,10 +210,32 @@ async fn release(
     reservation: Uuid,
     remove: &[Uuid],
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM tickets WHERE id = ANY($1)")
+    if !remove.is_empty() {
+        let affected: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM queue_players WHERE reservation_id=$1 AND player_id=ANY($2)
+             RETURNING ticket_id",
+        )
+        .bind(reservation)
         .bind(remove)
+        .fetch_all(&mut **tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM tickets t WHERE t.id=ANY($1)
+             AND NOT EXISTS (SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id)",
+        )
+        .bind(&affected)
         .execute(&mut **tx)
         .await?;
+        sqlx::query(
+            "UPDATE tickets t SET expected_size=remaining.size, party_code=NULL
+             FROM (SELECT ticket_id, count(*)::smallint AS size FROM queue_players
+                   WHERE ticket_id=ANY($1) GROUP BY ticket_id) remaining
+             WHERE t.id=remaining.ticket_id",
+        )
+        .bind(&affected)
+        .execute(&mut **tx)
+        .await?;
+    }
     sqlx::query(
         "UPDATE queue_players SET reservation_id=NULL, seat=NULL, accepted=false, invitation=NULL, flushed_at=$2
          WHERE reservation_id=$1",
@@ -209,8 +261,8 @@ pub async fn cancel(pool: &PgPool, player: Uuid) -> sqlx::Result<bool> {
     .fetch_optional(&mut *tx)
     .await?;
     match row {
-        Some((ticket, Some(reservation), Some(state))) if state == "ready" => {
-            release(&mut tx, reservation, &[ticket]).await?;
+        Some((_, Some(reservation), Some(state))) if state == "ready" => {
+            release(&mut tx, reservation, &[player]).await?;
         }
         Some((ticket, None, _)) => {
             sqlx::query("DELETE FROM tickets WHERE id=$1")
@@ -233,8 +285,8 @@ pub async fn answer(
 ) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     let time = now();
-    let ticket: Option<Uuid> = sqlx::query_scalar(
-        "SELECT q.ticket_id FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
+    let ready: Option<Uuid> = sqlx::query_scalar(
+        "SELECT q.player_id FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
          WHERE q.player_id=$1 AND r.id=$2 AND r.state='ready' AND r.deadline>$3",
     )
     .bind(player)
@@ -242,11 +294,11 @@ pub async fn answer(
     .bind(time)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(ticket) = ticket else {
+    if ready.is_none() {
         return Ok(false);
-    };
+    }
     if !accept {
-        release(&mut tx, reservation, &[ticket]).await?;
+        release(&mut tx, reservation, &[player]).await?;
     } else {
         sqlx::query("UPDATE queue_players SET accepted=true WHERE player_id=$1")
             .bind(player)
@@ -275,7 +327,7 @@ pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
             .await?;
     for reservation in expired {
         let unready: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT ticket_id FROM queue_players WHERE reservation_id=$1 AND NOT accepted",
+            "SELECT player_id FROM queue_players WHERE reservation_id=$1 AND NOT accepted",
         )
         .bind(reservation)
         .fetch_all(&mut *tx)
@@ -308,7 +360,6 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
         "WITH eligible AS (
             SELECT t.id,t.queued_at FROM tickets t JOIN queue_players q ON q.ticket_id=t.id
             GROUP BY t.id HAVING count(*)=t.expected_size AND bool_and(q.reservation_id IS NULL)
-            ORDER BY t.queued_at,t.id LIMIT 96
          )
          SELECT q.ticket_id,e.queued_at,q.player_id,p.rating,p.uncertainty,q.preferences
          FROM eligible e JOIN queue_players q ON q.ticket_id=e.id JOIN players p ON p.id=q.player_id
@@ -436,7 +487,7 @@ pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Resu
     let remove = if requeue {
         Vec::new()
     } else {
-        sqlx::query_scalar("SELECT DISTINCT ticket_id FROM queue_players WHERE reservation_id=$1")
+        sqlx::query_scalar("SELECT player_id FROM queue_players WHERE reservation_id=$1")
             .bind(room)
             .fetch_all(&mut *tx)
             .await?
@@ -449,6 +500,33 @@ pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Resu
             .await?;
     }
     release(&mut tx, room, &remove).await?;
+    tx.commit().await
+}
+
+pub async fn assigned_seat(pool: &PgPool, room: Uuid, player: Uuid) -> sqlx::Result<Option<i16>> {
+    sqlx::query_scalar(
+        "SELECT q.seat FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
+         WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned'",
+    )
+    .bind(room)
+    .bind(player)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Result<()> {
+    let mut tx = edit(pool).await?;
+    let players: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT q.player_id FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
+         WHERE r.id=$1 AND q.seat=ANY($2) AND r.state='assigned'",
+    )
+    .bind(room)
+    .bind(seats)
+    .fetch_all(&mut *tx)
+    .await?;
+    if !players.is_empty() {
+        release(&mut tx, room, &players).await?;
+    }
     tx.commit().await
 }
 

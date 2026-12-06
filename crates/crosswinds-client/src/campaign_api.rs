@@ -14,6 +14,7 @@ pub(super) enum Request {
     Status,
     Join(QueueEntry),
     Cancel,
+    LeaveAssignment(String),
     Answer(ReadyAnswer),
 }
 
@@ -117,6 +118,13 @@ fn exchange(
             .delete(&url)
             .header("Authorization", &authorization)
             .call(),
+        Request::LeaveAssignment(id) => {
+            let id = Uuid::parse_str(&id).map_err(|_| "Invalid Campaign assignment".to_owned())?;
+            agent
+                .post(format!("{url}/{id}/leave"))
+                .header("Authorization", &authorization)
+                .send_empty()
+        }
         Request::Answer(answer) => agent
             .post(format!("{endpoint}/v1/ready"))
             .header("Authorization", &authorization)

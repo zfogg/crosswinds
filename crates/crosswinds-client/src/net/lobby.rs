@@ -56,7 +56,11 @@ pub(super) type RoomLabels<'w, 's> = Query<
 pub(super) fn update(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    (screen, mut fade): (Res<State<Screen>>, ResMut<MenuFade>),
+    (screen, mut fade, mut queue): (
+        Res<State<Screen>>,
+        ResMut<MenuFade>,
+        Option<ResMut<crate::campaign_queue::Queue>>,
+    ),
     (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
     roots: Query<Entity, With<RoomOverlay>>,
     mut text: RoomLabels,
@@ -190,6 +194,9 @@ pub(super) fn update(
     }
     if leave {
         let target = if online.managed {
+            if let Some(queue) = queue.as_deref_mut() {
+                queue.leave_assignment();
+            }
             Screen::CampaignQueue
         } else {
             Screen::Title
