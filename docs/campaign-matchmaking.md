@@ -57,6 +57,10 @@ account.
 ### Steam test build
 
 Build the client with `cargo build --release -p crosswinds-client --features steam`.
+Bundle the Steam API redistributable from the `steamworks-sys` build output
+with the executable. On 64-bit Windows, put `steam_api64.dll` beside
+`crosswinds-client.exe`. On Linux or macOS, make `libsteam_api.so` or
+`libsteam_api.dylib` available on the launcher's library search path.
 Configure the Steam add-on for the same PlayFab title with the game's Steam App
 ID and publisher key, and launch the build through Steam. The Steam client and
 PlayFab configuration must both refer to the same app. The publisher key
@@ -70,8 +74,10 @@ accounts and a test matchmaker:
    account panel, then sign out and verify the email retrieves the same handle.
 2. Use a second unlinked Steam account to link an existing standalone profile.
    Sign out and back in first with Steam and then with email. Check that both
-   methods show the same handle, rating, and history. Attempt to link a Steam
-   account that already belongs to another profile and verify both links survive.
+   methods show the same handle, rating, and history. To test a conflict, get
+   the link prompt in two test clients with the same unlinked Steam user. Link
+   to one email account in the first client, then try a different email account
+   in the second. The first link and both Crosswinds profiles should survive.
 3. Join the same Campaign party from a standalone client and a Steam client
    with identical display names. Check that the handles differ in hero select
    and on the scoreboard. Accept, reconnect to the same seat, and finish the
