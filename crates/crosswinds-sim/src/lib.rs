@@ -19,6 +19,7 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
+mod objectives;
 pub use combat_body::{
     AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
 };
@@ -42,6 +43,7 @@ pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use projectiles::{ProjectileFrame, ProjectileImpact};
@@ -266,6 +268,7 @@ pub struct MatchState {
     pub gale_core: f32,
     replica_core_protection: Option<[bool; 2]>,
     pub outcome: MatchOutcome,
+    objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
@@ -370,6 +373,7 @@ impl MatchState {
             bolts: Vec::new(),
             replica_projectiles: Vec::new(),
             next_effect_id: 1,
+            objective_log: objectives::ObjectiveLog::default(),
             bot: bot::Bot::default(),
             waves: Waves::default(),
             towers: map
@@ -455,6 +459,7 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        let was_open = self.anchor.is_open();
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
@@ -551,6 +556,7 @@ impl MatchState {
         } else {
             MatchOutcome::InProgress
         };
+        self.record_objectives(was_open);
     }
 
     fn record_hero_stats(&mut self) {

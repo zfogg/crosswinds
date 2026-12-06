@@ -65,6 +65,7 @@ enum Action {
     Debug,
     Resume,
     Rematch,
+    QueueAgain,
     Settings,
     ExitCrosswinds,
 }
@@ -74,6 +75,7 @@ impl Action {
         match self {
             Self::Heroes => Screen::Heroes,
             Self::Online => Screen::CampaignQueue,
+            Self::QueueAgain => Screen::CampaignQueue,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -183,7 +185,9 @@ fn show_menu(
                 .as_ref()
                 .is_some_and(|session| session.round.is_some())
             {
-                if !online.as_ref().is_some_and(|session| session.managed) {
+                if online.as_ref().is_some_and(|session| session.managed) {
+                    actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
                 actions.push((Action::Title, "", "Exit match".into()));
@@ -202,7 +206,13 @@ fn show_menu(
         }
     };
     let contents = |panel: &mut ChildSpawnerCommands| {
-        draw_menu(panel, heading, detail, actions, assets.as_deref())
+        let result = (*screen.get() == Screen::Results).then(|| {
+            (
+                &game.0,
+                online.as_ref().and_then(|online| online.round.as_ref()),
+            )
+        });
+        draw_menu(panel, heading, detail, actions, assets.as_deref(), result)
     };
     if *screen.get() == Screen::EscMenu {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
@@ -234,11 +244,13 @@ fn show_menu(
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(if *screen.get() == Screen::Heroes {
-                        920.0
-                    } else {
-                        430.0
-                    }),
+                    max_width: Val::Px(
+                        if matches!(screen.get(), Screen::Heroes | Screen::Results) {
+                            920.0
+                        } else {
+                            430.0
+                        },
+                    ),
                     max_height: Val::Percent(100.0),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
@@ -260,6 +272,7 @@ fn draw_menu(
     detail: &str,
     actions: Vec<(Action, &str, String)>,
     assets: Option<&AssetServer>,
+    result: Option<(&MatchState, Option<&crate::net::Playback>)>,
 ) {
     panel.spawn((
         Text::new(heading),
@@ -280,6 +293,9 @@ fn draw_menu(
             },
         ));
     }
+    if let Some((game, round)) = result {
+        crate::debrief::draw(panel, game, round);
+    }
     if actions
         .iter()
         .any(|(action, _, _)| matches!(action, Action::Play(_)))
@@ -298,7 +314,10 @@ fn draw_menu(
         if matches!(action, Action::Play(_)) {
             continue;
         }
-        let primary = matches!(action, Action::Heroes | Action::Resume);
+        let primary = matches!(
+            action,
+            Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
+        );
         let ink = if primary { style::INK } else { style::CREAM };
         panel
             .spawn((
@@ -379,7 +398,10 @@ fn menu_input(
     ),
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
-    mut online: Option<ResMut<crate::net::Online>>,
+    (mut online, mut queue): (
+        Option<ResMut<crate::net::Online>>,
+        Option<ResMut<crate::campaign_queue::Queue>>,
+    ),
 ) {
     if fade.blocks_input() {
         return;
@@ -395,7 +417,10 @@ fn menu_input(
             }));
         }
         color.set_if_neq(BackgroundColor(style::control_color(
-            matches!(action, Action::Heroes | Action::Resume),
+            matches!(
+                action,
+                Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
+            ),
             active,
         )));
         if pressed.is_some_and(|state| state.is_added()) {
@@ -403,19 +428,29 @@ fn menu_input(
         }
     }
     let action = click.or_else(|| keyboard_action(*screen.get(), &keys));
-    let Some(action) = action else {
+    let Some(mut action) = action else {
         return;
     };
+    let managed_result = *screen.get() == Screen::Results
+        && online
+            .as_ref()
+            .is_some_and(|session| session.managed && session.round.is_some());
+    if managed_result && matches!(action, Action::Rematch) {
+        action = Action::QueueAgain;
+    }
     match action {
         Action::ExitCrosswinds => {
             exit.write(AppExit::Success);
             return;
         }
         Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
-        Action::Title => {
+        Action::Title | Action::QueueAgain => {
             if let Some(session) = &mut online
                 && session.round.is_some()
             {
+                if managed_result && let Some(queue) = &mut queue {
+                    queue.finish_assignment(matches!(action, Action::QueueAgain));
+                }
                 session.leave();
             }
         }

@@ -39,6 +39,8 @@ pub(crate) struct Queue {
     action: Option<Request>,
     assignment: Option<String>,
     leaving_assignment: Option<String>,
+    finished_assignment: Option<String>,
+    requeue: bool,
 }
 
 impl Default for Queue {
@@ -58,6 +60,8 @@ impl Default for Queue {
             action: None,
             assignment: None,
             leaving_assignment: None,
+            finished_assignment: None,
+            requeue: false,
         }
     }
 }
@@ -65,6 +69,11 @@ impl Default for Queue {
 impl Queue {
     pub(crate) fn leave_assignment(&mut self) {
         self.leaving_assignment = self.assignment.take();
+    }
+
+    pub(crate) fn finish_assignment(&mut self, requeue: bool) {
+        self.finished_assignment = self.assignment.take();
+        self.requeue = requeue;
     }
 }
 
@@ -131,7 +140,11 @@ impl QueueControl {
                     && matches!(queue.status, QueueStatus::Idle)
                     && queue.entry.party.is_some()
             }
-            Self::Back if queue.leaving_assignment.is_some() => true,
+            Self::Back
+                if queue.leaving_assignment.is_some() || queue.finished_assignment.is_some() =>
+            {
+                true
+            }
             Self::Back | Self::PrivateRoom => {
                 matches!(queue.status, QueueStatus::Idle)
                     && queue.action.is_none()
@@ -302,6 +315,12 @@ fn update(
     if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
         match result {
             Ok(status) => {
+                if queue.finished_assignment.is_some()
+                    && !matches!(&status, QueueStatus::Assigned { match_id, .. }
+                        if Some(match_id) == queue.finished_assignment.as_ref())
+                {
+                    queue.finished_assignment = None;
+                }
                 if queue.leaving_assignment.is_some()
                     && !matches!(&status, QueueStatus::Assigned { match_id, .. }
                         if Some(match_id) == queue.leaving_assignment.as_ref())
@@ -320,7 +339,12 @@ fn update(
     if fade.blocks_input() {
         return;
     }
+    if queue.requeue && queue.known && matches!(queue.status, QueueStatus::Idle) {
+        queue.requeue = false;
+        queue.action = Some(Request::Join(queue.entry.clone()));
+    }
     if queue.leaving_assignment.is_none()
+        && queue.finished_assignment.is_none()
         && matches!(queue.status, QueueStatus::Assigned { .. })
         && let QueueStatus::Assigned {
             match_id,
@@ -403,7 +427,10 @@ fn controls(
     }
     let Some(action) = selected else { return };
     match action {
-        QueueControl::Back => fade.go(Screen::Title),
+        QueueControl::Back => {
+            queue.requeue = false;
+            fade.go(Screen::Title);
+        }
         QueueControl::PrivateRoom => fade.go(Screen::OnlineRoom),
         QueueControl::Primary => {
             queue.entry.primary = next_role(queue.entry.primary, queue.entry.secondary)
@@ -508,6 +535,7 @@ fn refresh_labels(
     let mut notice = match queue.status {
         _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
         _ if queue.leaving_assignment.is_some() => "Leaving your Campaign room...".into(),
+        _ if queue.finished_assignment.is_some() => "Recording your last match…".into(),
         QueueStatus::Idle if !queue.known => "Connecting to Campaign...".into(),
         QueueStatus::Idle if busy => "Checking Campaign...".into(),
         QueueStatus::Idle if queue.entry.party.is_some() => format!(

@@ -23,6 +23,7 @@ pub struct Snapshot {
     pub zones: Vec<ZoneFrame>,
     pub shockwaves: Vec<ShockwaveFrame>,
     pub events: Vec<MatchEvent>,
+    pub objectives: Vec<crosswinds_sim::ObjectiveEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]

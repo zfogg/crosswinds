@@ -18,6 +18,7 @@ mod campaign_queue;
 mod capture_file;
 mod cast_visual;
 mod deaths;
+mod debrief;
 #[cfg(debug_assertions)]
 mod debug_menu;
 mod debug_view;

@@ -219,7 +219,12 @@ fn team_summary(game: &MatchState, team: Team) -> String {
     format!("{name}   Core {:.0}   Towers {towers}", core.ceil())
 }
 
-fn row(game: &MatchState, team: Team, role: TeamRole, server: Option<&Playback>) -> [String; 6] {
+pub(crate) fn row(
+    game: &MatchState,
+    team: Team,
+    role: TeamRole,
+    server: Option<&Playback>,
+) -> [String; 6] {
     let id = role.hero(team);
     let hero = game.hero_instance(id);
     let (stats, vitals) = if let Some(server) = server {

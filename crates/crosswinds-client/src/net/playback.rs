@@ -237,6 +237,9 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
+        if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
+            game.set_replica_objectives(&newest.objectives);
+        }
         let target = (self.estimated_server_tick(now)
             - DISPLAY_DELAY * f64::from(newest.simulation_rate.max(1.0)))
         .max(self.presented_tick)
@@ -725,6 +728,7 @@ mod tests {
             cast: None,
         };
         Snapshot {
+            objectives: Vec::new(),
             match_id: MatchId(1),
             tick,
             simulation_rate: 1.0,
