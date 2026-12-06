@@ -19,6 +19,7 @@ clap = { version = "4.6.10", default-features = false, features = [
 crosswinds-sim.workspace = true
 crosswinds-protocol = { workspace = true, features = ["client", "simulation"] }
 lightyear = { workspace = true, features = ["client"] }
+log.workspace = true
 dirs = "7"
 ron.workspace = true
 serde.workspace = true
