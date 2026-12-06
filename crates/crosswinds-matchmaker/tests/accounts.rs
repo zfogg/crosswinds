@@ -1,8 +1,176 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
+    response::Response,
+};
+use crosswinds_matchmaker::auth_api::{self, TicketVerifier, Verification, VerificationError};
 use crosswinds_matchmaker::{accounts, storage};
+use crosswinds_protocol::accounts::{AccountError, AccountSession, PlayerProfile};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 #[path = "support/postgres.rs"]
 mod test_database;
+
+struct StubPlayFab;
+
+impl TicketVerifier for StubPlayFab {
+    fn verify(&self, ticket: String) -> Verification<'_> {
+        Box::pin(async move {
+            match ticket.as_str() {
+                "ok" => Ok("VerifiedPlayer".into()),
+                "offline" => Err(VerificationError::Unavailable),
+                "busy" => Err(VerificationError::Throttled),
+                _ => Err(VerificationError::InvalidTicket),
+            }
+        })
+    }
+}
+
+async fn request(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> Response {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    app.clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn response_json<T: DeserializeOwned>(response: Response) -> T {
+    serde_json::from_slice(&to_bytes(response.into_body(), 16 * 1024).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn malformed_and_rejected_tickets_return_structured_errors_without_opening_a_database() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://127.0.0.1:1/unused")
+        .unwrap();
+    let app = auth_api::router(pool, StubPlayFab);
+    for (payload, status, code) in [
+        (json!({}), StatusCode::BAD_REQUEST, "invalid_input"),
+        (
+            json!({"playfab_session_ticket": ""}),
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+        ),
+        (
+            json!({"playfab_session_ticket": "ok", "legacy_credential": "invalid"}),
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+        ),
+        (
+            json!({"playfab_session_ticket": "denied"}),
+            StatusCode::UNAUTHORIZED,
+            "invalid_session",
+        ),
+        (
+            json!({"playfab_session_ticket": "offline"}),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "account_unavailable",
+        ),
+        (
+            json!({"playfab_session_ticket": "busy"}),
+            StatusCode::TOO_MANY_REQUESTS,
+            "throttled",
+        ),
+    ] {
+        let response = request(&app, Method::POST, "/v1/auth/session", None, Some(payload)).await;
+        assert_eq!(response.status(), status);
+        assert_eq!(response_json::<AccountError>(response).await.code, code);
+    }
+    let response = request(&app, Method::GET, "/v1/me", None, None).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn postgres_account_api_claims_renames_revokes_and_rejects_expired_sessions() {
+    test_database::run(|pool| async move {
+        let legacy = Uuid::new_v4();
+        let claimed = storage::identify(&pool, legacy).await?;
+        let app = auth_api::router(pool.clone(), StubPlayFab);
+        let response = request(
+            &app,
+            Method::POST,
+            "/v1/auth/session",
+            None,
+            Some(json!({"playfab_session_ticket": "ok", "legacy_credential": legacy})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let session: AccountSession = response_json(response).await;
+        assert_eq!(session.player.player_id, claimed.to_string());
+        assert!(session.expires_at.ends_with('Z'));
+        let token = Some(session.access_token.as_str());
+        let response = request(&app, Method::GET, "/v1/me", token, None).await;
+        assert_eq!(
+            session.player,
+            response_json::<PlayerProfile>(response).await
+        );
+        let response = request(
+            &app,
+            Method::PATCH,
+            "/v1/me",
+            token,
+            Some(json!({"display_name": "Gale#9"})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = request(
+            &app,
+            Method::PATCH,
+            "/v1/me",
+            token,
+            Some(json!({"display_name": "Gale"})),
+        )
+        .await;
+        let updated: PlayerProfile = response_json(response).await;
+        assert_eq!(updated.public_tag, session.player.public_tag);
+        assert_eq!(
+            updated.handle,
+            format!("Gale#{}", session.player.public_tag)
+        );
+        assert_eq!(
+            request(&app, Method::DELETE, "/v1/auth/session", token, None)
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, Method::GET, "/v1/me", token, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let expired = accounts::issue_session(&pool, "VerifiedPlayer", None, 0)
+            .await?
+            .unwrap();
+        let response = request(&app, Method::GET, "/v1/me", Some(&expired.token), None).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
 
 #[tokio::test]
 async fn postgres_claim_preserves_rating_and_match_history_and_rejects_other_owners() {

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 axum = "0.8.9"
 blake3 = "1.8.9"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crosswinds-protocol = { workspace = true, features = ["simulation"] }
 serde.workspace = true
@@ -31,6 +32,8 @@ tokio = { version = "1", features = [
   "sync",
 ] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
+ureq = { version = "3.6.0", features = ["json"] }
 
 [dev-dependencies]
 dotenvy = "0.15.7"
+tower = { version = "0.5", features = ["util"] }

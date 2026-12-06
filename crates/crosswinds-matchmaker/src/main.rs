@@ -8,11 +8,11 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use crosswinds_matchmaker::{pairing, storage};
+use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -40,6 +40,11 @@ enum Command {
         server: PathBuf,
         #[arg(long)]
         room_dir: PathBuf,
+        #[arg(long, env = "CROSSWINDS_PLAYFAB_TITLE_ID")]
+        playfab_title_id: Option<String>,
+        /// Temporary compatibility for legacy installation bearers during rollout.
+        #[arg(long, env = "CROSSWINDS_ALLOW_LEGACY_CREDENTIALS")]
+        allow_legacy_credentials: bool,
     },
     /// Replay timestamped tickets from a JSON array and print one JSON record per match.
     Replay { input: PathBuf },
@@ -60,6 +65,7 @@ struct Service {
     regions: Vec<Region>,
     server: PathBuf,
     room_dir: PathBuf,
+    allow_legacy_credentials: bool,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
@@ -74,9 +80,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             regions,
             server,
             room_dir,
+            playfab_title_id,
+            allow_legacy_credentials,
         } => {
             let regions: Vec<Region> = serde_json::from_slice(&std::fs::read(regions)?)?;
             validate_regions(&regions)?;
+            let playfab = auth_api::PlayFabVerifier::new(
+                playfab_title_id,
+                std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY").ok(),
+            )?;
             let pool = PgPoolOptions::new()
                 .max_connections(12)
                 .connect(&database_url)
@@ -96,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 regions,
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
+                allow_legacy_credentials,
             });
             let app = Router::new()
                 .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
@@ -103,7 +116,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .route("/v1/queue", get(status).post(join).delete(cancel))
                 .route("/v1/ready", post(ready))
                 .route("/v1/queue/{match_id}/leave", post(leave_assignment))
-                .with_state(state.clone());
+                .with_state(state.clone())
+                .merge(auth_api::router(state.pool.clone(), playfab));
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
             tokio::select! {
@@ -185,19 +199,26 @@ async fn identify(
     service: &Service,
     headers: &HeaderMap,
 ) -> Result<Uuid, (StatusCode, &'static str)> {
-    let credential = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .filter(|id| id.get_version_num() == 4)
-        .ok_or((
-            StatusCode::UNAUTHORIZED,
-            "Campaign player credential is missing or invalid",
-        ))?;
-    storage::identify(&service.pool, credential)
+    let unauthorized = (
+        StatusCode::UNAUTHORIZED,
+        "Campaign sign-in is missing or expired",
+    );
+    let token = auth_api::bearer(headers).ok_or(unauthorized)?;
+    if let Some(account) = accounts::authenticate(&service.pool, token, storage::now())
         .await
-        .map_err(database_error)
+        .map_err(database_error)?
+    {
+        return Ok(account.id);
+    }
+    if service.allow_legacy_credentials
+        && let Ok(credential) = Uuid::parse_str(token)
+        && credential.get_version_num() == 4
+    {
+        return storage::identify(&service.pool, credential)
+            .await
+            .map_err(database_error);
+    }
+    Err(unauthorized)
 }
 
 async fn join(
