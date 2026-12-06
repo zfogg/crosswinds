@@ -1,11 +1,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/crosswinds-sim",
-    "crates/crosswinds-protocol",
-    "crates/crosswinds-client",
-    "crates/crosswinds-server",
-    "crates/crosswinds-matchmaker",
+  "crates/crosswinds-sim",
+  "crates/crosswinds-protocol",
+  "crates/crosswinds-client",
+  "crates/crosswinds-server",
+  "crates/crosswinds-matchmaker",
 ]
 
 [workspace.package]

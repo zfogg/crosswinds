@@ -48,7 +48,7 @@ Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profi
   "primary": 3,
   "secondary": 4,
   "max_ping_ms": 80,
-  "region_ping_ms": {"east": 42, "west": 76},
+  "region_ping_ms": { "east": 42, "west": 76 },
   "party": null
 }
 ```

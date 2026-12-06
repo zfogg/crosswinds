@@ -12,4 +12,3 @@ serde.workspace = true
 ron.workspace = true
 parry3d.workspace = true
 pathfinding.workspace = true
-

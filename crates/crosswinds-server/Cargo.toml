@@ -18,4 +18,3 @@ subtle = "2.6.1"
 crosswinds-protocol = { workspace = true, features = ["client", "server"] }
 glam.workspace = true
 lightyear = { workspace = true, features = ["client", "server"] }
-

@@ -42,8 +42,7 @@ def coast():
     for i in range(overlap):
         mix = 0.5 - 0.5 * math.cos(math.pi * i / (overlap - 1))
         stereo[i] = tuple(
-            end * (1 - mix) + start * mix
-            for end, start in zip(stereo[frames + i], stereo[i])
+            end * (1 - mix) + start * mix for end, start in zip(stereo[frames + i], stereo[i])
         )
     return stereo[:frames]
 
@@ -65,8 +64,20 @@ def main():
             file.setparams((2, 2, RATE, 0, "NONE", "not compressed"))
             file.writeframes(pcm.tobytes())
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-i", str(wav),
-             "-c:a", "libvorbis", "-q:a", "4", str(output)], check=True
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(wav),
+                "-c:a",
+                "libvorbis",
+                "-q:a",
+                "4",
+                str(output),
+            ],
+            check=True,
         )
 
 

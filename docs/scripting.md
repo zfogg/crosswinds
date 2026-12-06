@@ -22,10 +22,10 @@ Blank lines and comments starting with `#` are allowed. Parse errors identify th
 
 Choose one script source per launch.
 
-| Flag | Input |
-| --- | --- |
-| `--script TEXT` | Inline commands separated by `\|`. Quote the whole value. |
-| `--script-file PATH` | A UTF-8 file with one command per line. |
+| Flag                    | Input                                                                    |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `--script TEXT`         | Inline commands separated by `\|`. Quote the whole value.                |
+| `--script-file PATH`    | A UTF-8 file with one command per line.                                  |
 | `--script-builtin NAME` | A scenario bundled with the game. Use the name without a file extension. |
 
 ```sh
@@ -58,16 +58,16 @@ The middle PNG in this example shows the title screen. The `campaign` and `arena
 
 ## Keys, mouse, and timing
 
-| Command | What it does |
-| --- | --- |
-| `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12` | Tap a key. A tap presses on one update and releases on the next. |
-| `key: w down`, `key: w up` | Hold a physical key until its release. The client uses your current bindings. |
-| `mouse move: x=587 y=612` | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
-| `mouse delta: x=32.5 y=-4` | Send relative mouse motion through the normal shoulder-camera controls. |
-| `scroll: x=0 y=-3` | Scroll three wheel lines down. Use a positive `y` to scroll up. |
-| `mouse click: left` | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`. |
-| `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released. |
-| `sleep: 5.2` | Pause the script for 5.2 game seconds during Bot Match gameplay. On menus this uses real time. The match and any background navigation keep running. |
+| Command                                          | What it does                                                                                                                                                                                                 |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12`   | Tap a key. A tap presses on one update and releases on the next.                                                                                                                                             |
+| `key: w down`, `key: w up`                       | Hold a physical key until its release. The client uses your current bindings.                                                                                                                                |
+| `mouse move: x=587 y=612`                        | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
+| `mouse delta: x=32.5 y=-4`                       | Send relative mouse motion through the normal shoulder-camera controls.                                                                                                                                      |
+| `scroll: x=0 y=-3`                               | Scroll three wheel lines down. Use a positive `y` to scroll up.                                                                                                                                              |
+| `mouse click: left`                              | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`.                                                                                                                  |
+| `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released.                                                                                                                                                                     |
+| `sleep: 5.2`                                     | Pause the script for 5.2 game seconds during Bot Match gameplay. On menus this uses real time. The match and any background navigation keep running.                                                         |
 
 A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two keys together, use two `down` commands and release each explicitly. The script releases its remaining held inputs when it ends, and the game stays open.
 
@@ -111,19 +111,19 @@ Online scripts support gameplay keys with default bindings, mouse movement, scro
 
 Use the same seat numbers for `player select` and `camera select`. Both count from the start of your own team's lineup.
 
-| Seat | Role |
-| --- | --- |
-| 1 | Top |
-| 2 | Jungler |
-| 3 | Mid |
-| 4 | Support |
-| 5 | ADC |
+| Seat | Role    |
+| ---- | ------- |
+| 1    | Top     |
+| 2    | Jungler |
+| 3    | Mid     |
+| 4    | Support |
+| 5    | ADC     |
 
 `player select: 3` sends movement, mouse aim, attacks, and ability commands to Mid while the camera keeps following its current hero. A key held on the previous player is released when you switch. If that player has an asynchronous route running, they continue along it. `navigate: wait` still waits for that route. `camera select: 3` makes the camera follow Mid without changing who receives input.
 
 `camera reset: player` returns the camera to the original hero. Follow it with `camera reset: view` to clear the original hero's orbit and restore their usual shoulder view. On its own, `camera reset: view` resets the hero currently being watched. Neither command changes which player the script controls.
 
-~~~text
+```text
 new game: bot-match
 player select: 3
 key: w down
@@ -136,7 +136,7 @@ sleep: 1
 screenshot
 camera reset: player
 camera reset: view
-~~~
+```
 
 The first screenshot is from the original hero. The second is from Mid. A script that selects seats 2–5 starts squad practice so those seats are present from the first tick. These commands are for offline scripts. When the script ends, keyboard and mouse control return to the original hero.
 
@@ -238,11 +238,11 @@ wait: minion=nearest: dead timeout=15
 
 A failure reports the script line, match tick, and observed value. A wait defaults to 30 seconds of simulation time. Append `timeout=5.2` to change it. If the target has yet to appear, the wait keeps looking. Once it finds a body, it follows that ID. `wait: player death` is short for `wait: player=self: dead`.
 
-| Target | Selectors |
-| --- | --- |
-| Player | `self` follows the player you control. `1` to `5` and `top`, `jungler`, `mid`, `support`, `adc` select seats on your team. `enemy/mid` selects the opposing mid player. |
-| Tower | `Left1` through `Left3` are High Road, `Mid1` through `Mid3` are Stormway, and `Right1` through `Right3` are Low Docks. Each lane is numbered from the base out. `BaseLeft` and `BaseRight` are the two core guards as seen from their owner's base. |
-| Minion | `last-killed` is the latest kill credited to the controlled player during the script. A bare numeric ID also works. |
+| Target | Selectors                                                                                                                                                                                                                                            |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Player | `self` follows the player you control. `1` to `5` and `top`, `jungler`, `mid`, `support`, `adc` select seats on your team. `enemy/mid` selects the opposing mid player.                                                                              |
+| Tower  | `Left1` through `Left3` are High Road, `Mid1` through `Mid3` are Stormway, and `Right1` through `Right3` are Low Docks. Each lane is numbered from the base out. `BaseLeft` and `BaseRight` are the two core guards as seen from their owner's base. |
+| Minion | `last-killed` is the latest kill credited to the controlled player during the script. A bare numeric ID also works.                                                                                                                                  |
 
 All three accept `id=12`, `nearest`, `nth=2` for second nearest, and `x=18 y=30` for the body closest to that point. Ties go to the lower ID. Towers and minions default to the enemy team. A player lookup by nearest or by coordinates checks both teams and can find the controlled player. Prefix a selector with `ally/`, `enemy/`, or `any/` to choose a side explicitly. A minion's ID remains usable after its death during the script.
 

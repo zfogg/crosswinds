@@ -59,21 +59,32 @@ class Part:
     def box(self, center, size, material, axes=(X, UP, Z)):
         center = Vector(center)
         x, y, z = [axis * extent * 0.5 for axis, extent in zip(axes, size)]
-        self.surface([
-            center - x - y - z, center + x - y - z,
-            center + x + y - z, center - x + y - z,
-            center - x - y + z, center + x - y + z,
-            center + x + y + z, center - x + y + z,
-        ], [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
-            (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5)], material)
+        self.surface(
+            [
+                center - x - y - z,
+                center + x - y - z,
+                center + x + y - z,
+                center - x + y - z,
+                center - x - y + z,
+                center + x - y + z,
+                center + x + y + z,
+                center - x + y + z,
+            ],
+            [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5)],
+            material,
+        )
 
     def rod(self, a, b, width, material, depth=None):
         start, end = Vector(a), Vector(b)
         forward = (end - start).normalized()
         guide = UP if abs(forward.dot(UP)) < 0.9 else X
         side = guide.cross(forward).normalized()
-        self.box((start + end) * 0.5, (width, depth or width, (end - start).length),
-                 material, (side, forward.cross(side), forward))
+        self.box(
+            (start + end) * 0.5,
+            (width, depth or width, (end - start).length),
+            material,
+            (side, forward.cross(side), forward),
+        )
 
     def build(self, materials):
         mesh = bpy.data.meshes.new(self.name)
@@ -120,75 +131,137 @@ def make_materials(hero):
 def torso(hero, width, head, depth):
     body = Part("Body", (0, 0, 0))
     w, d = width * 0.5, depth * 0.5
-    body.loft((0, 0, 0), [(-0.2, w * 0.72, d * 0.66), (-0.07, w * 0.8, d),
-                          (0.1, w * 0.8, d * 0.76)], "leather")
-    body.loft((0, 0, 0), [(0.03, w * 0.72, d * 0.67), (0.31, w, d),
-                          (0.53, w * 0.87, d * 0.83), (0.70, w * 0.31, d * 0.56)], "fabric")
+    body.loft(
+        (0, 0, 0),
+        [(-0.2, w * 0.72, d * 0.66), (-0.07, w * 0.8, d), (0.1, w * 0.8, d * 0.76)],
+        "leather",
+    )
+    body.loft(
+        (0, 0, 0),
+        [
+            (0.03, w * 0.72, d * 0.67),
+            (0.31, w, d),
+            (0.53, w * 0.87, d * 0.83),
+            (0.70, w * 0.31, d * 0.56),
+        ],
+        "fabric",
+    )
     body.loft((0, 0, 0), [(-0.005, w * 0.76, d * 0.82), (0.063, w * 0.8, d * 0.81)], "trim")
     body.box((0, 0.028, -d * 0.84), (0.12, 0.078, 0.044), "steel")
-    body.loft((0, head, 0), [(-0.2, 0.114, 0.105), (-0.12, 0.174, 0.155),
-                            (0.015, 0.194, 0.19), (0.14, 0.165, 0.149),
-                            (0.218, 0.07, 0.06)], "steel" if hero == "Brann" else "seam",
-              sides=12, twist=math.pi / 12)
+    body.loft(
+        (0, head, 0),
+        [
+            (-0.2, 0.114, 0.105),
+            (-0.12, 0.174, 0.155),
+            (0.015, 0.194, 0.19),
+            (0.14, 0.165, 0.149),
+            (0.218, 0.07, 0.06),
+        ],
+        "steel" if hero == "Brann" else "seam",
+        sides=12,
+        twist=math.pi / 12,
+    )
     body.box((0, head + 0.008, -0.183), (0.25, 0.093, 0.036), "shadow")
     body.box((0, head + 0.014, -0.203), (0.147, 0.026, 0.018), "rune")
     if hero == "Brann":
         for seam in (-0.117, 0.117):
-            body.rod((seam, head - 0.14, -0.17), (seam * 0.65, head + 0.14, -0.145),
-                     0.045, "trim", 0.027)
+            body.rod(
+                (seam, head - 0.14, -0.17), (seam * 0.65, head + 0.14, -0.145), 0.045, "trim", 0.027
+            )
         for y, scale in [(0.21, 0.95), (0.32, 1.0), (0.45, 0.9)]:
-            body.loft((0, y, 0), [(-0.066, w * scale, d * 0.91),
-                                  (0.032, w * scale, d)], "steel")
+            body.loft((0, y, 0), [(-0.066, w * scale, d * 0.91), (0.032, w * scale, d)], "steel")
         for side in (-1, 1):
-            body.rod((side * 0.083, 0.14, d * 0.91), (side * 0.25, 0.55, d * 0.79),
-                     0.086, "trim", 0.026)
-        body.loft((0.0, 0.37, d * 0.96), [(-0.16, 0.14, 0.049), (-0.11, 0.17, 0.062),
-                                           (0.11, 0.17, 0.062), (0.16, 0.14, 0.049)], "steel")
+            body.rod(
+                (side * 0.083, 0.14, d * 0.91), (side * 0.25, 0.55, d * 0.79), 0.086, "trim", 0.026
+            )
+        body.loft(
+            (0.0, 0.37, d * 0.96),
+            [(-0.16, 0.14, 0.049), (-0.11, 0.17, 0.062), (0.11, 0.17, 0.062), (0.16, 0.14, 0.049)],
+            "steel",
+        )
         body.box((0.0, 0.37, d + 0.063), (0.054, 0.26, 0.012), "rune")
     elif hero == "Sable":
-        body.loft((0, head, 0.02), [(0.06, 0.19, 0.17), (0.15, 0.168, 0.163),
-                                  (0.225, 0.078, 0.108)], "fabric", sides=8)
-        body.rod((-w * 0.69, 0.15, d * 0.85), (w * 0.63, 0.55, d * 0.80),
-                 0.08, "leather", 0.028)
+        body.loft(
+            (0, head, 0.02),
+            [(0.06, 0.19, 0.17), (0.15, 0.168, 0.163), (0.225, 0.078, 0.108)],
+            "fabric",
+            sides=8,
+        )
+        body.rod((-w * 0.69, 0.15, d * 0.85), (w * 0.63, 0.55, d * 0.80), 0.08, "leather", 0.028)
         body.rod((0.16, 0.16, d * 0.75), (0.02, 0.60, d * 0.99), 0.133, "leather")
         for n in range(3):
             x = n * 0.037 - 0.017
             body.rod((x + 0.053, 0.39, d * 1.23), (x, 0.78, d * 1.33), 0.016, "trim")
             body.box((x, 0.75, d * 1.33), (0.053, 0.122, 0.021), "fabric")
     else:
-        body.loft((0, head, 0.012), [(0.105, 0.184, 0.157), (0.134, 0.19, 0.162),
-                                   (0.168, 0.168, 0.145)], "trim", sides=12)
+        body.loft(
+            (0, head, 0.012),
+            [(0.105, 0.184, 0.157), (0.134, 0.19, 0.162), (0.168, 0.168, 0.145)],
+            "trim",
+            sides=12,
+        )
         for side in (-1, 1):
-            body.rod((side * 0.08, 0.60, 0.05), (side * 0.24, 0.81, 0.105),
-                     0.089, "trim", 0.031)
-        body.loft((0.0, 0.39, d * 0.9), [(-0.148, 0.019, 0.019), (0, 0.098, 0.05),
-                                        (0.141, 0.018, 0.025)], "rune", sides=6)
+            body.rod((side * 0.08, 0.60, 0.05), (side * 0.24, 0.81, 0.105), 0.089, "trim", 0.031)
+        body.loft(
+            (0.0, 0.39, d * 0.9),
+            [(-0.148, 0.019, 0.019), (0, 0.098, 0.05), (0.141, 0.018, 0.025)],
+            "rune",
+            sides=6,
+        )
     return body
 
 
 def leg(side, width):
     part = Part(f"Leg.{side}", (side * width * 0.21, -0.12, 0.0))
     t = width * 0.15
-    part.loft((0, 0, 0), [(-0.66, t * 0.74, t * 0.76), (-0.44, t, t),
-                          (-0.19, t * 1.03, t * 0.91), (0.055, t, t)], "leather")
-    part.loft((0, 0, -0.068), [(-0.82, t * 0.98, 0.157), (-0.78, t, 0.162),
-                             (-0.67, t * 0.8, 0.117), (-0.61, t * 0.74, 0.089)], "steel")
-    part.loft((0, 0, -0.037), [(-0.56, t * 0.74, t), (-0.49, t, t),
-                             (-0.31, t * 0.98, t * 0.94), (-0.25, t * 0.73, t)], "trim", sides=8)
+    part.loft(
+        (0, 0, 0),
+        [(-0.66, t * 0.74, t * 0.76), (-0.44, t, t), (-0.19, t * 1.03, t * 0.91), (0.055, t, t)],
+        "leather",
+    )
+    part.loft(
+        (0, 0, -0.068),
+        [
+            (-0.82, t * 0.98, 0.157),
+            (-0.78, t, 0.162),
+            (-0.67, t * 0.8, 0.117),
+            (-0.61, t * 0.74, 0.089),
+        ],
+        "steel",
+    )
+    part.loft(
+        (0, 0, -0.037),
+        [(-0.56, t * 0.74, t), (-0.49, t, t), (-0.31, t * 0.98, t * 0.94), (-0.25, t * 0.73, t)],
+        "trim",
+        sides=8,
+    )
     return part
 
 
 def arm(hero, side, width):
     part = Part(f"Arm.{side}", (side * (width * 0.45 + 0.075), 0.56, 0.0))
     plate = 0.195 if hero == "Brann" else 0.12
-    part.loft((0, 0, 0), [(-0.13, plate * 0.75, 0.109), (-0.055, plate, 0.165),
-                          (0.054, plate, 0.147), (0.126, plate * 0.55, 0.09)], "trim", sides=8)
-    part.loft((side * 0.065, -0.27, -0.02),
-              [(-0.26, 0.071, 0.082), (-0.12, 0.098, 0.106),
-               (0.09, 0.095, 0.108), (0.245, 0.06, 0.075)], "fabric")
-    part.loft((side * 0.09, -0.48, -0.03),
-              [(-0.1, 0.066, 0.08), (-0.046, 0.095, 0.105),
-               (0.071, 0.089, 0.1), (0.12, 0.081, 0.084)], "steel")
+    part.loft(
+        (0, 0, 0),
+        [
+            (-0.13, plate * 0.75, 0.109),
+            (-0.055, plate, 0.165),
+            (0.054, plate, 0.147),
+            (0.126, plate * 0.55, 0.09),
+        ],
+        "trim",
+        sides=8,
+    )
+    part.loft(
+        (side * 0.065, -0.27, -0.02),
+        [(-0.26, 0.071, 0.082), (-0.12, 0.098, 0.106), (0.09, 0.095, 0.108), (0.245, 0.06, 0.075)],
+        "fabric",
+    )
+    part.loft(
+        (side * 0.09, -0.48, -0.03),
+        [(-0.1, 0.066, 0.08), (-0.046, 0.095, 0.105), (0.071, 0.089, 0.1), (0.12, 0.081, 0.084)],
+        "steel",
+    )
     if side == 1:
         weapon(part, hero)
     return part
@@ -206,26 +279,44 @@ def weapon(part, hero):
             part.rod((x, -0.81, z), elbow, 0.193, "steel", 0.13)
             part.rod(elbow, tip, 0.166, "steel", 0.13)
             part.rod(tip, (x + side * 0.66, -0.60, z), 0.132, "trim")
-            part.rod((x + side * 0.36, -0.91, z - 0.075), (x + side * 0.52, -0.69, z - 0.075),
-                     0.024, "rune")
+            part.rod(
+                (x + side * 0.36, -0.91, z - 0.075),
+                (x + side * 0.52, -0.69, z - 0.075),
+                0.024,
+                "rune",
+            )
     elif hero == "Sable":
-        points = [(x, -1.02, z + .12), (x, -.87, z - .11), (x, -.69, z - .216),
-                  (x, -.49, z - .25), (x, -.23, z - .21), (x, -.018, z - .08),
-                  (x, .10, z + .12)]
+        points = [
+            (x, -1.02, z + 0.12),
+            (x, -0.87, z - 0.11),
+            (x, -0.69, z - 0.216),
+            (x, -0.49, z - 0.25),
+            (x, -0.23, z - 0.21),
+            (x, -0.018, z - 0.08),
+            (x, 0.10, z + 0.12),
+        ]
         for i, (a, b) in enumerate(zip(points, points[1:])):
             part.rod(a, b, 0.049 if i in (0, 5) else 0.074, "trim", 0.048)
         part.rod(points[0], points[-1], 0.013, "rune")
-        part.loft((x, -.49, z - .25), [(-0.102, 0.032, 0.044), (0, 0.082, 0.076),
-                                       (0.097, 0.025, 0.03)], "steel", sides=8)
+        part.loft(
+            (x, -0.49, z - 0.25),
+            [(-0.102, 0.032, 0.044), (0, 0.082, 0.076), (0.097, 0.025, 0.03)],
+            "steel",
+            sides=8,
+        )
     else:
-        part.rod((x, -1.32, z), (x, .82, z), 0.066, "steel")
-        for y in (-1.19, -.65, -.28, .52, .69):
+        part.rod((x, -1.32, z), (x, 0.82, z), 0.066, "steel")
+        for y in (-1.19, -0.65, -0.28, 0.52, 0.69):
             part.loft((x, y, z), [(-0.037, 0.049, 0.049), (0.037, 0.049, 0.049)], "trim", sides=8)
-        part.loft((x, .92, z), [(-0.21, 0.018, 0.018), (0.014, 0.127, 0.103),
-                                (0.244, 0.012, 0.011)], "rune", sides=7)
+        part.loft(
+            (x, 0.92, z),
+            [(-0.21, 0.018, 0.018), (0.014, 0.127, 0.103), (0.244, 0.012, 0.011)],
+            "rune",
+            sides=7,
+        )
         for side in (-1, 1):
-            elbow = (x + side * 0.21, .89, z)
-            part.rod((x, .59, z), elbow, 0.052, "trim")
+            elbow = (x + side * 0.21, 0.89, z)
+            part.rod((x, 0.59, z), elbow, 0.052, "trim")
             part.rod(elbow, (x + side * 0.082, 1.16, z), 0.039, "trim")
 
 
@@ -233,16 +324,25 @@ def mantle(hero, side, width, depth):
     part = Part(f"Mantle.{side}", (side * width * 0.22, 0.58, depth * 0.46))
     length = 1.20 if hero == "Ione" else 0.72
     seam = side * 0.085
-    front = [(seam - .095, 0, 0), (seam + .095, 0, 0),
-             (seam + .116, -length * .70, .12), (seam + .035, -length, .21),
-             (seam - .095, -length * .86, .16)]
-    back = [(x, y, z + .034) for x, y, z in front]
+    front = [
+        (seam - 0.095, 0, 0),
+        (seam + 0.095, 0, 0),
+        (seam + 0.116, -length * 0.70, 0.12),
+        (seam + 0.035, -length, 0.21),
+        (seam - 0.095, -length * 0.86, 0.16),
+    ]
+    back = [(x, y, z + 0.034) for x, y, z in front]
     faces = [(0, 1, 2, 3, 4), (9, 8, 7, 6, 5)]
     faces.extend((i, i + 5, (i + 1) % 5 + 5, (i + 1) % 5) for i in range(5))
     part.surface(front + back, faces, "fabric")
-    part.rod((seam, -0.07, .043), (seam, -length * .68, .16), 0.027, "trim", 0.014)
-    part.rod((seam, -length * .68, .16), (seam + .035, -length * .96, .239),
-             0.021, "rune" if hero == "Ione" else "trim", 0.012)
+    part.rod((seam, -0.07, 0.043), (seam, -length * 0.68, 0.16), 0.027, "trim", 0.014)
+    part.rod(
+        (seam, -length * 0.68, 0.16),
+        (seam + 0.035, -length * 0.96, 0.239),
+        0.021,
+        "rune" if hero == "Ione" else "trim",
+        0.012,
+    )
     return part
 
 
@@ -257,8 +357,12 @@ def export(hero, width, head, depth):
     for part in parts:
         part.build(materials)
     bpy.context.scene.name = hero
-    bpy.ops.export_scene.gltf(filepath=str(HERE / f"{hero.lower()}.glb"),
-                             export_format="GLB", export_cameras=False, export_lights=False)
+    bpy.ops.export_scene.gltf(
+        filepath=str(HERE / f"{hero.lower()}.glb"),
+        export_format="GLB",
+        export_cameras=False,
+        export_lights=False,
+    )
 
 
 if __name__ == "__main__":
