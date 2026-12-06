@@ -105,6 +105,9 @@ fn start(
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(sources) = scripts.pending.take() else {
+        scripts.batch = None;
+        scripts.suspended_bots.clear();
+        scripts.speed = Speed::default();
         return;
     };
     let new_game = MatchState::squad_practice(HeroId::Sable);
