@@ -596,7 +596,10 @@ fn play_script(
         .as_ref()
         .is_some_and(|online| online.round.is_some())
     {
-        script.paused = false;
+        script.fail(
+            session.game.0.time,
+            "Submit the whole gameplay script to the debug server",
+        );
     }
     let on_tick = input.device.fixed;
     if script.stop_requested {
