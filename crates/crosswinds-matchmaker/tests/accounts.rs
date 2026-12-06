@@ -260,6 +260,43 @@ async fn postgres_claim_preserves_rating_and_match_history_and_rejects_other_own
 }
 
 #[tokio::test]
+async fn postgres_two_playfab_accounts_racing_one_installation_have_one_owner() {
+    test_database::run(|pool| async move {
+        let legacy = Uuid::new_v4();
+        let player = storage::identify(&pool, legacy).await?;
+        let (alpha, beta) = tokio::join!(
+            accounts::issue_session(&pool, "Alpha", Some(legacy), 100),
+            accounts::issue_session(&pool, "Beta", Some(legacy), 100),
+        );
+        let (winner, loser, session) = match (alpha?, beta?) {
+            (Some(session), None) => ("Alpha", "Beta", session),
+            (None, Some(session)) => ("Beta", "Alpha", session),
+            _ => panic!("exactly one PlayFab account must claim the installation"),
+        };
+        assert_eq!(session.account.id, player);
+        assert!(
+            accounts::issue_session(&pool, loser, Some(legacy), 101)
+                .await?
+                .is_none()
+        );
+        let (stored_owner, total_players, total_sessions): (String, i64, i64) = sqlx::query_as(
+            "SELECT playfab_id, (SELECT COUNT(*) FROM players),
+             (SELECT COUNT(*) FROM account_sessions) FROM players WHERE id=$1",
+        )
+        .bind(player)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (stored_owner.as_str(), total_players, total_sessions),
+            (winner, 1, 1)
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_racing_first_sign_ins_keep_one_profile_and_independent_sessions() {
     test_database::run(|pool| async move {
         let (first, concurrent) = tokio::join!(
