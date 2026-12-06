@@ -76,10 +76,11 @@ impl LookAngles {
         Quat::from_rotation_y(self.yaw)
     }
 
-    pub fn aim_pose(self, hero: Vec3, bridge: bool) -> AimPose {
+    pub fn aim_pose(self, hero: Vec3, bridge: bool, zoom: f32) -> AimPose {
         let rotation = self.rotation();
         let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
-        let boom = self.heading() * Vec3::X * 0.88 + rotation * Vec3::Z * 4.6;
+        let offset = shoulder_offset(zoom);
+        let boom = self.heading() * Vec3::X * offset + rotation * Vec3::Z * camera_distance(zoom);
         AimPose {
             translation: clip_boom(focus, boom, bridge),
             rotation,
@@ -92,6 +93,22 @@ impl LookAngles {
 
     pub fn rotation(self) -> Quat {
         Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
+    }
+}
+
+pub fn shoulder_offset(zoom: f32) -> f32 {
+    0.88 - (0.88 - 0.68) * zoom
+}
+
+pub fn camera_distance(zoom: f32) -> f32 {
+    4.6 * 2.5_f32.powf(-zoom)
+}
+
+pub fn scroll_zoom(zoom: f32, lines: f32) -> f32 {
+    if lines.is_finite() {
+        (zoom + lines / 6.0).clamp(0.0, 1.0)
+    } else {
+        zoom
     }
 }
 

@@ -32,6 +32,7 @@ enum Gesture {
 enum Command {
     Input(Key, Gesture),
     Motion(Vec2),
+    Scroll(f32),
     Sleep(f64),
     Speed(Speed),
     Select(TeamRole),
@@ -106,6 +107,7 @@ fn parse_command(text: &str, center: Vec2) -> Result<Command, String> {
         ),
         "mouse move" => parse_point(value, ["x", "y"]).map(|point| Command::Motion(point - center)),
         "mouse delta" => parse_point(value, ["x", "y"]).map(Command::Motion),
+        "scroll" => parse_point(value, ["x", "y"]).map(|delta| Command::Scroll(delta.y)),
         "sleep" => parse_sleep_seconds(value).map(Command::Sleep),
         "speed" => Speed::parse(value).map(Command::Speed),
         "player select" => value
@@ -211,15 +213,20 @@ impl ObjectiveInput for Control {
     }
 }
 
-impl ObjectiveView for LookAngles {
+struct EngineView {
+    angles: LookAngles,
+    zoom: f32,
+}
+
+impl ObjectiveView for EngineView {
     fn face(&mut self, direction: Vec3) {
-        self.face(direction);
+        self.angles.face(direction);
     }
     fn heading(&self) -> Quat {
-        (*self).heading()
+        self.angles.heading()
     }
     fn aim_pose(&self, position: Vec3, bridge: bool) -> AimPose {
-        (*self).aim_pose(position, bridge)
+        self.angles.aim_pose(position, bridge, self.zoom)
     }
     fn orbiting(&self) -> bool {
         false
@@ -258,7 +265,7 @@ struct ScriptPlayback {
     program: Program,
     owner: HeroInstanceId,
     actor: HeroInstanceId,
-    look: LookAngles,
+    look: EngineView,
     held: Vec<Key>,
     release: Option<Key>,
     sleep: TickSleep,
@@ -270,8 +277,11 @@ struct ScriptPlayback {
     line: usize,
 }
 
-fn initial_look(hero: &HeroState) -> LookAngles {
-    LookAngles::new((-hero.facing.x).atan2(-hero.facing.z), -0.16)
+fn initial_look(hero: &HeroState) -> EngineView {
+    EngineView {
+        angles: LookAngles::new((-hero.facing.x).atan2(-hero.facing.z), -0.16),
+        zoom: 0.0,
+    }
 }
 
 impl ScriptPlayback {
@@ -339,6 +349,10 @@ impl ScriptPlayback {
                         Command::Input(key, gesture) => self.input(key, gesture),
                         Command::Motion(delta) => {
                             motion = delta;
+                            None
+                        }
+                        Command::Scroll(lines) => {
+                            self.look.zoom = super::scroll_zoom(self.look.zoom, lines);
                             None
                         }
                         Command::Sleep(seconds) => {
@@ -424,8 +438,8 @@ impl ScriptPlayback {
         } else {
             None
         };
-        self.look.mouse(motion * 0.0025);
-        self.look.advance(MATCH_TICK_SECONDS);
+        self.look.angles.mouse(motion * 0.0025);
+        self.look.angles.advance(MATCH_TICK_SECONDS);
         let directional = |key| f32::from(u8::from(self.held.contains(&key)));
         control.movement = self.look.heading()
             * Vec3::new(
@@ -653,11 +667,15 @@ impl ScriptBatch {
         self.scripts.iter().map(|script| script.actor)
     }
 
-    pub fn view_for(&self, id: HeroInstanceId) -> Option<LookAngles> {
+    pub fn requested_exit(&self) -> ScriptExit {
+        self.exit
+    }
+
+    pub fn view_for(&self, id: HeroInstanceId) -> Option<(LookAngles, f32)> {
         self.scripts
             .iter()
             .find(|script| script.actor == id)
-            .map(|script| script.look)
+            .map(|script| (script.look.angles, script.look.zoom))
     }
 
     pub fn step(&mut self, game: &MatchState) -> BatchStep {
@@ -750,7 +768,7 @@ mod tests {
 
     #[test]
     fn ten_seats_dispatch_on_the_same_tick_and_exit_after_the_slowest_script() {
-        let mut game = MatchState::squad_practice(HeroId::Sable);
+        let mut game = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
         let mut sources = sources(&[
             (0, "speed: 8x|2|quit: game"),
             (2, "speed: 2x|2|sleep: 0.25|quit: crosswinds"),

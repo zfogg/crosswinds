@@ -665,6 +665,26 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn accelerated_snapshots_keep_manual_input_for_uncontrolled_seats() {
+        let mut snapshot = world(120);
+        snapshot.simulation_rate = 8.0;
+        snapshot.scripted_seats = 1;
+        let mut scripted = Playback::new(snapshot.clone(), PlayerId(0), 1.0);
+        let mut manual = Playback::new(snapshot, PlayerId(5), 1.0);
+        let game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput::default();
+        assert!(scripted.make_input(&game, &mut input, true, 1.0).is_none());
+        let frame = manual.make_input(&game, &mut input, true, 1.0).unwrap();
+        assert_eq!(frame.tick, 160);
+        assert!((manual.estimated_server_tick(1.25) - 240.0).abs() < 0.001);
+        let mut reset = world(145);
+        reset.simulation_rate = 1.0;
+        manual.push(reset, 1.28);
+        let frame = manual.make_input(&game, &mut input, true, 1.28).unwrap();
+        assert_eq!(frame.tick, 150);
+    }
+
     fn world(tick: u64) -> Snapshot {
         let map = Terrain::gale_reach();
         let hero = |player, team: crosswinds_sim::Team| HeroFrame {

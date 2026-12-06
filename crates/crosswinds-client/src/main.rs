@@ -315,6 +315,7 @@ fn sample_input(
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
     seats: Option<Res<script::ScriptSeats>>,
+    (previous, fixed): (Res<PreviousPositions>, Res<Time<Fixed>>),
     device: Option<Res<script::ScriptDevice>>,
 ) {
     let (keys, mouse) = device
@@ -384,7 +385,12 @@ fn sample_input(
         return;
     }
 
-    let target = aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look);
+    let position = if device.as_ref().is_some_and(|device| device.fixed) {
+        Vec3::from_array(hero.position.to_array())
+    } else {
+        camera_subject_position(&game.0, hero, &previous, fixed.overstep_fraction())
+    };
+    let target = aim_at_position(&game.0, position, &look);
     input.pending.push(MatchCommand::AimAt {
         point: target.point.to_array(),
     });
@@ -461,6 +467,7 @@ fn tick(
     *previous = positions(&game.0);
     let replay = history.as_mut().and_then(|history| history.next_frame());
     let replaying = history.as_ref().is_some_and(|history| history.replaying);
+    let mut leaving_match = false;
     if let Some(batch) = batch.as_deref_mut().filter(|batch| batch.active()) {
         let before = batch.speed;
         let disposition = batch.step(
@@ -482,7 +489,10 @@ fn tick(
             }
         }
         match disposition {
-            Some(crosswinds_sim::script::ScriptExit::Match) => next.set(Screen::Title),
+            Some(crosswinds_sim::script::ScriptExit::Match) => {
+                leaving_match = true;
+                next.set(Screen::Title);
+            }
             Some(crosswinds_sim::script::ScriptExit::Crosswinds) => {
                 exit.write(if batch.failure.is_some() {
                     AppExit::error()
@@ -574,7 +584,7 @@ fn tick(
             }
         }
     }
-    if game.0.outcome != MatchOutcome::InProgress {
+    if !leaving_match && game.0.outcome != MatchOutcome::InProgress {
         next.set(Screen::Results);
     }
 }
@@ -731,6 +741,21 @@ fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
     }
 }
 
+fn camera_subject_position(
+    game: &MatchState,
+    hero: &crosswinds_sim::HeroState,
+    previous: &PreviousPositions,
+    alpha: f32,
+) -> Vec3 {
+    if hero.instance == game.hero.instance {
+        previous
+            .hero
+            .lerp(Vec3::from_array(hero.position.to_array()), alpha)
+    } else {
+        render_hero_position(hero, alpha)
+    }
+}
+
 fn coast_camera(terrain: &Terrain) -> Transform {
     let court = Vec3::from_array(terrain.anchor().position);
     Transform::from_translation(court + Vec3::new(-57.0, 121.0, 105.0))
@@ -781,22 +806,18 @@ fn present_camera(
         | Screen::DebugResults
         | Screen::Results
         | Screen::OnlineLoading => {
-            let current = Vec3::from_array(game.0.hero.position.to_array());
-            let alpha = time.overstep_fraction();
-            let hero = previous.hero.lerp(current, alpha);
-            if let Some(seats) = seats.as_ref() {
-                let viewed = seats.viewed(&game.0);
-                let position = if viewed.instance == game.0.hero.instance {
-                    hero
-                } else {
-                    render_hero_position(viewed, alpha)
-                };
-                *transform = seats
-                    .look_for(&game.0, viewed, &look)
-                    .camera(position, game.0.shortcut_active());
-            } else {
-                *transform = look.camera(hero, game.0.shortcut_active());
-            }
+            let viewed = seats
+                .as_ref()
+                .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+            let position =
+                camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
+            let viewed_look = seats
+                .as_ref()
+                .map(|seats| seats.look_for(&game.0, viewed, &look));
+            *transform = viewed_look
+                .as_ref()
+                .unwrap_or(&look)
+                .camera(position, game.0.shortcut_active());
         }
     }
 }
@@ -1059,9 +1080,12 @@ mod input_tests {
             Control::Rank(1),
             bindings::KeyBinding::from_key(KeyCode::F5).unwrap(),
         );
+        let game = MatchState::new(HeroId::Sable);
         app.insert_resource(look)
             .insert_resource(settings)
-            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
@@ -1100,8 +1124,11 @@ mod input_tests {
         let mut app = App::new();
         let mut look = ShoulderLook::default();
         look.captured = true;
+        let game = MatchState::new(HeroId::Ione);
         app.insert_resource(look)
-            .insert_resource(Game(MatchState::new(HeroId::Ione)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
             .init_resource::<settings::ClientSettings>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()

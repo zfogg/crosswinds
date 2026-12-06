@@ -16,6 +16,7 @@ pub(crate) struct QueuedCast {
 pub(crate) struct AbilityAction {
     pub id: AbilityId,
     pub direction: Vec3,
+    point: Option<Vec3>,
     pub ground: Option<PlacementPreview>,
     pub release_at: f32,
     pub ready_at: f32,
@@ -206,6 +207,7 @@ impl MatchState {
         let action = AbilityAction {
             id: ability,
             direction,
+            point: hero.aim_position,
             ground,
             release_at,
             ready_at: release_at + definition.recovery,
@@ -338,6 +340,7 @@ impl MatchState {
                 self.events.push(SimEvent::ShieldApplied);
             }
             AbilityId::SablePiercingShot => {
+                let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 1.65 * power;
@@ -349,6 +352,7 @@ impl MatchState {
                 self.bolts.push(bolt);
             }
             AbilityId::SableSnaringLine => {
+                let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 0.7 * power;
@@ -356,6 +360,7 @@ impl MatchState {
                 self.bolts.push(bolt);
             }
             AbilityId::SableVolley => {
+                let direction = Bolt::direction_to(origin, action.point, direction);
                 for angle in [-0.24_f32, -0.12, 0.0, 0.12, 0.24] {
                     let direction = glam::Quat::from_rotation_y(angle) * direction;
                     let mut bolt =

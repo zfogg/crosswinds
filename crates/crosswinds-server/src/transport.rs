@@ -351,7 +351,7 @@ fn tick_room(
             if let Some(round) = &mut room.round
                 && round.script_owner() == Some(player)
             {
-                round.end_script("Script stopped when its player disconnected".into());
+                round.end_script("Script stopped when its player disconnected".into(), false);
             }
             transition = room.lobby.disconnect(player).or(transition);
             changed = true;
@@ -381,7 +381,7 @@ fn tick_room(
             }
         }
         if let Some(winner) = round.step(now, inputs) {
-            round.end_script("Script stopped at match end".into());
+            round.end_script("Script stopped at match end".into(), true);
             finished = room.lobby.finish(winner);
             changed |= finished;
         }

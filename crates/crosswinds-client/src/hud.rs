@@ -375,6 +375,7 @@ fn rank_buttons(
 fn target_health(
     game: Res<Game>,
     look: Res<ShoulderLook>,
+    (previous, fixed): (Res<crate::PreviousPositions>, Res<Time<Fixed>>),
     window: Query<&Window, With<PrimaryWindow>>,
     mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
     mut label: Query<&mut Text, With<TargetText>>,
@@ -404,8 +405,12 @@ fn target_health(
         .as_ref()
         .is_none_or(|seats| seats.viewed(&game.0).instance == hero.instance);
     let round = online.as_ref().and_then(|online| online.round.as_ref());
-    let target = (look.captured && aiming_from_view)
-        .then(|| crate::aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look))
+    let target = (look.captured && !look.orbiting() && aiming_from_view)
+        .then(|| {
+            let position =
+                crate::camera_subject_position(&game.0, hero, &previous, fixed.overstep_fraction());
+            crate::aim_at_position(&game.0, position, &look)
+        })
         .and_then(|contact| contact.target)
         .and_then(|mut target| {
             if let (TargetKind::Hero(id), Some(round)) = (target.kind, round) {

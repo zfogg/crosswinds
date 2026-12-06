@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 use bevy::{prelude::*, window::PrimaryWindow};
 use clap::error::ErrorKind;
 use crosswinds_sim::{
-    HeroId, HeroInstanceId, MatchState, TeamRole,
+    HeroId, HeroInstanceId, MatchOutcome, MatchState, TeamRole,
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
@@ -146,8 +146,8 @@ impl LocalScripts {
         let primary = game.hero.instance;
         let controlled = batch.controls(primary);
         let mut step = batch.step(game);
-        if let (Some(look), Some(view)) = (look, batch.view_for(primary)) {
-            look.set_script_view(view);
+        if let (Some(look), Some((view, zoom))) = (look, batch.view_for(primary)) {
+            look.set_script_view(view, zoom);
         }
         if let Some(speed) = step.speed {
             self.speed = speed;
@@ -197,6 +197,15 @@ impl LocalScripts {
             return Some(step.exit);
         }
         game.step_campaign(step.commands);
+        if game.outcome != MatchOutcome::InProgress {
+            let disposition = batch.requested_exit();
+            for actor in self.suspended_bots.drain(..) {
+                game.give_control_to_bot(actor);
+            }
+            self.batch = None;
+            self.speed = Speed::default();
+            return Some(disposition);
+        }
         None
     }
 }

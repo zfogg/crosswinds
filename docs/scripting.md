@@ -105,7 +105,7 @@ A script that calls `quit: game` or `quit: crosswinds` ends its part of the batc
 
 Use a debug client and debug host. The debug **Run Script** menu submits a gameplay script for your seat. To start a batch from the command line, add `--invite` and the same script flags when joining a Campaign room. The client submits the entire batch once gameplay begins. The host validates the scripts against the authenticated seat, holds them in match memory, and dispatches gameplay commands at fixed ticks. Other players can continue playing on seats the scripts are not controlling.
 
-Online scripts support gameplay keys with default bindings, mouse movement and left clicks, navigation, engagement, waits, assertions, and timed speeds from `0.1x` to `32x`. Uncapped speed is available in local play. Menus, camera spectator selection, and starting a new match stay local. Use the client `--screenshot` option for online captures. Online script exit requests affect the submitting client only.
+Online scripts support gameplay keys with default bindings, mouse movement, scroll zoom and left clicks, navigation, engagement, waits, assertions, and timed speeds from `0.1x` to `32x`. Uncapped speed is available in local play. Menus, camera spectator selection, and starting a new match stay local. Use the client `--screenshot` option for online captures. Online script exit requests affect the submitting client only.
 
 ## Control and view teammates
 
@@ -147,6 +147,8 @@ Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you
 ### Look at your hero
 
 Hold Left Alt and Left Shift together to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
+
+Scroll up to zoom in and down to zoom out, including while orbiting. Each match starts at the widest view. Six wheel lines reach the closest view, where the hero appears about 2.5 times larger.
 
 ```text
 new game: bot-match

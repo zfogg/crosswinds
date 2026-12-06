@@ -1138,6 +1138,37 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         RoomPhase::Playing { match_id: id }
     );
 
+    {
+        let sender = &mut clients[0];
+        sender
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+            .unwrap()
+            .send::<RoomChannel>(ClientRoomMessage::RunScript {
+                match_id: id,
+                scripts: vec![(0, "player select: 2|speed: 8x".into()), (2, "w".into())],
+                viewport: [1280, 720],
+            });
+    }
+    for _ in 0..20 {
+        pump(&mut server, &mut clients);
+    }
+    assert!(clients[0].app.world().resource::<Inbox>().0.iter().any(|event| matches!(
+        event,
+        ServerRoomMessage::ScriptFeedback { message, .. } if message.contains("another script")
+    )));
+    assert_eq!(
+        server
+            .world()
+            .resource::<Room>()
+            .round
+            .as_ref()
+            .unwrap()
+            .scripted_seats(),
+        0
+    );
+
     let original = {
         let room = server.world().resource::<Room>();
         let round = room.round.as_ref().unwrap();

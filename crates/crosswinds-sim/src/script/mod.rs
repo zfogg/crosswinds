@@ -4,7 +4,10 @@ use crate::MATCH_TICK_HZ;
 
 pub mod checks;
 mod look;
-pub use look::{AimPose, CAMERA_FOCUS_HEIGHT, LookAngles, YAW_SPEED, clip_boom};
+pub use look::{
+    AimPose, CAMERA_FOCUS_HEIGHT, LookAngles, YAW_SPEED, camera_distance, clip_boom, scroll_zoom,
+    shoulder_offset,
+};
 mod objective;
 pub use objective::{Goal, Objective, ObjectiveInput, ObjectiveView, Target};
 mod playback;

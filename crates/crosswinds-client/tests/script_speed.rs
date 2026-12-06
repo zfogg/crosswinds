@@ -116,18 +116,21 @@ mod batches {
             "--script",
             "speed: uncapped|2|wait: player=self: mana: < 335 timeout=1",
         ];
-        for (team, roles) in [
-            ("friend", &["jungler", "mid", "support", "adc"][..]),
-            ("foe", &["top", "jungler", "mid", "support", "adc"][..]),
+        let sable = "2|wait: player=self: mana: < 335 timeout=1|sleep: 0.3";
+        let brann = "2|wait: player=self: mana: < 255 timeout=1|sleep: 0.3";
+        let ione = "2|wait: player=self: mana: < 400 timeout=1|sleep: 0.3";
+        for (team, role, script) in [
+            ("friend", "jungler", brann),
+            ("friend", "mid", ione),
+            ("friend", "support", brann),
+            ("friend", "adc", sable),
+            ("foe", "top", sable),
+            ("foe", "jungler", sable),
+            ("foe", "mid", sable),
+            ("foe", "support", sable),
+            ("foe", "adc", sable),
         ] {
-            for role in roles {
-                args.extend([
-                    "--script-for-player",
-                    team,
-                    role,
-                    "2|wait: player=self: mana: < 335 timeout=1|sleep: 0.3",
-                ]);
-            }
+            args.extend(["--script-for-player", team, role, script]);
         }
         let result = headless(&args);
         assert!(result.status.success(), "{result:?}");

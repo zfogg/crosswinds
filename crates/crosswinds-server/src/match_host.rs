@@ -72,12 +72,15 @@ impl LiveRound {
         })
     }
 
-    pub fn end_script(&mut self, message: String) {
-        if let Some(owner) = self.script_owner() {
-            self.script_feedback
-                .push((owner, message, ScriptExit::None));
+    pub fn end_script(&mut self, message: String, apply_exit: bool) {
+        if let Some((owner, batch)) = self.script.take() {
+            let exit = if apply_exit {
+                batch.requested_exit()
+            } else {
+                ScriptExit::None
+            };
+            self.script_feedback.push((owner, message, exit));
         }
-        self.script = None;
         self.script_rate = 1.0;
     }
 

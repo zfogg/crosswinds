@@ -281,6 +281,7 @@ struct AttackWindup {
     duration: f32,
     remaining: f32,
     direction: Vec3,
+    point: Option<Vec3>,
 }
 
 impl AttackWindup {
@@ -297,18 +298,19 @@ impl AttackWindup {
             duration,
             remaining: duration,
             direction: actor.aim_direction,
+            point: actor.aim_position,
         });
         actor.attack_cooldown = duration + BASIC_ATTACK_RECOVERY_SECONDS;
         true
     }
 
-    fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Vec3> {
+    fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
         let attack = pending.as_mut()?;
         attack.remaining -= dt;
         if attack.remaining > 0.0 {
             return None;
         }
-        pending.take().map(|attack| attack.direction)
+        pending.take()
     }
 }
 
@@ -657,7 +659,12 @@ impl MatchState {
             }
             return;
         }
-        if let Some(direction) = AttackWindup::advance(&mut actor.pending_attack, dt) {
+        if let Some(attack) = AttackWindup::advance(&mut actor.pending_attack, dt) {
+            let direction = if actor.definition.id == HeroId::Brann {
+                attack.direction
+            } else {
+                Bolt::direction_to(actor.position, attack.point, attack.direction)
+            };
             self.release_attack(id, direction);
         }
     }
