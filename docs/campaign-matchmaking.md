@@ -37,6 +37,47 @@ For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database
 
 The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates both teams' hidden ratings in the same transaction.
 
+## Campaign accounts
+
+Set `CROSSWINDS_PLAYFAB_TITLE_ID` on both the client and the matchmaker. Set
+`CROSSWINDS_PLAYFAB_SECRET_KEY` only on the matchmaker. The standalone build can
+register, sign in, and request a password reset with PlayFab. In Campaign, use
+**Keep existing Campaign progress** on the first sign-in to claim the profile on
+that installation. A claimed profile keeps its rating and match history. You
+can change the display name from the account panel. The numeric part of the
+handle stays the same.
+
+The matchmaker expects account sessions by default. During a staged deployment,
+run it with `--allow-legacy-credentials` to let older clients into the queue while
+players move to accounts. Turn that flag off at cutover. Players can still claim
+their original profile after cutover while its installation credential is
+retained. Private room invitations and offline Bot Match work without a Campaign
+account.
+
+### Steam test build
+
+Build the client with `cargo build --release -p crosswinds-client --features steam`.
+Configure the Steam add-on for the same PlayFab title with the game's Steam App
+ID and publisher key, and launch the build through Steam. The Steam client and
+PlayFab configuration must both refer to the same app. The publisher key
+belongs in PlayFab's configuration.
+
+Before enabling Steam sign-in for players, run through these flows with test
+accounts and a test matchmaker:
+
+1. Choose **Sign in with Steam** on an unlinked account. Confirm the client asks
+   whether to link or create. Create a profile, add an email sign-in from the
+   account panel, then sign out and verify the email retrieves the same handle.
+2. Use a second unlinked Steam account to link an existing standalone profile.
+   Sign out and back in first with Steam and then with email. Check that both
+   methods show the same handle, rating, and history. Attempt to link a Steam
+   account that already belongs to another profile and verify both links survive.
+3. Join the same Campaign party from a standalone client and a Steam client
+   with identical display names. Check that the handles differ in hero select
+   and on the scoreboard. Accept, reconnect to the same seat, and finish the
+   match. Verify one result was recorded and that two sessions for one account
+   cannot claim separate seats.
+
 ## Replay queue arrivals
 
 `crosswinds-matchmaker replay arrivals.json` accepts an array of tickets. Each ticket has an `id` UUID, a `queued_at` timestamp in seconds, and a `players` array. A single player is a solo ticket. Two to five players in one ticket are a party.

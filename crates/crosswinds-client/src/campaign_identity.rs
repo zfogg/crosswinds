@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 use crate::campaign_api;
 
+#[cfg(feature = "steam")]
+mod steam;
+
 pub(crate) enum Action {
     SignIn {
         email: String,
@@ -28,6 +31,22 @@ pub(crate) enum Action {
     },
     Rename(String),
     SignOut,
+    #[cfg(feature = "steam")]
+    SteamSignIn {
+        create: bool,
+        claim: bool,
+    },
+    #[cfg(feature = "steam")]
+    LinkSteam {
+        email: String,
+        password: String,
+        claim: bool,
+    },
+    #[cfg(feature = "steam")]
+    AddStandalone {
+        email: String,
+        password: String,
+    },
 }
 
 enum Update {
@@ -35,6 +54,12 @@ enum Update {
     Renamed(PlayerProfile),
     SignedOut,
     RecoverySent,
+    #[cfg(feature = "steam")]
+    SteamUnlinked,
+    #[cfg(feature = "steam")]
+    SteamSignedIn(AccountSession, String),
+    #[cfg(feature = "steam")]
+    StandaloneAdded,
 }
 
 #[derive(Resource, Default)]
@@ -43,6 +68,10 @@ pub(crate) struct Identity {
     pending: Option<Mutex<mpsc::Receiver<Result<Update, String>>>>,
     pub(crate) opened: bool,
     pub(crate) notice: String,
+    #[cfg(feature = "steam")]
+    pub(crate) steam_unlinked: bool,
+    #[cfg(feature = "steam")]
+    steam_session_ticket: Option<String>,
 }
 
 impl Identity {
@@ -68,9 +97,19 @@ impl Identity {
         self.pending.is_some()
     }
 
+    #[cfg(feature = "steam")]
+    pub(crate) fn can_add_standalone(&self) -> bool {
+        self.steam_session_ticket.is_some()
+    }
+
     pub(crate) fn expire(&mut self) {
         self.session = None;
         self.opened = false;
+        #[cfg(feature = "steam")]
+        {
+            self.steam_session_ticket = None;
+            self.steam_unlinked = false;
+        }
         self.notice = "Your Campaign session expired. Sign in again.".into();
     }
 
@@ -79,11 +118,24 @@ impl Identity {
             return;
         }
         let token = self.token().map(str::to_owned);
+        #[cfg(feature = "steam")]
+        let steam_session_ticket = if matches!(action, Action::AddStandalone { .. }) {
+            self.steam_session_ticket.clone()
+        } else {
+            None
+        };
         let (sender, receiver) = mpsc::channel();
         self.pending = Some(Mutex::new(receiver));
         self.notice = "Contacting Campaign accounts…".into();
         std::thread::spawn(move || {
-            let result = AccountClient::configured().and_then(|client| client.run(action, token));
+            let result = AccountClient::configured().and_then(|client| {
+                client.run(
+                    action,
+                    token,
+                    #[cfg(feature = "steam")]
+                    steam_session_ticket,
+                )
+            });
             let _ = sender.send(result);
         });
     }
@@ -105,6 +157,11 @@ impl Identity {
             Ok(Update::SignedIn(session)) => {
                 self.session = Some(session);
                 self.opened = false;
+                #[cfg(feature = "steam")]
+                {
+                    self.steam_session_ticket = None;
+                    self.steam_unlinked = false;
+                }
             }
             Ok(Update::Renamed(profile)) => {
                 if let Some(session) = &mut self.session {
@@ -115,9 +172,32 @@ impl Identity {
             Ok(Update::SignedOut) => {
                 self.session = None;
                 self.opened = false;
+                #[cfg(feature = "steam")]
+                {
+                    self.steam_session_ticket = None;
+                    self.steam_unlinked = false;
+                }
             }
             Ok(Update::RecoverySent) => {
                 self.notice = "Check your inbox for recovery instructions.".into();
+            }
+            #[cfg(feature = "steam")]
+            Ok(Update::SteamUnlinked) => {
+                self.steam_unlinked = true;
+                self.notice =
+                    "Link an existing Crosswinds account or create one with Steam.".into();
+            }
+            #[cfg(feature = "steam")]
+            Ok(Update::SteamSignedIn(session, ticket)) => {
+                self.session = Some(session);
+                self.steam_session_ticket = Some(ticket);
+                self.steam_unlinked = false;
+                self.opened = false;
+            }
+            #[cfg(feature = "steam")]
+            Ok(Update::StandaloneAdded) => {
+                self.steam_session_ticket = None;
+                self.notice = "You can now sign in with your email and password.".into();
             }
             Err(message) => self.notice = message,
         }
@@ -142,6 +222,23 @@ struct PlayFabData {
     session_ticket: Option<String>,
 }
 
+enum ProviderFailure {
+    Transport,
+    Response,
+    Rejected(Option<String>),
+}
+
+impl ProviderFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Transport => "Could not reach PlayFab. Try again.",
+            Self::Response => "PlayFab returned an invalid response.",
+            Self::Rejected(code) => provider_message(code.as_deref()),
+        }
+        .into()
+    }
+}
+
 impl AccountClient {
     fn configured() -> Result<Self, String> {
         let title = std::env::var("CROSSWINDS_PLAYFAB_TITLE_ID").unwrap_or_default();
@@ -163,30 +260,47 @@ impl AccountClient {
     }
 
     fn playfab(&self, operation: &str, data: Value) -> Result<PlayFabData, String> {
-        let mut response = self
-            .agent
-            .post(format!(
-                "https://{}.playfabapi.com/Client/{operation}",
-                self.title
-            ))
+        self.provider_request(operation, data, None)
+            .map_err(ProviderFailure::message)
+    }
+
+    fn provider_request(
+        &self,
+        operation: &str,
+        data: Value,
+        ticket: Option<&str>,
+    ) -> Result<PlayFabData, ProviderFailure> {
+        let mut request = self.agent.post(format!(
+            "https://{}.playfabapi.com/Client/{operation}",
+            self.title
+        ));
+        if let Some(ticket) = ticket {
+            request = request.header("X-Authorization", ticket);
+        }
+        let mut response = request
             .send_json(data)
-            .map_err(|_| "Could not reach PlayFab. Try again.".to_owned())?;
+            .map_err(|_| ProviderFailure::Transport)?;
         let status = response.status();
         let reply: PlayFabReply = response
             .body_mut()
             .with_config()
             .limit(64 * 1024)
             .read_json()
-            .map_err(|_| "PlayFab returned an invalid response.".to_owned())?;
+            .map_err(|_| ProviderFailure::Response)?;
         if status.is_success()
             && let Some(data) = reply.data
         {
             return Ok(data);
         }
-        Err(provider_message(reply.error.as_deref()).into())
+        Err(ProviderFailure::Rejected(reply.error))
     }
 
-    fn run(&self, action: Action, token: Option<String>) -> Result<Update, String> {
+    fn run(
+        &self,
+        action: Action,
+        token: Option<String>,
+        #[cfg(feature = "steam")] steam_session_ticket: Option<String>,
+    ) -> Result<Update, String> {
         match action {
             Action::SignIn {
                 email,
@@ -229,6 +343,20 @@ impl AccountClient {
                     Err(account_failure(response))
                 }
             }
+            #[cfg(feature = "steam")]
+            Action::SteamSignIn { create, claim } => self.steam_sign_in(create, claim),
+            #[cfg(feature = "steam")]
+            Action::LinkSteam {
+                email,
+                password,
+                claim,
+            } => self.link_steam(&email, &password, claim),
+            #[cfg(feature = "steam")]
+            Action::AddStandalone { email, password } => {
+                let ticket = steam_session_ticket
+                    .ok_or_else(|| "Sign in with Steam to add an email address.".to_owned())?;
+                self.add_standalone(&email, &password, &ticket)
+            }
         }
     }
 
@@ -239,6 +367,11 @@ impl AccountClient {
         claim: bool,
         register: bool,
     ) -> Result<Update, String> {
+        let ticket = self.email_ticket(&email, &password, register)?;
+        self.exchange(ticket, claim).map(Update::SignedIn)
+    }
+
+    fn email_ticket(&self, email: &str, password: &str, register: bool) -> Result<String, String> {
         let mut data = json!({"TitleId": self.title, "Email": email.trim(), "Password": password});
         let operation = if register {
             data["RequireBothUsernameAndEmail"] = false.into();
@@ -246,14 +379,10 @@ impl AccountClient {
         } else {
             "LoginWithEmailAddress"
         };
-        let ticket = self
-            .playfab(operation, data)?
-            .session_ticket
-            .ok_or_else(|| "PlayFab did not return a sign-in ticket.".to_owned())?;
-        self.exchange(ticket, claim)
+        self.playfab(operation, data)?.ticket()
     }
 
-    fn exchange(&self, ticket: String, claim: bool) -> Result<Update, String> {
+    fn exchange(&self, ticket: String, claim: bool) -> Result<AccountSession, String> {
         let legacy_credential = if claim {
             Some(
                 campaign_api::existing_credential()
@@ -274,7 +403,15 @@ impl AccountClient {
                 legacy_credential,
             })
             .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
-        decode(response).map(Update::SignedIn)
+        decode(response)
+    }
+}
+
+impl PlayFabData {
+    fn ticket(self) -> Result<String, String> {
+        self.session_ticket
+            .filter(|ticket| !ticket.is_empty())
+            .ok_or_else(|| "PlayFab did not return a sign-in ticket.".to_owned())
     }
 }
 

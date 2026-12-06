@@ -22,6 +22,17 @@ pub(super) struct Form {
     display_name: String,
     claim: bool,
     has_installation: bool,
+    #[cfg(feature = "steam")]
+    adding_standalone: bool,
+}
+
+impl Form {
+    fn editing_standalone(&self, _identity: &Identity) -> bool {
+        #[cfg(feature = "steam")]
+        return self.adding_standalone && _identity.can_add_standalone();
+        #[cfg(not(feature = "steam"))]
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -79,6 +90,16 @@ pub(super) enum Control {
     SignOut,
     PrivateRoom,
     Back,
+    #[cfg(feature = "steam")]
+    SteamSignIn,
+    #[cfg(feature = "steam")]
+    SteamCreate,
+    #[cfg(feature = "steam")]
+    SteamLink,
+    #[cfg(feature = "steam")]
+    AddStandalone,
+    #[cfg(feature = "steam")]
+    SaveStandalone,
 }
 
 impl Control {
@@ -88,10 +109,20 @@ impl Control {
             Self::Edit(Field::DisplayName) | Self::Rename | Self::SignOut => signed_in,
             Self::Claim => !signed_in && form.has_installation,
             Self::Back | Self::PrivateRoom => true,
-            Self::Edit(Field::Email | Field::Password)
-            | Self::SignIn
-            | Self::Register
-            | Self::Recover => !signed_in,
+            Self::Edit(Field::Email | Field::Password) => {
+                !signed_in || form.editing_standalone(identity)
+            }
+            Self::SignIn | Self::Register | Self::Recover => !signed_in,
+            #[cfg(feature = "steam")]
+            Self::SteamSignIn => !signed_in && !identity.steam_unlinked,
+            #[cfg(feature = "steam")]
+            Self::SteamCreate | Self::SteamLink => !signed_in && identity.steam_unlinked,
+            #[cfg(feature = "steam")]
+            Self::AddStandalone => {
+                signed_in && identity.can_add_standalone() && !form.adding_standalone
+            }
+            #[cfg(feature = "steam")]
+            Self::SaveStandalone => signed_in && form.editing_standalone(identity),
         }
     }
 
@@ -108,6 +139,16 @@ impl Control {
             Self::PrivateRoom => "Join a private room".into(),
             Self::Back if identity.profile().is_some() => "Back to queue".into(),
             Self::Back => "Back".into(),
+            #[cfg(feature = "steam")]
+            Self::SteamSignIn => "Sign in with Steam".into(),
+            #[cfg(feature = "steam")]
+            Self::SteamCreate => "Create account with Steam".into(),
+            #[cfg(feature = "steam")]
+            Self::SteamLink => "Link existing Crosswinds account".into(),
+            #[cfg(feature = "steam")]
+            Self::AddStandalone => "Add email sign-in".into(),
+            #[cfg(feature = "steam")]
+            Self::SaveStandalone => "Save email sign-in".into(),
         }
     }
 }
@@ -173,6 +214,16 @@ pub(super) fn spawn(mut commands: Commands, mut form: ResMut<Form>, identity: Re
                     Control::SignIn,
                     Control::Register,
                     Control::Recover,
+                    #[cfg(feature = "steam")]
+                    Control::SteamSignIn,
+                    #[cfg(feature = "steam")]
+                    Control::SteamLink,
+                    #[cfg(feature = "steam")]
+                    Control::SteamCreate,
+                    #[cfg(feature = "steam")]
+                    Control::AddStandalone,
+                    #[cfg(feature = "steam")]
+                    Control::SaveStandalone,
                     Control::Edit(Field::DisplayName),
                     Control::Rename,
                     Control::SignOut,
@@ -253,6 +304,12 @@ pub(super) fn input(
         action = Some(Control::Back);
     } else if keys.just_pressed(KeyCode::Enter) && action.is_none() {
         action = match focused {
+            #[cfg(feature = "steam")]
+            Some(Control::Edit(Field::Email | Field::Password))
+                if form.editing_standalone(&identity) =>
+            {
+                Some(Control::SaveStandalone)
+            }
             Some(Control::Edit(Field::Email | Field::Password)) => Some(Control::SignIn),
             Some(Control::Edit(Field::DisplayName)) => Some(Control::Rename),
             other => other,
@@ -283,6 +340,9 @@ pub(super) fn input(
         events.clear();
     }
     let Some(action) = action else { return };
+    if !action.shown(&identity, &form) {
+        return;
+    }
     match action {
         Control::PrivateRoom => {
             form.password.clear();
@@ -290,6 +350,10 @@ pub(super) fn input(
         }
         Control::Back => {
             form.password.clear();
+            #[cfg(feature = "steam")]
+            {
+                form.adding_standalone = false;
+            }
             if identity.profile().is_some() {
                 identity.opened = false;
             } else {
@@ -324,6 +388,38 @@ pub(super) fn input(
         }),
         Control::Rename => identity.start(Action::Rename(form.display_name.clone())),
         Control::SignOut => identity.start(Action::SignOut),
+        #[cfg(feature = "steam")]
+        Control::SteamSignIn | Control::SteamCreate => {
+            form.password.clear();
+            identity.start(Action::SteamSignIn {
+                create: matches!(action, Control::SteamCreate),
+                claim: form.claim,
+            });
+        }
+        #[cfg(feature = "steam")]
+        Control::AddStandalone if !identity.busy() => {
+            form.adding_standalone = true;
+            form.email.clear();
+            form.password.clear();
+        }
+        #[cfg(feature = "steam")]
+        Control::SteamLink | Control::SaveStandalone if !identity.busy() => {
+            if form.email.trim().is_empty() || form.password.is_empty() {
+                identity.notice = "Enter your email and password.".into();
+                return;
+            }
+            let email = form.email.clone();
+            let password = std::mem::take(&mut form.password);
+            identity.start(if matches!(action, Control::SteamLink) {
+                Action::LinkSteam {
+                    email,
+                    password,
+                    claim: form.claim,
+                }
+            } else {
+                Action::AddStandalone { email, password }
+            });
+        }
         _ => {}
     }
 }

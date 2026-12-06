@@ -3148,6 +3148,7 @@ dependencies = [
  "ron",
  "serde",
  "serde_json",
+ "steamworks",
  "ureq",
  "uuid",
  "wgpu",
