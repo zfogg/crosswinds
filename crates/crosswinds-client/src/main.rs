@@ -32,6 +32,7 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod practice;
 mod renderer;
 mod reticle;
 mod scenery;
@@ -177,6 +178,7 @@ fn main() -> AppExit {
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
         team_hud::TeamHud,
+        practice::Practice,
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(screenshots)

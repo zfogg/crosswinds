@@ -20,6 +20,7 @@ mod commands;
 mod decks;
 mod hit_geometry;
 mod objectives;
+mod practice;
 pub use combat_body::{
     AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
 };
@@ -44,6 +45,7 @@ pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
+pub use practice::PracticeDrill;
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use projectiles::{ProjectileFrame, ProjectileImpact};

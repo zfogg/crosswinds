@@ -56,6 +56,48 @@ enum Page {
     Scripts,
 }
 
+#[derive(Clone, Copy, Default)]
+enum EventFilter {
+    #[default]
+    All,
+    Combat,
+    Movement,
+}
+
+impl EventFilter {
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Combat,
+            Self::Combat => Self::Movement,
+            Self::Movement => Self::All,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All actions",
+            Self::Combat => "Combat",
+            Self::Movement => "Movement",
+        }
+    }
+
+    fn accepts(self, row: &str) -> bool {
+        let action = row
+            .split_once("  Tick ")
+            .and_then(|(_, tail)| tail.split_once("  "))
+            .map_or(row, |(_, action)| action);
+        match self {
+            Self::All => true,
+            Self::Combat => ["Cast ", "Basic attack", "Rank up ", "Ability "]
+                .iter()
+                .any(|prefix| action.starts_with(prefix)),
+            Self::Movement => ["Move", "Face ", "Aim "]
+                .iter()
+                .any(|prefix| action.starts_with(prefix)),
+        }
+    }
+}
+
 #[derive(Default, Resource)]
 struct Panel {
     page: Page,
@@ -67,6 +109,7 @@ struct Panel {
     source: String,
     status: String,
     rebuild: bool,
+    filter: EventFilter,
 }
 
 struct SavedScript {
@@ -119,6 +162,8 @@ enum ButtonAction {
     Paste,
     Pick(usize),
     Run,
+    Filter,
+    ReplayRow(usize),
 }
 
 fn enter(mut panel: ResMut<Panel>, game: Res<Game>, seats: Res<ScriptSeats>) {
@@ -198,6 +243,12 @@ fn interact(
         if keys.just_pressed(KeyCode::KeyE) {
             action = Some(ButtonAction::Export);
         }
+        if keys.just_pressed(KeyCode::KeyF) {
+            action = Some(ButtonAction::Filter);
+        }
+        if keys.just_pressed(KeyCode::Enter) {
+            action = Some(ButtonAction::ReplayRow(0));
+        }
     } else if panel.page == Page::Scripts {
         if keys.just_pressed(KeyCode::KeyV) {
             action = Some(ButtonAction::Paste);
@@ -229,6 +280,23 @@ fn interact(
             ButtonAction::Back => {
                 panel.page = Page::Debug;
                 panel.status.clear();
+            }
+            ButtonAction::Filter => {
+                panel.filter = panel.filter.next();
+                panel.offset = 0;
+                panel.previous_count = 0;
+            }
+            ButtonAction::ReplayRow(index) => {
+                let tick = visible_rows(&panel, &history)
+                    .nth(index)
+                    .and_then(action_tick);
+                panel.status = if online.round.is_some() {
+                    "Replay jumps are available for offline recordings.".into()
+                } else if let Some(tick) = tick.filter(|tick| history.stage_tick(*tick)) {
+                    format!("Opening playback at tick {tick}...")
+                } else {
+                    "That event is outside the current offline recording.".into()
+                };
             }
             ButtonAction::Export => {
                 panel.status = if online.round.is_some() {
@@ -318,7 +386,7 @@ fn interact(
     }
     if scroll != 0 && panel.page != Page::Debug {
         let count = if panel.page == Page::History {
-            history.rows.get(&panel.actor).map_or(0, Vec::len)
+            filtered_rows(&panel, &history).count()
         } else {
             panel.files.len()
         };
@@ -385,21 +453,41 @@ fn draw(
                 root.spawn(toolbar()).with_children(|row| {
                     modal::button(row, ButtonAction::PreviousActor, "< Player");
                     modal::button(row, ButtonAction::NextActor, "Player >");
+                    modal::button(
+                        row,
+                        ButtonAction::Filter,
+                        &format!("{}  F", panel.filter.label()),
+                    );
                 });
-                root.spawn((
-                    HistoryText::Rows,
-                    Text::default(),
-                    TextLayout {
-                        linebreak: LineBreak::NoWrap,
-                        ..default()
-                    },
-                    modal::font(13.0),
-                    Node {
-                        min_height: Val::Px(145.0),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                ));
+                if history.has_recording() {
+                    root.spawn((
+                        Text::new("Select a row to replay from that tick"),
+                        modal::font(12.0),
+                        TextColor(modal::SECONDARY),
+                    ));
+                }
+                for index in 0..ACTION_ROWS {
+                    root.spawn((
+                        ButtonAction::ReplayRow(index),
+                        bevy::ui_widgets::Button,
+                        Hovered::default(),
+                        HistoryRow(index),
+                        BackgroundColor(crate::ui_style::SURFACE),
+                        Node {
+                            display: Display::None,
+                            min_height: Val::Px(20.0),
+                            padding: UiRect::horizontal(Val::Px(7.0)),
+                            border_radius: BorderRadius::all(Val::Px(5.0)),
+                            ..default()
+                        },
+                    ))
+                    .with_child((
+                        HistoryText::Row(index),
+                        Text::default(),
+                        modal::font(13.0),
+                    ));
+                }
+                root.spawn((HistoryText::Empty, Text::default(), modal::font(13.0)));
                 root.spawn((
                     HistoryText::Count,
                     Text::default(),
@@ -479,47 +567,80 @@ fn toolbar() -> Node {
 
 #[derive(Component)]
 enum HistoryText {
-    Rows,
+    Row(usize),
+    Empty,
     Count,
+}
+
+#[derive(Component)]
+struct HistoryRow(usize);
+
+fn filtered_rows<'a>(
+    panel: &Panel,
+    history: &'a History,
+) -> impl DoubleEndedIterator<Item = &'a str> + use<'a> {
+    let filter = panel.filter;
+    history
+        .rows
+        .get(&panel.actor)
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(move |row| filter.accepts(row))
+}
+
+fn visible_rows<'a>(
+    panel: &Panel,
+    history: &'a History,
+) -> impl Iterator<Item = &'a str> + use<'a> {
+    filtered_rows(panel, history)
+        .rev()
+        .skip(panel.offset)
+        .take(ACTION_ROWS)
+}
+
+fn action_tick(row: &str) -> Option<usize> {
+    row.split_once("  Tick ")?
+        .1
+        .split_once("  ")?
+        .0
+        .parse()
+        .ok()
 }
 
 fn refresh_history(
     mut panel: ResMut<Panel>,
     history: Res<History>,
     mut labels: Query<(&HistoryText, &mut Text)>,
+    mut buttons: Query<(&HistoryRow, &mut Node)>,
 ) {
     if panel.page != Page::History {
         return;
     }
-    let rows = history
-        .rows
-        .get(&panel.actor)
-        .map_or(&[][..], Vec::as_slice);
+    let count = filtered_rows(&panel, &history).count();
     if panel.offset > 0 {
-        panel.offset = (panel.offset + rows.len().saturating_sub(panel.previous_count))
-            .min(rows.len().saturating_sub(ACTION_ROWS));
+        panel.offset = (panel.offset + count.saturating_sub(panel.previous_count))
+            .min(count.saturating_sub(ACTION_ROWS));
     }
-    panel.previous_count = rows.len();
-    let newest = rows
-        .iter()
-        .rev()
-        .skip(panel.offset)
-        .take(ACTION_ROWS)
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    let text = if newest.is_empty() {
-        "No actions recorded for this player.".into()
-    } else {
-        newest.join("\n")
-    };
-    let count = format!("{} actions / Newest first", rows.len());
+    panel.previous_count = count;
+    let newest = visible_rows(&panel, &history).collect::<Vec<_>>();
+    for (row, mut node) in &mut buttons {
+        node.display = if row.0 < newest.len() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    let count = format!("{count} actions / Newest first");
     for (label, mut target) in &mut labels {
-        let value = match label {
-            HistoryText::Rows => &text,
+        let value = match *label {
+            HistoryText::Row(index) => newest.get(index).copied().unwrap_or(""),
+            HistoryText::Empty if newest.is_empty() => "No actions recorded for this player.",
+            HistoryText::Empty => "",
             HistoryText::Count => &count,
         };
-        if target.0 != *value {
-            target.0.clone_from(value);
+        if target.0 != value {
+            target.0 = value.into();
         }
     }
 }
@@ -529,6 +650,14 @@ mod tests {
     use super::*;
     use bevy::state::app::StatesPlugin;
     use crosswinds_sim::{HeroId, MatchState};
+
+    #[test]
+    fn history_filters_keep_replay_ticks() {
+        let row = "2026-12-06T00:00:00Z  Tick 38  Cast SablePiercingShot";
+        assert!(EventFilter::Combat.accepts(row));
+        assert!(!EventFilter::Movement.accepts(row));
+        assert_eq!(action_tick(row), Some(38));
+    }
 
     #[test]
     fn history_defaults_to_the_local_hero_and_updates_the_selected_hero() {
@@ -564,13 +693,23 @@ mod tests {
             Page::History as u8
         );
         let text = |app: &mut App| {
-            app.world_mut()
+            let mut rows: Vec<_> = app
+                .world_mut()
                 .query::<(&HistoryText, &Text)>()
                 .iter(app.world())
-                .find_map(|(label, text)| {
-                    matches!(label, HistoryText::Rows).then(|| text.0.clone())
+                .filter_map(|(label, text)| {
+                    if let HistoryText::Row(index) = label {
+                        Some((*index, text.as_str()))
+                    } else {
+                        None
+                    }
                 })
-                .unwrap()
+                .collect();
+            rows.sort_unstable_by_key(|&(index, _)| index);
+            rows.into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         assert!(text(&mut app).contains("local attack"));
         app.world_mut().resource_mut::<History>().observe_action(

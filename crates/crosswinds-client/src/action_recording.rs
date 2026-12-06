@@ -7,6 +7,7 @@ use std::{
 use bevy::{
     input::ButtonState,
     prelude::*,
+    tasks::{Task, block_on, poll_once},
     window::{PrimaryWindow, WindowEvent},
 };
 use chrono::{DateTime, Utc};
@@ -143,6 +144,7 @@ pub(crate) struct History {
     pub(crate) rows: BTreeMap<u8, Vec<String>>,
     pub(crate) revision: u64,
     pending: Option<Tape>,
+    seek: Option<Task<IndexedReplay>>,
     playback: VecDeque<RecordedFrame>,
     pub(crate) replaying: bool,
     #[cfg(debug_assertions)]
@@ -152,6 +154,31 @@ pub(crate) struct History {
     online_tick: u64,
     online_event: Option<(u64, u16)>,
     online_positions: BTreeMap<u8, ([f32; 3], Option<crosswinds_protocol::AbilitySlot>)>,
+}
+
+struct IndexedReplay {
+    game: MatchState,
+    look: ShoulderLook,
+    playback: VecDeque<RecordedFrame>,
+    elapsed_ticks: usize,
+}
+
+#[cfg(debug_assertions)]
+fn replay_from(tape: Tape, tick: usize) -> IndexedReplay {
+    let mut game = MatchState::new(tape.hero);
+    let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
+    let mut playback = VecDeque::from(tape.frames);
+    let elapsed_ticks = tick.saturating_sub(1).min(playback.len());
+    for record in playback.drain(..elapsed_ticks) {
+        look = record.frame.look;
+        game.step(record.frame.commands);
+    }
+    IndexedReplay {
+        game,
+        look,
+        playback,
+        elapsed_ticks,
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -164,7 +191,24 @@ pub(crate) struct ReplayStatus {
 
 impl History {
     pub(crate) fn stage(&mut self, tape: Tape) {
+        self.seek = None;
         self.pending = Some(tape);
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn stage_tick(&mut self, tick: usize) -> bool {
+        let Some(tape) = self
+            .tape
+            .as_ref()
+            .filter(|tape| (1..=tape.frames.len()).contains(&tick))
+        else {
+            return false;
+        };
+        let tape = tape.clone();
+        self.seek = Some(
+            bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { replay_from(tape, tick) }),
+        );
+        true
     }
 
     pub(crate) fn capture(
@@ -420,20 +464,39 @@ fn start(
     if matches!(*screen.get(), Screen::Loading | Screen::LoadFailed) {
         return;
     }
-    let Some(tape) = history.pending.take() else {
+    if !matches!(
+        screen.get(),
+        Screen::DebugTitle | Screen::DebugMatch | Screen::DebugResults
+    ) {
+        history.seek = None;
+    }
+    let (playback, _elapsed_ticks) = if let Some(tape) = history.pending.take() {
+        info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
+        reset_bot_match(tape.hero, &mut game, &mut look, &mut previous);
+        (tape.frames.into(), 0)
+    } else if let Some(task) = &mut history.seek
+        && let Some(replay) = block_on(poll_once(task))
+    {
+        history.seek = None;
+        game.0 = replay.game;
+        *look = replay.look;
+        *previous = crate::positions(&game.0);
+        (replay.playback, replay.elapsed_ticks)
+    } else {
         return;
     };
-    info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
-    reset_bot_match(tape.hero, &mut game, &mut look, &mut previous);
     *input = PlayerInput::default();
     *seats = ScriptSeats::default();
     history.queued.clear();
     history.native_match = false;
-    history.playback = tape.frames.into();
+    history.playback = playback;
     history.replaying = true;
     #[cfg(debug_assertions)]
     {
-        history.replay_status = ReplayStatus::default();
+        history.replay_status = ReplayStatus {
+            tick: _elapsed_ticks as u64,
+            ..default()
+        };
     }
     next.set(Screen::Playing);
 }

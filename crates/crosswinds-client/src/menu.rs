@@ -61,6 +61,7 @@ enum Action {
     Online,
     Title,
     Play(HeroId),
+    Try(HeroId),
     OpenEscMenu,
     Debug,
     Resume,
@@ -77,7 +78,7 @@ impl Action {
             Self::Online => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
             Self::Title => Screen::Title,
-            Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
+            Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
             Self::Debug if screen == Screen::Title => Screen::DebugTitle,
             Self::Debug if screen == Screen::Results => Screen::DebugResults,
@@ -162,6 +163,11 @@ fn show_menu(
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
                 let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
                 actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
+                let name = hero
+                    .name
+                    .split_once(',')
+                    .map_or(hero.name.as_str(), |(name, _)| name);
+                actions.push((Action::Try(hero.id), "", format!("Try {name}")));
             }
             actions.push((Action::Title, "Esc", "Back".into()));
             ("Choose a hero", "Lead Tide on Gale Reach.")
@@ -310,51 +316,68 @@ fn draw_menu(
             }
         });
     }
+    let (practice, actions): (Vec<_>, Vec<_>) = actions
+        .into_iter()
+        .filter(|(action, _, _)| !matches!(action, Action::Play(_)))
+        .partition(|(action, _, _)| matches!(action, Action::Try(_)));
+    if !practice.is_empty() {
+        panel.spawn(hero_picker::list()).with_children(|row| {
+            for (action, key, label) in practice {
+                menu_button(row, action, key, label);
+            }
+        });
+    }
     for (action, key, label) in actions {
-        if matches!(action, Action::Play(_)) {
-            continue;
-        }
-        let primary = matches!(
+        menu_button(panel, action, key, label);
+    }
+}
+
+fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, label: String) {
+    let primary = matches!(
+        action,
+        Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
+    );
+    let ink = if primary { style::INK } else { style::CREAM };
+    panel
+        .spawn((
+            Button,
+            Hovered::default(),
             action,
-            Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
-        );
-        let ink = if primary { style::INK } else { style::CREAM };
-        panel
-            .spawn((
-                Button,
-                Hovered::default(),
-                action,
-                Node {
-                    min_height: Val::Px(35.0),
-                    padding: UiRect::horizontal(Val::Px(11.0)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
+            Node {
+                min_height: Val::Px(35.0),
+                flex_grow: if matches!(action, Action::Try(_)) {
+                    1.0
+                } else {
+                    0.0
+                },
+                padding: UiRect::horizontal(Val::Px(11.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                ..default()
+            },
+            BackgroundColor(style::control_color(primary, false)),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Text::new(label),
+                TextColor(ink),
+                TextFont {
+                    font_size: FontSize::Px(17.0),
                     ..default()
                 },
-                BackgroundColor(style::control_color(primary, false)),
-            ))
-            .with_children(|row| {
+            ));
+            if !key.is_empty() {
                 row.spawn((
-                    Text::new(label),
-                    TextColor(ink),
+                    Text::new(key),
                     TextFont {
-                        font_size: FontSize::Px(17.0),
+                        font_size: FontSize::Px(14.0),
                         ..default()
                     },
+                    TextColor(ink),
                 ));
-                if !key.is_empty() {
-                    row.spawn((
-                        Text::new(key),
-                        TextFont {
-                            font_size: FontSize::Px(14.0),
-                            ..default()
-                        },
-                        TextColor(ink),
-                    ));
-                }
-            });
-    }
+            }
+        });
 }
 
 fn clear_menu(mut commands: Commands, roots: Query<Entity, With<Overlay>>) {
@@ -398,9 +421,10 @@ fn menu_input(
     ),
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
-    (mut online, mut queue): (
+    (mut online, mut queue, mut practice): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
+        Option<ResMut<crate::practice::PracticeSession>>,
     ),
 ) {
     if fade.blocks_input() {
@@ -444,6 +468,13 @@ fn menu_input(
             return;
         }
         Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
+        Action::Try(hero) => {
+            if let Some(practice) = &mut practice {
+                practice.begin(hero, &mut game);
+                *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+                *previous = positions(&game.0);
+            }
+        }
         Action::Title | Action::QueueAgain => {
             if let Some(session) = &mut online
                 && session.round.is_some()
