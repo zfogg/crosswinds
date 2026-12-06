@@ -12,6 +12,10 @@ fi
 status=0
 for updater in "$script_dir"/update-dotenv.*.sh; do
 	[ -f "$updater" ] || continue
-	sh "$updater" "$@" || status=$?
+	if [ -x "$updater" ]; then
+		"$updater" "$@" || status=$?
+	else
+		sh "$updater" "$@" || status=$?
+	fi
 done
 exit "$status"
