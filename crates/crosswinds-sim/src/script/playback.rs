@@ -824,6 +824,13 @@ mod tests {
                 .iter()
                 .any(|(actor, _)| actor.0 == 2)
         );
+        let pressed = batch.step(&game);
+        assert!(
+            !pressed
+                .commands
+                .iter()
+                .any(|(_, command)| matches!(command, MatchCommand::Cast { .. }))
+        );
         assert!(
             batch.step(&game).commands.iter().any(
                 |(actor, command)| actor.0 == 2 && matches!(command, MatchCommand::Cast { .. })
