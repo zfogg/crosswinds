@@ -14,10 +14,18 @@ use crate::menu::{MenuFade, Screen};
 pub(super) struct RoomOverlay;
 
 #[derive(Component)]
-pub(super) struct RoomStatus;
+pub(super) enum RoomLabel {
+    Status,
+    Ready,
+    Roster(Team, usize, RosterField),
+}
 
-#[derive(Component)]
-pub(super) struct RosterColumn(Team);
+#[derive(Clone, Copy)]
+pub(super) enum RosterField {
+    Seat,
+    Hero,
+    Readiness,
+}
 
 #[derive(Clone, Copy, Component)]
 pub(super) enum Control {
@@ -26,9 +34,6 @@ pub(super) enum Control {
     Ready,
     Leave,
 }
-
-#[derive(Component)]
-pub(super) struct ReadyLabel;
 
 type RoomButtons<'w, 's> = Query<
     'w,
@@ -42,17 +47,6 @@ type RoomButtons<'w, 's> = Query<
     ),
 >;
 
-pub(super) type RoomLabels<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static mut Text,
-        Has<RoomStatus>,
-        Option<&'static RosterColumn>,
-    ),
-    Or<(With<RoomStatus>, With<RosterColumn>, With<ReadyLabel>)>,
->;
-
 pub(super) fn update(
     mut commands: Commands,
     mut online: ResMut<Online>,
@@ -63,7 +57,7 @@ pub(super) fn update(
     ),
     (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
     roots: Query<Entity, With<RoomOverlay>>,
-    mut text: RoomLabels,
+    mut text: Query<(&RoomLabel, &mut Text)>,
     mut controls: RoomButtons,
 ) {
     if !matches!(screen.get(), Screen::OnlineRoom | Screen::OnlineLoading) {
@@ -98,61 +92,14 @@ pub(super) fn update(
     } else {
         online.status.clone()
     };
-    for (mut label, is_status, column) in &mut text {
-        if is_status {
-            label.set_if_neq(Text::new(status.clone()));
-            continue;
-        }
-        let Some(column) = column else {
-            label.set_if_neq(Text::new(if local.is_some_and(|seat| seat.ready) {
-                "Unready"
-            } else {
-                "Ready"
-            }));
-            continue;
+    for (label, mut text) in &mut text {
+        let value = match *label {
+            RoomLabel::Status => status.clone(),
+            RoomLabel::Ready if local.is_some_and(|seat| seat.ready) => "Unready".into(),
+            RoomLabel::Ready => "Ready".into(),
+            RoomLabel::Roster(team, slot, field) => roster_label(&online, team, slot, field),
         };
-        let Some(roster) = &online.roster else {
-            label.0.clear();
-            continue;
-        };
-        let mut seats = Vec::new();
-        for (i, seat) in roster
-            .seats
-            .iter()
-            .filter(|seat| seat.team == column.0)
-            .enumerate()
-        {
-            let hero = seat.hero.map_or("Choose a hero", hero_name);
-            let state = if seat.bot {
-                "Bot"
-            } else if !seat.connected {
-                "Open"
-            } else if seat.loaded {
-                "Loaded"
-            } else if seat.ready {
-                "Ready"
-            } else {
-                "Picking"
-            };
-            let name = if let Some(role) = TeamRole::ALL.get(i).filter(|_| online.managed) {
-                let role = role.label();
-                if Some(seat.player) == online.player {
-                    format!("{role} (you)")
-                } else {
-                    role.into()
-                }
-            } else if Some(seat.player) == online.player {
-                "You".into()
-            } else {
-                format!("Seat {}", i + 1)
-            };
-            seats.push(if !seat.connected && !seat.bot {
-                format!("{name}  /  {state}")
-            } else {
-                format!("{name}  /  {hero}  /  {state}")
-            });
-        }
-        label.set_if_neq(Text::new(seats.join("\n")));
+        text.set_if_neq(Text::new(value));
     }
     let allow_input = !fade.blocks_input();
     let mut leave = allow_input && keys.just_pressed(KeyCode::Escape);
@@ -206,6 +153,42 @@ pub(super) fn update(
     }
 }
 
+fn roster_label(online: &Online, team: Team, slot: usize, field: RosterField) -> String {
+    let Some(seat) = online
+        .roster
+        .as_ref()
+        .and_then(|room| room.seats.iter().filter(|seat| seat.team == team).nth(slot))
+    else {
+        return String::new();
+    };
+    match field {
+        RosterField::Seat => {
+            let is_local = Some(seat.player) == online.player;
+            if online.managed {
+                let role = TeamRole::ALL[slot].label();
+                if is_local {
+                    format!("{role} (you)")
+                } else {
+                    role.into()
+                }
+            } else if is_local {
+                "You".into()
+            } else {
+                format!("Seat {}", slot + 1)
+            }
+        }
+        RosterField::Hero if seat.connected || seat.bot => {
+            seat.hero.map_or("Choose a hero", hero_name).into()
+        }
+        RosterField::Hero => String::new(),
+        RosterField::Readiness if seat.bot => "Bot".into(),
+        RosterField::Readiness if !seat.connected => "Open".into(),
+        RosterField::Readiness if seat.loaded => "Loaded".into(),
+        RosterField::Readiness if seat.ready => "Ready".into(),
+        RosterField::Readiness => "Picking".into(),
+    }
+}
+
 fn hero_name(pick: HeroPick) -> &'static str {
     HeroDefinition::roster()
         .iter()
@@ -252,10 +235,12 @@ fn spawn(commands: &mut Commands, managed: bool) {
                     }),
                     font(30.0),
                 ));
-                panel.spawn((Text::new(""), RoomStatus, font(15.0)));
+                panel.spawn((Text::default(), RoomLabel::Status, font(15.0)));
                 panel
                     .spawn(Node {
+                        flex_wrap: FlexWrap::Wrap,
                         column_gap: Val::Px(24.0),
+                        row_gap: Val::Px(12.0),
                         ..default()
                     })
                     .with_children(|teams| {
@@ -266,13 +251,41 @@ fn spawn(commands: &mut Commands, managed: bool) {
                             teams
                                 .spawn(Node {
                                     flex_grow: 1.0,
+                                    flex_basis: Val::Px(312.0),
+                                    min_width: Val::Px(0.0),
                                     flex_direction: FlexDirection::Column,
                                     row_gap: Val::Px(5.0),
                                     ..default()
                                 })
                                 .with_children(|column| {
                                     column.spawn((Text::new(title), font(19.0), TextColor(color)));
-                                    column.spawn((Text::new(""), font(15.0), RosterColumn(team)));
+                                    column
+                                        .spawn(Node {
+                                            display: Display::Grid,
+                                            grid_template_columns: vec![
+                                                GridTrack::px(120.0),
+                                                GridTrack::flex(1.0),
+                                                GridTrack::px(64.0),
+                                            ],
+                                            column_gap: Val::Px(4.0),
+                                            row_gap: Val::Px(3.0),
+                                            ..default()
+                                        })
+                                        .with_children(|grid| {
+                                            for slot in 0..TeamRole::ALL.len() {
+                                                for field in [
+                                                    RosterField::Seat,
+                                                    RosterField::Hero,
+                                                    RosterField::Readiness,
+                                                ] {
+                                                    grid.spawn((
+                                                        Text::default(),
+                                                        font(15.0),
+                                                        RoomLabel::Roster(team, slot, field),
+                                                    ));
+                                                }
+                                            }
+                                        });
                                 });
                         }
                     });
@@ -307,7 +320,7 @@ fn spawn(commands: &mut Commands, managed: bool) {
                             .with_children(|button| {
                                 let mut text = button.spawn((Text::new(label), font(16.0)));
                                 if matches!(control, Control::Ready) {
-                                    text.insert(ReadyLabel);
+                                    text.insert(RoomLabel::Ready);
                                 }
                             });
                         }
