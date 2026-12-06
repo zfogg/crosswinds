@@ -23,6 +23,7 @@ pub(crate) enum Screen {
     OnlineLoading,
     Playing,
     EscMenu,
+    LeaveConfirm,
     MatchSettings,
     DebugTitle,
     DebugMatch,
@@ -36,6 +37,7 @@ impl Screen {
             self,
             Self::Playing
                 | Self::EscMenu
+                | Self::LeaveConfirm
                 | Self::MatchSettings
                 | Self::DebugMatch
                 | Self::OnlineLoading
@@ -69,6 +71,8 @@ enum Action {
     QueueAgain,
     Settings,
     ExitCrosswinds,
+    CancelLeave,
+    ConfirmLeave,
 }
 
 impl Action {
@@ -86,6 +90,8 @@ impl Action {
             Self::Settings if screen == Screen::EscMenu => Screen::MatchSettings,
             Self::Settings => Screen::TitleSettings,
             Self::ExitCrosswinds => screen,
+            Self::CancelLeave => Screen::EscMenu,
+            Self::ConfirmLeave => Screen::Title,
         }
     }
 }
@@ -116,6 +122,9 @@ const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
 #[derive(Component)]
 struct Overlay;
 
+#[derive(Default, Resource)]
+struct LeaveRequest(Option<Action>);
+
 pub(crate) struct MatchMenu;
 
 impl Plugin for MatchMenu {
@@ -123,16 +132,19 @@ impl Plugin for MatchMenu {
         app.init_state::<Screen>()
             .add_computed_state::<LiveMatch>()
             .add_plugins(ViewTransitions)
+            .init_resource::<LeaveRequest>()
             .add_systems(OnEnter(Screen::Loading), show_menu)
             .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
             .add_systems(OnEnter(Screen::Heroes), show_menu)
             .add_systems(OnEnter(Screen::EscMenu), show_menu)
+            .add_systems(OnEnter(Screen::LeaveConfirm), show_menu)
             .add_systems(OnEnter(Screen::Results), show_menu)
             .add_systems(OnExit(Screen::Title), clear_menu)
             .add_systems(OnExit(Screen::Loading), clear_menu)
             .add_systems(OnExit(Screen::Heroes), clear_menu)
             .add_systems(OnExit(Screen::EscMenu), clear_menu)
+            .add_systems(OnExit(Screen::LeaveConfirm), clear_menu)
             .add_systems(OnExit(Screen::Results), clear_menu)
             .add_systems(OnExit(Screen::Playing), suspend_controls)
             .add_systems(Update, menu_input);
@@ -145,6 +157,7 @@ fn show_menu(
     game: Res<Game>,
     online: Option<Res<crate::net::Online>>,
     assets: Option<Res<AssetServer>>,
+    leave: Res<LeaveRequest>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -173,11 +186,26 @@ fn show_menu(
             ("Choose a hero", "Lead Tide on Gale Reach.")
         }
         Screen::EscMenu => {
-            actions.push((Action::Resume, "Esc", "Back to game".into()));
+            actions.push((Action::Resume, "Esc", "Resume".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             actions.push((Action::Title, "", "Exit match".into()));
             actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
-            ("Match menu", "")
+            ("Match menu", "Match is live")
+        }
+        Screen::LeaveConfirm => {
+            let quitting = matches!(leave.0, Some(Action::ExitCrosswinds));
+            actions.push((Action::CancelLeave, "Esc", "Stay in match".into()));
+            actions.push((
+                Action::ConfirmLeave,
+                "",
+                if quitting {
+                    "Quit Crosswinds"
+                } else {
+                    "Leave match"
+                }
+                .into(),
+            ));
+            ("Leave this match?", "The other players will keep playing.")
         }
         Screen::TitleSettings
         | Screen::MatchSettings
@@ -220,7 +248,7 @@ fn show_menu(
         });
         draw_menu(panel, heading, detail, actions, assets.as_deref(), result)
     };
-    if *screen.get() == Screen::EscMenu {
+    if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
         return;
     }
@@ -234,6 +262,7 @@ fn show_menu(
     commands
         .spawn((
             Overlay,
+            style::FocusScope,
             GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
@@ -335,7 +364,11 @@ fn draw_menu(
 fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, label: String) {
     let primary = matches!(
         action,
-        Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
+        Action::Heroes
+            | Action::Resume
+            | Action::QueueAgain
+            | Action::Rematch
+            | Action::CancelLeave
     );
     let ink = if primary { style::INK } else { style::CREAM };
     panel
@@ -413,7 +446,11 @@ type MenuButtons<'w, 's> = Query<
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
-    (mut next, mut fade): (ResMut<NextState<Screen>>, ResMut<ViewTransition>),
+    (mut next, mut fade, mut leave): (
+        ResMut<NextState<Screen>>,
+        ResMut<ViewTransition>,
+        ResMut<LeaveRequest>,
+    ),
     (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -443,7 +480,11 @@ fn menu_input(
         color.set_if_neq(BackgroundColor(style::control_color(
             matches!(
                 action,
-                Action::Heroes | Action::Resume | Action::QueueAgain | Action::Rematch
+                Action::Heroes
+                    | Action::Resume
+                    | Action::QueueAgain
+                    | Action::Rematch
+                    | Action::CancelLeave
             ),
             active,
         )));
@@ -461,6 +502,26 @@ fn menu_input(
             .is_some_and(|session| session.managed && session.round.is_some());
     if managed_result && matches!(action, Action::Rematch) {
         action = Action::QueueAgain;
+    }
+    if needs_leave_confirmation(
+        *screen.get(),
+        online
+            .as_ref()
+            .is_some_and(|session| session.round.is_some()),
+        action,
+    ) {
+        leave.0 = Some(if matches!(action, Action::ExitCrosswinds) {
+            action
+        } else {
+            Action::Title
+        });
+        next.set(Screen::LeaveConfirm);
+        return;
+    }
+    if matches!(action, Action::ConfirmLeave) {
+        action = leave.0.take().unwrap_or(Action::CancelLeave);
+    } else if matches!(action, Action::CancelLeave) {
+        leave.0 = None;
     }
     match action {
         Action::ExitCrosswinds => {
@@ -521,9 +582,19 @@ fn menu_input(
                 ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0)),
             );
         }
-        (Screen::Heroes | Screen::Results, _) | (Screen::EscMenu, Screen::Title) => fade.go(target),
+        (Screen::Heroes | Screen::Results, _)
+        | (Screen::EscMenu | Screen::LeaveConfirm, Screen::Title) => fade.go(target),
         _ => next.set(target),
     }
+}
+
+fn needs_leave_confirmation(screen: Screen, connected: bool, action: Action) -> bool {
+    connected
+        && screen == Screen::EscMenu
+        && matches!(
+            action,
+            Action::Title | Action::Heroes | Action::ExitCrosswinds
+        )
 }
 
 fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action> {
@@ -570,6 +641,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
             .find_map(|((key, _), hero)| pressed(key).then_some(Action::Play(hero.id))),
         Screen::Playing => pressed(KeyCode::Escape).then_some(Action::OpenEscMenu),
         Screen::EscMenu if pressed(KeyCode::Escape) => Some(Action::Resume),
+        Screen::LeaveConfirm => pressed(KeyCode::Escape).then_some(Action::CancelLeave),
         Screen::Results if pressed(KeyCode::KeyR) => Some(Action::Rematch),
         Screen::EscMenu | Screen::Results => pressed(KeyCode::KeyH).then_some(Action::Heroes),
     }
@@ -766,6 +838,35 @@ mod tests {
             exits
                 .read(app.world().resource::<Messages<AppExit>>())
                 .any(|exit| *exit == AppExit::Success)
+        );
+    }
+
+    #[test]
+    fn leaving_an_online_match_requires_confirmation_and_keeps_the_match_live() {
+        assert!(needs_leave_confirmation(
+            Screen::EscMenu,
+            true,
+            Action::Title
+        ));
+        assert!(needs_leave_confirmation(
+            Screen::EscMenu,
+            true,
+            Action::ExitCrosswinds
+        ));
+        assert!(!needs_leave_confirmation(
+            Screen::EscMenu,
+            false,
+            Action::Title
+        ));
+        assert!(!needs_leave_confirmation(
+            Screen::Results,
+            true,
+            Action::Title
+        ));
+        assert!(Screen::LeaveConfirm.match_is_live());
+        assert_eq!(
+            keyboard_destination(Screen::LeaveConfirm, KeyCode::Escape),
+            Screen::EscMenu
         );
     }
 }

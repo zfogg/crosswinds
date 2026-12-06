@@ -797,6 +797,7 @@ fn present_camera(
         fog.falloff = match screen.get() {
             Screen::Playing
             | Screen::EscMenu
+            | Screen::LeaveConfirm
             | Screen::MatchSettings
             | Screen::DebugMatch
             | Screen::DebugResults
@@ -818,6 +819,7 @@ fn present_camera(
         }
         Screen::Playing
         | Screen::EscMenu
+        | Screen::LeaveConfirm
         | Screen::MatchSettings
         | Screen::DebugMatch
         | Screen::DebugResults

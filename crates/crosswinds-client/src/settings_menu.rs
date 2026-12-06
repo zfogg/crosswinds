@@ -69,6 +69,8 @@ enum Preference {
     Sensitivity,
     Invert,
     Shake,
+    UiScale,
+    ReducedMotion,
     #[cfg(debug_assertions)]
     ScriptOverlay,
 }
@@ -77,7 +79,7 @@ impl Preference {
     fn show(self, parent: &mut ChildSpawnerCommands) {
         let label = Label::Preference(self);
         match self {
-            Self::Volume | Self::Sensitivity => adjustment(
+            Self::Volume | Self::Sensitivity | Self::UiScale => adjustment(
                 parent,
                 label,
                 Action::Change(self, -0.1),
@@ -102,6 +104,8 @@ impl Preference {
             }
             Self::Invert => values.invert_y = !values.invert_y,
             Self::Shake => values.camera_shake = !values.camera_shake,
+            Self::UiScale => values.ui_scale = (values.ui_scale + step).clamp(0.75, 1.5),
+            Self::ReducedMotion => values.reduced_motion = !values.reduced_motion,
             #[cfg(debug_assertions)]
             Self::ScriptOverlay => values.debug_script_ui = !values.debug_script_ui,
         }
@@ -115,6 +119,8 @@ impl Preference {
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
             Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
+            Self::UiScale => format!("Interface size   {:.0}%", values.ui_scale * 100.0),
+            Self::ReducedMotion => format!("Reduced motion   {}", enabled(values.reduced_motion)),
             #[cfg(debug_assertions)]
             Self::ScriptOverlay => format!(
                 "Script playback panel   {}",
@@ -236,6 +242,8 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                     Action::Resolution(1),
                 );
                 Preference::Vsync.show(form);
+                Preference::UiScale.show(form);
+                Preference::ReducedMotion.show(form);
             });
         panel
             .spawn((

@@ -194,6 +194,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
     commands
         .spawn((
             QueuePanel,
+            style::FocusScope,
             GlobalZIndex(24),
             Node {
                 position_type: PositionType::Absolute,

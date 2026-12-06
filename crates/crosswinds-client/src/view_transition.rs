@@ -193,6 +193,7 @@ fn animate(
     time: Res<Time<Real>>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut views: Query<&mut ViewFrame>,
+    settings: Option<Res<crate::settings::ClientSettings>>,
 ) {
     let size = window.single().map_or(Vec2::ONE, |window| {
         Vec2::new(
@@ -200,6 +201,11 @@ fn animate(
             window.physical_height() as f32,
         )
     });
+    if settings.is_some_and(|settings| settings.values().reduced_motion)
+        && let Some(active) = &mut transition.0
+    {
+        active.animation = ViewAnimation::FadeOutIn;
+    }
     let (frame, target) = transition.advance(time.delta_secs(), *screen.get(), size);
     if let Some(target) = target {
         next.set(target);

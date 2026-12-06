@@ -1,7 +1,11 @@
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::{
+    input::InputSystems,
+    input_focus::{FocusCause, InputFocus},
     prelude::*,
     text::{FontSize, FontWeight},
+    ui::{InteractionDisabled, Pressed, UiScale, UiStack},
+    ui_widgets::Button,
 };
 use std::path::{Path, PathBuf};
 
@@ -16,6 +20,15 @@ pub(crate) const PINK_HOVER: Color = Color::srgb(1.0, 0.84, 0.9);
 pub(crate) const MINT: Color = Color::srgb(0.69, 0.94, 0.83);
 pub(crate) const PEACH: Color = Color::srgb(1.0, 0.79, 0.67);
 pub(crate) const RULE: Color = Color::srgb(0.36, 0.32, 0.42);
+
+#[derive(Component)]
+pub(crate) struct FocusScope;
+
+#[derive(Default)]
+struct KeyboardFocus {
+    selected: Option<Entity>,
+    pressed: Option<Entity>,
+}
 
 #[derive(Resource)]
 struct InterfaceFont(Handle<Font>);
@@ -50,7 +63,89 @@ impl Plugin for InterfaceStyle {
                 registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
             }
         }
-        app.add_systems(Update, crate::hero_picker::scroll_panels);
+        app.add_systems(
+            Update,
+            (crate::hero_picker::scroll_panels, sync_interface_scale),
+        )
+        .add_systems(PreUpdate, navigate_menu.after(InputSystems));
+    }
+}
+
+fn sync_interface_scale(
+    settings: Res<crate::settings::ClientSettings>,
+    mut scale: ResMut<UiScale>,
+) {
+    if settings.is_changed() {
+        scale.0 = settings.values().ui_scale;
+    }
+}
+
+fn navigate_menu(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    screen: Res<State<crate::menu::Screen>>,
+    stack: Res<UiStack>,
+    buttons: Query<
+        (&ComputedNode, &InheritedVisibility),
+        (With<Button>, Without<InteractionDisabled>),
+    >,
+    (scopes, parents): (Query<(), With<FocusScope>>, Query<&ChildOf>),
+    (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
+) {
+    if let Some(pressed) = keyboard.pressed.take()
+        && let Ok(mut button) = commands.get_entity(pressed)
+    {
+        button.remove::<Pressed>();
+    }
+    if screen.is_changed() {
+        focus.clear();
+        keyboard.selected = None;
+    }
+    let eligible = |entity| {
+        buttons
+            .get(entity)
+            .is_ok_and(|(node, visible)| visible.get() && node.size().cmpgt(Vec2::ZERO).all())
+            && parents
+                .iter_ancestors(entity)
+                .any(|parent| scopes.contains(parent))
+    };
+    if keys.just_pressed(KeyCode::Tab) {
+        let options = stack
+            .uinodes
+            .iter()
+            .copied()
+            .filter(|&entity| eligible(entity))
+            .collect::<Vec<_>>();
+        if options.is_empty() {
+            return;
+        }
+        let reverse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        let previous = keyboard
+            .selected
+            .and_then(|selected| options.iter().position(|&entity| entity == selected));
+        let index = match (previous, reverse) {
+            (Some(index), false) => (index + 1) % options.len(),
+            (Some(index), true) => (index + options.len() - 1) % options.len(),
+            (None, false) => 0,
+            (None, true) => options.len() - 1,
+        };
+        if let Some(old) = keyboard.selected
+            && let Ok(mut button) = commands.get_entity(old)
+        {
+            button.remove::<Outline>();
+        }
+        let button = options[index];
+        focus.set(button, FocusCause::Navigated);
+        keyboard.selected = Some(button);
+        commands
+            .entity(button)
+            .insert(Outline::new(Val::Px(2.0), Val::Px(2.0), PINK));
+    }
+    if keys.just_pressed(KeyCode::Space)
+        && let Some(button) = keyboard.selected.filter(|&button| eligible(button))
+    {
+        commands.entity(button).insert(Pressed);
+        keyboard.pressed = Some(button);
     }
 }
 

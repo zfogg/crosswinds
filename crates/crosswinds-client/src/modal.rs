@@ -1,10 +1,10 @@
 use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui_widgets::Button};
 
-pub(crate) const PANEL: Color = Color::srgba(0.025, 0.065, 0.09, 0.70);
+pub(crate) const PANEL: Color = crate::ui_style::PANEL;
 const VEIL: Color = Color::srgba(0.02, 0.05, 0.08, 0.24);
-pub(crate) const BUTTON: Color = Color::srgb(0.08, 0.17, 0.22);
-pub(crate) const HEADING: Color = Color::srgb(0.82, 0.96, 1.0);
-pub(crate) const SECONDARY: Color = Color::srgb(0.70, 0.87, 0.92);
+pub(crate) const BUTTON: Color = crate::ui_style::SURFACE;
+pub(crate) const HEADING: Color = crate::ui_style::CREAM;
+pub(crate) const SECONDARY: Color = crate::ui_style::MUTED;
 
 pub(crate) fn spawn(
     commands: &mut Commands,
@@ -15,6 +15,7 @@ pub(crate) fn spawn(
     commands
         .spawn((
             marker,
+            crate::ui_style::FocusScope,
             GlobalZIndex(20),
             BackgroundColor(VEIL),
             Node {
@@ -34,11 +35,14 @@ pub(crate) fn spawn(
                     width: Val::Percent(100.0),
                     max_width: Val::Px(width),
                     max_height: Val::Percent(100.0),
+                    overflow: Overflow::scroll_y(),
+                    border_radius: BorderRadius::all(Val::Px(14.0)),
                     padding: UiRect::all(Val::Px(18.0)),
                     row_gap: Val::Px(8.0),
                     flex_direction: FlexDirection::Column,
                     ..default()
                 },
+                crate::hero_picker::ScrollPanel,
             ))
             .with_children(contents);
         });
@@ -50,9 +54,9 @@ pub(crate) fn font(size: f32) -> TextFont {
 
 pub(crate) fn button_color(hovered: bool, pressed: bool) -> Color {
     if pressed {
-        Color::srgb(0.16, 0.32, 0.39)
+        Color::srgb(0.32, 0.26, 0.39)
     } else if hovered {
-        Color::srgb(0.11, 0.25, 0.32)
+        crate::ui_style::SURFACE_HOVER
     } else {
         BUTTON
     }
@@ -69,6 +73,7 @@ pub(crate) fn button(parent: &mut ChildSpawnerCommands, action: impl Component, 
                 min_height: Val::Px(30.0),
                 padding: UiRect::horizontal(Val::Px(10.0)),
                 align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(Val::Px(7.0)),
                 ..default()
             },
         ))

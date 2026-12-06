@@ -226,6 +226,7 @@ fn spawn(commands: &mut Commands, managed: bool, assets: Option<&AssetServer>) {
     commands
         .spawn((
             RoomOverlay,
+            style::FocusScope,
             GlobalZIndex(24),
             Node {
                 position_type: PositionType::Absolute,
