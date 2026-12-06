@@ -1,0 +1,384 @@
+use axum::{
+    body::{Body, to_bytes},
+    http::{Method, Request},
+    response::Response,
+};
+use crosswinds_protocol::accounts::{AccountSession, PlayerProfile};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+
+struct StubVerifier;
+
+impl auth_api::TicketVerifier for StubVerifier {
+    fn verify(&self, ticket: String) -> auth_api::Verification<'_> {
+        Box::pin(async move {
+            match ticket.as_str() {
+                "standalone" | "linked-steam" => Ok("SamePlayFabAccount".into()),
+                "second-steam" => Ok("OtherPlayFabAccount".into()),
+                guest if guest.starts_with("Guest") => Ok(guest.to_owned()),
+                _ => Err(auth_api::VerificationError::InvalidTicket),
+            }
+        })
+    }
+}
+
+fn app(pool: PgPool, allow_legacy_credentials: bool) -> Router {
+    campaign_router(
+        Arc::new(Service {
+            pool,
+            regions: vec![Region {
+                name: "test".into(),
+                probe: "http://127.0.0.1/v1/ping".into(),
+                bind_ip: "127.0.0.1".parse().unwrap(),
+                public_ip: "127.0.0.1".parse().unwrap(),
+                first_port: 6000,
+                last_port: 6000,
+            }],
+            server: PathBuf::new(),
+            room_dir: PathBuf::new(),
+            allow_legacy_credentials,
+        }),
+        StubVerifier,
+    )
+}
+
+async fn request(
+    app: &Router,
+    method: Method,
+    uri: &str,
+    token: Option<&str>,
+    json: Option<Value>,
+) -> Response {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let body = if let Some(json) = json {
+        builder = builder.header("content-type", "application/json");
+        Body::from(json.to_string())
+    } else {
+        Body::empty()
+    };
+    app.clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn decode<T: serde::de::DeserializeOwned>(response: Response) -> T {
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&to_bytes(response.into_body(), 16 * 1024).await.unwrap()).unwrap()
+}
+
+async fn sign_in(app: &Router, ticket: &str) -> AccountSession {
+    decode(
+        request(
+            app,
+            Method::POST,
+            "/v1/auth/session",
+            None,
+            Some(json!({"playfab_session_ticket": ticket})),
+        )
+        .await,
+    )
+    .await
+}
+
+fn entry(party: Option<&str>) -> Value {
+    json!({"primary": 3, "max_ping_ms": 100, "region_ping_ms": {"test": 25}, "party": party})
+}
+
+#[tokio::test]
+async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_match() {
+    test_database::run(|pool| async move {
+        let app = app(pool.clone(), false);
+        let standalone = sign_in(&app, "standalone").await;
+        let linked = sign_in(&app, "linked-steam").await;
+        let other = sign_in(&app, "second-steam").await;
+        assert_eq!(standalone.player, linked.player);
+        assert_ne!(standalone.access_token, linked.access_token);
+        assert_ne!(standalone.player.player_id, other.player.player_id);
+        let mut same_name = Vec::new();
+        for token in [&standalone.access_token, &other.access_token] {
+            let profile: PlayerProfile = decode(
+                request(
+                    &app,
+                    Method::PATCH,
+                    "/v1/me",
+                    Some(token),
+                    Some(json!({"display_name": "Stormcrow"})),
+                )
+                .await,
+            )
+            .await;
+            same_name.push(profile);
+        }
+        assert_ne!(same_name[0].handle, same_name[1].handle);
+
+        let code = format!("2-{}", Uuid::new_v4());
+        let status: QueueStatus = decode(
+            request(
+                &app,
+                Method::POST,
+                "/v1/queue",
+                Some(&standalone.access_token),
+                Some(entry(Some(&code))),
+            )
+            .await,
+        )
+        .await;
+        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        let status: QueueStatus = decode(
+            request(
+                &app,
+                Method::POST,
+                "/v1/queue",
+                Some(&linked.access_token),
+                Some(entry(Some(&code))),
+            )
+            .await,
+        )
+        .await;
+        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        let status: QueueStatus = decode(
+            request(
+                &app,
+                Method::POST,
+                "/v1/queue",
+                Some(&other.access_token),
+                Some(entry(Some(&code))),
+            )
+            .await,
+        )
+        .await;
+        assert!(matches!(status, QueueStatus::Searching { .. }));
+        let counts: (i64, i64) =
+            sqlx::query_as("SELECT COUNT(*), COUNT(DISTINCT ticket_id) FROM queue_players")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(counts, (2, 1));
+
+        let mut guests = Vec::new();
+        for number in 0..8 {
+            let guest = sign_in(&app, &format!("Guest{number}")).await;
+            let response = request(
+                &app,
+                Method::POST,
+                "/v1/queue",
+                Some(&guest.access_token),
+                Some(entry(None)),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            guests.push(guest);
+        }
+        let waiting = storage::waiting(&pool).await?;
+        let pair = pairing::find(&waiting, storage::now()).unwrap();
+        let room = storage::reserve(&pool, &pair).await?.unwrap();
+        let answer = json!({"match_id": room, "accept": true});
+        for token in [&standalone.access_token, &linked.access_token] {
+            let ready: QueueStatus = decode(
+                request(
+                    &app,
+                    Method::POST,
+                    "/v1/ready",
+                    Some(token),
+                    Some(answer.clone()),
+                )
+                .await,
+            )
+            .await;
+            assert!(matches!(
+                ready,
+                QueueStatus::Ready {
+                    accepted: 1,
+                    you_accepted: true,
+                    ..
+                }
+            ));
+        }
+        for participant in std::iter::once(&other).chain(guests.iter()) {
+            let response = request(
+                &app,
+                Method::POST,
+                "/v1/ready",
+                Some(&participant.access_token),
+                Some(answer.clone()),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let profiles = accounts::room_profiles(&pool, room).await?;
+        let invitations = (0..10).map(|seat| vec![seat]).collect::<Vec<_>>();
+        storage::publish(&pool, room, &invitations).await?;
+        let mut seats = Vec::new();
+        for (profile, token) in [
+            (&same_name[0], &standalone.access_token),
+            (&same_name[0], &linked.access_token),
+            (&same_name[1], &other.access_token),
+        ] {
+            let status: QueueStatus =
+                decode(request(&app, Method::GET, "/v1/queue", Some(token), None).await).await;
+            let QueueStatus::Assigned {
+                match_id,
+                seat,
+                invitation,
+                ..
+            } = status
+            else {
+                panic!("account did not receive a room assignment");
+            };
+            assert_eq!(match_id, room.to_string());
+            assert_eq!(invitation, invitations[usize::from(seat)]);
+            assert_eq!(
+                profiles[usize::from(seat)].as_ref().unwrap().handle(),
+                profile.handle
+            );
+            seats.push(seat);
+        }
+        assert_eq!(seats[0], seats[1]);
+        assert_ne!(seats[0], seats[2]);
+        assert_eq!(seats[0] / 5, seats[2] / 5);
+        assert!(storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
+        assert!(!storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
+        let history: Vec<Uuid> =
+            sqlx::query_scalar("SELECT seats FROM match_results WHERE match_id=$1")
+                .bind(room)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(history.len(), 10);
+        for (profile, seat) in same_name.iter().zip([seats[0], seats[2]]) {
+            assert_eq!(history[usize::from(seat)].to_string(), profile.player_id);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_queue_rejects_missing_revoked_and_expired_sessions_on_every_route() {
+    test_database::run(|pool| async move {
+        let app = app(pool.clone(), false);
+        let revoked = sign_in(&app, "standalone").await;
+        let expired = accounts::issue_session(&pool, "ExpiredAccount", None, 1)
+            .await?
+            .unwrap();
+        assert_eq!(
+            request(
+                &app,
+                Method::DELETE,
+                "/v1/auth/session",
+                Some(&revoked.access_token),
+                None
+            )
+            .await
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+        let legacy = Uuid::new_v4().to_string();
+        let match_id = Uuid::new_v4();
+        let leave = format!("/v1/queue/{match_id}/leave");
+        for token in [
+            None,
+            Some(revoked.access_token.as_str()),
+            Some(expired.token.as_str()),
+            Some(legacy.as_str()),
+        ] {
+            for (method, url, body) in [
+                (Method::GET, "/v1/queue", None),
+                (Method::POST, "/v1/queue", Some(entry(None))),
+                (Method::DELETE, "/v1/queue", None),
+                (
+                    Method::POST,
+                    "/v1/ready",
+                    Some(json!({"match_id": match_id, "accept": true})),
+                ),
+                (Method::POST, leave.as_str(), None),
+            ] {
+                assert_eq!(
+                    request(&app, method, url, token, body).await.status(),
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+        }
+        assert_eq!(
+            request(&app, Method::GET, "/v1/ping", None, None)
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, Method::GET, "/v1/regions", None, None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_players")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(entries, 0);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identity() {
+    test_database::run(|pool| async move {
+        let old_app = app(pool.clone(), true);
+        let legacy = Uuid::new_v4().to_string();
+        let old_status: QueueStatus = decode(
+            request(
+                &old_app,
+                Method::POST,
+                "/v1/queue",
+                Some(&legacy),
+                Some(entry(None)),
+            )
+            .await,
+        )
+        .await;
+        assert!(matches!(old_status, QueueStatus::Searching { .. }));
+        let old_id: Uuid = sqlx::query_scalar("SELECT player_id FROM queue_players")
+            .fetch_one(&pool)
+            .await?;
+        let strict = app(pool.clone(), false);
+        let claim: AccountSession = decode(
+            request(
+                &strict,
+                Method::POST,
+                "/v1/auth/session",
+                None,
+                Some(json!({"playfab_session_ticket": "standalone", "legacy_credential": legacy})),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(claim.player.player_id, old_id.to_string());
+        let status: QueueStatus = decode(
+            request(
+                &strict,
+                Method::GET,
+                "/v1/queue",
+                Some(&claim.access_token),
+                None,
+            )
+            .await,
+        )
+        .await;
+        assert!(matches!(status, QueueStatus::Searching { .. }));
+        assert_eq!(
+            request(&strict, Method::GET, "/v1/queue", Some(&legacy), None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

@@ -18,7 +18,12 @@ use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod queue_auth_tests;
 mod room_process;
+#[cfg(test)]
+#[path = "../tests/support/postgres.rs"]
+mod test_database;
 
 #[derive(Parser)]
 #[command(about = "Crosswinds Campaign matchmaking")]
@@ -110,14 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
             });
-            let app = Router::new()
-                .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
-                .route("/v1/regions", get(regions_list))
-                .route("/v1/queue", get(status).post(join).delete(cancel))
-                .route("/v1/ready", post(ready))
-                .route("/v1/queue/{match_id}/leave", post(leave_assignment))
-                .with_state(state.clone())
-                .merge(auth_api::router(state.pool.clone(), playfab));
+            let app = campaign_router(state.clone(), playfab);
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
             tokio::select! {
@@ -127,6 +125,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
     Ok(())
+}
+
+fn campaign_router(
+    state: Arc<Service>,
+    verifier: impl auth_api::TicketVerifier + 'static,
+) -> Router {
+    let accounts = auth_api::router(state.pool.clone(), verifier);
+    Router::new()
+        .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/regions", get(regions_list))
+        .route("/v1/queue", get(status).post(join).delete(cancel))
+        .route("/v1/ready", post(ready))
+        .route("/v1/queue/{match_id}/leave", post(leave_assignment))
+        .with_state(state)
+        .merge(accounts)
 }
 
 fn validate_regions(regions: &[Region]) -> Result<(), &'static str> {
