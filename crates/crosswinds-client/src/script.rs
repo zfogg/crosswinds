@@ -651,6 +651,11 @@ fn play_script(
             });
         }
         Some(Instruction::Sleep(seconds)) => script.wake = script.elapsed + seconds,
+        Some(Instruction::Assert(_) | Instruction::Wait(_, _))
+            if !screen.get().match_is_live() && *screen.get() != Screen::Results =>
+        {
+            script.fail(session.game.0.time, "a combat-body check requires a match");
+        }
         Some(Instruction::Assert(condition)) => {
             let game = &session.game.0;
             let actor = session.seats.controlled(game);

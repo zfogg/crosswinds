@@ -130,6 +130,32 @@ mod tests {
     }
 
     #[test]
+    fn a_check_cannot_read_a_previous_match_from_the_title_screen() {
+        let script = Script::parse(
+            "new game: bot-match\nsleep: 0.5\nassert: player=self: alive",
+            false,
+        )
+        .unwrap();
+        let mut app = make_app(script);
+        for _ in 0..10 {
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Title);
+        for _ in 0..35 {
+            app.update();
+        }
+        let failure = app
+            .world()
+            .resource::<ScriptInput>()
+            .failure
+            .as_deref()
+            .unwrap();
+        assert!(failure.contains("line 3") && failure.contains("requires a match"));
+    }
+
+    #[test]
     fn pause_and_step_gate_the_production_match_tick() {
         let script = Script::parse("new game: bot-match\nsleep: 5", false).unwrap();
         let mut app = make_app(script);

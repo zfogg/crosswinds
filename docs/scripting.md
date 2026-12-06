@@ -20,7 +20,7 @@ cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-mini
 
 Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
 
-Launch with one of these script sources:
+Choose one script source per launch.
 
 | Flag | Input |
 | --- | --- |
