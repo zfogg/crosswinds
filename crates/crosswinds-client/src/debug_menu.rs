@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use crate::{
     Game,
     action_recording::{History, scripts_directory},
-    menu::Screen,
+    menu::{DebugOrigin, DebugPage as Page, Screen},
     modal,
     script::{Script, ScriptInput, ScriptSeats},
 };
@@ -28,32 +28,38 @@ pub(crate) struct DebugMenu;
 impl Plugin for DebugMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<Panel>()
-            .add_systems(OnEnter(Screen::DebugTitle), enter)
-            .add_systems(OnEnter(Screen::DebugMatch), enter)
-            .add_systems(OnEnter(Screen::DebugResults), enter)
-            .add_systems(OnExit(Screen::DebugTitle), close)
-            .add_systems(OnExit(Screen::DebugMatch), close)
-            .add_systems(OnExit(Screen::DebugResults), close)
+            .add_computed_state::<DebugOpen>()
             .add_systems(
                 Update,
-                (interact, draw, refresh_history).chain().run_if(in_debug),
+                (
+                    prepare_page.run_if(resource_changed::<State<Screen>>),
+                    interact,
+                    draw,
+                    refresh_history,
+                )
+                    .chain()
+                    .run_if(|open: Option<Res<State<DebugOpen>>>| open.is_some()),
             );
+        for origin in [DebugOrigin::Title, DebugOrigin::Match, DebugOrigin::Results] {
+            app.add_systems(OnEnter(DebugOpen(origin)), enter)
+                .add_systems(OnExit(DebugOpen(origin)), close);
+        }
     }
 }
 
-fn in_debug(state: Res<State<Screen>>) -> bool {
-    matches!(
-        *state.get(),
-        Screen::DebugTitle | Screen::DebugMatch | Screen::DebugResults
-    )
-}
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct DebugOpen(DebugOrigin);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Page {
-    #[default]
-    Debug,
-    History,
-    Scripts,
+impl ComputedStates for DebugOpen {
+    type SourceStates = Screen;
+    const ALLOW_SAME_STATE_TRANSITIONS: bool = false;
+
+    fn compute(screen: Screen) -> Option<Self> {
+        match screen {
+            Screen::Debug(origin, _) => Some(Self(origin)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -100,7 +106,6 @@ impl EventFilter {
 
 #[derive(Default, Resource)]
 struct Panel {
-    page: Page,
     actor: u8,
     offset: usize,
     previous_count: usize,
@@ -174,6 +179,19 @@ fn enter(mut panel: ResMut<Panel>, game: Res<Game>, seats: Res<ScriptSeats>) {
     };
 }
 
+fn prepare_page(screen: Res<State<Screen>>, mut panel: ResMut<Panel>) {
+    panel.offset = 0;
+    panel.previous_count = 0;
+    panel.status.clear();
+    panel.rebuild = true;
+    if matches!(screen.get(), Screen::Debug(_, Page::Scripts)) {
+        match scripts_directory().and_then(|path| saved_scripts(&path)) {
+            Ok(files) => panel.files = files,
+            Err(error) => panel.status = error.to_string(),
+        }
+    }
+}
+
 fn close(mut commands: Commands, roots: Query<Entity, With<Overlay>>) {
     for root in &roots {
         commands.entity(root).despawn();
@@ -193,12 +211,16 @@ fn interact(
     mut panel: ResMut<Panel>,
     (mut history, mut input): (ResMut<History>, ResMut<ScriptInput>),
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
-    let resume = match *screen.get() {
-        Screen::DebugMatch => Screen::Playing,
-        Screen::DebugResults => Screen::Results,
-        _ => Screen::Title,
+    if !crate::view_transition::accepts_input(transition) {
+        wheel.clear();
+        return;
+    }
+    let Screen::Debug(origin, page) = *screen.get() else {
+        return;
     };
+    let resume = origin.resume();
     if keys.just_pressed(KeyCode::Backquote) {
         next.set(resume);
         return;
@@ -226,14 +248,14 @@ fn interact(
         action = Some(ButtonAction::Newer);
     } else if keys.just_pressed(KeyCode::Escape) {
         action = Some(ButtonAction::Back);
-    } else if panel.page == Page::Debug {
+    } else if page == Page::Home {
         if keys.just_pressed(KeyCode::KeyH) {
             action = Some(ButtonAction::History);
         }
         if keys.just_pressed(KeyCode::KeyR) {
             action = Some(ButtonAction::Scripts);
         }
-    } else if panel.page == Page::History {
+    } else if page == Page::History {
         if keys.just_pressed(KeyCode::ArrowLeft) {
             action = Some(ButtonAction::PreviousActor);
         }
@@ -249,7 +271,7 @@ fn interact(
         if keys.just_pressed(KeyCode::Enter) {
             action = Some(ButtonAction::ReplayRow(0));
         }
-    } else if panel.page == Page::Scripts {
+    } else if page == Page::Scripts {
         if keys.just_pressed(KeyCode::KeyV) {
             action = Some(ButtonAction::Paste);
         }
@@ -259,28 +281,19 @@ fn interact(
     }
 
     if let Some(action) = action {
+        if let Some(destination) = match action {
+            ButtonAction::History => Some(Screen::Debug(origin, Page::History)),
+            ButtonAction::Scripts => Some(Screen::Debug(origin, Page::Scripts)),
+            ButtonAction::Back if page == Page::Home => Some(resume),
+            ButtonAction::Back => Some(Screen::Debug(origin, Page::Home)),
+            _ => None,
+        } {
+            next.set(destination);
+            return;
+        }
         panel.rebuild = true;
         match action {
-            ButtonAction::History => {
-                panel.page = Page::History;
-                panel.offset = 0;
-                panel.previous_count = 0;
-                panel.status.clear();
-            }
-            ButtonAction::Scripts => {
-                panel.page = Page::Scripts;
-                panel.offset = 0;
-                panel.status.clear();
-                match scripts_directory().and_then(|path| saved_scripts(&path)) {
-                    Ok(files) => panel.files = files,
-                    Err(error) => panel.status = error.to_string(),
-                }
-            }
-            ButtonAction::Back if panel.page == Page::Debug => next.set(resume),
-            ButtonAction::Back => {
-                panel.page = Page::Debug;
-                panel.status.clear();
-            }
+            ButtonAction::History | ButtonAction::Scripts | ButtonAction::Back => unreachable!(),
             ButtonAction::Filter => {
                 panel.filter = panel.filter.next();
                 panel.offset = 0;
@@ -322,8 +335,8 @@ fn interact(
                 panel.offset = 0;
                 panel.previous_count = 0;
             }
-            ButtonAction::Older => scroll = page_size(panel.page) as i32,
-            ButtonAction::Newer => scroll = -(page_size(panel.page) as i32),
+            ButtonAction::Older => scroll = page_size(page) as i32,
+            ButtonAction::Newer => scroll = -(page_size(page) as i32),
             ButtonAction::Paste => {
                 match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
                     Ok(text) => {
@@ -384,8 +397,8 @@ fn interact(
             }
         }
     }
-    if scroll != 0 && panel.page != Page::Debug {
-        let count = if panel.page == Page::History {
+    if scroll != 0 && page != Page::Home {
+        let count = if page == Page::History {
             filtered_rows(&panel, &history).count()
         } else {
             panel.files.len()
@@ -393,7 +406,7 @@ fn interact(
         panel.offset = panel
             .offset
             .saturating_add_signed(scroll as isize)
-            .min(count.saturating_sub(page_size(panel.page)));
+            .min(count.saturating_sub(page_size(page)));
         panel.rebuild = true;
     }
 }
@@ -408,11 +421,15 @@ fn page_size(page: Page) -> usize {
 
 fn draw(
     mut commands: Commands,
+    screen: Res<State<Screen>>,
     roots: Query<Entity, With<Overlay>>,
     mut panel: ResMut<Panel>,
     history: Res<History>,
     game: Res<Game>,
 ) {
+    let Screen::Debug(_, page) = *screen.get() else {
+        return;
+    };
     if !std::mem::take(&mut panel.rebuild) {
         return;
     }
@@ -420,8 +437,8 @@ fn draw(
         commands.entity(root).despawn();
     }
     modal::spawn(&mut commands, Overlay, 690.0, |root| {
-        let heading = match panel.page {
-            Page::Debug => "Debug",
+        let heading = match page {
+            Page::Home => "Debug",
             Page::History => "Action History",
             Page::Scripts => "Run Script",
         };
@@ -430,8 +447,8 @@ fn draw(
             modal::font(27.0),
             TextColor(modal::HEADING),
         ));
-        match panel.page {
-            Page::Debug => {
+        match page {
+            Page::Home => {
                 modal::button(root, ButtonAction::History, "Action History   H");
                 modal::button(root, ButtonAction::Scripts, "Run Script   R");
                 modal::button(root, ButtonAction::Back, "Close   Esc");
@@ -609,12 +626,13 @@ fn action_tick(row: &str) -> Option<usize> {
 }
 
 fn refresh_history(
+    screen: Res<State<Screen>>,
     mut panel: ResMut<Panel>,
     history: Res<History>,
     mut labels: Query<(&HistoryText, &mut Text)>,
     mut buttons: Query<(&HistoryRow, &mut Node)>,
 ) {
-    if panel.page != Page::History {
+    if !matches!(screen.get(), Screen::Debug(_, Page::History)) {
         return;
     }
     let count = filtered_rows(&panel, &history).count();
@@ -668,7 +686,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<MouseWheel>()
-            .insert_state(Screen::DebugMatch)
+            .insert_state(Screen::Debug(DebugOrigin::Match, Page::Home))
             .insert_resource(Game(game))
             .insert_resource(crate::net::Online::new(None))
             .init_resource::<History>()
@@ -688,9 +706,10 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::KeyH);
         app.update();
+        app.update();
         assert_eq!(
-            app.world().resource::<Panel>().page as u8,
-            Page::History as u8
+            *app.world().resource::<State<Screen>>().get(),
+            Screen::Debug(DebugOrigin::Match, Page::History)
         );
         let text = |app: &mut App| {
             let mut rows: Vec<_> = app

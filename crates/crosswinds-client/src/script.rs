@@ -609,6 +609,7 @@ fn play_script(
     mut input: VirtualInput,
     mut captures: Option<ResMut<screenshots::CapturePlan>>,
     mut fixed: ResMut<Time<Fixed>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
     if !script.active || *screen.get() == Screen::Loading {
         return;
@@ -661,6 +662,16 @@ fn play_script(
         return;
     }
     script.exit_capture_deadline = None;
+    if transition
+        .as_ref()
+        .is_some_and(|transition| transition.blocks_input())
+    {
+        if let Some(button) = script.release.take() {
+            script.held.retain(|&held| held != button);
+            input.button(entity, button, ButtonState::Released);
+        }
+        return;
+    }
     if let Some(expected) = script.waiting_for_screen {
         if expected != *screen.get() {
             return;
@@ -947,7 +958,11 @@ fn play_script(
         Some(Instruction::QuitCrosswinds) => {
             script.end_batch(&mut fixed, on_tick);
             finish_script(&mut script, &mut input, entity);
-            session.exit.write(AppExit::Success);
+            if transition.is_some() {
+                session.next.set_if_different(Screen::Exiting);
+            } else {
+                session.exit.write(AppExit::Success);
+            }
         }
         None if script.navigation.is_some() => {}
         None => {
@@ -1015,6 +1030,7 @@ pub(crate) fn can_tick(
     captures: Option<Res<screenshots::CapturePlan>>,
     screen: Option<Res<State<Screen>>>,
     batch: Option<Res<batch::LocalScripts>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) -> bool {
     if batch.is_some_and(|batch| batch.active())
         && captures
@@ -1024,6 +1040,11 @@ pub(crate) fn can_tick(
         return false;
     }
     let tape = history.is_some_and(|history| history.playing_tape());
+    if (tape || script.as_ref().is_some_and(|script| script.active))
+        && transition.is_some_and(|transition| transition.blocks_input())
+    {
+        return false;
+    }
     online.is_some_and(|online| online.round.is_some())
         || script.is_none_or(|script| {
             !script.skip_tick

@@ -7,6 +7,7 @@ use std::{
 use bevy::{
     input::ButtonState,
     prelude::*,
+    state::state::{StateTransitionEvent, StateTransitionSystems},
     tasks::{Task, block_on, poll_once},
     window::{PrimaryWindow, WindowEvent},
 };
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Game, PlayerInput, PreviousPositions, ShoulderLook,
-    menu::{Screen, reset_bot_match},
+    menu::Screen,
     script::{ScriptInput, ScriptSeats},
 };
 
@@ -145,6 +146,7 @@ pub(crate) struct History {
     pub(crate) revision: u64,
     pending: Option<Tape>,
     seek: Option<Task<IndexedReplay>>,
+    prepared: Option<IndexedReplay>,
     playback: VecDeque<RecordedFrame>,
     pub(crate) replaying: bool,
     #[cfg(debug_assertions)]
@@ -446,7 +448,11 @@ pub(crate) fn accepting_live_input(history: Option<Res<History>>) -> bool {
 impl Plugin for ActionRecording {
     fn build(&self, app: &mut App) {
         app.init_resource::<History>()
-            .add_systems(PreUpdate, (start, record_window_input).chain());
+            .add_systems(PreUpdate, (start, record_window_input).chain())
+            .add_systems(
+                StateTransition,
+                apply_playback.in_set(StateTransitionSystems::TransitionSchedules),
+            );
     }
 }
 
@@ -454,6 +460,42 @@ fn start(
     mut history: ResMut<History>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
+) {
+    if matches!(
+        *screen.get(),
+        Screen::Loading | Screen::LoadFailed | Screen::Exiting
+    ) || history.prepared.is_some()
+    {
+        return;
+    }
+    if !matches!(screen.get(), Screen::Debug(..)) {
+        history.seek = None;
+    }
+    let replay = if let Some(tape) = history.pending.take() {
+        info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
+        let game = MatchState::new(tape.hero);
+        let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
+        IndexedReplay {
+            game,
+            look,
+            playback: tape.frames.into(),
+            elapsed_ticks: 0,
+        }
+    } else if let Some(task) = &mut history.seek
+        && let Some(replay) = block_on(poll_once(task))
+    {
+        history.seek = None;
+        replay
+    } else {
+        return;
+    };
+    history.prepared = Some(replay);
+    next.set(Screen::Playing);
+}
+
+fn apply_playback(
+    mut events: MessageReader<StateTransitionEvent<Screen>>,
+    mut history: ResMut<History>,
     (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -461,30 +503,25 @@ fn start(
     ),
     (mut input, mut seats): (ResMut<PlayerInput>, ResMut<ScriptSeats>),
 ) {
-    if matches!(*screen.get(), Screen::Loading | Screen::LoadFailed) {
-        return;
-    }
-    if !matches!(
-        screen.get(),
-        Screen::DebugTitle | Screen::DebugMatch | Screen::DebugResults
-    ) {
-        history.seek = None;
-    }
-    let (playback, _elapsed_ticks) = if let Some(tape) = history.pending.take() {
-        info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
-        reset_bot_match(tape.hero, &mut game, &mut look, &mut previous);
-        (tape.frames.into(), 0)
-    } else if let Some(task) = &mut history.seek
-        && let Some(replay) = block_on(poll_once(task))
-    {
-        history.seek = None;
-        game.0 = replay.game;
-        *look = replay.look;
-        *previous = crate::positions(&game.0);
-        (replay.playback, replay.elapsed_ticks)
-    } else {
+    let Some(entered) = events.read().last().map(|event| event.entered) else {
         return;
     };
+    let Some(replay) = history
+        .prepared
+        .take()
+        .filter(|_| entered == Some(Screen::Playing))
+    else {
+        return;
+    };
+    let IndexedReplay {
+        game: restored,
+        look: restored_look,
+        playback,
+        elapsed_ticks: _elapsed_ticks,
+    } = replay;
+    game.0 = restored;
+    *look = restored_look;
+    *previous = crate::positions(&game.0);
     *input = PlayerInput::default();
     *seats = ScriptSeats::default();
     history.queued.clear();
@@ -498,7 +535,6 @@ fn start(
             ..default()
         };
     }
-    next.set(Screen::Playing);
 }
 
 fn record_window_input(
@@ -562,7 +598,10 @@ fn record_window_input(
             }
             _ => continue,
         };
-        if matches!(*screen.get(), Screen::DebugMatch) {
+        if matches!(
+            *screen.get(),
+            Screen::Debug(crate::menu::DebugOrigin::Match, _)
+        ) {
             continue;
         }
         history.queued.push(Action {
@@ -586,7 +625,7 @@ mod tests {
             keyboard::{Key, KeyboardInput, NativeKey},
             mouse::{MouseButtonInput, MouseMotion},
         },
-        state::state::NextState,
+        state::app::StatesPlugin,
         window::CursorMoved,
     };
     use crosswinds_sim::AbilityId;
@@ -594,8 +633,8 @@ mod tests {
     fn game_app(hero: HeroId) -> (App, Entity) {
         let state = MatchState::new(hero);
         let mut app = App::new();
-        app.insert_resource(State::new(Screen::Playing))
-            .init_resource::<NextState<Screen>>()
+        app.add_plugins(StatesPlugin)
+            .insert_state(Screen::Playing)
             .insert_resource(crate::positions(&state))
             .insert_resource(ShoulderLook::for_spawn(state.hero.facing.to_array()))
             .insert_resource(Game(state))
@@ -727,6 +766,11 @@ mod tests {
                 );
             });
         playback.world_mut().run_schedule(PreUpdate);
+        assert_eq!(
+            playback.world().resource::<Game>().0.hero.definition.id,
+            HeroId::Sable
+        );
+        playback.world_mut().run_schedule(StateTransition);
         // Simulate a slow presentation rate by processing multiple fixed ticks
         // between updates. The consumed gameplay and camera data stay tick-bound.
         for group in expected.as_chunks::<6>().0 {

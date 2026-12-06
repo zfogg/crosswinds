@@ -1,6 +1,6 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
-    menu::Screen,
+    menu::{Screen, SettingsTab as Page},
     modal::{self, font},
     settings::{ClientSettings, DisplayMode, PlayerSettings},
 };
@@ -15,32 +15,30 @@ pub(crate) struct SettingsMenu;
 impl Plugin for SettingsMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<SettingsPage>()
-            .add_systems(OnEnter(Screen::TitleSettings), spawn)
-            .add_systems(OnEnter(Screen::MatchSettings), spawn)
-            .add_systems(OnExit(Screen::TitleSettings), despawn)
-            .add_systems(OnExit(Screen::MatchSettings), despawn)
+            .add_computed_state::<SettingsOpen>()
+            .add_systems(OnEnter(SettingsOpen), spawn)
+            .add_systems(OnExit(SettingsOpen), despawn)
             .add_systems(
                 Update,
-                (interact, refresh)
-                    .chain()
-                    .run_if(|state: Res<State<Screen>>| {
-                        matches!(state.get(), Screen::TitleSettings | Screen::MatchSettings)
-                    }),
+                (interact, refresh).chain().run_if(in_state(SettingsOpen)),
             );
     }
 }
 
-#[derive(Clone, Copy, Default, Component, PartialEq, Eq)]
-enum Page {
-    #[default]
-    Display,
-    Controls,
-    AimAudio,
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct SettingsOpen;
+
+impl ComputedStates for SettingsOpen {
+    type SourceStates = Screen;
+    const ALLOW_SAME_STATE_TRANSITIONS: bool = false;
+
+    fn compute(screen: Screen) -> Option<Self> {
+        matches!(screen, Screen::TitleSettings(_) | Screen::MatchSettings(_)).then_some(Self)
+    }
 }
 
 #[derive(Default, Resource)]
 struct SettingsPage {
-    page: Page,
     rebinding: Option<Control>,
 }
 
@@ -311,7 +309,11 @@ fn interact(
     mut settings: ResMut<ClientSettings>,
     mut page: ResMut<SettingsPage>,
     buttons: Query<&Action, Added<Pressed>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
+    if !crate::view_transition::accepts_input(transition) {
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         if page.rebinding.take().is_none() {
             back(*screen.get(), &mut next);
@@ -331,8 +333,12 @@ fn interact(
     for &action in &buttons {
         match action {
             Action::Page(selected) => {
-                page.page = selected;
                 page.rebinding = None;
+                next.set_if_different(if matches!(screen.get(), Screen::MatchSettings(_)) {
+                    Screen::MatchSettings(selected)
+                } else {
+                    Screen::TitleSettings(selected)
+                });
             }
             Action::Bind(control) => page.rebinding = Some(control),
             Action::Back => back(*screen.get(), &mut next),
@@ -396,7 +402,7 @@ fn interact(
 }
 
 fn back(screen: Screen, next: &mut NextState<Screen>) {
-    next.set(if screen == Screen::MatchSettings {
+    next.set(if matches!(screen, Screen::MatchSettings(_)) {
         Screen::EscMenu
     } else {
         Screen::Title
@@ -406,12 +412,16 @@ fn back(screen: Screen, next: &mut NextState<Screen>) {
 fn refresh(
     settings: Res<ClientSettings>,
     page: Res<SettingsPage>,
+    screen: Res<State<Screen>>,
     mut pages: Query<(&Page, &mut Node), Without<Label>>,
     mut labels: Query<(&Label, &mut Text, Option<&mut Node>)>,
     mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
 ) {
+    let (Screen::TitleSettings(active) | Screen::MatchSettings(active)) = *screen.get() else {
+        return;
+    };
     for (tab, mut node) in &mut pages {
-        let visibility = if *tab == page.page {
+        let visibility = if *tab == active {
             Display::Flex
         } else {
             Display::None
@@ -462,7 +472,7 @@ fn refresh(
     }
     for (action, hovered, pressed, mut color) in &mut buttons {
         let selected = match *action {
-            Action::Page(tab) => page.page == tab,
+            Action::Page(tab) => active == tab,
             Action::Mode(mode) => values.window_mode == mode,
             Action::Bind(control) => page.rebinding == Some(control),
             _ => false,

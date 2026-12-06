@@ -6,6 +6,7 @@ use crate::{
     menu::Screen,
     net::{Online, Playback},
     shoulder::ShoulderLook,
+    view_transition::PanelMotion,
 };
 
 pub(crate) struct Scoreboard;
@@ -48,6 +49,7 @@ fn spawn(mut commands: Commands) {
     commands
         .spawn((
             Board,
+            PanelMotion::overlay(0.75),
             Visibility::Hidden,
             GlobalZIndex(50),
             Node {
@@ -169,7 +171,7 @@ fn refresh(
     look: Res<ShoulderLook>,
     game: Res<Game>,
     online: Option<Res<Online>>,
-    board: Single<&mut Visibility, With<Board>>,
+    board: Single<(&mut Visibility, &mut PanelMotion), With<Board>>,
     mut text: Query<(&ScoreText, &mut Text)>,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
@@ -178,11 +180,8 @@ fn refresh(
         .as_ref()
         .map_or(&game.hero, |seats| seats.controlled(game));
     let open = *screen.get() == Screen::Playing && look.hud_cursor && hero.is_alive();
-    board.into_inner().set_if_neq(if open {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    });
+    let (mut visibility, mut motion) = board.into_inner();
+    motion.set_open(open, &mut visibility);
     if !open {
         return;
     }
@@ -304,7 +303,7 @@ mod tests {
                 TeamRole::ALL.len()
             );
         }
-        for screen in [Screen::EscMenu, Screen::MatchSettings] {
+        for screen in [Screen::EscMenu, Screen::MATCH_SETTINGS] {
             app.insert_resource(State::new(screen));
             app.update();
             assert_eq!(
