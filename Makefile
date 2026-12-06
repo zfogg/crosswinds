@@ -1,12 +1,16 @@
 CARGO ?= cargo
+DPRINT ?= dprint
 
-.PHONY: build format test
+.PHONY: build format format-check test
 
 build:
 	$(CARGO) build --locked --workspace
 
 format:
-	$(CARGO) fmt --all
+	$(DPRINT) fmt
+
+format-check:
+	$(DPRINT) check
 
 test: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
 test:
