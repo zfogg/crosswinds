@@ -47,6 +47,12 @@ that installation. A claimed profile keeps its rating and match history. You
 can change the display name from the account panel. The numeric part of the
 handle stays the same.
 
+If you keep the key in 1Password, run `scripts/update-dotenv.sh --title-id YOUR_TITLE_ID`
+to save both settings to the checkout's ignored `.env`. The updater defaults to
+**PlayFab → Secret Keys → Default Key**. Run it with `--help` for a different
+item, vault, secret reference, or output file. Load the key into the matchmaker
+process environment when you start it.
+
 The matchmaker expects account sessions by default. During a staged deployment,
 run it with `--allow-legacy-credentials` to let older clients into the queue while
 players move to accounts. Turn that flag off at cutover. Players can still claim
