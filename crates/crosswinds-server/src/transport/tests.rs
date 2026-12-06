@@ -441,6 +441,11 @@ fn desktop_smoke_peers() {
         .unwrap();
     let seats =
         std::env::var("CROSSWINDS_SMOKE_SEATS").unwrap_or_else(|_| "2,3,4,5,6,7,8,9,10".into());
+    let expected_profiles: Option<RoomProfiles> = std::env::var_os("CROSSWINDS_SMOKE_PROFILES")
+        .map(|path| {
+            serde_json::from_slice(&fs::read(path).expect("managed room profile file"))
+                .expect("valid managed room profile file")
+        });
     let mut clients: Vec<_> = seats
         .split(',')
         .map(|seat| {
@@ -477,7 +482,12 @@ fn desktop_smoke_peers() {
                             ClientRoomMessage::Ready(true),
                         ]);
                     }
-                    ServerRoomMessage::Roster(roster) => smoke.phase = Some(roster.phase),
+                    ServerRoomMessage::Roster(roster) => {
+                        if let Some(expected) = &expected_profiles {
+                            assert_eq!(&roster.profiles, expected);
+                        }
+                        smoke.phase = Some(roster.phase);
+                    }
                     ServerRoomMessage::JoinDenied | ServerRoomMessage::Incompatible(_) => {
                         panic!("desktop smoke peer could not join")
                     }

@@ -31,7 +31,7 @@ Start the local PostgreSQL service with `docker compose up -d --wait postgres`. 
 crosswinds-matchmaker serve --database-url postgres://crosswinds:crosswinds-local@127.0.0.1:55432/crosswinds --regions regions.json --server /path/to/crosswinds-server --room-dir /path/to/rooms
 ```
 
-Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. For a local playtest with multiple clients under one OS account, give each process a different `CROSSWINDS_QUEUE_IDENTITY` file path. In regular play the client creates a credential in its Crosswinds app-data directory.
+Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. Sign in with a distinct Crosswinds account for each seat. During the legacy compatibility window, clients using installation credentials can set `CROSSWINDS_QUEUE_IDENTITY` to a distinct file path for each process on the same OS account.
 
 For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database with permission to create its schema. Put HTTPS in front of the matchmaking API and set `CROSSWINDS_MATCHMAKER` to its HTTPS URL. Players need UDP access to the configured room ports. Each probe URL should terminate in its room's region. The client measures HTTP round-trip times to the probes as an estimate of game latency. The matchmaker enforces each player's cap against those measurements. The worker launches Campaign servers on local interfaces. Keep the database and the room directory across restarts, and limit write access to the matchmaker and its Campaign server processes.
 
@@ -75,6 +75,22 @@ CROSSWINDS_DATABASE_NAME=crosswinds_test cargo test -p crosswinds-matchmaker --t
 The test sends both tickets through the matchmaker's account API and confirms
 they map to the same profile. It also checks that revoking one Crosswinds
 session leaves the other usable. The database schema is temporary.
+
+### Managed room smoke test
+
+Once the matchmaker assigns a room, its directory contains `invites/` and
+`profiles.json`. The UDP smoke test checks the roster delivered to its clients
+against that profile snapshot. It plays through a core defeat so the matchmaker
+can record the result. Substitute the actual room address and paths below.
+
+```sh
+CROSSWINDS_SMOKE_ADDRESS=127.0.0.1:6000 \
+	CROSSWINDS_SMOKE_INVITES=/path/to/room/invites \
+	CROSSWINDS_SMOKE_PROFILES=/path/to/room/profiles.json \
+	CROSSWINDS_SMOKE_SEATS=1,2,3,4,5,6,7,8,9,10 \
+	CROSSWINDS_SMOKE_FINISH=1 \
+	cargo test --locked -p crosswinds-server desktop_smoke_peers -- --ignored --nocapture
+```
 
 ### Steam test build
 
