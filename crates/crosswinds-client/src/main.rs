@@ -9,13 +9,17 @@ use crosswinds_sim::{
     SimEvent, Team, Terrain,
 };
 
+mod action_recording;
 mod art_textures;
 mod avatar;
 mod bindings;
 mod campaign_api;
 mod campaign_queue;
+mod capture_file;
 mod cast_visual;
 mod deaths;
+#[cfg(debug_assertions)]
+mod debug_menu;
 mod debug_view;
 mod fireball;
 mod hud;
@@ -24,6 +28,7 @@ mod loading;
 mod menu;
 mod minimap;
 mod minion_visual;
+mod modal;
 mod net;
 mod renderer;
 mod reticle;
@@ -85,39 +90,42 @@ fn main() -> AppExit {
     let game = MatchState::new(HeroId::Sable);
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
-    App::new()
-        .add_plugins((
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(settings.window()),
-                    ..default()
-                })
-                .set(renderer::plugin()),
-            scenery::GaleReachArt,
-            storm_bridge::StormBridge,
-            water::GaleWater,
-            avatar::HeroArt,
-            menu::MatchMenu,
-            loading::LoadGaleReach,
-            settings_menu::SettingsMenu,
-            hud::CombatHud,
-            impacts::DamageReadouts,
-            minimap::Minimap,
-            fireball::Fireballs,
-            deaths::DeathFeedback,
-            debug_view::DebugViews,
-            minion_visual::MinionVisuals,
-        ))
-        .add_plugins((
-            art_textures::ArtTextures,
-            zone_visual::ZoneVisuals,
-            status_visual::StatusVisuals,
-            scoreboard::Scoreboard,
-        ))
-        .add_plugins(campaign_queue::CampaignQueueMenu)
-        .add_plugins(screenshots)
-        .add_plugins(script)
-        .add_plugins(net::OnlinePlay { invite })
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(settings.window()),
+                ..default()
+            })
+            .set(renderer::plugin()),
+        scenery::GaleReachArt,
+        storm_bridge::StormBridge,
+        water::GaleWater,
+        avatar::HeroArt,
+        menu::MatchMenu,
+        loading::LoadGaleReach,
+        settings_menu::SettingsMenu,
+        hud::CombatHud,
+        impacts::DamageReadouts,
+        minimap::Minimap,
+        fireball::Fireballs,
+        deaths::DeathFeedback,
+        debug_view::DebugViews,
+        minion_visual::MinionVisuals,
+    ))
+    .add_plugins((
+        art_textures::ArtTextures,
+        zone_visual::ZoneVisuals,
+        status_visual::StatusVisuals,
+        scoreboard::Scoreboard,
+    ))
+    .add_plugins(campaign_queue::CampaignQueueMenu)
+    .add_plugins(screenshots)
+    .add_plugins(script)
+    .add_plugins(action_recording::ActionRecording);
+    #[cfg(debug_assertions)]
+    app.add_plugins(debug_menu::DebugMenu);
+    app.add_plugins(net::OnlinePlay { invite })
         .insert_resource(settings)
         .insert_resource(ClearColor(HORIZON))
         .insert_resource(GlobalAmbientLight {
@@ -137,6 +145,7 @@ fn main() -> AppExit {
             (shoulder::update_look, sample_input)
                 .chain()
                 .after(InputSystems)
+                .run_if(action_recording::accepting_live_input)
                 .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
         )
@@ -369,12 +378,27 @@ fn tick(
     mut next: ResMut<NextState<Screen>>,
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
+    (mut history, mut look, script): (
+        Option<ResMut<action_recording::History>>,
+        Option<ResMut<ShoulderLook>>,
+        Option<Res<script::ScriptInput>>,
+    ),
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
     }
     *previous = positions(&game.0);
-    if *screen.get() == Screen::Playing {
+    let replay = history.as_mut().and_then(|history| history.next_frame());
+    let replaying = history.as_ref().is_some_and(|history| history.replaying);
+    if let Some(frame) = replay {
+        if let Some(look) = &mut look {
+            **look = frame.look;
+        }
+        input.pending.clear();
+        game.0.step(frame.commands);
+    } else if replaying {
+        return;
+    } else if *screen.get() == Screen::Playing {
         let movement = MatchCommand::Move {
             direction: input.movement.to_array(),
         };
@@ -385,9 +409,18 @@ fn tick(
         let actor = seats
             .as_ref()
             .map_or(primary, |seats| seats.controlled(&game.0).instance);
-        let commands = [movement, facing]
+        let commands: Vec<_> = [movement, facing]
             .into_iter()
-            .chain(input.pending.drain(..));
+            .chain(input.pending.drain(..))
+            .collect();
+        if let (Some(history), Some(look)) = (&mut history, &look) {
+            history.capture(
+                &game.0,
+                look,
+                &commands,
+                script.as_ref().is_some_and(|script| script.active),
+            );
+        }
         let background = seats.as_ref().and_then(|seats| seats.background.as_ref());
         if actor == primary && background.is_none() {
             game.0.step(commands);
@@ -408,12 +441,27 @@ fn tick(
                     ),
                 ]
             });
-            game.0
-                .step_campaign(commands.map(|command| (actor, command)).chain(background));
+            game.0.step_campaign(
+                commands
+                    .into_iter()
+                    .map(|command| (actor, command))
+                    .chain(background),
+            );
         }
     } else {
         input.pending.clear();
+        if let (Some(history), Some(look)) = (&mut history, &look) {
+            history.capture(
+                &game.0,
+                look,
+                &[],
+                script.as_ref().is_some_and(|script| script.active),
+            );
+        }
         game.0.step([]);
+    }
+    if !replaying && let Some(history) = &mut history {
+        history.observe(&game.0);
     }
     for event in &game.0.events {
         if let SimEvent::HeroRespawned(team) = event {
@@ -606,6 +654,8 @@ fn present_camera(
             Screen::Playing
             | Screen::EscMenu
             | Screen::MatchSettings
+            | Screen::DebugMatch
+            | Screen::DebugResults
             | Screen::Results
             | Screen::OnlineLoading => MATCH_FOG,
             _ => COAST_FOG,
@@ -616,6 +666,7 @@ fn present_camera(
         | Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings
+        | Screen::DebugTitle
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
@@ -624,6 +675,8 @@ fn present_camera(
         Screen::Playing
         | Screen::EscMenu
         | Screen::MatchSettings
+        | Screen::DebugMatch
+        | Screen::DebugResults
         | Screen::Results
         | Screen::OnlineLoading => {
             let current = Vec3::from_array(game.0.hero.position.to_array());

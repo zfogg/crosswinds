@@ -45,6 +45,8 @@ The middle PNG in this example shows the title screen. The `campaign` and `arena
 | `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12` | Tap a key. A tap presses on one update and releases on the next. |
 | `key: w down`, `key: w up` | Hold a physical key until its release. The client uses your current bindings. |
 | `mouse move: x=587 y=612` | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
+| `mouse delta: x=32.5 y=-4` | Send relative mouse motion through the normal shoulder-camera controls. |
+| `scroll: x=0 y=-3` | Scroll three wheel lines down. Use a positive `y` to scroll up. |
 | `mouse click: left` | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`. |
 | `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released. |
 | `sleep: 5.2` | Pause the script for 5.2 real-time seconds. The match and any background navigation keep running. |
@@ -156,3 +158,11 @@ All captures use `--screenshot-dir`. Relative paths are based on the launch dire
 ## Troubleshooting
 
 If a script seems stuck, first check whether it is still loading, waiting for a route, or waiting for a combat result. Set `RUST_LOG=info` to log completed goals, kills, and screenshot paths. The “Game script failed” message includes the goal and the hero's position. A route failure prevents later commands from running, so a post-arrival screenshot only appears when the route actually finishes.
+
+## Record and replay a match
+
+Start a Bot Match in a debug build and play normally. Press Backtick to open Debug, then choose **Action History**. The list starts with your hero's newest actions. Use the player arrows to switch heroes and the wheel or Page Up and Page Down to browse older entries. Each row includes its UTC timestamp and simulation tick. Campaign history shows your local input and the other players' visible actions reported by the room.
+
+**Export match** saves a playable Bot Match recording in `crosswinds/scripts/` under your OS app-data directory. Debug stays available from the results screen. In **Run Script**, paste a script or select a saved file from the newest-first list. Run closes the panel and starts the script. Exported recordings also work with `--script-file`.
+
+An exported script begins with `record: sable` (or the hero you played). Each numbered `tick:` block contains any raw input events and a `frame:` line with the camera and commands the engine consumed. Empty input intervals still advance every tick. Playback starts a fresh Bot Match and applies each frame at its original tick, regardless of rendering frame rate. The final state stays on screen until you press a key or click.

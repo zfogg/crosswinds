@@ -99,7 +99,7 @@ pub(crate) fn apply_shake(
     }
 }
 
-#[derive(Clone, Resource)]
+#[derive(Clone, Debug, PartialEq, Resource, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ShoulderLook {
     view: LookAngles,
     orbit: Option<LookAngles>,
@@ -107,7 +107,7 @@ pub(crate) struct ShoulderLook {
     pub(crate) hud_cursor: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 struct LookAngles {
     yaw: f32,
     pitch: f32,
@@ -167,6 +167,20 @@ impl Default for ShoulderLook {
 }
 
 impl ShoulderLook {
+    pub(crate) fn is_finite(&self) -> bool {
+        let valid = |angles: LookAngles| {
+            [
+                angles.yaw,
+                angles.pitch,
+                angles.yaw_remaining,
+                angles.pitch_target,
+            ]
+            .into_iter()
+            .all(f32::is_finite)
+        };
+        valid(self.view) && self.orbit.is_none_or(valid)
+    }
+
     pub(crate) fn face_script_direction(&mut self, direction: Vec3) {
         self.view.toward(
             (-direction.x).atan2(-direction.z),

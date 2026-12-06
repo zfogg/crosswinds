@@ -4,7 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 use bevy::{
@@ -20,9 +20,7 @@ use bevy::{
         },
     },
 };
-use chrono::{DateTime, Utc};
 use clap::{Arg, ArgAction, Command, error::ErrorKind};
-use uuid::Uuid;
 
 use crate::{Game, menu::Screen};
 
@@ -176,11 +174,7 @@ pub(crate) struct CapturePlan {
 
 impl CapturePlan {
     fn path_for(&self, label: &str) -> PathBuf {
-        let now = DateTime::<Utc>::from(SystemTime::now());
-        let timestamp = now.format("%Y-%m-%dT%H-%M-%S%.3fZ");
-        let hash = Uuid::new_v4().simple();
-        self.directory
-            .join(format!("crosswinds-{timestamp}-{hash}-{label}.png"))
+        self.directory.join(crate::capture_file::name(label, "png"))
     }
 
     pub(crate) fn request_from_script(&mut self) {

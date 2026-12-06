@@ -5,7 +5,8 @@ use bevy::{
     input::{
         ButtonState, InputSystems,
         keyboard::{Key, KeyboardInput, NativeKey},
-        mouse::{MouseButtonInput, MouseMotion},
+        mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
     },
     prelude::*,
     reflect::{
@@ -35,6 +36,8 @@ use session::MatchMode;
 enum Instruction {
     Button(Button, Gesture),
     MouseMove(Vec2),
+    MouseDelta(Vec2),
+    Scroll(Vec2),
     Sleep(f64),
     Screenshot,
     Navigate { point: Vec2, wait: bool },
@@ -62,7 +65,7 @@ enum Gesture {
     Up,
 }
 
-pub(crate) struct Script(Vec<Instruction>);
+pub(crate) struct Script(Vec<Instruction>, Option<crate::action_recording::Tape>);
 
 impl Script {
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
@@ -82,7 +85,7 @@ impl Script {
                 screenshots::cli().error(ErrorKind::InvalidValue, format!("--script:{err}"))
             })
         } else {
-            Ok(Self(Vec::new()))
+            Ok(Self(Vec::new(), None))
         }
     }
 
@@ -90,10 +93,23 @@ impl Script {
         Self::parse_at(body, inline, Screen::Title)
     }
 
-    fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
+    pub(crate) fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
         let separator = if inline { '|' } else { '\n' };
+        let body = body.trim_start_matches('\u{feff}');
+        let first = body
+            .split(separator)
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'));
+        if first.is_some_and(|line| line.starts_with("record:")) {
+            let text = if inline {
+                body.replace('|', "\n")
+            } else {
+                body.to_owned()
+            };
+            return crate::action_recording::Tape::parse(&text)
+                .map(|tape| Self(Vec::new(), Some(tape)));
+        }
         let commands = body
-            .trim_start_matches('\u{feff}')
             .split(separator)
             .enumerate()
             .filter_map(|(index, line)| {
@@ -114,6 +130,7 @@ impl Script {
                 .into_iter()
                 .map(|(_, instruction)| instruction)
                 .collect(),
+            None,
         ))
     }
 
@@ -150,6 +167,8 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         }
         "mouse click" => parse_button(value, mouse_button),
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
+        "mouse delta" => parse_point(value, ["x", "y"]).map(Instruction::MouseDelta),
+        "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
             "game" => Ok(Instruction::QuitGame),
@@ -289,7 +308,7 @@ fn parse_point(value: &str, axes: [&str; 2]) -> Result<Vec2, String> {
     }
 }
 
-#[derive(Resource)]
+#[derive(Default, Resource)]
 pub(crate) struct ScriptInput {
     commands: VecDeque<Instruction>,
     held: Vec<Button>,
@@ -306,20 +325,7 @@ pub(crate) struct ScriptInput {
 
 impl Plugin for Script {
     fn build(&self, app: &mut App) {
-        if !self.0.is_empty() {
-            app.insert_resource(ScriptInput {
-                commands: self.0.clone().into(),
-                held: Vec::new(),
-                release: None,
-                wake: 0.0,
-                pointer: None,
-                objective: None,
-                navigation: None,
-                wait_for_navigation: false,
-                waiting_for_screen: None,
-                exit_capture_deadline: None,
-                active: true,
-            })
+        app.insert_resource(ScriptInput::with_commands(self.0.clone()))
             .init_resource::<ScriptSeats>()
             .add_systems(PreUpdate, play_script.before(InputSystems))
             .add_systems(
@@ -328,6 +334,39 @@ impl Plugin for Script {
                     .before(crate::tick)
                     .run_if(in_state(Screen::Playing)),
             );
+        if let Some(tape) = self.1.clone() {
+            app.init_resource::<crate::action_recording::History>();
+            app.world_mut()
+                .resource_mut::<crate::action_recording::History>()
+                .stage(tape);
+        }
+    }
+}
+
+impl Script {
+    pub(crate) fn launch(
+        self,
+        input: &mut ScriptInput,
+        history: &mut crate::action_recording::History,
+        initial: Screen,
+    ) {
+        history.replaying = false;
+        *input = ScriptInput::with_commands(self.0);
+        if input.active {
+            input.waiting_for_screen = Some(initial);
+        }
+        if let Some(tape) = self.1 {
+            history.stage(tape);
+        }
+    }
+}
+
+impl ScriptInput {
+    fn with_commands(commands: Vec<Instruction>) -> Self {
+        Self {
+            active: !commands.is_empty(),
+            commands: commands.into(),
+            ..default()
         }
     }
 }
@@ -338,6 +377,7 @@ struct VirtualInput<'w> {
     buttons: MessageWriter<'w, MouseButtonInput>,
     motion: MessageWriter<'w, MouseMotion>,
     cursor: MessageWriter<'w, CursorMoved>,
+    scroll: MessageWriter<'w, MouseWheel>,
 }
 
 impl VirtualInput<'_> {
@@ -381,14 +421,16 @@ fn play_script(
     clock: Res<Time<Real>>,
     screen: Res<State<Screen>>,
     mut session: GameSession,
-    window: Single<(Entity, &Window), With<PrimaryWindow>>,
+    window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
     mut captures: Option<ResMut<screenshots::CapturePlan>>,
 ) {
     if !script.active || *screen.get() == Screen::Loading {
         return;
     }
-    let (entity, window) = *window;
+    let Ok((entity, window)) = window.single() else {
+        return;
+    };
     if let Some(button) = script.release.take() {
         script.held.retain(|&held| held != button);
         input.button(entity, button, ButtonState::Released);
@@ -463,6 +505,18 @@ fn play_script(
                     delta,
                 });
             }
+        }
+        Some(Instruction::MouseDelta(delta)) => {
+            input.motion.write(MouseMotion { delta });
+        }
+        Some(Instruction::Scroll(delta)) => {
+            input.scroll.write(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: delta.x,
+                y: delta.y,
+                window: entity,
+                phase: TouchPhase::Moved,
+            });
         }
         Some(Instruction::Sleep(seconds)) => script.wake = clock.elapsed_secs_f64() + seconds,
         Some(Instruction::Screenshot) => {

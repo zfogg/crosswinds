@@ -585,6 +585,7 @@ pub(super) fn advance(
     time: Res<Time<Real>>,
     frames: Option<Res<MatchFrames>>,
     mut links: Query<&mut MessageSender<InputFrame>, With<Connected>>,
+    mut history: Option<ResMut<crate::action_recording::History>>,
 ) {
     if !matches!(
         online.roster.as_ref().map(|room| room.phase),
@@ -603,7 +604,17 @@ pub(super) fn advance(
     };
     let now = time.elapsed_secs_f64();
     let active = *screen.get() == Screen::Playing;
-    if let Some(frame) = round.make_input(&game.0, &mut input, active, now) {
+    let frame = round.make_input(&game.0, &mut input, active, now);
+    if let Some(history) = &mut history
+        && let Some(snapshot) = round.snapshots.back()
+    {
+        history.observe_online(
+            snapshot,
+            round.player,
+            frame.as_ref().map(|frame| frame.tick),
+        );
+    }
+    if let Some(frame) = frame {
         let redundancy = round.submitted.iter().rev().skip(1).take(2);
         for input in redundancy {
             sender.send::<InputChannel>(*input);
@@ -681,6 +692,39 @@ mod tests {
             shockwaves: Vec::new(),
             events: Vec::new(),
         }
+    }
+
+    #[test]
+    fn campaign_action_history_deduplicates_events_and_omits_unseen_players() {
+        let mut history = crate::action_recording::History::default();
+        let local = PlayerId(0);
+        let enemy = PlayerId(5);
+        history.observe_online(&world(100), local, None);
+        let mut visible = world(103);
+        visible.heroes[1].position[0] += 1.0;
+        visible.events.push(MatchEvent {
+            tick: 102,
+            ordinal: 0,
+            effect: GameplayEvent::Attack {
+                source: NetEntityId::Hero(enemy),
+                team: Team::Gale,
+                position: visible.heroes[1].position,
+            },
+        });
+        history.observe_online(&visible, local, None);
+        history.observe_online(&visible, local, None);
+        assert_eq!(history.rows[&enemy.0].len(), 2);
+        assert!(
+            history.rows[&enemy.0]
+                .iter()
+                .any(|row| row.contains("Tick 102  Basic attack"))
+        );
+        let mut hidden = world(106);
+        hidden.heroes[1].vitals = None;
+        hidden.events = visible.events;
+        hidden.events[0].tick = 105;
+        history.observe_online(&hidden, local, None);
+        assert_eq!(history.rows[&enemy.0].len(), 2);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use bevy::{
 };
 use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
-use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, positions, shoulder};
+use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
@@ -22,6 +22,9 @@ pub(crate) enum Screen {
     Playing,
     EscMenu,
     MatchSettings,
+    DebugTitle,
+    DebugMatch,
+    DebugResults,
     Results,
 }
 
@@ -29,7 +32,11 @@ impl Screen {
     pub(crate) fn match_is_live(self) -> bool {
         matches!(
             self,
-            Self::Playing | Self::EscMenu | Self::MatchSettings | Self::OnlineLoading
+            Self::Playing
+                | Self::EscMenu
+                | Self::MatchSettings
+                | Self::DebugMatch
+                | Self::OnlineLoading
         )
     }
 }
@@ -53,6 +60,7 @@ enum Action {
     Title,
     Play(HeroId),
     OpenEscMenu,
+    Debug,
     Resume,
     Rematch,
     Settings,
@@ -67,6 +75,9 @@ impl Action {
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
+            Self::Debug if screen == Screen::Title => Screen::DebugTitle,
+            Self::Debug if screen == Screen::Results => Screen::DebugResults,
+            Self::Debug => Screen::DebugMatch,
             Self::Settings if screen == Screen::EscMenu => Screen::MatchSettings,
             Self::Settings => Screen::TitleSettings,
             Self::ExitCrosswinds => screen,
@@ -99,9 +110,6 @@ const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
 
 #[derive(Component)]
 struct Overlay;
-
-pub(crate) const MATCH_MENU_PANEL: Color = Color::srgba(0.025, 0.065, 0.09, 0.70);
-pub(crate) const MATCH_MENU_VEIL: Color = Color::srgba(0.02, 0.05, 0.08, 0.24);
 
 pub(crate) struct MatchMenu;
 
@@ -161,7 +169,13 @@ fn show_menu(
             actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
             ("Match menu", "")
         }
-        Screen::TitleSettings | Screen::MatchSettings => return,
+        Screen::TitleSettings
+        | Screen::MatchSettings
+        | Screen::DebugTitle
+        | Screen::DebugMatch
+        | Screen::DebugResults => {
+            return;
+        }
         Screen::Results => {
             if online
                 .as_ref()
@@ -185,7 +199,11 @@ fn show_menu(
             return;
         }
     };
-    let esc_menu = *screen.get() == Screen::EscMenu;
+    let contents = |panel: &mut ChildSpawnerCommands| draw_menu(panel, heading, detail, actions);
+    if *screen.get() == Screen::EscMenu {
+        modal::spawn(&mut commands, Overlay, 430.0, contents);
+        return;
+    }
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
@@ -202,19 +220,11 @@ fn show_menu(
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: if esc_menu {
-                    JustifyContent::Center
-                } else {
-                    JustifyContent::Start
-                },
+                justify_content: JustifyContent::Start,
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
-            BackgroundColor(if esc_menu {
-                MATCH_MENU_VEIL
-            } else {
-                Color::srgba(0.02, 0.05, 0.08, veil)
-            }),
+            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
             root.spawn((
@@ -226,81 +236,74 @@ fn show_menu(
                     padding: UiRect::all(Val::Px(22.0)),
                     ..default()
                 },
-                BackgroundColor(if esc_menu {
-                    MATCH_MENU_PANEL
-                } else {
-                    Color::srgb(0.035, 0.105, 0.15)
-                }),
+                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
             ))
-            .with_children(|panel| {
-                panel.spawn((
-                    Text::new(heading),
-                    TextFont {
-                        font_size: FontSize::Px(34.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.82, 0.96, 1.0)),
-                ));
-                if !detail.is_empty() {
-                    panel.spawn((
-                        Text::new(detail),
-                        TextFont {
-                            font_size: FontSize::Px(15.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.64, 0.81, 0.87)),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(7.0)),
-                            ..default()
-                        },
-                    ));
-                }
-                for (action, key, label) in actions {
-                    panel
-                        .spawn((
-                            Button,
-                            Hovered::default(),
-                            action,
-                            Node {
-                                min_height: Val::Px(35.0),
-                                padding: UiRect::horizontal(Val::Px(11.0)),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::SpaceBetween,
-                                ..default()
-                            },
-                            BackgroundColor(button_color(false, false)),
-                        ))
-                        .with_children(|row| {
-                            row.spawn((
-                                Text::new(label),
-                                TextFont {
-                                    font_size: FontSize::Px(17.0),
-                                    ..default()
-                                },
-                            ));
-                            if !key.is_empty() {
-                                row.spawn((
-                                    Text::new(key),
-                                    TextFont {
-                                        font_size: FontSize::Px(14.0),
-                                        ..default()
-                                    },
-                                    TextColor(Color::srgb(0.65, 0.88, 0.95)),
-                                ));
-                            }
-                        });
-                }
-            });
+            .with_children(contents);
         });
 }
 
-fn button_color(hovered: bool, pressed: bool) -> Color {
-    if pressed {
-        Color::srgb(0.16, 0.32, 0.39)
-    } else if hovered {
-        Color::srgb(0.11, 0.25, 0.32)
-    } else {
-        Color::srgb(0.08, 0.17, 0.22)
+fn draw_menu(
+    panel: &mut ChildSpawnerCommands,
+    heading: &str,
+    detail: &str,
+    actions: Vec<(Action, &str, String)>,
+) {
+    panel.spawn((
+        Text::new(heading),
+        TextFont {
+            font_size: FontSize::Px(34.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.82, 0.96, 1.0)),
+    ));
+    if !detail.is_empty() {
+        panel.spawn((
+            Text::new(detail),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..default()
+            },
+            TextColor(Color::srgb(0.64, 0.81, 0.87)),
+            Node {
+                margin: UiRect::bottom(Val::Px(7.0)),
+                ..default()
+            },
+        ));
+    }
+    for (action, key, label) in actions {
+        panel
+            .spawn((
+                Button,
+                Hovered::default(),
+                action,
+                Node {
+                    min_height: Val::Px(35.0),
+                    padding: UiRect::horizontal(Val::Px(11.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    ..default()
+                },
+                BackgroundColor(modal::button_color(false, false)),
+            ))
+            .with_children(|row| {
+                row.spawn((
+                    Text::new(label),
+                    TextFont {
+                        font_size: FontSize::Px(17.0),
+                        ..default()
+                    },
+                ));
+                if !key.is_empty() {
+                    row.spawn((
+                        Text::new(key),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.65, 0.88, 0.95)),
+                    ));
+                }
+            });
     }
 }
 
@@ -351,7 +354,7 @@ fn menu_input(
     }
     let mut click = None;
     for (hovered, pressed, &action, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(button_color(
+        color.set_if_neq(BackgroundColor(modal::button_color(
             hovered.get(),
             pressed.is_some(),
         )));
@@ -414,12 +417,25 @@ fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action
 }
 
 pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
+    if cfg!(debug_assertions) && key == KeyCode::Backquote {
+        match screen {
+            Screen::DebugTitle => return Screen::Title,
+            Screen::DebugMatch => return Screen::Playing,
+            Screen::DebugResults => return Screen::Results,
+            _ => {}
+        }
+    }
     action_for_key(screen, |candidate| candidate == key)
         .map_or(screen, |action| action.destination(screen))
 }
 
 fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<Action> {
     match screen {
+        Screen::Title | Screen::Playing | Screen::Results
+            if cfg!(debug_assertions) && pressed(KeyCode::Backquote) =>
+        {
+            Some(Action::Debug)
+        }
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
@@ -428,6 +444,9 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::TitleSettings
         | Screen::MatchSettings
         | Screen::CampaignQueue
+        | Screen::DebugTitle
+        | Screen::DebugMatch
+        | Screen::DebugResults
         | Screen::OnlineRoom
         | Screen::OnlineLoading => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
