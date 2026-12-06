@@ -498,6 +498,7 @@ pub(crate) struct ScriptDevice {
     pub(crate) keys: ButtonInput<KeyCode>,
     pub(crate) mouse: ButtonInput<MouseButton>,
     pub(crate) motion: Vec2,
+    pub(crate) scroll: f32,
 }
 
 fn reset_device_mode(mut device: ResMut<ScriptDevice>) {
@@ -510,6 +511,7 @@ fn begin_script_tick(mut script: ResMut<ScriptInput>, mut device: ResMut<ScriptD
     device.keys.clear();
     device.mouse.clear();
     device.motion = Vec2::ZERO;
+    device.scroll = 0.0;
 }
 
 fn tick_commands(
@@ -754,6 +756,7 @@ fn play_script(
         Some(Instruction::MouseDelta(delta)) => {
             input.motion(delta);
         }
+        Some(Instruction::Scroll(delta)) if on_tick => input.device.scroll = delta.y,
         Some(Instruction::Scroll(delta)) => {
             input.scroll.write(MouseWheel {
                 unit: MouseScrollUnit::Line,

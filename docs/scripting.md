@@ -128,6 +128,8 @@ Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you
 
 Hold Left Alt and Left Shift together to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
 
+Scroll up to zoom in and down to zoom out, including while orbiting. Each match starts at the widest view. Six wheel lines reach the closest view, where the hero appears about 2.5 times larger.
+
 ```text
 new game: bot-match
 key: LeftAlt down

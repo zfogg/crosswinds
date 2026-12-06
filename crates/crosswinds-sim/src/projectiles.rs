@@ -98,6 +98,12 @@ pub struct ProjectileImpact {
 }
 
 impl Bolt {
+    pub(crate) fn direction_to(origin: Vec3, point: Option<Vec3>, fallback: Vec3) -> Vec3 {
+        point
+            .and_then(|point| (point - origin).try_normalize())
+            .unwrap_or(fallback)
+    }
+
     pub(crate) fn resolve(
         &self,
         events: &mut Vec<SimEvent>,
@@ -223,7 +229,42 @@ pub(crate) fn unit_hit_fraction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena};
+    use crate::{AbilityId, HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena};
+
+    #[test]
+    fn piercing_shot_uses_its_locked_point_from_the_release_position() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        let ability = AbilityId::SablePiercingShot;
+        let initial = game.hero.position;
+        let target = initial + Vec3::X * 8.0;
+        game.step([
+            MatchCommand::RankUp { ability },
+            MatchCommand::AimAt {
+                point: target.to_array(),
+            },
+            MatchCommand::Cast { ability },
+        ]);
+        for _ in 0..30 {
+            game.step([
+                MatchCommand::Move {
+                    direction: Vec3::Z.to_array(),
+                },
+                MatchCommand::Aim {
+                    direction: Vec3::NEG_X.to_array(),
+                },
+            ]);
+            if let Some(bolt) = game
+                .bolts
+                .iter()
+                .find(|bolt| bolt.source == game.hero.combatant())
+            {
+                assert!(bolt.position.distance(initial) > 0.2);
+                assert!((target - bolt.position).normalize().dot(bolt.direction) > 0.99999);
+                return;
+            }
+        }
+        panic!("piercing shot never released");
+    }
 
     #[test]
     fn incoming_bolt_uses_the_players_movement_during_the_tick() {

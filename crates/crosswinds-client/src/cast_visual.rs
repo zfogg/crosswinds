@@ -69,7 +69,7 @@ pub(crate) fn present(
         && let Some(placement) = game.preview_placement_for(
             hero.instance,
             ability,
-            aim_at_position(game, Vec3::from_array(hero.position.to_array()), &look).point,
+            aim_at_position(game, position, &look).point,
         )
     {
         let color = if placement.ready {
