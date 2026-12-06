@@ -8,7 +8,7 @@ use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
 use crosswinds_sim::{HeroDefinition, TeamRole};
 
 use super::Online;
-use crate::menu::{MenuFade, Screen};
+use crate::{hero_picker, menu::Screen, ui_style as style, view_transition::ViewTransition};
 
 #[derive(Component)]
 pub(super) struct RoomOverlay;
@@ -44,6 +44,7 @@ type RoomButtons<'w, 's> = Query<
         Option<Ref<'static, Pressed>>,
         &'static mut BackgroundColor,
         &'static mut Node,
+        Option<&'static mut BorderColor>,
     ),
 >;
 
@@ -52,12 +53,12 @@ pub(super) fn update(
     mut online: ResMut<Online>,
     (screen, mut fade, mut queue): (
         Res<State<Screen>>,
-        ResMut<MenuFade>,
+        ResMut<ViewTransition>,
         Option<ResMut<crate::campaign_queue::Queue>>,
     ),
     (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
-    roots: Query<Entity, With<RoomOverlay>>,
-    mut text: Query<(&RoomLabel, &mut Text)>,
+    (roots, assets): (Query<Entity, With<RoomOverlay>>, Option<Res<AssetServer>>),
+    mut text: Query<(&RoomLabel, &mut Text, &mut TextColor)>,
     mut controls: RoomButtons,
 ) {
     if !matches!(screen.get(), Screen::OnlineRoom | Screen::OnlineLoading) {
@@ -68,7 +69,7 @@ pub(super) fn update(
         return;
     }
     if roots.is_empty() {
-        spawn(&mut commands, online.managed);
+        spawn(&mut commands, online.managed, assets.as_deref());
     }
     let local = online
         .roster
@@ -92,18 +93,32 @@ pub(super) fn update(
     } else {
         online.status.clone()
     };
-    for (label, mut text) in &mut text {
+    for (label, mut text, mut color) in &mut text {
         let value = match *label {
             RoomLabel::Status => status.clone(),
             RoomLabel::Ready if local.is_some_and(|seat| seat.ready) => "Unready".into(),
             RoomLabel::Ready => "Ready".into(),
             RoomLabel::Roster(team, slot, field) => roster_label(&online, team, slot, field),
         };
+        color.set_if_neq(TextColor(match label {
+            RoomLabel::Ready => style::INK,
+            RoomLabel::Roster(_, _, RosterField::Seat) if value.ends_with("(you)") => style::PINK,
+            RoomLabel::Roster(_, _, RosterField::Readiness) => match value.as_str() {
+                "Ready" | "Loaded" => style::MINT,
+                "Picking" => style::PEACH,
+                _ => style::MUTED,
+            },
+            _ => style::CREAM,
+        }));
         text.set_if_neq(Text::new(value));
     }
     let allow_input = !fade.blocks_input();
     let mut leave = allow_input && keys.just_pressed(KeyCode::Escape);
-    for (&control, hovered, pressed, mut background, mut node) in &mut controls {
+    let hero_key = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
+        .into_iter()
+        .zip(HeroDefinition::roster())
+        .find_map(|(key, hero)| keys.just_pressed(key).then_some(HeroPick::from(hero.id)));
+    for (&control, hovered, pressed, mut background, mut node, border) in &mut controls {
         let shown = match control {
             Control::Paste => can_join,
             Control::Pick(_) => ready_up && local.is_some(),
@@ -112,12 +127,23 @@ pub(super) fn update(
         };
         node.display = if shown { Display::Flex } else { Display::None };
         let selected = matches!(control, Control::Pick(pick) if local.is_some_and(|seat| seat.hero == Some(pick)));
-        background.set_if_neq(BackgroundColor(if selected || hovered.get() {
-            Color::srgb(0.13, 0.33, 0.40)
-        } else {
-            Color::srgb(0.08, 0.18, 0.22)
-        }));
-        if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
+        background.set_if_neq(BackgroundColor(style::control_color(
+            matches!(control, Control::Ready),
+            selected || hovered.get(),
+        )));
+        if let Some(mut border) = border {
+            border.set_if_neq(BorderColor::all(if selected {
+                style::PINK
+            } else {
+                style::RULE
+            }));
+        }
+        let shortcut = match control {
+            Control::Pick(pick) => hero_key == Some(pick),
+            Control::Ready => keys.just_pressed(KeyCode::Enter),
+            _ => false,
+        };
+        if allow_input && shown && (shortcut || pressed.is_some_and(|pressed| pressed.is_added())) {
             match control {
                 Control::Paste => {
                     match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
@@ -177,9 +203,7 @@ fn roster_label(online: &Online, team: Team, slot: usize, field: RosterField) ->
                 format!("Seat {}", slot + 1)
             }
         }
-        RosterField::Hero if seat.connected || seat.bot => {
-            seat.hero.map_or("Choose a hero", hero_name).into()
-        }
+        RosterField::Hero if seat.connected || seat.bot => seat.hero.map_or("", hero_name).into(),
         RosterField::Hero => String::new(),
         RosterField::Readiness if seat.bot => "Bot".into(),
         RosterField::Readiness if !seat.connected => "Open".into(),
@@ -198,7 +222,7 @@ fn hero_name(pick: HeroPick) -> &'static str {
         })
 }
 
-fn spawn(commands: &mut Commands, managed: bool) {
+fn spawn(commands: &mut Commands, managed: bool, assets: Option<&AssetServer>) {
     commands
         .spawn((
             RoomOverlay,
@@ -218,13 +242,17 @@ fn spawn(commands: &mut Commands, managed: bool) {
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(690.0),
+                    max_width: Val::Px(960.0),
+                    max_height: Val::Percent(100.0),
+                    overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(12.0),
                     padding: UiRect::all(Val::Px(20.0)),
+                    border_radius: BorderRadius::all(Val::Px(20.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+                BackgroundColor(style::PANEL),
+                crate::hero_picker::ScrollPanel,
             ))
             .with_children(|panel| {
                 panel.spawn((
@@ -233,9 +261,15 @@ fn spawn(commands: &mut Commands, managed: bool) {
                     } else {
                         "Private Campaign"
                     }),
-                    font(30.0),
+                    style::heading(32.0),
+                    TextColor(style::CREAM),
                 ));
-                panel.spawn((Text::default(), RoomLabel::Status, font(15.0)));
+                panel.spawn((
+                    Text::default(),
+                    RoomLabel::Status,
+                    font(15.0),
+                    TextColor(style::MUTED),
+                ));
                 panel
                     .spawn(Node {
                         flex_wrap: FlexWrap::Wrap,
@@ -245,13 +279,13 @@ fn spawn(commands: &mut Commands, managed: bool) {
                     })
                     .with_children(|teams| {
                         for (team, title, color) in [
-                            (Team::Tide, "Tide", Color::srgb(0.38, 0.83, 0.94)),
-                            (Team::Gale, "Gale", Color::srgb(0.97, 0.60, 0.48)),
+                            (Team::Tide, "Tide", style::MINT),
+                            (Team::Gale, "Gale", style::PEACH),
                         ] {
                             teams
                                 .spawn(Node {
                                     flex_grow: 1.0,
-                                    flex_basis: Val::Px(312.0),
+                                    flex_basis: Val::Px(255.0),
                                     min_width: Val::Px(0.0),
                                     flex_direction: FlexDirection::Column,
                                     row_gap: Val::Px(5.0),
@@ -281,6 +315,7 @@ fn spawn(commands: &mut Commands, managed: bool) {
                                                     grid.spawn((
                                                         Text::default(),
                                                         font(15.0),
+                                                        TextColor(style::CREAM),
                                                         RoomLabel::Roster(team, slot, field),
                                                     ));
                                                 }
@@ -299,32 +334,35 @@ fn spawn(commands: &mut Commands, managed: bool) {
                     .with_children(|row| {
                         for (control, label) in [(Control::Paste, "Paste invite path")]
                             .into_iter()
-                            .chain(HeroDefinition::roster().iter().map(|hero| {
-                                let pick = hero.id.into();
-                                (Control::Pick(pick), hero_name(pick))
-                            }))
                             .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
                         {
                             row.spawn((
                                 control,
                                 Button,
                                 Hovered::default(),
-                                BackgroundColor(Color::srgb(0.08, 0.18, 0.22)),
+                                BackgroundColor(style::SURFACE),
                                 Node {
                                     min_height: Val::Px(34.0),
                                     padding: UiRect::horizontal(Val::Px(10.0)),
                                     align_items: AlignItems::Center,
+                                    border_radius: BorderRadius::all(Val::Px(8.0)),
                                     ..default()
                                 },
                             ))
                             .with_children(|button| {
-                                let mut text = button.spawn((Text::new(label), font(16.0)));
+                                let mut text =
+                                    button.spawn((Text::new(label), style::heading(16.0)));
                                 if matches!(control, Control::Ready) {
                                     text.insert(RoomLabel::Ready);
                                 }
                             });
                         }
                     });
+                panel.spawn(hero_picker::list()).with_children(|cards| {
+                    for (hero, key) in HeroDefinition::roster().iter().zip(["1", "2", "3"]) {
+                        hero_picker::card(cards, hero, assets, Control::Pick(hero.id.into()), key);
+                    }
+                });
             });
         });
 }

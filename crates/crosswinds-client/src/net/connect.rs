@@ -17,7 +17,9 @@ use lightyear::{
     },
 };
 
-use crate::{Game, PreviousPositions, ShoulderLook, menu::Screen, positions};
+use crate::{
+    Game, PreviousPositions, ShoulderLook, menu::Screen, positions, view_transition::ViewTransition,
+};
 
 use super::playback::Playback;
 
@@ -275,7 +277,11 @@ pub(super) fn exchange(
     mut commands: Commands,
     mut online: ResMut<Online>,
     (time, frames): (Res<Time<Real>>, Option<Res<crate::loading::MatchFrames>>),
-    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
+    (screen, mut next, transition): (
+        Res<State<Screen>>,
+        ResMut<NextState<Screen>>,
+        Option<ResMut<ViewTransition>>,
+    ),
     mut view: (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -462,7 +468,13 @@ pub(super) fn exchange(
             online.status = "Waiting for the other players...".into();
         }
         RoomPhase::Scheduled { .. } => online.status = "Starting Campaign...".into(),
-        RoomPhase::Playing { .. } if connected => next.set(Screen::Playing),
+        RoomPhase::Playing { .. } if connected => {
+            if let Some(mut transition) = transition {
+                transition.go(Screen::Playing);
+            } else {
+                next.set(Screen::Playing);
+            }
+        }
         _ => {}
     }
 }

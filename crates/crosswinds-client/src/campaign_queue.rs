@@ -4,8 +4,10 @@ use crosswinds_sim::TeamRole;
 
 use crate::{
     campaign_api::{Connection, Request},
-    menu::{MenuFade, Screen},
+    menu::Screen,
     net::Online,
+    ui_style as style,
+    view_transition::ViewTransition,
 };
 
 pub(crate) struct CampaignQueueMenu;
@@ -194,26 +196,27 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(446.0),
+                    max_width: Val::Px(535.0),
                     max_height: Val::Percent(100.0),
-                    padding: UiRect::all(Val::Px(17.0)),
+                    padding: UiRect::all(Val::Px(22.0)),
+                    border_radius: BorderRadius::all(Val::Px(20.0)),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+                BackgroundColor(style::PANEL),
             ))
             .with_children(|panel| {
                 panel.spawn((
                     Text::new("Campaign"),
-                    TextFont::from_font_size(FontSize::Px(31.0)),
-                    TextColor(Color::srgb(0.82, 0.96, 1.0)),
+                    style::heading(38.0),
+                    TextColor(style::CREAM),
                 ));
                 panel.spawn((
                     QueueNotice,
                     Text::default(),
                     TextFont::from_font_size(FontSize::Px(15.0)),
-                    TextColor(Color::srgb(0.70, 0.87, 0.92)),
+                    TextColor(style::MUTED),
                     Node {
                         margin: UiRect::bottom(Val::Px(4.0)),
                         ..default()
@@ -255,17 +258,26 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
                                             } else {
                                                 Display::None
                                             },
-                                            min_height: Val::Px(31.0),
+                                            min_height: Val::Px(36.0),
+                                            border_radius: BorderRadius::all(Val::Px(8.0)),
                                             padding: UiRect::horizontal(Val::Px(9.0)),
                                             flex_grow: 1.0,
                                             align_items: AlignItems::Center,
                                             ..default()
                                         },
-                                        BackgroundColor(Color::srgb(0.08, 0.17, 0.22)),
+                                        BackgroundColor(style::control_color(
+                                            action.highlight(),
+                                            false,
+                                        )),
                                     ))
                                     .with_child((
                                         Text::new(action.label(&queue)),
-                                        TextFont::from_font_size(FontSize::Px(14.0)),
+                                        style::heading(15.0),
+                                        TextColor(if action.highlight() {
+                                            style::INK
+                                        } else {
+                                            style::CREAM
+                                        }),
                                     ));
                             }
                         });
@@ -284,7 +296,7 @@ fn update(
     time: Res<Time<Real>>,
     mut queue: ResMut<Queue>,
     mut online: ResMut<Online>,
-    mut fade: ResMut<MenuFade>,
+    mut fade: ResMut<ViewTransition>,
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
@@ -356,7 +368,7 @@ type QueueButtons<'w, 's> = Query<
 
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
-    mut fade: ResMut<MenuFade>,
+    mut fade: ResMut<ViewTransition>,
     mut buttons: QueueButtons,
     mut queue: ResMut<Queue>,
 ) {
@@ -365,12 +377,10 @@ fn controls(
     for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
         let shown = action.shown(&queue);
         node.display = if shown { Display::Flex } else { Display::None };
-        color.set_if_neq(BackgroundColor(match (action.highlight(), hovered.get()) {
-            (true, true) => Color::srgb(0.19, 0.41, 0.45),
-            (true, false) => Color::srgb(0.12, 0.32, 0.37),
-            (false, true) => Color::srgb(0.11, 0.25, 0.32),
-            (false, false) => Color::srgb(0.08, 0.17, 0.22),
-        }));
+        color.set_if_neq(BackgroundColor(style::control_color(
+            action.highlight(),
+            hovered.get(),
+        )));
         if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
             selected = Some(action);
         }
@@ -506,23 +516,20 @@ fn refresh_labels(
         ),
         QueueStatus::Idle => "Choose roles or queue as Flex.".into(),
         QueueStatus::Party { joined } => {
-            format!("Waiting for your party  /  {joined}/{}", queue.party_size)
+            format!("Waiting for crew · {joined}/{} ready", queue.party_size)
         }
-        QueueStatus::Searching { age_secs } => format!(
-            "Finding a match  /  Time in queue {}",
-            clock(age_secs + elapsed)
-        ),
+        QueueStatus::Searching { age_secs } => {
+            format!("Searching · {} in queue", clock(age_secs + elapsed))
+        }
         QueueStatus::Ready {
             remaining_secs,
             accepted,
             ..
         } => format!(
-            "Match found  /  {accepted}/10 accepted  /  {}",
+            "Match found · {accepted}/10 accepted · {} left",
             clock(remaining_secs.saturating_sub(elapsed))
         ),
-        QueueStatus::Starting | QueueStatus::Assigned { .. } => {
-            "Starting your Campaign room...".into()
-        }
+        QueueStatus::Starting | QueueStatus::Assigned { .. } => "Preparing hero select…".into(),
     };
     if let Some(error) = &queue.error {
         notice.push('\n');

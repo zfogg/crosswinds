@@ -22,6 +22,7 @@ mod deaths;
 mod debug_menu;
 mod debug_view;
 mod fireball;
+mod hero_picker;
 mod hud;
 mod impacts;
 mod loading;
@@ -42,6 +43,8 @@ mod shoulder;
 mod sound;
 mod status_visual;
 mod storm_bridge;
+mod ui_style;
+mod view_transition;
 mod water;
 mod zone_visual;
 use bindings::Control;
@@ -172,7 +175,7 @@ fn main() -> AppExit {
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
     ))
-    .add_plugins(campaign_queue::CampaignQueueMenu)
+    .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(screenshots)
     .add_plugins(script)
     .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
@@ -273,6 +276,7 @@ fn setup(
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        view_transition::ViewFrame::default(),
         scenery::storm_sky(&mut images),
         Bloom {
             intensity: 0.11,

@@ -6,7 +6,9 @@ use bevy::{
 };
 use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
+use crate::view_transition::{SlideXyAligned, ViewAnimation, ViewTransition, ViewTransitions};
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
+use crate::{hero_picker, ui_style as style};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
@@ -117,8 +119,7 @@ impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
             .add_computed_state::<LiveMatch>()
-            .init_resource::<MenuFade>()
-            .add_systems(Update, update_menu_fade.after(menu_input))
+            .add_plugins(ViewTransitions)
             .add_systems(OnEnter(Screen::Loading), show_menu)
             .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
@@ -140,6 +141,7 @@ fn show_menu(
     screen: Res<State<Screen>>,
     game: Res<Game>,
     online: Option<Res<crate::net::Online>>,
+    assets: Option<Res<AssetServer>>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -199,7 +201,9 @@ fn show_menu(
             return;
         }
     };
-    let contents = |panel: &mut ChildSpawnerCommands| draw_menu(panel, heading, detail, actions);
+    let contents = |panel: &mut ChildSpawnerCommands| {
+        draw_menu(panel, heading, detail, actions, assets.as_deref())
+    };
     if *screen.get() == Screen::EscMenu {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
         return;
@@ -230,13 +234,21 @@ fn show_menu(
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(430.0),
+                    max_width: Val::Px(if *screen.get() == Screen::Heroes {
+                        920.0
+                    } else {
+                        430.0
+                    }),
+                    max_height: Val::Percent(100.0),
+                    overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
                     padding: UiRect::all(Val::Px(22.0)),
+                    border_radius: BorderRadius::all(Val::Px(20.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb(0.035, 0.105, 0.15)),
+                BackgroundColor(style::PANEL),
+                hero_picker::ScrollPanel,
             ))
             .with_children(contents);
         });
@@ -247,14 +259,12 @@ fn draw_menu(
     heading: &str,
     detail: &str,
     actions: Vec<(Action, &str, String)>,
+    assets: Option<&AssetServer>,
 ) {
     panel.spawn((
         Text::new(heading),
-        TextFont {
-            font_size: FontSize::Px(34.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.82, 0.96, 1.0)),
+        style::heading(38.0),
+        TextColor(style::CREAM),
     ));
     if !detail.is_empty() {
         panel.spawn((
@@ -263,14 +273,33 @@ fn draw_menu(
                 font_size: FontSize::Px(15.0),
                 ..default()
             },
-            TextColor(Color::srgb(0.64, 0.81, 0.87)),
+            TextColor(style::MUTED),
             Node {
                 margin: UiRect::bottom(Val::Px(7.0)),
                 ..default()
             },
         ));
     }
+    if actions
+        .iter()
+        .any(|(action, _, _)| matches!(action, Action::Play(_)))
+    {
+        panel.spawn(hero_picker::list()).with_children(|cards| {
+            for (action, key, _) in &actions {
+                if let Action::Play(id) = action
+                    && let Some(hero) = HeroDefinition::roster().iter().find(|hero| hero.id == *id)
+                {
+                    hero_picker::card(cards, hero, assets, *action, key);
+                }
+            }
+        });
+    }
     for (action, key, label) in actions {
+        if matches!(action, Action::Play(_)) {
+            continue;
+        }
+        let primary = matches!(action, Action::Heroes | Action::Resume);
+        let ink = if primary { style::INK } else { style::CREAM };
         panel
             .spawn((
                 Button,
@@ -281,13 +310,15 @@ fn draw_menu(
                     padding: UiRect::horizontal(Val::Px(11.0)),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
                     ..default()
                 },
-                BackgroundColor(modal::button_color(false, false)),
+                BackgroundColor(style::control_color(primary, false)),
             ))
             .with_children(|row| {
                 row.spawn((
                     Text::new(label),
+                    TextColor(ink),
                     TextFont {
                         font_size: FontSize::Px(17.0),
                         ..default()
@@ -300,7 +331,7 @@ fn draw_menu(
                             font_size: FontSize::Px(14.0),
                             ..default()
                         },
-                        TextColor(Color::srgb(0.65, 0.88, 0.95)),
+                        TextColor(ink),
                     ));
                 }
             });
@@ -333,13 +364,14 @@ type MenuButtons<'w, 's> = Query<
         Option<Ref<'static, Pressed>>,
         &'static Action,
         &'static mut BackgroundColor,
+        Option<&'static mut BorderColor>,
     ),
 >;
 
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
-    (mut next, mut fade): (ResMut<NextState<Screen>>, ResMut<MenuFade>),
+    (mut next, mut fade): (ResMut<NextState<Screen>>, ResMut<ViewTransition>),
     (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -353,10 +385,18 @@ fn menu_input(
         return;
     }
     let mut click = None;
-    for (hovered, pressed, &action, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(modal::button_color(
-            hovered.get(),
-            pressed.is_some(),
+    for (hovered, pressed, &action, mut color, border) in &mut buttons {
+        let active = hovered.get() || pressed.is_some();
+        if let Some(mut border) = border {
+            border.set_if_neq(BorderColor::all(if active {
+                style::PINK
+            } else {
+                style::RULE
+            }));
+        }
+        color.set_if_neq(BackgroundColor(style::control_color(
+            matches!(action, Action::Heroes | Action::Resume),
+            active,
         )));
         if pressed.is_some_and(|state| state.is_added()) {
             click = Some(action);
@@ -402,13 +442,21 @@ fn menu_input(
         _ => {}
     }
     let target = action.destination(*screen.get());
-    if matches!(
-        (*screen.get(), target),
-        (Screen::Title, Screen::Heroes | Screen::CampaignQueue) | (Screen::Heroes, Screen::Title)
-    ) {
-        fade.go(target);
-    } else {
-        next.set(target);
+    match (*screen.get(), target) {
+        (Screen::Title, Screen::Heroes | Screen::CampaignQueue) => {
+            fade.go_with(
+                target,
+                ViewAnimation::FadeAndSlide(SlideXyAligned::from_turns(0.5)),
+            );
+        }
+        (Screen::Heroes, Screen::Title) => {
+            fade.go_with(
+                target,
+                ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0)),
+            );
+        }
+        (Screen::Heroes | Screen::Results, _) | (Screen::EscMenu, Screen::Title) => fade.go(target),
+        _ => next.set(target),
     }
 }
 
@@ -458,97 +506,6 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         Screen::EscMenu if pressed(KeyCode::Escape) => Some(Action::Resume),
         Screen::Results if pressed(KeyCode::KeyR) => Some(Action::Rematch),
         Screen::EscMenu | Screen::Results => pressed(KeyCode::KeyH).then_some(Action::Heroes),
-    }
-}
-
-#[derive(Default, Resource)]
-pub(crate) struct MenuFade {
-    stage: Option<FadeStage>,
-    elapsed: f32,
-}
-
-#[derive(Clone, Copy)]
-enum FadeStage {
-    Out(Screen),
-    Change,
-    In,
-}
-
-impl MenuFade {
-    pub(crate) fn blocks_input(&self) -> bool {
-        self.stage.is_some()
-    }
-
-    pub(crate) fn go(&mut self, target: Screen) {
-        if self.stage.is_none() {
-            self.stage = Some(FadeStage::Out(target));
-            self.elapsed = 0.0;
-        }
-    }
-}
-
-#[derive(Component)]
-struct FadeVeil;
-
-fn update_menu_fade(
-    mut commands: Commands,
-    mut fade: ResMut<MenuFade>,
-    mut next: ResMut<NextState<Screen>>,
-    time: Res<Time<Real>>,
-    mut overlays: Query<(Entity, &mut BackgroundColor), With<FadeVeil>>,
-) {
-    let Some(stage) = fade.stage else {
-        return;
-    };
-    let duration = match stage {
-        FadeStage::Out(_) => 0.16,
-        FadeStage::Change => 0.0,
-        FadeStage::In => 0.24,
-    };
-    fade.elapsed += time.delta_secs().min(0.05);
-    let progress = if duration > 0.0 {
-        (fade.elapsed / duration).min(1.0)
-    } else {
-        1.0
-    };
-    let eased = progress * progress * (3.0 - 2.0 * progress);
-    let alpha = match stage {
-        FadeStage::Out(target) if progress == 1.0 => {
-            fade.stage = Some(FadeStage::Change);
-            next.set(target);
-            1.0
-        }
-        FadeStage::Out(_) => eased,
-        FadeStage::Change => {
-            fade.stage = Some(FadeStage::In);
-            fade.elapsed = 0.0;
-            1.0
-        }
-        FadeStage::In if progress == 1.0 => {
-            fade.stage = None;
-            for (entity, _) in &overlays {
-                commands.entity(entity).despawn();
-            }
-            return;
-        }
-        FadeStage::In => 1.0 - eased,
-    };
-    let shade = BackgroundColor(Color::srgba(0.02, 0.05, 0.08, alpha));
-    if let Ok((_, mut color)) = overlays.single_mut() {
-        *color = shade;
-    } else {
-        commands.spawn((
-            FadeVeil,
-            Pickable::IGNORE,
-            GlobalZIndex(90),
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            shade,
-        ));
     }
 }
 
@@ -615,7 +572,7 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .reset_all();
             app.update();
-            while app.world().resource::<MenuFade>().blocks_input() {
+            while app.world().resource::<ViewTransition>().blocks_input() {
                 app.update();
             }
         };
@@ -724,6 +681,9 @@ mod tests {
             app.world_mut().entity_mut(button).insert(Pressed);
             app.update();
             app.update();
+            while app.world().resource::<ViewTransition>().blocks_input() {
+                app.update();
+            }
         };
         press(&mut app, KeyCode::Escape);
         click(&mut app, |action| matches!(action, Action::Resume));
