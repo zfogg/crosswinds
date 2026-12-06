@@ -79,6 +79,11 @@ pub trait CombatBody {
     fn combatant(&self) -> Combatant;
     fn hurtbox(&self) -> Hurtbox;
     fn is_alive(&self) -> bool;
+    fn health(&self) -> f32;
+
+    fn mana(&self) -> Option<f32> {
+        None
+    }
     fn take_damage(&mut self, amount: f32) -> f32;
 
     fn facing(&self) -> Vec3 {

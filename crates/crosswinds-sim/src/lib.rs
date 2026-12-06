@@ -1304,6 +1304,14 @@ impl CombatBody for HeroState {
         }
     }
 
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn mana(&self) -> Option<f32> {
+        Some(self.mana)
+    }
+
     fn is_alive(&self) -> bool {
         self.health > 0.0
     }
