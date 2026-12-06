@@ -3147,6 +3147,7 @@ dependencies = [
  "lightyear",
  "ron",
  "serde",
+ "serde_json",
  "ureq",
  "uuid",
  "wgpu",
