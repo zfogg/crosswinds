@@ -88,8 +88,8 @@ fn steam_unlinked(code: &str) -> bool {
 }
 
 fn steam_failure(failure: ProviderFailure) -> String {
-    match &failure {
-        ProviderFailure::Rejected(Some(code)) => match code.as_str() {
+    if let ProviderFailure::Rejected(Some(code)) = &failure {
+        match code.as_str() {
             "AccountAlreadyLinked" | "LinkedAccountAlreadyClaimed" =>
                 return "This Steam account or Crosswinds account already has a link.".into(),
             "InvalidSteamTicket" | "SteamUserNotFound" =>
@@ -97,8 +97,7 @@ fn steam_failure(failure: ProviderFailure) -> String {
             "SteamNotEnabledForTitle" =>
                 return "Steam sign-in is unavailable for this PlayFab title.".into(),
             _ => {}
-        },
-        _ => {}
+        }
     }
     failure.message()
 }
@@ -208,6 +207,16 @@ mod tests {
             "LinkedAccountAlreadyClaimed",
         ] {
             assert!(!steam_unlinked(error));
+        }
+    }
+
+    #[test]
+    fn steam_link_conflicts_have_a_stable_message() {
+        for code in ["AccountAlreadyLinked", "LinkedAccountAlreadyClaimed"] {
+            assert_eq!(
+                steam_failure(ProviderFailure::Rejected(Some(code.into()))),
+                "This Steam account or Crosswinds account already has a link."
+            );
         }
     }
 }

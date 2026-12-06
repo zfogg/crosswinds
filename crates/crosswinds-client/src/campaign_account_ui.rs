@@ -27,10 +27,13 @@ pub(super) struct Form {
 }
 
 impl Form {
-    fn editing_standalone(&self, _identity: &Identity) -> bool {
-        #[cfg(feature = "steam")]
-        return self.adding_standalone && _identity.can_add_standalone();
-        #[cfg(not(feature = "steam"))]
+    #[cfg(feature = "steam")]
+    fn editing_standalone(&self, identity: &Identity) -> bool {
+        self.adding_standalone && identity.can_add_standalone()
+    }
+
+    #[cfg(not(feature = "steam"))]
+    fn editing_standalone(&self, _: &Identity) -> bool {
         false
     }
 }
@@ -285,6 +288,10 @@ pub(super) fn input(
     ),
 ) {
     identity.poll();
+    #[cfg(feature = "steam")]
+    if !identity.can_add_standalone() {
+        form.adding_standalone = false;
+    }
     if !identity.visible() || transition.blocks_input() {
         events.clear();
         return;
