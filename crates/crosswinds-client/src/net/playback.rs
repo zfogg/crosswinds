@@ -268,27 +268,37 @@ impl Playback {
             let map = Terrain::gale_reach();
             let current_bridge =
                 matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
-            for frame in &self.submitted {
-                let bridge = if frame.tick < newest.bridge_effective_tick {
-                    self.snapshots
-                        .iter()
-                        .rfind(|snapshot| snapshot.tick <= frame.tick)
-                        .map_or(!current_bridge, |snapshot| {
-                            matches!(
-                                snapshot.anchor,
-                                crosswinds_protocol::AnchorFrame::Open { .. }
-                            )
-                        })
+            let stride = newest.simulation_rate.max(1.0).ceil() as u64;
+            let mut frames = self.submitted.iter().peekable();
+            while let Some(frame) = frames.next() {
+                let (start, end) = if stride == 1 {
+                    (frame.tick, frame.tick + 1)
                 } else {
-                    current_bridge
+                    let end = frames.peek().map_or(frame.tick + stride, |next| next.tick);
+                    (frame.tick.max(newest.tick + 1), end)
                 };
-                hero.position = map.predict_hero_movement(
-                    hero.position,
-                    [frame.movement[0], 0.0, frame.movement[1]].into(),
-                    MATCH_TICK_SECONDS,
-                    local.speed_multiplier,
-                    bridge,
-                );
+                for tick in start..end.min(frame.tick + 9 * stride) {
+                    let bridge = if tick < newest.bridge_effective_tick {
+                        self.snapshots
+                            .iter()
+                            .rfind(|snapshot| snapshot.tick <= tick)
+                            .map_or(!current_bridge, |snapshot| {
+                                matches!(
+                                    snapshot.anchor,
+                                    crosswinds_protocol::AnchorFrame::Open { .. }
+                                )
+                            })
+                    } else {
+                        current_bridge
+                    };
+                    hero.position = map.predict_hero_movement(
+                        hero.position,
+                        [frame.movement[0], 0.0, frame.movement[1]].into(),
+                        MATCH_TICK_SECONDS,
+                        local.speed_multiplier,
+                        bridge,
+                    );
+                }
             }
         }
         if hero.cast.is_none()
@@ -810,6 +820,48 @@ mod tests {
             map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
         );
         assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn accelerated_prediction_replays_each_simulation_tick() {
+        let mut baseline = world(100);
+        baseline.simulation_rate = 8.0;
+        let start = baseline.heroes[0].position.into();
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        playback.present(&mut game, 0.0);
+        let expected = (0..8).fold(start, |position, _| {
+            Terrain::gale_reach().predict_hero_movement(
+                position,
+                [1.0, 0.0, 0.0].into(),
+                MATCH_TICK_SECONDS,
+                1.0,
+                false,
+            )
+        });
+        assert_eq!(game.hero.position, expected);
+
+        let reset = world(108);
+        playback.push(reset, 1.0);
+        assert!(playback.submitted.is_empty());
+        playback.make_input(&game, &mut input, true, 1.0).unwrap();
+        playback.present(&mut game, 1.0);
+        assert_eq!(
+            game.hero.position,
+            Terrain::gale_reach().predict_hero_movement(
+                start,
+                [1.0, 0.0, 0.0].into(),
+                MATCH_TICK_SECONDS,
+                1.0,
+                false,
+            )
+        );
     }
 
     #[test]

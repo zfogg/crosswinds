@@ -51,11 +51,20 @@ pub struct Program(VecDeque<(usize, Command)>);
 
 impl Program {
     pub fn parse(source: &str, viewport: [u16; 2]) -> Result<Self, String> {
+        Self::parse_inner(source, viewport, false)
+    }
+
+    fn parse_inner(
+        source: &str,
+        viewport: [u16; 2],
+        allow_bot_match: bool,
+    ) -> Result<Self, String> {
         if source.len() > MAX_SCRIPT_BYTES {
             return Err("Script exceeds 16 KiB".into());
         }
         let center = Vec2::new(f32::from(viewport[0]), f32::from(viewport[1])) * 0.5;
         let mut commands = VecDeque::new();
+        let mut first = true;
         for (index, line) in source.trim_start_matches('\u{feff}').lines().enumerate() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -64,6 +73,16 @@ impl Program {
             for text in inline_segments(line) {
                 let text = text.trim();
                 if !text.is_empty() {
+                    let skip = first
+                        && allow_bot_match
+                        && text.split_once(':').is_some_and(|(name, value)| {
+                            name.trim_end().eq_ignore_ascii_case("new game")
+                                && value.trim().eq_ignore_ascii_case("bot-match")
+                        });
+                    first = false;
+                    if skip {
+                        continue;
+                    }
                     if matches!(commands.back(), Some((_, Command::Exit(_)))) {
                         return Err(format!(
                             "Line {}: quit must be the final command",
@@ -76,7 +95,7 @@ impl Program {
                 }
             }
         }
-        if commands.is_empty() {
+        if commands.is_empty() && (!allow_bot_match || first) {
             return Err("Script has no gameplay commands".into());
         }
         Ok(Self(commands))
@@ -602,16 +621,7 @@ impl ScriptBatch {
             let hero = game
                 .hero_instance(id)
                 .ok_or("Script target has no hero in this match")?;
-            let source = if !online && *target == 0 {
-                let source = source.trim_start_matches('\u{feff}').trim_start();
-                source
-                    .split_once(['|', '\n'])
-                    .filter(|(start, _)| start.trim().eq_ignore_ascii_case("new game: bot-match"))
-                    .map_or(source, |(_, remaining)| remaining)
-            } else {
-                source
-            };
-            let program = Program::parse(source, viewport)
+            let program = Program::parse_inner(source, viewport, !online && *target == 0)
                 .map_err(|error| format!("Seat {}: {error}", id.0 + 1))?;
             let mut reserved = vec![id];
             for (line, command) in &program.0 {
@@ -726,6 +736,18 @@ mod tests {
             .iter()
             .map(|(target, source)| (*target, (*source).into()))
             .collect()
+    }
+
+    #[test]
+    fn bot_match_header_accepts_comments_and_preserves_line_numbers() {
+        let script = "# setup\n\n  new game: bot-match | sleep: 1\nquit: game";
+        let program = Program::parse_inner(script, [960, 600], true).unwrap();
+        assert_eq!(
+            program.0.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        assert!(Program::parse(script, [960, 600]).is_err());
+        assert!(Program::parse_inner("sleep: 1 | new game: bot-match", [960, 600], true).is_err());
     }
 
     #[test]

@@ -52,6 +52,7 @@ impl Screenshots {
             script_requests: 0,
             script_submitted: 0,
             script_completed: 0,
+            script_deadline: None,
         }))
     }
 }
@@ -204,6 +205,7 @@ pub(crate) struct CapturePlan {
     script_requests: usize,
     script_submitted: usize,
     script_completed: usize,
+    script_deadline: Option<(Instant, Entity)>,
 }
 
 impl CapturePlan {
@@ -387,6 +389,15 @@ fn request_screenshot(
     mut plan: ResMut<CapturePlan>,
     toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
+    if let Some((deadline, entity)) = plan.script_deadline
+        && Instant::now() >= deadline
+    {
+        warn!("Timed out waiting for a scripted screenshot");
+        commands.entity(entity).try_despawn();
+        plan.script_completed = plan.script_submitted;
+        plan.script_deadline = None;
+        show_toast(&mut commands, &toasts, "Screenshot timed out".into());
+    }
     if plan.hotkey_requests > 0 {
         plan.hotkey_requests -= 1;
         match capture_path(&plan, "printscreen") {
@@ -412,7 +423,7 @@ fn request_screenshot(
         }
         return;
     }
-    if plan.script_submitted < plan.script_requests {
+    if plan.script_submitted < plan.script_requests && plan.script_deadline.is_none() {
         plan.script_submitted += 1;
         let path = match capture_path(&plan, &format!("script-{:03}", plan.script_submitted)) {
             Ok(path) => path,
@@ -423,12 +434,20 @@ fn request_screenshot(
             }
         };
         let mut save = save_to_disk(path);
-        commands.spawn(Screenshot::primary_window()).observe(
-            move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
-                save(image);
-                plan.script_completed += 1;
-            },
-        );
+        let submitted = plan.script_submitted;
+        let entity = commands
+            .spawn(Screenshot::primary_window())
+            .observe(
+                move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
+                    if plan.script_submitted == submitted && plan.script_completed < submitted {
+                        save(image);
+                        plan.script_completed = submitted;
+                        plan.script_deadline = None;
+                    }
+                },
+            )
+            .id();
+        plan.script_deadline = Some((Instant::now() + std::time::Duration::from_secs(5), entity));
         return;
     }
     let Some(start) = start.0.get() else { return };
@@ -454,6 +473,30 @@ mod tests {
         capture_options(cli().try_get_matches_from(
             std::iter::once("crosswinds-client").chain(args.iter().copied()),
         )?)
+    }
+
+    #[test]
+    fn dropped_script_capture_releases_the_tick_gate() {
+        let mut app = App::new();
+        let entity = app.world_mut().spawn_empty().id();
+        app.insert_resource(CapturePlan {
+            pending: VecDeque::new(),
+            directory: PathBuf::new(),
+            hotkey_requests: 0,
+            script_requests: 1,
+            script_submitted: 1,
+            script_completed: 0,
+            script_deadline: Some((Instant::now(), entity)),
+        })
+        .init_resource::<FirstMatchFrame>()
+        .add_systems(Last, request_screenshot);
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<CapturePlan>()
+                .script_captures_pending()
+        );
+        assert!(app.world().get_entity(entity).is_err());
     }
 
     #[test]
