@@ -31,6 +31,7 @@ pub(crate) mod dashboard;
 mod scenario;
 mod seats;
 mod session;
+mod speed;
 use scenario::{Goal, Objective, Target};
 pub(crate) use seats::ScriptSeats;
 use session::MatchMode;
@@ -42,6 +43,7 @@ enum Instruction {
     MouseDelta(Vec2),
     Scroll(Vec2),
     Sleep(f64),
+    Speed(speed::Speed),
     Screenshot,
     Assert(checks::Condition),
     Wait(checks::Condition, f32),
@@ -258,6 +260,7 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             _ => Err("expected death or respawn".into()),
         },
         "sleep" => parse_sleep(value),
+        "speed" => speed::Speed::parse(value).map(Instruction::Speed),
         "assert" => checks::Condition::parse(value).map(Instruction::Assert),
         "wait" => checks::Condition::parse_wait(value)
             .map(|(condition, timeout)| Instruction::Wait(condition, timeout)),
@@ -389,6 +392,9 @@ pub(crate) struct ScriptInput {
     held: Vec<Button>,
     release: Option<Button>,
     wake: f64,
+    sleep_ticks: u64,
+    speed: speed::Speed,
+    skip_tick: bool,
     pointer: Option<Vec2>,
     objective: Option<Objective>,
     navigation: Option<Objective>,
@@ -411,7 +417,31 @@ impl Plugin for Script {
             ..ScriptInput::with_commands(self.0.clone(), self.2.clone())
         })
         .init_resource::<ScriptSeats>()
-        .add_systems(PreUpdate, play_script.before(InputSystems))
+        .init_resource::<ScriptDevice>()
+        .add_systems(First, speed::configure.before(bevy::time::TimeSystems))
+        .add_systems(
+            RunFixedMainLoop,
+            speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+        )
+        .add_systems(
+            PreUpdate,
+            (reset_device_mode, play_script.run_if(frame_commands))
+                .chain()
+                .before(InputSystems),
+        )
+        .add_systems(
+            FixedPreUpdate,
+            (
+                begin_script_tick,
+                play_script.run_if(tick_commands),
+                (crate::shoulder::update_look, crate::sample_input)
+                    .chain()
+                    .run_if(tick_commands)
+                    .run_if(can_tick),
+            )
+                .chain()
+                .run_if(crate::loading::match_frame_ready),
+        )
         .add_systems(
             FixedUpdate,
             scenario::drive_objective
@@ -419,6 +449,7 @@ impl Plugin for Script {
                 .run_if(can_tick)
                 .run_if(in_state(Screen::Playing)),
         )
+        .add_systems(FixedPostUpdate, speed::finish_batch_at_results)
         .add_systems(
             FixedUpdate,
             remember_checks.after(crate::tick).run_if(can_check),
@@ -461,8 +492,59 @@ impl ScriptInput {
     }
 }
 
+#[derive(Resource, Default)]
+pub(crate) struct ScriptDevice {
+    pub(crate) fixed: bool,
+    pub(crate) keys: ButtonInput<KeyCode>,
+    pub(crate) mouse: ButtonInput<MouseButton>,
+    pub(crate) motion: Vec2,
+}
+
+fn reset_device_mode(mut device: ResMut<ScriptDevice>) {
+    device.fixed = false;
+}
+
+fn begin_script_tick(mut script: ResMut<ScriptInput>, mut device: ResMut<ScriptDevice>) {
+    script.skip_tick = false;
+    device.fixed = true;
+    device.keys.clear();
+    device.mouse.clear();
+    device.motion = Vec2::ZERO;
+}
+
+fn tick_commands(
+    script: Res<ScriptInput>,
+    screen: Res<State<Screen>>,
+    online: Option<Res<crate::net::Online>>,
+) -> bool {
+    script.active
+        && *screen.get() == Screen::Playing
+        && !online.is_some_and(|online| online.round.is_some())
+}
+
+fn frame_commands(
+    script: Res<ScriptInput>,
+    screen: Res<State<Screen>>,
+    online: Option<Res<crate::net::Online>>,
+    captures: Option<Res<screenshots::CapturePlan>>,
+) -> bool {
+    script.stop_requested
+        || script.failure.is_some()
+        || captures.is_some_and(|plan| plan.script_captures_pending())
+        || !tick_commands(script, screen, online)
+}
+
+pub(crate) fn frame_controls(
+    script: Option<Res<ScriptInput>>,
+    online: Option<Res<crate::net::Online>>,
+) -> bool {
+    !script.is_some_and(|script| script.active)
+        || online.is_some_and(|online| online.round.is_some())
+}
+
 #[derive(SystemParam)]
 struct VirtualInput<'w> {
+    device: ResMut<'w, ScriptDevice>,
     keys: MessageWriter<'w, KeyboardInput>,
     buttons: MessageWriter<'w, MouseButtonInput>,
     motion: MessageWriter<'w, MouseMotion>,
@@ -474,6 +556,10 @@ impl VirtualInput<'_> {
     fn button(&mut self, window: Entity, button: Button, state: ButtonState) {
         match button {
             Button::Key(key_code) => {
+                match state {
+                    ButtonState::Pressed => self.device.keys.press(key_code),
+                    ButtonState::Released => self.device.keys.release(key_code),
+                }
                 self.keys.write(KeyboardInput {
                     key_code,
                     logical_key: Key::Unidentified(NativeKey::Unidentified),
@@ -484,12 +570,23 @@ impl VirtualInput<'_> {
                 });
             }
             Button::Mouse(button) => {
+                match state {
+                    ButtonState::Pressed => self.device.mouse.press(button),
+                    ButtonState::Released => self.device.mouse.release(button),
+                }
                 self.buttons.write(MouseButtonInput {
                     button,
                     state,
                     window,
                 });
             }
+        }
+    }
+    fn motion(&mut self, delta: Vec2) {
+        if self.device.fixed {
+            self.device.motion += delta;
+        } else {
+            self.motion.write(MouseMotion { delta });
         }
     }
 }
@@ -515,6 +612,7 @@ fn play_script(
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
     mut captures: Option<ResMut<screenshots::CapturePlan>>,
+    mut fixed: ResMut<Time<Fixed>>,
 ) {
     if !script.active || *screen.get() == Screen::Loading {
         return;
@@ -529,12 +627,14 @@ fn play_script(
     {
         script.paused = false;
     }
+    let on_tick = input.device.fixed;
     if script.stop_requested {
         session
             .seats
             .default_player(&session.game.0, &mut session.look);
         finish_script(&mut script, &mut input, entity);
         *session.player_input = PlayerInput::default();
+        script.end_batch(&mut fixed, on_tick);
         return;
     }
     if let Some(failure) = script.failure.as_ref() {
@@ -547,7 +647,26 @@ fn play_script(
         }
         finish_script(&mut script, &mut input, entity);
         *session.player_input = PlayerInput::default();
+        script.end_batch(&mut fixed, on_tick);
         return;
+    }
+    if captures
+        .as_deref()
+        .is_some_and(screenshots::CapturePlan::script_captures_pending)
+    {
+        let now = clock.elapsed_secs_f64();
+        let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
+        if now >= deadline {
+            script.fail(session.game.0.time, "timed out waiting for a screenshot");
+        }
+        return;
+    }
+    script.exit_capture_deadline = None;
+    if let Some(expected) = script.waiting_for_screen {
+        if expected != *screen.get() {
+            return;
+        }
+        script.waiting_for_screen = None;
     }
     if script.paused {
         if !script.step_tick || script.step_dispatched {
@@ -555,6 +674,8 @@ fn play_script(
         }
         script.step_dispatched = true;
         script.elapsed += f64::from(crosswinds_sim::MATCH_TICK_SECONDS);
+    } else if on_tick {
+        script.elapsed += fixed.timestep().as_secs_f64();
     } else {
         script.elapsed += clock.delta_secs_f64();
     }
@@ -567,37 +688,24 @@ fn play_script(
         script.fail(session.game.0.time, "Gale Reach could not load");
         return;
     }
-    if let Some(expected) = script.waiting_for_screen {
-        if expected != *screen.get() {
-            return;
-        }
-        script.waiting_for_screen = None;
-    }
     if (script.objective.is_some() || script.navigation.is_some())
         && *screen.get() != Screen::Playing
     {
         script.fail(session.game.0.time, "gameplay controls are unavailable");
         return;
     }
+    if on_tick {
+        script.sleep_ticks = script.sleep_ticks.saturating_sub(1);
+    } else if script.sleep_ticks > 0 {
+        let remaining = std::mem::take(&mut script.sleep_ticks);
+        script.wake = script.elapsed + remaining as f64 / f64::from(crosswinds_sim::MATCH_TICK_HZ);
+    }
     if (*screen.get() == Screen::Playing && session.game.0.time == 0.0)
+        || script.sleep_ticks > 0
         || script.elapsed < script.wake
         || script.objective.is_some()
         || (script.wait_for_navigation && script.navigation.is_some())
     {
-        return;
-    }
-    if matches!(script.commands.front(), Some(Instruction::QuitCrosswinds))
-        && captures
-            .as_deref()
-            .is_some_and(screenshots::CapturePlan::script_captures_pending)
-    {
-        let now = clock.elapsed_secs_f64();
-        let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
-        if now >= deadline {
-            error!("Game script timed out waiting for screenshots before closing Crosswinds");
-            finish_script(&mut script, &mut input, entity);
-            session.exit.write(AppExit::error());
-        }
         return;
     }
     if script.waiting.is_some() {
@@ -621,14 +729,19 @@ fn play_script(
             if gesture == Gesture::Tap {
                 script.release = Some(button);
             }
+            if on_tick && let Button::Key(key) = button {
+                let destination = crate::menu::keyboard_destination(*screen.get(), key);
+                if destination != *screen.get() {
+                    script.waiting_for_screen = Some(destination);
+                    script.end_batch(&mut fixed, true);
+                }
+            }
         }
         Some(Instruction::MouseMove(point)) => {
             if *screen.get() == Screen::Playing && !script.held.contains(&Button::Key(KeyCode::Tab))
             {
                 let center = window.resolution.size() * 0.5;
-                input.motion.write(MouseMotion {
-                    delta: point - center,
-                });
+                input.motion(point - center);
             } else {
                 let delta = script.pointer.replace(point).map(|old| point - old);
                 input.cursor.write(CursorMoved {
@@ -639,7 +752,7 @@ fn play_script(
             }
         }
         Some(Instruction::MouseDelta(delta)) => {
-            input.motion.write(MouseMotion { delta });
+            input.motion(delta);
         }
         Some(Instruction::Scroll(delta)) => {
             input.scroll.write(MouseWheel {
@@ -650,7 +763,22 @@ fn play_script(
                 phase: TouchPhase::Moved,
             });
         }
+        Some(Instruction::Sleep(seconds)) if on_tick => {
+            script.sleep_ticks = (seconds * f64::from(crosswinds_sim::MATCH_TICK_HZ)).ceil() as u64;
+        }
         Some(Instruction::Sleep(seconds)) => script.wake = script.elapsed + seconds,
+        Some(Instruction::Speed(speed)) => {
+            if !on_tick {
+                script.fail(
+                    session.game.0.time,
+                    "speed requires a local Bot Match during gameplay",
+                );
+                return;
+            }
+            script.speed = speed;
+            // Apply the new rate when the next frame budgets its ticks.
+            speed::discard_batch(&mut fixed);
+        }
         Some(Instruction::Assert(_) | Instruction::Wait(_, _))
             if !screen.get().match_is_live() && *screen.get() != Screen::Results =>
         {
@@ -690,6 +818,7 @@ fn play_script(
             if let Some(captures) = captures.as_deref_mut() {
                 captures.request_from_script();
             }
+            script.end_batch(&mut fixed, on_tick);
         }
         Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
             let game = &session.game.0;
@@ -809,17 +938,22 @@ fn play_script(
             script.navigation = None;
             script.wait_for_navigation = false;
             *session.seats = ScriptSeats::default();
+            script.speed = speed::Speed::default();
+            script.end_batch(&mut fixed, on_tick);
             if *screen.get() != Screen::Title {
                 script.waiting_for_screen = Some(Screen::Title);
                 session.next.set(Screen::Title);
             }
         }
         Some(Instruction::QuitCrosswinds) => {
+            script.end_batch(&mut fixed, on_tick);
             finish_script(&mut script, &mut input, entity);
             session.exit.write(AppExit::Success);
         }
         None if script.navigation.is_some() => {}
         None => {
+            script.end_batch(&mut fixed, on_tick);
+            *session.player_input = PlayerInput::default();
             session
                 .seats
                 .default_player(&session.game.0, &mut session.look);
@@ -837,6 +971,7 @@ fn release_inputs(script: &mut ScriptInput, input: &mut VirtualInput, window: En
 fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Entity) {
     release_inputs(script, input, window);
     script.active = false;
+    script.speed = speed::Speed::default();
     script.paused = false;
     script.step_tick = false;
     script.stop_requested = false;
@@ -847,6 +982,13 @@ fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Ent
 }
 
 impl ScriptInput {
+    fn end_batch(&mut self, fixed: &mut Time<Fixed>, on_tick: bool) {
+        if on_tick {
+            self.skip_tick = true;
+            speed::discard_batch(fixed);
+        }
+    }
+
     fn fail(&mut self, time: f32, reason: impl std::fmt::Display) {
         let tick = (f64::from(time) * f64::from(crosswinds_sim::MATCH_TICK_HZ)).round() as u64;
         self.failure = Some(format!(
@@ -871,11 +1013,22 @@ pub(crate) fn can_tick(
     script: Option<Res<ScriptInput>>,
     online: Option<Res<crate::net::Online>>,
     history: Option<Res<crate::action_recording::History>>,
+    captures: Option<Res<screenshots::CapturePlan>>,
+    screen: Option<Res<State<Screen>>>,
 ) -> bool {
     let tape = history.is_some_and(|history| history.playing_tape());
     online.is_some_and(|online| online.round.is_some())
-        || script
-            .is_none_or(|script| (!script.active && !tape) || !script.paused || script.step_tick)
+        || script.is_none_or(|script| {
+            !script.skip_tick
+                && (!script.active || !captures.is_some_and(|plan| plan.script_captures_pending()))
+                && !screen.is_some_and(|screen| {
+                    *screen.get() == Screen::Playing
+                        && script
+                            .waiting_for_screen
+                            .is_some_and(|expected| expected != Screen::Playing)
+                })
+                && ((!script.active && !tape) || !script.paused || script.step_tick)
+        })
 }
 
 fn can_check(script: Res<ScriptInput>, screen: Res<State<Screen>>) -> bool {
@@ -994,6 +1147,7 @@ mod tests {
                 (crate::shoulder::update_look, crate::sample_input)
                     .chain()
                     .after(InputSystems)
+                    .run_if(frame_controls)
                     .run_if(in_state(Screen::Playing)),
             )
             .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)))
@@ -1161,11 +1315,21 @@ mod tests {
             .insert_resource(Game(game))
             .init_resource::<PlayerInput>()
             .init_resource::<ShoulderLook>()
+            .init_resource::<crate::settings::ClientSettings>()
             .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(4)))
-            .add_systems(FixedUpdate, crate::tick)
+            .add_systems(
+                FixedUpdate,
+                crate::tick
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(can_tick),
+            )
             .add_plugins(Script::parse(script, true).unwrap());
-        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut().spawn((
+            Window::default(),
+            bevy::window::CursorOptions::default(),
+            PrimaryWindow,
+        ));
         let mut first_match = false;
         let mut returned_to_title = false;
         let mut second_match = false;
@@ -1174,7 +1338,7 @@ mod tests {
             app.update();
             let world = app.world();
             let screen = world.resource::<State<Screen>>().get();
-            let keys = world.resource::<ButtonInput<KeyCode>>();
+            let keys = &world.resource::<ScriptDevice>().keys;
             if keys.just_pressed(KeyCode::KeyX) {
                 assert_eq!(*screen, Screen::Playing);
                 assert!(world.resource::<Game>().0.time > 0.0);
@@ -1217,19 +1381,24 @@ mod tests {
                 .insert_resource(Game(game))
                 .init_resource::<PlayerInput>()
                 .init_resource::<crate::shoulder::ShoulderLook>()
+                .init_resource::<crate::settings::ClientSettings>()
                 .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                     17,
                 )))
-                .add_systems(FixedUpdate, crate::tick)
+                .add_systems(FixedUpdate, crate::tick.run_if(can_tick))
                 .add_plugins(Script::parse_at(body, true, Screen::Playing).unwrap());
-            app.world_mut().spawn((Window::default(), PrimaryWindow));
+            app.world_mut().spawn((
+                Window::default(),
+                bevy::window::CursorOptions::default(),
+                PrimaryWindow,
+            ));
             let mut pressed = false;
             let mut pressed_during_sleep_route = false;
             for _ in 0..1500 {
                 app.update();
                 let world = app.world();
-                let keys = world.resource::<ButtonInput<KeyCode>>();
+                let keys = &world.resource::<ScriptDevice>().keys;
                 let arrived = world.resource::<Game>().0.hero.position.xz().distance(goal) <= 0.45;
                 if keys.just_pressed(KeyCode::KeyX) {
                     assert_eq!(arrived, !asynchronous);
@@ -1262,7 +1431,8 @@ mod tests {
                 );
                 assert!(
                     !app.world()
-                        .resource::<ButtonInput<KeyCode>>()
+                        .resource::<ScriptDevice>()
+                        .keys
                         .pressed(KeyCode::KeyX)
                 );
             }

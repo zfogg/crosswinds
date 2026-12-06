@@ -82,6 +82,9 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
                     held.retain(|&key| key != button);
                 }
             }
+            Instruction::Speed(_) if !screens.contains(&Screen::Playing) => {
+                return Err(invalid("speed requires a local Bot Match during gameplay"));
+            }
             Instruction::Assert(_) | Instruction::Wait(_, _)
                 if !screens
                     .iter()

@@ -67,11 +67,25 @@ The middle PNG in this example shows the title screen. The `campaign` and `arena
 | `scroll: x=0 y=-3` | Scroll three wheel lines down. Use a positive `y` to scroll up. |
 | `mouse click: left` | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`. |
 | `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released. |
-| `sleep: 5.2` | Pause the script for 5.2 real-time seconds. The match and any background navigation keep running. |
+| `sleep: 5.2` | Pause the script for 5.2 game seconds during Bot Match gameplay. On menus this uses real time. The match and any background navigation keep running. |
 
 A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two keys together, use two `down` commands and release each explicitly. The script releases its remaining held inputs when it ends, and the game stays open.
 
 `key down: w`, `key up: w`, and `sleep 5` also work.
+
+## Run a Bot Match faster
+
+`speed: 8x` runs the match at eight times real time. Use a multiplier from `0.1x` to `32x`, or use `speed: uncapped` to run ticks in batches without waiting for real time. `speed: 0` also selects uncapped playback. Use `speed: 1` to return to normal speed.
+
+```text
+new game: bot-match
+speed: uncapped
+navigate: x=-161.256 y=-58.189
+speed: 1
+screenshot
+```
+
+A speed change keeps the match at 60 simulation ticks per game second. Gameplay input, navigation, sleeps, and wait timeouts use those ticks at every speed. A three-second gameplay sleep still covers 180 simulation ticks. Screenshots hold the checkpoint for the renderer, even during uncapped playback. Menus use wall-clock timing. The client restores normal speed when the script finishes or leaves the match. The command is available only during local Bot Match gameplay.
 
 ## Control and view teammates
 

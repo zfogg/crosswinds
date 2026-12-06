@@ -162,6 +162,7 @@ fn main() -> AppExit {
                 .chain()
                 .after(InputSystems)
                 .run_if(script::can_tick)
+                .run_if(script::frame_controls)
                 .run_if(action_recording::accepting_live_input)
                 .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
@@ -276,7 +277,12 @@ fn sample_input(
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
     seats: Option<Res<script::ScriptSeats>>,
+    device: Option<Res<script::ScriptDevice>>,
 ) {
+    let (keys, mouse) = device
+        .as_deref()
+        .filter(|device| device.fixed)
+        .map_or((&*keys, &*mouse), |device| (&device.keys, &device.mouse));
     if !look.captured {
         if look.hud_cursor {
             input.movement = Vec3::ZERO;
@@ -288,7 +294,7 @@ fn sample_input(
         return;
     }
     let bindings = settings.bindings();
-    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(&keys)));
+    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(keys)));
     input.facing = look.heading() * Vec3::NEG_Z;
     input.movement = look.heading()
         * Vec3::new(
@@ -314,13 +320,13 @@ fn sample_input(
     {
         let slot = bindings.get(Control::Ability(index));
         let id = ability.id;
-        let pressed = slot.just_pressed(&keys);
+        let pressed = slot.just_pressed(keys);
         if !id.uses_ground_target() {
             casts[index] = pressed.then_some(id);
             continue;
         }
         input.held_ground_slots[index] |= pressed;
-        if input.held_ground_slots[index] && !slot.pressed(&keys) {
+        if input.held_ground_slots[index] && !slot.pressed(keys) {
             input.held_ground_slots[index] = false;
             casts[index] = Some(id);
         } else if input.held_ground_slots[index] {
@@ -328,14 +334,14 @@ fn sample_input(
         }
     }
     for (slot, ability) in hero.definition.abilities.iter().enumerate() {
-        if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
+        if bindings.get(Control::Rank(slot)).just_pressed(keys) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
             });
         }
     }
     let mouse_attack = mouse.just_pressed(MouseButton::Left);
-    let keyboard_attack = bindings.get(Control::Attack).just_pressed(&keys);
+    let keyboard_attack = bindings.get(Control::Attack).just_pressed(keys);
     if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
         return;
     }

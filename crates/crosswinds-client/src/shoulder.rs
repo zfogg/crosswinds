@@ -313,7 +313,18 @@ pub(crate) fn update_look(
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
     script: Option<Res<crate::script::ScriptInput>>,
+    device: Option<Res<crate::script::ScriptDevice>>,
 ) {
+    let (keys, motion, seconds) = device.as_deref().filter(|device| device.fixed).map_or(
+        (&*keys, motion.delta, time.delta_secs()),
+        |device| {
+            (
+                &device.keys,
+                device.motion,
+                crosswinds_sim::MATCH_TICK_SECONDS,
+            )
+        },
+    );
     let Ok((mut window, mut cursor)) = window.single_mut() else {
         return;
     };
@@ -333,12 +344,12 @@ pub(crate) fn update_look(
         let scale = 0.0025 * sensitivity;
         let vertical = if invert_y { -1.0 } else { 1.0 };
         let delta = if was_captured {
-            motion.delta * Vec2::new(scale, scale * vertical)
+            motion * Vec2::new(scale, scale * vertical)
         } else {
             Vec2::ZERO
         };
         let orbit = keys.pressed(KeyCode::AltLeft) && keys.pressed(KeyCode::ShiftLeft);
-        look.turn(delta, orbit, time.delta_secs());
+        look.turn(delta, orbit, seconds);
     }
 }
 

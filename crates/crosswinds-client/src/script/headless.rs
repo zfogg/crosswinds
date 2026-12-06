@@ -16,7 +16,7 @@ use crate::{
     shoulder, tick,
 };
 
-use super::{Script, ScriptInput, can_tick};
+use super::{Script, ScriptInput, can_tick, frame_controls};
 
 const MAX_TICKS: usize = MATCH_TICK_HZ as usize * 900;
 
@@ -71,6 +71,7 @@ fn make_app(script: Script) -> App {
                 .after(InputSystems)
                 .run_if(in_state(Screen::Playing))
                 .run_if(accepting_live_input)
+                .run_if(frame_controls)
                 .run_if(can_tick),
         )
         .add_systems(
@@ -143,7 +144,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<NextState<Screen>>()
             .set(Screen::Title);
-        for _ in 0..35 {
+        for _ in 0..40 {
             app.update();
         }
         let failure = app
@@ -153,6 +154,76 @@ mod tests {
             .as_deref()
             .unwrap();
         assert!(failure.contains("line 3") && failure.contains("requires a match"));
+    }
+
+    #[test]
+    fn every_gameplay_tick_matches_in_timed_fast_and_uncapped_playback() {
+        #[derive(Debug, PartialEq)]
+        struct Tick {
+            time: f32,
+            position: Vec3,
+            facing: Vec3,
+            mana: f32,
+            health: f32,
+            enemy: Vec3,
+            enemy_health: f32,
+            events: Vec<crosswinds_sim::SimEvent>,
+        }
+
+        #[derive(Default, Resource)]
+        struct Trace(Vec<Tick>);
+
+        fn capture(game: Res<Game>, mut trace: ResMut<Trace>) {
+            let game = &game.0;
+            if trace.0.last().is_some_and(|tick| tick.time == game.time) {
+                return;
+            }
+            trace.0.push(Tick {
+                time: game.time,
+                position: game.hero.position,
+                facing: game.hero.facing,
+                mana: game.hero.mana,
+                health: game.hero.health,
+                enemy: game.enemy.position,
+                enemy_health: game.enemy.health,
+                events: game.events.clone(),
+            });
+        }
+
+        fn trace(rate: &str) -> (usize, Vec<Tick>) {
+            let source = format!(
+                "new game: bot-match|speed: {rate}|2|wait: player=self: mana: < 335 timeout=2|\
+                 key: w down|mouse delta: x=7 y=3|sleep: 0.13|key: w up|\
+                 mouse click: left|navigate: x=-213.087 y=-90.515 async|\
+                 sleep: 0.5|navigate: wait|assert: player=self: position: x=-213.087 y=-90.515|\
+                 screenshot|quit: crosswinds"
+            );
+            let mut app = make_app(Script::parse(&source, true).unwrap());
+            app.init_resource::<Trace>()
+                .add_systems(FixedUpdate, capture.after(tick).run_if(in_state(LiveMatch)));
+            for frames in 1..2000 {
+                app.update();
+                let input = app.world().resource::<ScriptInput>();
+                assert!(input.failure.is_none(), "{:?}", input.failure);
+                if !input.active {
+                    return (
+                        frames,
+                        app.world_mut().remove_resource::<Trace>().unwrap().0,
+                    );
+                }
+            }
+            panic!("script did not finish");
+        }
+
+        let (normal_frames, normal) = trace("1");
+        let (fast_frames, fast) = trace("8x");
+        let (uncapped_frames, uncapped) = trace("uncapped");
+        assert_eq!(fast, normal);
+        assert_eq!(uncapped, normal);
+        assert!(fast_frames * 3 < normal_frames);
+        assert!(uncapped_frames < fast_frames);
+        assert!(normal.iter().any(|step| step.mana < 335.0));
+        assert!(normal.iter().any(|step| !step.events.is_empty()));
     }
 
     #[test]
