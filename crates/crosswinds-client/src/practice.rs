@@ -15,6 +15,7 @@ impl Plugin for Practice {
             .add_systems(OnEnter(Screen::Title), clear)
             .add_systems(OnEnter(Screen::Heroes), clear)
             .add_systems(OnEnter(Screen::CampaignQueue), clear)
+            .add_systems(OnEnter(Screen::Playing), apply_drill)
             .add_systems(
                 Update,
                 (choose, refresh).chain().run_if(in_state(Screen::Playing)),
@@ -28,6 +29,7 @@ pub(crate) struct PracticeSession {
     drill: PracticeDrill,
     crossed_deck: bool,
     completed: bool,
+    pending: Option<PracticeDrill>,
 }
 
 impl PracticeSession {
@@ -135,12 +137,7 @@ fn choose(
         Option<Ref<Pressed>>,
         &mut BackgroundColor,
     )>,
-    (mut game, mut look, mut previous, mut input): (
-        ResMut<Game>,
-        ResMut<ShoulderLook>,
-        ResMut<PreviousPositions>,
-        ResMut<PlayerInput>,
-    ),
+    mut next: ResMut<NextState<Screen>>,
 ) {
     if practice.hero.is_none() || transition.blocks_input() {
         return;
@@ -168,9 +165,22 @@ fn choose(
     let Some(choice) = keyboard.or(clicked) else {
         return;
     };
-    let drill = match choice {
+    practice.pending = Some(match choice {
         Choice::Drill(drill) => drill,
         Choice::Reset => practice.drill,
+    });
+    next.set(Screen::Playing);
+}
+
+fn apply_drill(
+    mut practice: ResMut<PracticeSession>,
+    mut game: ResMut<Game>,
+    mut look: ResMut<ShoulderLook>,
+    mut previous: ResMut<PreviousPositions>,
+    mut input: ResMut<PlayerInput>,
+) {
+    let Some(drill) = practice.pending.take() else {
+        return;
     };
     practice.restart(drill, &mut game);
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());

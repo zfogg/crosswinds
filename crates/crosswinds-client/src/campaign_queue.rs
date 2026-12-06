@@ -7,7 +7,7 @@ use crate::{
     menu::Screen,
     net::Online,
     ui_style as style,
-    view_transition::ViewTransition,
+    view_transition::{PanelMotion, ViewTransition},
 };
 
 pub(crate) struct CampaignQueueMenu;
@@ -82,6 +82,17 @@ struct QueuePanel;
 
 #[derive(Component)]
 struct QueueNotice;
+
+#[derive(Component)]
+struct QueueContents;
+
+enum QueueStage {
+    Form,
+    Party,
+    Searching,
+    Ready,
+    Starting,
+}
 
 #[derive(Clone, Copy, Component)]
 enum QueueControl {
@@ -208,6 +219,8 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
         ))
         .with_children(|root| {
             root.spawn((
+                QueueContents,
+                PanelMotion::staged(0.25),
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(535.0),
@@ -310,7 +323,8 @@ fn update(
     time: Res<Time<Real>>,
     mut queue: ResMut<Queue>,
     mut online: ResMut<Online>,
-    mut fade: ResMut<ViewTransition>,
+    transition: Res<ViewTransition>,
+    mut next: ResMut<NextState<Screen>>,
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
@@ -337,7 +351,7 @@ fn update(
         }
         queue.next_poll = now + 1.0;
     }
-    if fade.blocks_input() {
+    if transition.blocks_input() {
         return;
     }
     if queue.requeue && queue.known && matches!(queue.status, QueueStatus::Idle) {
@@ -359,7 +373,7 @@ fn update(
             invitation,
             format!("{} assigned. Connecting...", role_name(Some(role), "Role")),
         );
-        fade.go(Screen::OnlineRoom);
+        next.set(Screen::OnlineRoom);
         return;
     }
     if !queue.connection.as_ref().is_some_and(Connection::busy) {
@@ -393,11 +407,12 @@ type QueueButtons<'w, 's> = Query<
 
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
-    mut fade: ResMut<ViewTransition>,
+    transition: Res<ViewTransition>,
+    mut next: ResMut<NextState<Screen>>,
     mut buttons: QueueButtons,
     mut queue: ResMut<Queue>,
 ) {
-    let allow_input = !fade.blocks_input();
+    let allow_input = !transition.blocks_input();
     let mut selected = None;
     for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
         let shown = action.shown(&queue);
@@ -430,9 +445,9 @@ fn controls(
     match action {
         QueueControl::Back => {
             queue.requeue = false;
-            fade.go(Screen::Title);
+            next.set(Screen::Title);
         }
-        QueueControl::PrivateRoom => fade.go(Screen::OnlineRoom),
+        QueueControl::PrivateRoom => next.set(Screen::OnlineRoom),
         QueueControl::Primary => {
             queue.entry.primary = next_role(queue.entry.primary, queue.entry.secondary)
         }
@@ -523,7 +538,18 @@ fn refresh_labels(
     buttons: Query<(&QueueControl, &Children)>,
     mut labels: Query<&mut Text, Without<QueueNotice>>,
     mut notices: Query<&mut Text, With<QueueNotice>>,
+    mut contents: Query<&mut PanelMotion, With<QueueContents>>,
 ) {
+    let stage = match queue.status {
+        QueueStatus::Idle => QueueStage::Form,
+        QueueStatus::Party { .. } => QueueStage::Party,
+        QueueStatus::Searching { .. } => QueueStage::Searching,
+        QueueStatus::Ready { .. } => QueueStage::Ready,
+        QueueStatus::Starting | QueueStatus::Assigned { .. } => QueueStage::Starting,
+    } as u8;
+    for mut motion in &mut contents {
+        motion.set_stage(stage);
+    }
     for (&action, children) in &buttons {
         if let Some(child) = children.first()
             && let Ok(mut text) = labels.get_mut(*child)

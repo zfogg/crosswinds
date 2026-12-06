@@ -6,17 +6,20 @@ use bevy::{
 };
 use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
-use crate::view_transition::{SlideXyAligned, ViewAnimation, ViewTransition, ViewTransitions};
+use crate::view_transition::{ViewTransition, ViewTransitions};
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
 use crate::{hero_picker, ui_style as style};
 
+/// The displayed route, including pages inside settings and debug tools.
+/// Set `NextState<Screen>` to navigate. The transition plugin applies it at blackout.
+/// Use `set_if_different` for navigation and `set` to intentionally reset the current view.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
     #[default]
     Loading,
     LoadFailed,
     Title,
-    TitleSettings,
+    TitleSettings(SettingsTab),
     Heroes,
     CampaignQueue,
     OnlineRoom,
@@ -24,25 +27,60 @@ pub(crate) enum Screen {
     Playing,
     EscMenu,
     LeaveConfirm,
-    MatchSettings,
-    DebugTitle,
-    DebugMatch,
-    DebugResults,
+    MatchSettings(SettingsTab),
+    Debug(DebugOrigin, DebugPage),
     Results,
+    Exiting,
 }
 
 impl Screen {
+    pub(crate) const TITLE_SETTINGS: Self = Self::TitleSettings(SettingsTab::Display);
+    pub(crate) const MATCH_SETTINGS: Self = Self::MatchSettings(SettingsTab::Display);
+
     pub(crate) fn match_is_live(self) -> bool {
         matches!(
             self,
             Self::Playing
                 | Self::EscMenu
                 | Self::LeaveConfirm
-                | Self::MatchSettings
-                | Self::DebugMatch
+                | Self::MatchSettings(_)
+                | Self::Debug(DebugOrigin::Match, _)
                 | Self::OnlineLoading
         )
     }
+}
+
+#[derive(Clone, Copy, Component, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Display,
+    Controls,
+    AimAudio,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum DebugOrigin {
+    Title,
+    Match,
+    Results,
+}
+
+impl DebugOrigin {
+    pub(crate) fn resume(self) -> Screen {
+        match self {
+            Self::Title => Screen::Title,
+            Self::Match => Screen::Playing,
+            Self::Results => Screen::Results,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) enum DebugPage {
+    #[default]
+    Home,
+    History,
+    Scripts,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -84,12 +122,17 @@ impl Action {
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
-            Self::Debug if screen == Screen::Title => Screen::DebugTitle,
-            Self::Debug if screen == Screen::Results => Screen::DebugResults,
-            Self::Debug => Screen::DebugMatch,
-            Self::Settings if screen == Screen::EscMenu => Screen::MatchSettings,
-            Self::Settings => Screen::TitleSettings,
-            Self::ExitCrosswinds => screen,
+            Self::Debug => Screen::Debug(
+                match screen {
+                    Screen::Title => DebugOrigin::Title,
+                    Screen::Results => DebugOrigin::Results,
+                    _ => DebugOrigin::Match,
+                },
+                DebugPage::Home,
+            ),
+            Self::Settings if screen == Screen::EscMenu => Screen::MATCH_SETTINGS,
+            Self::Settings => Screen::TITLE_SETTINGS,
+            Self::ExitCrosswinds => Screen::Exiting,
             Self::CancelLeave => Screen::EscMenu,
             Self::ConfirmLeave => Screen::Title,
         }
@@ -125,6 +168,15 @@ struct Overlay;
 #[derive(Default, Resource)]
 struct LeaveRequest(Option<Action>);
 
+#[derive(Default, Resource)]
+struct LocalMatchRequest(Option<LocalMatch>);
+
+enum LocalMatch {
+    Play(HeroId),
+    Practice(HeroId),
+    Rematch,
+}
+
 pub(crate) struct MatchMenu;
 
 impl Plugin for MatchMenu {
@@ -133,21 +185,33 @@ impl Plugin for MatchMenu {
             .add_computed_state::<LiveMatch>()
             .add_plugins(ViewTransitions)
             .init_resource::<LeaveRequest>()
-            .add_systems(OnEnter(Screen::Loading), show_menu)
-            .add_systems(OnEnter(Screen::LoadFailed), show_menu)
-            .add_systems(OnEnter(Screen::Title), show_menu)
-            .add_systems(OnEnter(Screen::Heroes), show_menu)
-            .add_systems(OnEnter(Screen::EscMenu), show_menu)
-            .add_systems(OnEnter(Screen::LeaveConfirm), show_menu)
-            .add_systems(OnEnter(Screen::Results), show_menu)
-            .add_systems(OnExit(Screen::Title), clear_menu)
-            .add_systems(OnExit(Screen::Loading), clear_menu)
-            .add_systems(OnExit(Screen::Heroes), clear_menu)
-            .add_systems(OnExit(Screen::EscMenu), clear_menu)
-            .add_systems(OnExit(Screen::LeaveConfirm), clear_menu)
-            .add_systems(OnExit(Screen::Results), clear_menu)
+            .init_resource::<LocalMatchRequest>()
+            .add_systems(
+                StateTransition,
+                start_local_match
+                    .in_set(bevy::state::state::StateTransitionSystems::TransitionSchedules)
+                    .run_if(resource_changed::<State<Screen>>),
+            )
             .add_systems(OnExit(Screen::Playing), suspend_controls)
+            .add_systems(
+                Update,
+                exit_crosswinds
+                    .run_if(in_state(Screen::Exiting))
+                    .run_if(crate::view_transition::accepts_input),
+            )
             .add_systems(Update, menu_input);
+        for screen in [
+            Screen::Loading,
+            Screen::LoadFailed,
+            Screen::Title,
+            Screen::Heroes,
+            Screen::EscMenu,
+            Screen::LeaveConfirm,
+            Screen::Results,
+        ] {
+            app.add_systems(OnEnter(screen), show_menu)
+                .add_systems(OnExit(screen), clear_menu);
+        }
     }
 }
 
@@ -207,11 +271,7 @@ fn show_menu(
             ));
             ("Leave this match?", "The other players will keep playing.")
         }
-        Screen::TitleSettings
-        | Screen::MatchSettings
-        | Screen::DebugTitle
-        | Screen::DebugMatch
-        | Screen::DebugResults => {
+        Screen::TitleSettings(_) | Screen::MatchSettings(_) | Screen::Debug(..) => {
             return;
         }
         Screen::Results => {
@@ -235,7 +295,11 @@ fn show_menu(
                 MatchOutcome::InProgress => return,
             }
         }
-        Screen::Playing | Screen::CampaignQueue | Screen::OnlineRoom | Screen::OnlineLoading => {
+        Screen::Playing
+        | Screen::CampaignQueue
+        | Screen::OnlineRoom
+        | Screen::OnlineLoading
+        | Screen::Exiting => {
             return;
         }
     };
@@ -446,25 +510,19 @@ type MenuButtons<'w, 's> = Query<
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
-    (mut next, mut fade, mut leave): (
+    (mut next, transition, mut leave): (
         ResMut<NextState<Screen>>,
-        ResMut<ViewTransition>,
+        Res<ViewTransition>,
         ResMut<LeaveRequest>,
     ),
-    (mut game, mut look, mut previous): (
-        ResMut<Game>,
-        ResMut<ShoulderLook>,
-        ResMut<PreviousPositions>,
-    ),
-    mut exit: MessageWriter<AppExit>,
+    mut local_match: ResMut<LocalMatchRequest>,
     mut buttons: MenuButtons,
-    (mut online, mut queue, mut practice): (
+    (mut online, mut queue): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
-        Option<ResMut<crate::practice::PracticeSession>>,
     ),
 ) {
-    if fade.blocks_input() {
+    if transition.blocks_input() {
         return;
     }
     let mut click = None;
@@ -515,7 +573,7 @@ fn menu_input(
         } else {
             Action::Title
         });
-        next.set(Screen::LeaveConfirm);
+        next.set_if_different(Screen::LeaveConfirm);
         return;
     }
     if matches!(action, Action::ConfirmLeave) {
@@ -524,18 +582,8 @@ fn menu_input(
         leave.0 = None;
     }
     match action {
-        Action::ExitCrosswinds => {
-            exit.write(AppExit::Success);
-            return;
-        }
-        Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
-        Action::Try(hero) => {
-            if let Some(practice) = &mut practice {
-                practice.begin(hero, &mut game);
-                *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
-                *previous = positions(&game.0);
-            }
-        }
+        Action::Play(hero) => local_match.0 = Some(LocalMatch::Play(hero)),
+        Action::Try(hero) => local_match.0 = Some(LocalMatch::Practice(hero)),
         Action::Title | Action::QueueAgain => {
             if let Some(session) = &mut online
                 && session.round.is_some()
@@ -561,31 +609,48 @@ fn menu_input(
             }
             return;
         }
-        Action::Rematch => {
-            game.0.apply_command(MatchCommand::Rematch);
-            *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
-            *previous = positions(&game.0);
-        }
+        Action::Rematch => local_match.0 = Some(LocalMatch::Rematch),
         _ => {}
     }
-    let target = action.destination(*screen.get());
-    match (*screen.get(), target) {
-        (Screen::Title, Screen::Heroes | Screen::CampaignQueue) => {
-            fade.go_with(
-                target,
-                ViewAnimation::FadeAndSlide(SlideXyAligned::from_turns(0.5)),
-            );
+    next.set_if_different(action.destination(*screen.get()));
+}
+
+// Swap the match data with the route, before its enter systems warm up the new scene.
+fn start_local_match(
+    screen: Res<State<Screen>>,
+    mut request: ResMut<LocalMatchRequest>,
+    mut game: ResMut<Game>,
+    mut look: ResMut<ShoulderLook>,
+    mut previous: ResMut<PreviousPositions>,
+    practice: Option<ResMut<crate::practice::PracticeSession>>,
+) {
+    let Some(request) = request
+        .0
+        .take()
+        .filter(|_| *screen.get() == Screen::Playing)
+    else {
+        return;
+    };
+    match request {
+        LocalMatch::Play(hero) => {
+            reset_bot_match(hero, &mut game, &mut look, &mut previous);
+            return;
         }
-        (Screen::Heroes, Screen::Title) => {
-            fade.go_with(
-                target,
-                ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0)),
-            );
+        LocalMatch::Practice(hero) => {
+            if let Some(mut practice) = practice {
+                practice.begin(hero, &mut game);
+            }
         }
-        (Screen::Heroes | Screen::Results, _)
-        | (Screen::EscMenu | Screen::LeaveConfirm, Screen::Title) => fade.go(target),
-        _ => next.set(target),
+        LocalMatch::Rematch => {
+            game.0.apply_command(MatchCommand::Rematch);
+        }
     }
+    *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+    *previous = positions(&game.0);
+}
+
+fn exit_crosswinds(mut exit: MessageWriter<AppExit>) {
+    exit.write(AppExit::Success);
 }
 
 fn needs_leave_confirmation(screen: Screen, connected: bool, action: Action) -> bool {
@@ -602,13 +667,14 @@ fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action
 }
 
 pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
-    if cfg!(debug_assertions) && key == KeyCode::Backquote {
-        match screen {
-            Screen::DebugTitle => return Screen::Title,
-            Screen::DebugMatch => return Screen::Playing,
-            Screen::DebugResults => return Screen::Results,
-            _ => {}
-        }
+    if let Screen::Debug(origin, page) = screen {
+        return match (page, key) {
+            (_, KeyCode::Backquote) | (DebugPage::Home, KeyCode::Escape) => origin.resume(),
+            (_, KeyCode::Escape) => Screen::Debug(origin, DebugPage::Home),
+            (DebugPage::Home, KeyCode::KeyH) => Screen::Debug(origin, DebugPage::History),
+            (DebugPage::Home, KeyCode::KeyR) => Screen::Debug(origin, DebugPage::Scripts),
+            _ => screen,
+        };
     }
     action_for_key(screen, |candidate| candidate == key)
         .map_or(screen, |action| action.destination(screen))
@@ -626,14 +692,13 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
         | Screen::LoadFailed
-        | Screen::TitleSettings
-        | Screen::MatchSettings
+        | Screen::TitleSettings(_)
+        | Screen::MatchSettings(_)
         | Screen::CampaignQueue
-        | Screen::DebugTitle
-        | Screen::DebugMatch
-        | Screen::DebugResults
+        | Screen::Debug(..)
         | Screen::OnlineRoom
-        | Screen::OnlineLoading => None,
+        | Screen::OnlineLoading
+        | Screen::Exiting => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
         Screen::Heroes => HERO_SHORTCUTS
             .into_iter()
@@ -717,7 +782,7 @@ mod tests {
         let screen = |app: &App| *app.world().resource::<State<Screen>>().get();
         assert_eq!(screen(&app), Screen::Title);
         press(&mut app, KeyCode::KeyS);
-        assert_eq!(screen(&app), Screen::TitleSettings);
+        assert_eq!(screen(&app), Screen::TITLE_SETTINGS);
         press(&mut app, KeyCode::Escape);
         assert_eq!(screen(&app), Screen::Title);
         press(&mut app, KeyCode::Enter);
@@ -787,7 +852,7 @@ mod tests {
         };
         check_live_menu(&mut app);
         press(&mut app, KeyCode::KeyS);
-        assert_eq!(screen(&app), Screen::MatchSettings);
+        assert_eq!(screen(&app), Screen::MATCH_SETTINGS);
         check_live_menu(&mut app);
         press(&mut app, KeyCode::Escape);
         assert_eq!(screen(&app), Screen::EscMenu);
@@ -797,7 +862,7 @@ mod tests {
 
         press(&mut app, KeyCode::Escape);
         press(&mut app, KeyCode::KeyS);
-        assert_eq!(screen(&app), Screen::MatchSettings);
+        assert_eq!(screen(&app), Screen::MATCH_SETTINGS);
         app.world_mut().resource_mut::<Game>().0.gale_core = 0.0;
         app.world_mut().run_schedule(FixedUpdate);
         app.update();
