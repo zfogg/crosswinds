@@ -35,6 +35,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) mouse_sensitivity: f32,
     pub(crate) invert_y: bool,
     pub(crate) camera_shake: bool,
+    pub(crate) debug_script_ui: bool,
     pub(crate) master_volume: f32,
     pub(crate) window_width: u32,
     pub(crate) window_height: u32,
@@ -55,6 +56,7 @@ impl Default for PlayerSettings {
             mouse_sensitivity: 1.0,
             invert_y: false,
             camera_shake: true,
+            debug_script_ui: cfg!(debug_assertions),
             master_volume: 0.8,
             window_width: 1280,
             window_height: 720,
@@ -438,6 +440,7 @@ mod tests {
         let shipped = include_str!("../../../assets/settings.ron");
         let defaults: PlayerSettings = ron::from_str(shipped).unwrap();
         assert_eq!(defaults, PlayerSettings::default());
+        assert_eq!(defaults.debug_script_ui, cfg!(debug_assertions));
         assert_eq!(defaults.ability_keys, ["1", "2", "3", "4"]);
         assert_eq!(defaults.rank_keys, ["F1", "F2", "F3", "F4"]);
         assert!(defaults.window_width >= 640 && defaults.window_height >= 360);

@@ -32,7 +32,7 @@ impl MatchMode {
 }
 
 pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Result<(), String> {
-    let (first_line, first) = commands[0];
+    let (first_line, first) = &commands[0];
     if initial == Screen::Title && !matches!(first, Instruction::NewGame(_)) {
         return Err(format!(
             "{first_line}: scripts launched at the title screen must begin with new game: bot-match"
@@ -41,7 +41,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
     let mut screens = vec![initial];
     let mut held = Vec::new();
     let mut rebind_possible = false;
-    for (index, &(line, instruction)) in commands.iter().enumerate() {
+    for (index, (line, instruction)) in commands.iter().cloned().enumerate() {
         let invalid = |reason| format!("{line}: {reason}");
         match instruction {
             Instruction::NewGame(mode) => {
@@ -82,7 +82,15 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
                     held.retain(|&key| key != button);
                 }
             }
+            Instruction::Assert(_) | Instruction::Wait(_, _)
+                if !screens
+                    .iter()
+                    .any(|screen| screen.match_is_live() || *screen == Screen::Results) =>
+            {
+                return Err(invalid("a combat-body check requires a match"));
+            }
             Instruction::Sleep(seconds) if seconds > 0.0 => allow_results(&mut screens),
+            Instruction::Wait(_, _) => allow_results(&mut screens),
             Instruction::Objective(_)
             | Instruction::Navigate { wait: true, .. }
             | Instruction::JoinNavigation => allow_results(&mut screens),

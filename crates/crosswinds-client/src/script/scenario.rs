@@ -38,6 +38,21 @@ pub(super) struct Objective {
 }
 
 impl Objective {
+    #[cfg(debug_assertions)]
+    pub(super) fn activity(&self) -> Option<String> {
+        match self.goal {
+            Goal::Navigate(point) => {
+                let state = if self.blocked_since.is_some() {
+                    "Replanning"
+                } else {
+                    "Navigating"
+                };
+                Some(format!("{state} to x={:.1} y={:.1}", point.x, point.y))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn new(goal: Goal, game: &MatchState, hero: &HeroState) -> Self {
         let timeout = match goal {
             Goal::Navigate(point) => 45.0 + point.distance(hero.position.xz()) / 3.0,
@@ -69,20 +84,21 @@ pub(super) fn drive_objective(
     let game = &game.0;
     let face_route = script.wait_for_navigation;
     seats.background = None;
-    if advance_objective(&mut script.objective, game, &mut input, &mut look, true).is_err()
-        || advance_navigation(
-            &mut script.navigation,
-            game,
-            &mut input,
-            &mut look,
-            &mut seats,
-            face_route,
-        )
-        .is_err()
-    {
+    let result = advance_objective(&mut script.objective, game, &mut input, &mut look, true)
+        .and_then(|()| {
+            advance_navigation(
+                &mut script.navigation,
+                game,
+                &mut input,
+                &mut look,
+                &mut seats,
+                face_route,
+            )
+        });
+    if let Err(reason) = result {
         script.objective = None;
         script.navigation = None;
-        script.commands.clear();
+        script.fail(game.time, reason);
         input.movement = Vec3::ZERO;
     }
 }
@@ -94,7 +110,7 @@ fn advance_navigation(
     look: &mut ShoulderLook,
     seats: &mut ScriptSeats,
     face_route: bool,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     if let Some(actor) = navigation.as_ref().map(|objective| objective.actor)
         && actor != seats.controlled(game).instance
         && let Some(hero) = game.hero_instance(actor)
@@ -122,9 +138,11 @@ fn advance_objective(
     input: &mut PlayerInput,
     look: &mut ShoulderLook,
     face_route: bool,
-) -> Result<(), ()> {
+) -> Result<(), String> {
     let Some(objective) = slot else { return Ok(()) };
-    let hero = game.hero_instance(objective.actor).ok_or(())?;
+    let hero = game
+        .hero_instance(objective.actor)
+        .ok_or_else(|| format!("player {:?} is no longer in the match", objective.actor))?;
     match objective.advance(game, input, look, face_route) {
         Ok(false) => {}
         Ok(true) => {
@@ -136,11 +154,10 @@ fn advance_objective(
             input.movement = Vec3::ZERO;
         }
         Err(reason) => {
-            error!(
-                "Game script failed {:?} at {:.1}s near {:.1}, {:.1}: {reason}",
-                objective.goal, game.time, hero.position.x, hero.position.z
-            );
-            return Err(());
+            return Err(format!(
+                "{:?} near x={:.1} y={:.1}: {reason}",
+                objective.goal, hero.position.x, hero.position.z
+            ));
         }
     }
     Ok(())
@@ -374,56 +391,11 @@ fn steer(input: &mut PlayerInput, look: &mut ShoulderLook, movement: Vec3, facin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::{Instruction, Script};
+    use crate::script::{Script, headless};
     use crosswinds_sim::HeroId;
 
     fn exercise(source: &str) -> MatchState {
-        let mut game = MatchState::new(HeroId::Sable);
-        let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
-        let script = Script::parse(source, false).unwrap();
-        for instruction in script.0 {
-            let goal = match instruction {
-                Instruction::Navigate { point, .. } => Goal::Navigate(point),
-                Instruction::Objective(goal) => goal,
-                _ => continue,
-            };
-            let mut objective = Objective::new(goal, &game, &game.hero);
-            loop {
-                look.step_script_turn(MATCH_TICK_SECONDS);
-                let mut input = PlayerInput::default();
-                match objective.advance(&game, &mut input, &mut look, true) {
-                    Ok(true) => {
-                        println!(
-                            "{goal:?} at {:.2}s, hero at {:?} with {} HP",
-                            game.time, game.hero.position, game.hero.health
-                        );
-                        break;
-                    }
-                    Ok(false) => {}
-                    Err(err) => panic!(
-                        "{goal:?} at {:.2}s, hero at {:?} with {} HP, bot at {:?} with {} HP: {err}",
-                        game.time,
-                        game.hero.position,
-                        game.hero.health,
-                        game.enemy.position,
-                        game.enemy.health
-                    ),
-                }
-                game.step(
-                    [
-                        MatchCommand::Move {
-                            direction: input.movement.to_array(),
-                        },
-                        MatchCommand::Face {
-                            direction: input.facing.to_array(),
-                        },
-                    ]
-                    .into_iter()
-                    .chain(input.pending),
-                );
-            }
-        }
-        game
+        headless::run(Script::parse(source, false).unwrap()).unwrap()
     }
 
     fn example(name: &str) -> MatchState {
@@ -488,7 +460,7 @@ mod tests {
     fn extended_combat_reaches_death_and_returns_to_the_lane() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/scripts/examples");
         let mut source = std::fs::read_to_string(format!("{folder}/kill-minions.script")).unwrap();
-        source.push_str("\nnavigate: x=109.422 y=32.326\nnavigate: x=157 y=56\nwait for: death\nwait for: respawn\nnavigate: x=-161.256 y=-58.189\n");
+        source.push_str("\nnavigate: x=109.422 y=32.326\nnavigate: x=157 y=56\nwait: player death timeout=80\nwait: player=self: alive timeout=80\nnavigate: x=-161.256 y=-58.189\n");
         let game = exercise(&source);
         assert!(game.hero.is_alive());
         assert!(

@@ -145,11 +145,21 @@ pub(crate) struct History {
     pending: Option<Tape>,
     playback: VecDeque<RecordedFrame>,
     pub(crate) replaying: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) replay_status: ReplayStatus,
     native_match: bool,
     online_match: Option<MatchId>,
     online_tick: u64,
     online_event: Option<(u64, u16)>,
     online_positions: BTreeMap<u8, ([f32; 3], Option<crosswinds_protocol::AbilitySlot>)>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub(crate) struct ReplayStatus {
+    pub(crate) tick: u64,
+    pub(crate) command_tick: u64,
+    pub(crate) command: String,
 }
 
 impl History {
@@ -303,6 +313,14 @@ impl History {
 
     pub(crate) fn next_frame(&mut self) -> Option<Frame> {
         let record = self.playback.pop_front()?;
+        #[cfg(debug_assertions)]
+        {
+            self.replay_status.tick += 1;
+            if let Some(action) = record.actions.last() {
+                self.replay_status.command.clone_from(&action.text);
+                self.replay_status.command_tick = self.replay_status.tick;
+            }
+        }
         if self.playback.is_empty() {
             info!("Recorded match finished. Press a key or click to resume.");
         }
@@ -311,6 +329,12 @@ impl History {
 
     pub(crate) fn playing_tape(&self) -> bool {
         self.replaying && !self.playback.is_empty()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn stop_replay(&mut self) {
+        self.playback.clear();
+        self.replaying = false;
     }
 
     pub(crate) fn has_recording(&self) -> bool {
@@ -405,6 +429,10 @@ fn start(
     history.native_match = false;
     history.playback = tape.frames.into();
     history.replaying = true;
+    #[cfg(debug_assertions)]
+    {
+        history.replay_status = ReplayStatus::default();
+    }
     next.set(Screen::Playing);
 }
 

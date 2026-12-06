@@ -63,7 +63,7 @@ pub(crate) fn cli() -> Command {
             Arg::new("invite")
                 .long("invite")
                 .value_name("FILE")
-                .conflicts_with_all(["script", "script-file"])
+                .conflicts_with_all(["script", "script-file", "script-builtin", "headless"])
                 .help("Join an online Campaign room using its seat invitation file.")
                 .value_parser(clap::value_parser!(PathBuf)),
         )
@@ -89,7 +89,7 @@ pub(crate) fn cli() -> Command {
             Arg::new("script")
                 .long("script")
                 .value_name("COMMANDS")
-                .conflicts_with("script-file")
+                .conflicts_with_all(["script-file", "script-builtin"])
                 .help("Run game input commands separated by |."),
         )
         .arg(
@@ -99,6 +99,15 @@ pub(crate) fn cli() -> Command {
                 .value_parser(clap::value_parser!(PathBuf))
                 .help("Run game input commands from a UTF-8 file. Conflicts with --script."),
         )
+        .arg(Arg::new("script-builtin").long("script-builtin").value_name("NAME")
+            .conflicts_with("script-file").help("Run a bundled script by name, without a suffix."))
+        .arg(Arg::new("script-list-builtins").long("script-list-builtins")
+            .action(ArgAction::SetTrue)
+            .conflicts_with_all(["script", "script-file", "script-builtin", "headless", "invite", "screenshot", "screenshot-dir"])
+            .help("List bundled script names and exit."))
+        .arg(Arg::new("headless").long("headless").action(ArgAction::SetTrue)
+            .conflicts_with_all(["screenshot", "screenshot-dir"])
+            .help("Run a script without a window or renderer."))
 }
 
 fn capture_options(matches: clap::ArgMatches) -> Result<(Vec<f64>, Option<PathBuf>), clap::Error> {
@@ -484,6 +493,63 @@ mod tests {
         assert_eq!(default.file_name().unwrap(), "crosswinds");
         if let Some(pictures) = dirs::picture_dir() {
             assert_eq!(default, pictures.join("crosswinds"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod script_cli_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_list_is_standalone_and_builtin_runs_can_request_screenshots() {
+        assert!(
+            cli()
+                .try_get_matches_from(["crosswinds", "--script-list-builtins"])
+                .is_ok()
+        );
+        for flags in [
+            vec!["--script", "new game: bot-match"],
+            vec!["--script-file", "walk.script"],
+            vec!["--script-builtin", "scout-high-road"],
+            vec!["--headless"],
+            vec!["--screenshot"],
+        ] {
+            assert!(
+                cli()
+                    .try_get_matches_from(
+                        ["crosswinds", "--script-list-builtins"]
+                            .into_iter()
+                            .chain(flags)
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            cli()
+                .try_get_matches_from([
+                    "crosswinds",
+                    "--script-builtin",
+                    "scout-high-road",
+                    "--screenshot-dir",
+                    "."
+                ])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn builtin_source_conflicts_with_inline_and_file_sources() {
+        for flags in [["--script", "Enter"], ["--script-file", "walk.script"]] {
+            assert!(
+                cli()
+                    .try_get_matches_from(
+                        ["crosswinds", "--script-builtin", "scout-high-road"]
+                            .into_iter()
+                            .chain(flags)
+                    )
+                    .is_err()
+            );
         }
     }
 }

@@ -69,6 +69,8 @@ enum Preference {
     Sensitivity,
     Invert,
     Shake,
+    #[cfg(debug_assertions)]
+    ScriptOverlay,
 }
 
 impl Preference {
@@ -100,6 +102,8 @@ impl Preference {
             }
             Self::Invert => values.invert_y = !values.invert_y,
             Self::Shake => values.camera_shake = !values.camera_shake,
+            #[cfg(debug_assertions)]
+            Self::ScriptOverlay => values.debug_script_ui = !values.debug_script_ui,
         }
     }
 
@@ -111,6 +115,11 @@ impl Preference {
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
             Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
+            #[cfg(debug_assertions)]
+            Self::ScriptOverlay => format!(
+                "Script playback panel   {}",
+                enabled(values.debug_script_ui)
+            ),
         }
     }
 }
@@ -265,6 +274,8 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                     Preference::Sensitivity,
                     Preference::Invert,
                     Preference::Shake,
+                    #[cfg(debug_assertions)]
+                    Preference::ScriptOverlay,
                     Preference::Volume,
                 ] {
                     setting.show(form);

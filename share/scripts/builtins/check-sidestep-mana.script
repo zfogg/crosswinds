@@ -1,0 +1,5 @@
+new game: bot-match
+assert: player=self: mana: == 340
+2
+wait: player=self: mana: < 335 && >= 300 timeout=2
+screenshot

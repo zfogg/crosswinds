@@ -82,8 +82,24 @@ struct TowerVisual(usize);
 
 fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
+    if args.get_flag("script-list-builtins") {
+        script::print_builtins();
+        return AppExit::Success;
+    }
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
+    if args.get_flag("headless") {
+        return match script::run_headless(script) {
+            Ok(game) => {
+                println!("Script passed at {:.3}s", game.time);
+                AppExit::Success
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                AppExit::error()
+            }
+        };
+    }
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
     let settings = settings::ClientSettings::load();
@@ -124,7 +140,7 @@ fn main() -> AppExit {
     .add_plugins(script)
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
-    app.add_plugins(debug_menu::DebugMenu);
+    app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));
     app.add_plugins(net::OnlinePlay { invite })
         .insert_resource(settings)
         .insert_resource(ClearColor(HORIZON))
@@ -145,6 +161,7 @@ fn main() -> AppExit {
             (shoulder::update_look, sample_input)
                 .chain()
                 .after(InputSystems)
+                .run_if(script::can_tick)
                 .run_if(action_recording::accepting_live_input)
                 .run_if(loading::match_frame_ready)
                 .run_if(in_state(Screen::Playing)),
@@ -184,6 +201,7 @@ fn main() -> AppExit {
             FixedUpdate,
             (tick, (sound::play, shoulder::record_shake))
                 .chain()
+                .run_if(script::can_tick)
                 .run_if(loading::match_frame_ready)
                 .run_if(in_state(LiveMatch)),
         )
@@ -378,14 +396,17 @@ fn tick(
     mut next: ResMut<NextState<Screen>>,
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
-    (mut history, mut look, script): (
+    (mut history, mut look, mut script): (
         Option<ResMut<action_recording::History>>,
         Option<ResMut<ShoulderLook>>,
-        Option<Res<script::ScriptInput>>,
+        Option<ResMut<script::ScriptInput>>,
     ),
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
+    }
+    if let Some(script) = &mut script {
+        script.consume_step();
     }
     *previous = positions(&game.0);
     let replay = history.as_mut().and_then(|history| history.next_frame());
