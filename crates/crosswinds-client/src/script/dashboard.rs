@@ -53,6 +53,18 @@ fn apply(control: Control, script: &mut ScriptInput, history: &mut History, onli
     }
 }
 
+type DashboardButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Control,
+        &'static Hovered,
+        Option<Ref<'static, Pressed>>,
+        &'static mut BackgroundColor,
+        &'static mut Node,
+    ),
+>;
+
 fn control(
     settings: Res<ClientSettings>,
     online: Res<Online>,
@@ -60,13 +72,7 @@ fn control(
     mut history: ResMut<History>,
     mut window_events: MessageReader<WindowEvent>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    mut buttons: Query<(
-        &Control,
-        &Hovered,
-        Option<Ref<Pressed>>,
-        &mut BackgroundColor,
-        &mut Node,
-    )>,
+    mut buttons: DashboardButtons,
 ) {
     let online = online.round.is_some();
     let enabled = settings.values().debug_script_ui;

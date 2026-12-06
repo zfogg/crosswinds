@@ -410,13 +410,12 @@ fn start(
     mut history: ResMut<History>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
-    (mut game, mut look, mut previous, mut input, mut seats): (
+    (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
         ResMut<PreviousPositions>,
-        ResMut<PlayerInput>,
-        ResMut<ScriptSeats>,
     ),
+    (mut input, mut seats): (ResMut<PlayerInput>, ResMut<ScriptSeats>),
 ) {
     if matches!(*screen.get(), Screen::Loading | Screen::LoadFailed) {
         return;
@@ -667,7 +666,7 @@ mod tests {
         playback.world_mut().run_schedule(PreUpdate);
         // Simulate a slow presentation rate by processing multiple fixed ticks
         // between updates. The consumed gameplay and camera data stay tick-bound.
-        for group in expected.chunks_exact(6) {
+        for group in expected.as_chunks::<6>().0 {
             for &expected in group {
                 playback.world_mut().run_schedule(FixedUpdate);
                 let game = &playback.world().resource::<Game>().0;

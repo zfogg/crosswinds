@@ -311,15 +311,16 @@ fn setup(
 }
 
 fn sample_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     look: Res<ShoulderLook>,
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
-    seats: Option<Res<script::ScriptSeats>>,
+    (seats, device): (
+        Option<Res<script::ScriptSeats>>,
+        Option<Res<script::ScriptDevice>>,
+    ),
     (previous, fixed): (Res<PreviousPositions>, Res<Time<Fixed>>),
-    device: Option<Res<script::ScriptDevice>>,
 ) {
     let (keys, mouse) = device
         .as_deref()
@@ -441,25 +442,30 @@ fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
             .as_secs_f32()
 }
 
+type TickReplay<'w> = (
+    Option<ResMut<'w, action_recording::History>>,
+    Option<ResMut<'w, ShoulderLook>>,
+    Option<ResMut<'w, script::ScriptInput>>,
+);
+
+type TickAutomation<'w> = (
+    Option<ResMut<'w, script::batch::LocalScripts>>,
+    Option<ResMut<'w, screenshots::CapturePlan>>,
+    Option<ResMut<'w, Time<Fixed>>>,
+    MessageWriter<'w, AppExit>,
+);
+
 fn tick(
-    mut game: ResMut<Game>,
-    mut input: ResMut<PlayerInput>,
-    mut previous: ResMut<PreviousPositions>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
+    (mut game, mut input, mut previous): (
+        ResMut<Game>,
+        ResMut<PlayerInput>,
+        ResMut<PreviousPositions>,
+    ),
+    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
-    (mut history, mut look, mut script): (
-        Option<ResMut<action_recording::History>>,
-        Option<ResMut<ShoulderLook>>,
-        Option<ResMut<script::ScriptInput>>,
-    ),
-    (mut batch, mut captures, mut fixed, mut exit): (
-        Option<ResMut<script::batch::LocalScripts>>,
-        Option<ResMut<screenshots::CapturePlan>>,
-        Option<ResMut<Time<Fixed>>>,
-        MessageWriter<AppExit>,
-    ),
+    (mut history, mut look, mut script): TickReplay,
+    (mut batch, mut captures, mut fixed, mut exit): TickAutomation,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
@@ -480,16 +486,15 @@ fn tick(
             look.as_deref_mut(),
             captures.as_deref_mut(),
         );
-        if before != batch.speed
+        if (before != batch.speed
             || disposition.is_some()
             || captures
                 .as_deref()
-                .is_some_and(screenshots::CapturePlan::script_captures_pending)
+                .is_some_and(screenshots::CapturePlan::script_captures_pending))
+            && let Some(fixed) = &mut fixed
         {
-            if let Some(fixed) = &mut fixed {
-                let overstep = fixed.overstep();
-                fixed.discard_overstep(overstep);
-            }
+            let overstep = fixed.overstep();
+            fixed.discard_overstep(overstep);
         }
         match disposition {
             Some(crosswinds_sim::script::ScriptExit::Match) => {

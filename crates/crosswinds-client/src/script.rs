@@ -603,8 +603,7 @@ struct GameSession<'w> {
 
 fn play_script(
     mut script: ResMut<ScriptInput>,
-    clock: Res<Time<Real>>,
-    screen: Res<State<Screen>>,
+    (clock, screen): (Res<Time<Real>>, Res<State<Screen>>),
     mut session: GameSession,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,

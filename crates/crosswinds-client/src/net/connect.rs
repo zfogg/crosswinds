@@ -274,17 +274,15 @@ type LinkMessages<'w, 's> = Query<
 pub(super) fn exchange(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    time: Res<Time<Real>>,
+    (time, frames): (Res<Time<Real>>, Option<Res<crate::loading::MatchFrames>>),
     (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
-    frames: Option<Res<crate::loading::MatchFrames>>,
     mut view: (
         ResMut<Game>,
         ResMut<ShoulderLook>,
         ResMut<PreviousPositions>,
     ),
     mut links: LinkMessages,
-    window: Query<&Window, With<PrimaryWindow>>,
-    mut exit: MessageWriter<AppExit>,
+    (window, mut exit): (Query<&Window, With<PrimaryWindow>>, MessageWriter<AppExit>),
 ) {
     let Some(entity) = online.link else { return };
     let Ok((connected, disconnected, mut send, mut messages, mut baselines, mut snapshots)) =
@@ -469,6 +467,12 @@ pub(super) fn exchange(
     }
 }
 
+pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
+    window.map_or([1280, 720], |window| {
+        [window.width() as u16, window.height() as u16]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,10 +513,4 @@ mod tests {
         assert!(!online.expects_baseline(id));
         assert!(online.expects_baseline(next));
     }
-}
-
-pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
-    window.map_or([1280, 720], |window| {
-        [window.width() as u16, window.height() as u16]
-    })
 }

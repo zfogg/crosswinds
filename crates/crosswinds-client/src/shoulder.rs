@@ -236,15 +236,16 @@ pub(crate) fn set_cursor_capture(cursor: &mut CursorOptions, captured: bool) {
 }
 
 pub(crate) fn update_look(
-    keys: Res<ButtonInput<KeyCode>>,
-    motion: Res<AccumulatedMouseMotion>,
+    (keys, motion): (Res<ButtonInput<KeyCode>>, Res<AccumulatedMouseMotion>),
     mut wheel: MessageReader<MouseWheel>,
     settings: Res<ClientSettings>,
     time: Res<Time<Real>>,
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
-    script: Option<Res<crate::script::ScriptInput>>,
-    device: Option<Res<crate::script::ScriptDevice>>,
+    (script, device): (
+        Option<Res<crate::script::ScriptInput>>,
+        Option<Res<crate::script::ScriptDevice>>,
+    ),
 ) {
     let scroll = wheel
         .read()

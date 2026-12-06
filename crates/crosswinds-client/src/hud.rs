@@ -373,8 +373,7 @@ fn rank_buttons(
 }
 
 fn target_health(
-    game: Res<Game>,
-    look: Res<ShoulderLook>,
+    (game, look): (Res<Game>, Res<ShoulderLook>),
     (previous, fixed): (Res<crate::PreviousPositions>, Res<Time<Fixed>>),
     window: Query<&Window, With<PrimaryWindow>>,
     mut root: Query<(&mut Visibility, &mut Node), With<TargetPanel>>,
