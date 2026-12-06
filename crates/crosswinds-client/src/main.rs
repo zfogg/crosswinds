@@ -87,10 +87,13 @@ fn main() -> AppExit {
         return AppExit::Success;
     }
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
-    let primary_source = script::primary_source(&args).unwrap_or_else(|error| error.exit());
-    let mut sources =
-        script::batch::sources(&args, primary_source).unwrap_or_else(|error| error.exit());
-    let targeted = sources.iter().any(|(target, _)| *target != 0);
+    let mut sources = script::batch::sources(&args).unwrap_or_else(|error| error.exit());
+    let targeted = !sources.is_empty();
+    if (targeted || invite.is_some())
+        && let Some(primary) = script::primary_source(&args).unwrap_or_else(|error| error.exit())
+    {
+        sources.insert(0, (0, primary));
+    }
     let online_script = if invite.is_some() && !sources.is_empty() {
         if !cfg!(debug_assertions) {
             screenshots::cli()

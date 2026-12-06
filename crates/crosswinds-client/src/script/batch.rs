@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use clap::error::ErrorKind;
@@ -13,14 +13,8 @@ use crate::{
 
 pub(crate) type Sources = Vec<(i8, String)>;
 
-pub(crate) fn sources(
-    args: &clap::ArgMatches,
-    primary: Option<String>,
-) -> Result<Sources, clap::Error> {
-    let mut scripts = primary
-        .map(|source| (0, source))
-        .into_iter()
-        .collect::<Vec<_>>();
+pub(crate) fn sources(args: &clap::ArgMatches) -> Result<Sources, clap::Error> {
+    let mut scripts = Vec::new();
     if !cfg!(debug_assertions) {
         return Ok(scripts);
     }
@@ -34,9 +28,7 @@ pub(crate) fn sources(
                 let target = seat(parts[0], parts[1])
                     .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))?;
                 let source = if file {
-                    fs::read_to_string(Path::new(parts[2])).map_err(|error| {
-                        screenshots::cli().error(ErrorKind::Io, format!("{}: {error}", parts[2]))
-                    })?
+                    super::read_script_file(Path::new(parts[2]))?.1
                 } else {
                     parts[2].clone()
                 };
@@ -235,10 +227,10 @@ mod tests {
                 "sleep: 2",
             ])
             .unwrap();
-        let parsed = sources(&matches, Some("sleep: 3".into())).unwrap();
+        let parsed = sources(&matches).unwrap();
         assert_eq!(
             parsed.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
-            [0, 3, -5]
+            [3, -5]
         );
         assert!(validate_local(&parsed).is_ok());
         assert!(

@@ -12,7 +12,7 @@ For a quick check, pass a single quoted value to `--script`. Use `|` between com
 cargo run -p crosswinds-client -- --script "new game: bot-match|key: w down|sleep: 2.5|key: w up|screenshot"
 ```
 
-For anything you plan to keep or edit, use a UTF-8 file with one command per line. Crosswinds names its examples and exported recordings with the `.crosswinds-script` extension. The debug script picker uses that extension to find saved scripts. Both `--script-file` and `--script-file-for-player` accept any filename.
+For anything you plan to keep or edit, use a UTF-8 file with one command per line. Crosswinds names its examples and exported recordings with the `.crosswinds-script` extension. The debug script picker uses that extension to find saved scripts. Both `--script-file` and `--script-file-for-player` open the path you give them first. If it is missing, they try appending `.crosswinds-script` once.
 
 ```sh
 cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.crosswinds-script

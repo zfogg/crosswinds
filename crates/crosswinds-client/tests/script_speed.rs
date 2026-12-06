@@ -45,6 +45,35 @@ fn uncapped_playback_returns_to_the_game_after_using_the_match_menu() {
     assert!(output.status.success(), "{output:?}");
 }
 
+#[test]
+fn explicit_script_file_wins_and_extension_is_only_appended_once() {
+    let base = std::env::temp_dir().join(format!("crosswinds-source-{}", uuid::Uuid::new_v4()));
+    let canonical = base.with_extension("crosswinds-script");
+    let doubled = base.with_extension("crosswinds-script.crosswinds-script");
+    let run_file = |path: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_crosswinds-client"))
+            .args(["--headless", "--script-file"])
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let valid = "new game: bot-match\nassert: player=self: alive";
+    std::fs::write(&canonical, valid).unwrap();
+    let fallback = run_file(&base);
+    std::fs::write(&base, "not an instruction").unwrap();
+    let exact = run_file(&base);
+    std::fs::remove_file(&base).unwrap();
+    std::fs::remove_file(&canonical).unwrap();
+
+    std::fs::write(&doubled, valid).unwrap();
+    let already_suffixed = run_file(&canonical);
+    std::fs::remove_file(&doubled).unwrap();
+
+    assert!(fallback.status.success(), "{fallback:?}");
+    assert!(!exact.status.success(), "{exact:?}");
+    assert!(!already_suffixed.status.success(), "{already_suffixed:?}");
+}
+
 #[cfg(debug_assertions)]
 mod batches {
     use super::*;
@@ -71,30 +100,37 @@ mod batches {
 
     #[test]
     fn a_file_script_can_outlast_the_primary_scripts_quit() {
-        let file = std::env::temp_dir().join(format!("crosswinds-{}.txt", uuid::Uuid::new_v4()));
-        fs::write(
-            &file,
-            "sleep: 1.0\n2\nwait: player=self: mana: < 335 timeout=1\nquit: crosswinds\n",
-        )
-        .unwrap();
-        let result = headless(&[
-            "--script",
-            "new game: bot-match|speed: 0|quit: game",
-            "--script-file-for-player",
-            "friend",
-            "support",
-            file.to_str().unwrap(),
-        ]);
-        fs::remove_file(file).unwrap();
-        assert!(result.status.success(), "{result:?}");
-        let output = String::from_utf8(result.stdout).unwrap();
-        let time = output
-            .trim()
-            .trim_start_matches("Script passed at ")
-            .trim_end_matches('s')
-            .parse::<f32>()
+        let base = std::env::temp_dir().join(format!("crosswinds-{}.txt", uuid::Uuid::new_v4()));
+        for fallback in [false, true] {
+            let file = if fallback {
+                base.with_extension("txt.crosswinds-script")
+            } else {
+                base.clone()
+            };
+            fs::write(
+                &file,
+                "sleep: 1.0\n2\nwait: player=self: mana: < 335 timeout=1\nquit: crosswinds\n",
+            )
             .unwrap();
-        assert!(time >= 1.0, "{output}");
+            let result = headless(&[
+                "--script",
+                "new game: bot-match|speed: 0|quit: game",
+                "--script-file-for-player",
+                "friend",
+                "support",
+                base.to_str().unwrap(),
+            ]);
+            fs::remove_file(file).unwrap();
+            assert!(result.status.success(), "{result:?}");
+            let output = String::from_utf8(result.stdout).unwrap();
+            let time = output
+                .trim()
+                .trim_start_matches("Script passed at ")
+                .trim_end_matches('s')
+                .parse::<f32>()
+                .unwrap();
+            assert!(time >= 1.0, "{output}");
+        }
     }
 
     #[test]

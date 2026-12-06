@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, fs, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     ecs::system::SystemParam,
@@ -99,11 +103,36 @@ pub(crate) fn print_builtins() {
     }
 }
 
+fn read_script_file(path: &Path) -> Result<(PathBuf, String), clap::Error> {
+    let read_error = |path: &Path, error: io::Error| {
+        screenshots::cli().error(
+            ErrorKind::Io,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    };
+    let suffix = format!(".{FILE_EXTENSION}");
+    let encoded = path.as_os_str().as_encoded_bytes();
+    let has_suffix = encoded
+        .len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| encoded[start..].eq_ignore_ascii_case(suffix.as_bytes()));
+    match fs::read_to_string(path) {
+        Ok(source) => Ok((path.to_owned(), source)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !has_suffix => {
+            let mut candidate = path.as_os_str().to_os_string();
+            candidate.push(suffix);
+            let candidate = PathBuf::from(candidate);
+            let source =
+                fs::read_to_string(&candidate).map_err(|error| read_error(&candidate, error))?;
+            Ok((candidate, source))
+        }
+        Err(error) => Err(read_error(path, error)),
+    }
+}
+
 pub(crate) fn primary_source(args: &clap::ArgMatches) -> Result<Option<String>, clap::Error> {
     let source = if let Some(path) = args.get_one::<PathBuf>("script-file") {
-        Some(fs::read_to_string(path).map_err(|error| {
-            screenshots::cli().error(ErrorKind::Io, format!("{}: {error}", path.display()))
-        })?)
+        Some(read_script_file(path)?.1)
     } else {
         args.get_one::<String>("script").cloned()
     };
@@ -117,12 +146,7 @@ impl Script {
 
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
         if let Some(path) = args.get_one::<PathBuf>("script-file") {
-            let body = fs::read_to_string(path).map_err(|err| {
-                clap::Error::raw(
-                    ErrorKind::Io,
-                    format!("cannot read {}: {err}", path.display()),
-                )
-            })?;
+            let (path, body) = read_script_file(path)?;
             Self::parse(&body, false).map_err(|err| {
                 screenshots::cli()
                     .error(ErrorKind::InvalidValue, format!("{}:{err}", path.display()))
