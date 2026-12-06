@@ -350,7 +350,10 @@ impl History {
             .filter(|tape| !tape.frames.is_empty())
             .ok_or_else(|| io::Error::other("Play a Bot Match to record a script."))?;
         fs::create_dir_all(directory)?;
-        let output = directory.join(crate::capture_file::name("actions", "script"));
+        let output = directory.join(crate::capture_file::name(
+            "actions",
+            crate::script::FILE_EXTENSION,
+        ));
         let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -618,9 +621,13 @@ mod tests {
         }
         let history = app.world().resource::<History>();
         let tape = history.tape.as_ref().unwrap();
-        let mut bytes = Vec::new();
-        tape.write(&mut bytes).unwrap();
-        let script_text = String::from_utf8(bytes).unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("crosswinds-export-test-{}", uuid::Uuid::new_v4()));
+        let file = history.export(&directory).unwrap();
+        assert_eq!(file.extension().unwrap(), "crosswinds-script");
+        let script_text = fs::read_to_string(&file).unwrap();
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(directory).unwrap();
         let restored = Tape::parse(&script_text).unwrap();
         assert_eq!(restored.frames.len(), 360);
         for (recorded, replay) in tape.frames.iter().zip(&restored.frames) {

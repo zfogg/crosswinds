@@ -84,7 +84,10 @@ fn saved_scripts(directory: &Path) -> std::io::Result<Vec<SavedScript>> {
     for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_file()
-            && entry.path().extension().is_some_and(|ext| ext == "script")
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(crate::script::FILE_EXTENSION))
         {
             scripts.push(SavedScript {
                 path: entry.path(),
@@ -616,7 +619,11 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("crosswinds-script-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory).unwrap();
-        for (name, seconds) in [("old.script", 1), ("new.script", 2), ("notes.txt", 3)] {
+        for (name, seconds) in [
+            ("old.crosswinds-script", 1),
+            ("new.crosswinds-script", 2),
+            ("notes.txt", 3),
+        ] {
             let path = directory.join(name);
             let file = fs::File::create(path).unwrap();
             file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
@@ -628,9 +635,13 @@ mod tests {
                 .iter()
                 .map(|file| file.path.file_name().unwrap().to_string_lossy())
                 .collect::<Vec<_>>(),
-            ["new.script", "old.script"]
+            ["new.crosswinds-script", "old.crosswinds-script"]
         );
-        for name in ["old.script", "new.script", "notes.txt"] {
+        for name in [
+            "old.crosswinds-script",
+            "new.crosswinds-script",
+            "notes.txt",
+        ] {
             fs::remove_file(directory.join(name)).unwrap();
         }
         fs::remove_dir(directory).unwrap();

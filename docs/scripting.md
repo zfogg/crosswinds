@@ -12,10 +12,10 @@ For a quick check, pass a single quoted value to `--script`. Use `|` between com
 cargo run -p crosswinds-client -- --script "new game: bot-match|key: w down|sleep: 2.5|key: w up|screenshot"
 ```
 
-For anything you plan to keep or edit, use a UTF-8 file with one command per line.
+For anything you plan to keep or edit, use a UTF-8 file with one command per line. Crosswinds names its examples and exported recordings with the `.crosswinds-script` extension. The debug script picker uses that extension to find saved scripts. Both `--script-file` and `--script-file-for-player` accept any filename.
 
 ```sh
-cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.script
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.crosswinds-script
 ```
 
 Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
@@ -185,14 +185,14 @@ screenshot
 
 The second capture is taken during the walk. The third marks arrival at Stormway, and the last shows the route into High Road. If navigation has already arrived, `navigate: wait` continues immediately. A new `navigate` replaces the current destination. While an async route is active, the route controls movement and you can still move the camera or fire. Even if you omit the final wait, the route keeps running after the last command.
 
-When you pick coordinates, start with a known landmark on a lane. A point over open water or inside a wall may be unreachable. The bundled [walk.script](../share/scripts/examples/walk.script) includes a loop near the Tide base and a longer run between two lanes.
+When you pick coordinates, start with a known landmark on a lane. A point over open water or inside a wall may be unreachable. The bundled [walk.crosswinds-script](../share/scripts/examples/walk.crosswinds-script) includes a loop near the Tide base and a longer run between two lanes.
 
 ## Combat and respawns
 
 `engage: bot`, `engage: minion`, and `engage: tower` approach and attack a target using the hero's usual range, windup, damage, and cooldowns. The script advances only when the player is credited with the kill. Navigate to the fight first and use `engage` to finish it.
 
-- [bot-combat.script](../share/scripts/examples/bot-combat.script) meets the enemy hero on Stormway and takes a screenshot after the kill.
-- [kill-minions.script](../share/scripts/examples/kill-minions.script) last-hits three enemy minions, then destroys the outer tower.
+- [bot-combat.crosswinds-script](../share/scripts/examples/bot-combat.crosswinds-script) meets the enemy hero on Stormway and takes a screenshot after the kill.
+- [kill-minions.crosswinds-script](../share/scripts/examples/kill-minions.crosswinds-script) last-hits three enemy minions, then destroys the outer tower.
 - Use `wait for: death` to wait until the player is down. Follow it with `screenshot` to capture the death state, or with `wait for: respawn` to continue from base.
 
 ## Save screenshots
@@ -204,7 +204,7 @@ Put `screenshot` after the action you want to see. For a projectile in flight, a
 You can use scheduled captures in the same run. In this example, one PNG comes from the first rendered match tick, another comes 2.5 seconds later, and the script saves its own numbered PNGs.
 
 ```sh
-cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.crosswinds-script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
 ```
 
 All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a UTC timestamp like `2026-12-05T09-40-38.369Z` and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.

@@ -141,7 +141,7 @@ mod tests {
 
     fn example(name: &str) -> MatchState {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/scripts/examples");
-        exercise(&std::fs::read_to_string(format!("{folder}/{name}.script")).unwrap())
+        exercise(&std::fs::read_to_string(format!("{folder}/{name}.crosswinds-script")).unwrap())
     }
 
     #[test]
@@ -200,7 +200,8 @@ mod tests {
     #[test]
     fn extended_combat_reaches_death_and_returns_to_the_lane() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/scripts/examples");
-        let mut source = std::fs::read_to_string(format!("{folder}/kill-minions.script")).unwrap();
+        let mut source =
+            std::fs::read_to_string(format!("{folder}/kill-minions.crosswinds-script")).unwrap();
         source.push_str("\nnavigate: x=109.422 y=32.326\nnavigate: x=157 y=56\nwait: player death timeout=80\nwait: player=self: alive timeout=80\nnavigate: x=-161.256 y=-58.189\n");
         let game = exercise(&source);
         assert!(game.hero.is_alive());

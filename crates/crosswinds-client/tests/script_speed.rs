@@ -9,7 +9,8 @@ fn run(source: &str) -> Output {
 
 #[test]
 fn accelerated_cli_finishes_the_same_duel_at_the_same_tick() {
-    let duel = include_str!("../../../share/scripts/builtins/defeat-stormway-bot.script");
+    let duel =
+        include_str!("../../../share/scripts/builtins/defeat-stormway-bot.crosswinds-script");
     let mut lines = duel.lines();
     let start = lines.next().unwrap();
     let commands = lines.collect::<Vec<_>>().join("|");
@@ -70,7 +71,7 @@ mod batches {
 
     #[test]
     fn a_file_script_can_outlast_the_primary_scripts_quit() {
-        let file = std::env::temp_dir().join(format!("crosswinds-{}.script", uuid::Uuid::new_v4()));
+        let file = std::env::temp_dir().join(format!("crosswinds-{}.txt", uuid::Uuid::new_v4()));
         fs::write(
             &file,
             "sleep: 1.0\n2\nwait: player=self: mana: < 335 timeout=1\nquit: crosswinds\n",

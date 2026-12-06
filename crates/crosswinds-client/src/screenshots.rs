@@ -535,7 +535,7 @@ mod script_cli_tests {
         );
         for flags in [
             vec!["--script", "new game: bot-match"],
-            vec!["--script-file", "walk.script"],
+            vec!["--script-file", "walk.crosswinds-script"],
             vec!["--script-builtin", "scout-high-road"],
             vec!["--headless"],
             vec!["--screenshot"],
@@ -565,7 +565,10 @@ mod script_cli_tests {
 
     #[test]
     fn builtin_source_conflicts_with_inline_and_file_sources() {
-        for flags in [["--script", "Enter"], ["--script-file", "walk.script"]] {
+        for flags in [
+            ["--script", "Enter"],
+            ["--script-file", "walk.crosswinds-script"],
+        ] {
             assert!(
                 cli()
                     .try_get_matches_from(

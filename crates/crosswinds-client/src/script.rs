@@ -28,6 +28,8 @@ use crate::{
 use crosswinds_sim::script::{
     TickSleep, checks, inline_segments, parse_point, parse_sleep_seconds,
 };
+pub(crate) const FILE_EXTENSION: &str = "crosswinds-script";
+
 pub(crate) mod batch;
 #[cfg(debug_assertions)]
 pub(crate) mod dashboard;

@@ -226,7 +226,7 @@ mod tests {
             Script::from_args(&args)
         };
         assert!(parse("scout-high-road").is_ok());
-        assert!(parse("scout-high-road.script").is_err());
+        assert!(parse("scout-high-road.crosswinds-script").is_err());
         assert!(parse("unknown-scenario").is_err());
     }
 
