@@ -1,9 +1,12 @@
-use bevy_app::{App, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update};
+use bevy_app::{
+    App, AppExit, First, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update,
+};
 use bevy_ecs::prelude::*;
-use bevy_time::TimePlugin;
+use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, RoomChannel, RoomPhase, ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
+    PlayerId, RoomChannel, RoomPhase, ScriptExit, ServerRoomMessage, ServerTick, Snapshot,
+    SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
@@ -18,6 +21,7 @@ use std::{
     fs,
     io::{self, Write},
     net::SocketAddr,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -34,8 +38,9 @@ use crate::{
 struct Session {
     connection: Option<Entity>,
     reconnect: Reconnect,
-    reserved_until: Option<ServerTick>,
+    reserved_until: Option<Duration>,
     input: SeatInput,
+    last_ping: Option<Duration>,
 }
 
 #[derive(Resource)]
@@ -44,13 +49,14 @@ struct Room {
     key: Key,
     lobby: Lobby,
     sessions: [Session; SEAT_COUNT],
-    grace_ticks: u64,
+    grace: Duration,
     tick: ServerTick,
     seed: u64,
     round: Option<LiveRound>,
     visibility: Visibility,
     snapshot_hz: u32,
     metrics: Option<super::metrics::CampaignMetrics>,
+    managed: bool,
 }
 
 type Connections<'w, 's> = Query<
@@ -94,6 +100,17 @@ pub fn serve(config: Config) -> io::Result<()> {
         "Campaign room listening on {bound}. Seat invitations saved in {}.",
         config.invites.display()
     );
+    if let Some(path) = config.managed_room {
+        atomic_write(&path.join("ready"), b"ready")?;
+        app.insert_resource(ManagedRoom {
+            path,
+            heartbeat: Instant::now(),
+            launched: Instant::now(),
+            started: false,
+            result_written: None,
+        });
+        app.add_systems(Update, managed_room);
+    }
     app.run();
     Ok(())
 }
@@ -121,16 +138,18 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ)),
         sessions: std::array::from_fn(|_| Session::default()),
-        grace_ticks: u64::from(config.reconnect_grace) * u64::from(MATCH_TICK_HZ),
+        grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
         seed,
         round: None,
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
+        managed: config.managed_room.is_some(),
         metrics: config
             .profile
             .then(super::metrics::CampaignMetrics::default),
     })
+    .add_systems(First, configure_rate.before(TimeSystems))
     .add_systems(Update, receive)
     .add_systems(FixedUpdate, tick_room);
     if config.profile {
@@ -181,10 +200,11 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     Ok((app, bound))
 }
 
-fn receive(mut room: ResMut<Room>, mut connections: Connections) {
+fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<Real>>) {
     let mut changed = false;
     let mut transition = None;
     let mut new_seats = [false; SEAT_COUNT];
+    let mut team_pings = Vec::new();
     for (entity, remote, mut messages, mut inputs, mut sender, _, _) in &mut connections {
         let PeerId::Netcode(peer_id) = remote.0 else {
             continue;
@@ -248,9 +268,41 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                     changed = true;
                     room.lobby.loaded(player, id, now)
                 }
-                ClientRoomMessage::ReturnToRoom => room.lobby.return_to_room(player),
+                ClientRoomMessage::ReturnToRoom if !room.managed => {
+                    room.lobby.return_to_room(player)
+                }
+                ClientRoomMessage::ReturnToRoom => None,
                 ClientRoomMessage::ConfirmReconnect(proof) => {
                     room.sessions[slot].reconnect.confirm(proof);
+                    None
+                }
+                ClientRoomMessage::RunScript {
+                    match_id,
+                    scripts,
+                    viewport,
+                } => {
+                    let message = if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && let Some(round) = &mut room.round
+                    {
+                        round
+                            .start_script(player, &scripts, viewport)
+                            .map_or_else(|error| error, |()| "Server script started".into())
+                    } else {
+                        "Join a live match before sending a script".into()
+                    };
+                    sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
+                        match_id,
+                        message,
+                        exit: ScriptExit::None,
+                    });
+                    None
+                }
+                ClientRoomMessage::Ping { match_id, kind } => {
+                    if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
+                    {
+                        team_pings.push((player, match_id, kind));
+                    }
                     None
                 }
                 ClientRoomMessage::Hello { .. } => unreachable!(),
@@ -262,21 +314,78 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                 && room.sessions[slot].connection == Some(entity)
             {
                 let now = room.tick;
+                if room
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.scripted_seats() & (1 << slot) != 0)
+                {
+                    continue;
+                }
                 let _ = room.sessions[slot].input.submit(match_id, now, input);
             }
         }
     }
     room.apply_transition(transition);
+    for (player, match_id, kind) in team_pings {
+        if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+        {
+            continue;
+        }
+        let team = usize::from(player.0) / crosswinds_protocol::TEAM_SIZE;
+        for session in room
+            .sessions
+            .chunks_exact(crosswinds_protocol::TEAM_SIZE)
+            .nth(team)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(entity) = session.connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                sender.send::<RoomChannel>(ServerRoomMessage::Ping {
+                    match_id,
+                    player,
+                    kind,
+                });
+            }
+        }
+    }
     if changed || transition.is_some() {
         broadcast(&room, &mut connections, new_seats, transition);
     }
 }
 
-fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
+fn ping_permitted(last: &mut Option<Duration>, now: Duration) -> bool {
+    if last.is_some_and(|last| now.saturating_sub(last) < Duration::from_millis(950)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[test]
+fn team_ping_rate_limit_uses_wall_time() {
+    let mut last = None;
+    assert!(ping_permitted(&mut last, Duration::ZERO));
+    assert!(!ping_permitted(&mut last, Duration::from_millis(949)));
+    assert!(ping_permitted(&mut last, Duration::from_millis(950)));
+}
+
+fn configure_rate(room: Res<Room>, mut time: ResMut<Time<Virtual>>) {
+    time.set_relative_speed_f64(room.simulation_rate());
+}
+
+fn tick_room(
+    mut room: ResMut<Room>,
+    mut connections: Connections,
+    mut fixed: ResMut<Time<Fixed>>,
+    real: Res<Time<Real>>,
+) {
     let started = room.metrics.as_ref().map(|_| Instant::now());
     room.tick += 1;
     let now = room.tick;
-    let grace = room.grace_ticks;
+    let rate = room.simulation_rate();
+    let grace = room.grace;
     let mut transition = None;
     let mut changed = false;
     for i in 0..SEAT_COUNT {
@@ -288,12 +397,17 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
         {
             session.connection = None;
             session.input.disconnect();
-            session.reserved_until = Some(now + grace);
+            session.reserved_until = Some(real.elapsed() + grace);
+            if let Some(round) = &mut room.round
+                && round.script_owner() == Some(player)
+            {
+                round.end_script("Script stopped when its player disconnected".into(), false);
+            }
             transition = room.lobby.disconnect(player).or(transition);
             changed = true;
         } else if session
             .reserved_until
-            .is_some_and(|deadline| now >= deadline)
+            .is_some_and(|deadline| real.elapsed() >= deadline)
         {
             session.reserved_until = None;
             if room.lobby.hand_to_bot(player) {
@@ -309,15 +423,53 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
     let mut finished = false;
     if matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         let inputs = std::array::from_fn(|i| room.sessions[i].input.for_tick(now));
+        let bots = room.lobby.roster().seats.each_ref().map(|seat| seat.bot);
         let round = room.round.as_mut().expect("started round");
+        for (index, bot) in bots.into_iter().enumerate() {
+            if bot && round.scripted_seats() & (1 << index) == 0 {
+                round.sim.give_control_to_bot(PlayerId(index as u8).into());
+            }
+        }
         if let Some(winner) = round.step(now, inputs) {
+            round.end_script("Script stopped at match end".into(), true);
             finished = room.lobby.finish(winner);
             changed |= finished;
         }
     }
+    if let Some((match_id, feedback)) = room
+        .round
+        .as_mut()
+        .map(|round| (round.id, std::mem::take(&mut round.script_feedback)))
+    {
+        for (player, message, exit) in feedback {
+            if let Some(entity) = room.sessions[usize::from(player.0)].connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                let exit = match exit {
+                    crosswinds_sim::script::ScriptExit::None => ScriptExit::None,
+                    crosswinds_sim::script::ScriptExit::Match => ScriptExit::Match,
+                    crosswinds_sim::script::ScriptExit::Crosswinds => ScriptExit::Crosswinds,
+                };
+                sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
+                    match_id,
+                    message,
+                    exit,
+                });
+            }
+        }
+    }
+    let new_rate = room.simulation_rate();
+    if rate != new_rate {
+        let overstep = fixed.overstep();
+        fixed.discard_overstep(overstep);
+        for session in &mut room.sessions {
+            session.input.set_rate(now, new_rate);
+        }
+    }
     let snapshot_hz = u64::from(room.snapshot_hz);
-    let tick_hz = u64::from(MATCH_TICK_HZ);
-    let snapshot_due = now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
+    let tick_hz = (f64::from(MATCH_TICK_HZ) * new_rate.max(1.0)).ceil() as u64;
+    let snapshot_due =
+        rate != new_rate || now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
     if finished || (snapshot_due && matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
     {
         for (i, session) in room.sessions.iter().enumerate() {
@@ -403,6 +555,10 @@ fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
 }
 
 impl Room {
+    fn simulation_rate(&self) -> f64 {
+        self.round.as_ref().map_or(1.0, |round| round.script_rate)
+    }
+
     fn apply_transition(&mut self, transition: Option<Transition>) {
         match transition {
             Some(Transition::Load(id)) => {
@@ -458,3 +614,77 @@ fn broadcast(
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Resource)]
+struct ManagedRoom {
+    path: PathBuf,
+    heartbeat: Instant,
+    launched: Instant,
+    started: bool,
+    result_written: Option<Instant>,
+}
+
+fn atomic_write(path: &Path, content: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, content)?;
+    fs::rename(temp, path)
+}
+
+fn managed_room(
+    room: Res<Room>,
+    mut managed: ResMut<ManagedRoom>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if managed.heartbeat.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    managed.heartbeat = Instant::now();
+    let phase = room.lobby.roster().phase;
+    managed.started |= matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. });
+    if !managed.started {
+        let seats = (0..room.lobby.roster().seats.len())
+            .filter(|seat| managed.path.join(format!("leave-{seat}")).is_file())
+            .map(|seat| seat.to_string())
+            .collect::<Vec<_>>();
+        if !seats.is_empty() {
+            match atomic_write(&managed.path.join("abandoned"), seats.join(" ").as_bytes()) {
+                Ok(()) => {
+                    exit.write(AppExit::Success);
+                    return;
+                }
+                Err(error) => bevy_log::warn!(%error, "Could not confirm Campaign room leave"),
+            }
+        }
+    }
+    let age = managed.launched.elapsed();
+    if managed
+        .result_written
+        .is_some_and(|written| written.elapsed() >= Duration::from_secs(30))
+        || (!managed.started && age >= Duration::from_secs(600))
+        || age >= Duration::from_secs(4 * 3600)
+    {
+        exit.write(AppExit::Success);
+        return;
+    }
+    let progress: &[u8] = if matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. })
+    {
+        b"playing"
+    } else {
+        b"lobby"
+    };
+    if let Err(error) = atomic_write(&managed.path.join("heartbeat"), progress) {
+        bevy_log::warn!(%error, "Could not write Campaign room heartbeat");
+    }
+    if managed.result_written.is_none()
+        && let RoomPhase::Results { winner, .. } = phase
+    {
+        let result = match winner {
+            crosswinds_protocol::Team::Tide => b"0",
+            crosswinds_protocol::Team::Gale => b"1",
+        };
+        match atomic_write(&managed.path.join("result"), result) {
+            Ok(()) => managed.result_written = Some(Instant::now()),
+            Err(error) => bevy_log::warn!(%error, "Could not publish the Campaign result"),
+        }
+    }
+}

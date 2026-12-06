@@ -1,0 +1,183 @@
+use bevy::{
+    input::mouse::{MouseScrollUnit, MouseWheel},
+    picking::hover::Hovered,
+    prelude::*,
+    ui_widgets::Button,
+};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
+
+use crate::ui_style as style;
+
+#[derive(Component)]
+pub(crate) struct ScrollPanel;
+
+pub(crate) fn scroll_panels(
+    mut wheel: MessageReader<MouseWheel>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut panels: Query<(&ComputedNode, &mut ScrollPosition), With<ScrollPanel>>,
+) {
+    let mut delta: f32 = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => -event.y * 36.0,
+            MouseScrollUnit::Pixel => -event.y,
+        })
+        .sum();
+    delta += 170.0
+        * (i32::from(keys.just_pressed(KeyCode::PageDown))
+            - i32::from(keys.just_pressed(KeyCode::PageUp))) as f32;
+    if delta == 0.0 {
+        return;
+    }
+    for (node, mut scroll) in &mut panels {
+        let max = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
+        scroll.0.y = (scroll.0.y + delta).clamp(0.0, max);
+    }
+}
+
+pub(crate) fn list() -> Node {
+    Node {
+        column_gap: Val::Px(12.0),
+        row_gap: Val::Px(10.0),
+        flex_wrap: FlexWrap::Wrap,
+        ..default()
+    }
+}
+
+pub(crate) fn card(
+    row: &mut ChildSpawnerCommands,
+    hero: &HeroDefinition,
+    assets: Option<&AssetServer>,
+    control: impl Component,
+    shortcut: &str,
+) {
+    let (portrait, accent, role) = match hero.id {
+        HeroId::Brann => (
+            "heroes/brann-portrait.png",
+            style::MINT,
+            "Frontline • Disrupt",
+        ),
+        HeroId::Sable => (
+            "heroes/sable-portrait.png",
+            style::PINK,
+            "Ranged • Skirmish",
+        ),
+        HeroId::Ione => (
+            "heroes/ione-portrait.png",
+            style::PEACH,
+            "Control • Protect",
+        ),
+    };
+    let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
+    row.spawn((
+        control,
+        Button,
+        Hovered::default(),
+        BackgroundColor(style::SURFACE),
+        BorderColor::all(style::RULE),
+        Node {
+            flex_grow: 1.0,
+            flex_basis: Val::Px(170.0),
+            min_width: Val::Px(0.0),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::clip(),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: BorderRadius::all(Val::Px(13.0)),
+            ..default()
+        },
+    ))
+    .with_children(|card| {
+        card.spawn((
+            BackgroundColor(accent),
+            Node {
+                height: Val::Px(95.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
+        .with_children(|illustration| {
+            if let Some(assets) = assets {
+                illustration.spawn((
+                    ImageNode::new(assets.load(format!("embedded://{portrait}"))),
+                    Node {
+                        height: Val::Px(105.0),
+                        width: Val::Px(148.0),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            }
+            if !shortcut.is_empty() {
+                illustration.spawn((
+                    Text::new(shortcut.to_owned()),
+                    style::heading(13.0),
+                    TextColor(style::INK),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: Val::Px(7.0),
+                        right: Val::Px(9.0),
+                        ..default()
+                    },
+                ));
+            }
+        });
+        card.spawn(Node {
+            padding: UiRect::all(Val::Px(11.0)),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(3.0),
+            ..default()
+        })
+        .with_children(|body| {
+            body.spawn((
+                Text::new(name.to_owned()),
+                style::heading(24.0),
+                TextColor(style::CREAM),
+            ));
+            body.spawn((
+                Text::new(title.to_owned()),
+                style::text(13.0),
+                TextColor(style::MUTED),
+            ));
+            body.spawn((
+                Text::new(role),
+                style::heading(13.0),
+                TextColor(accent),
+                Node {
+                    margin: UiRect::bottom(Val::Px(6.0)),
+                    ..default()
+                },
+            ));
+            for ability in &hero.abilities {
+                let level = ability.ranks.first().map_or(1, |rank| rank.level);
+                body.spawn((
+                    Text::new(format!("{} • {}", ability.name, reach(hero, ability.id))),
+                    style::heading(13.0),
+                    TextColor(style::CREAM),
+                ));
+                body.spawn((
+                    Text::new(format!("{:.0} mana · Lv {level}", ability.mana)),
+                    style::text(12.0),
+                    TextColor(style::MUTED),
+                ));
+            }
+        });
+    });
+}
+
+fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
+    match ability {
+        AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => "3 m dash",
+        AbilityId::BrannGuardStance | AbilityId::IoneShield => "Self",
+        AbilityId::BrannAnchorSweep => "3.4 m arc",
+        AbilityId::BrannShockwave => "7.25 m radius",
+        AbilityId::SablePiercingShot | AbilityId::SableSnaringLine => {
+            return format!("{} m shot", hero.attack_range);
+        }
+        AbilityId::SableVolley => return format!("{} m fan", hero.attack_range),
+        AbilityId::IoneArcingOrb => "16.5 m lob",
+        AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
+    }
+    .into()
+}

@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+if ! command -v dprint >/dev/null 2>&1; then
+	printf '%s\n' 'dprint is missing. Run scripts/install.sh or scripts/install.ps1 first.' >&2
+	exit 1
+fi
+
+if git diff --cached --quiet --diff-filter=ACMR; then
+	exit 0
+fi
+
+# Format the index snapshot so partially staged files never commit working-tree edits.
+git_dir=$(git rev-parse --absolute-git-dir)
+index=$(git rev-parse --path-format=absolute --git-path index)
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/tree"
+git checkout-index --all --prefix="$scratch/tree/"
+patch="$scratch/format.patch"
+(
+	cd "$scratch/tree"
+	GIT_DIR=$git_dir GIT_INDEX_FILE=$index GIT_WORK_TREE=$PWD
+	export GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+	dprint fmt --staged --allow-no-files
+	git diff --binary --no-ext-diff --no-textconv >"$patch"
+)
+if [ -s "$patch" ]; then
+	git apply --cached "$patch"
+	if git apply --check "$patch" 2>/dev/null; then
+		git apply "$patch"
+	else
+		printf '%s\n' 'Formatted the staged snapshot. The working tree has overlapping edits.' >&2
+	fi
+fi

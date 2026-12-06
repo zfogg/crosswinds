@@ -55,23 +55,40 @@ def box(center, size, material, axes=(EAST, UP, SOUTH)):
     center = Vector(center)
     x, y, z = (axis * extent * 0.5 for axis, extent in zip(axes, size))
     points = [
-        center - x - y - z, center + x - y - z,
-        center + x + y - z, center - x + y - z,
-        center - x - y + z, center + x - y + z,
-        center + x + y + z, center - x + y + z,
+        center - x - y - z,
+        center + x - y - z,
+        center + x + y - z,
+        center - x + y - z,
+        center - x - y + z,
+        center + x - y + z,
+        center + x + y + z,
+        center - x + y + z,
     ]
-    geometry(material, center, points, [
-        (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
-        (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5),
-    ])
+    geometry(
+        material,
+        center,
+        points,
+        [
+            (0, 3, 2, 1),
+            (4, 5, 6, 7),
+            (0, 1, 5, 4),
+            (3, 7, 6, 2),
+            (0, 4, 7, 3),
+            (1, 2, 6, 5),
+        ],
+    )
 
 
 def beam(start, end, width, depth, material):
     direction = (end - start).normalized()
     guide = EAST if abs(direction.dot(UP)) > 0.9 else UP
     side = guide.cross(direction).normalized()
-    box((start + end) * 0.5, (width, depth, (end - start).length),
-        material, (side, direction.cross(side), direction))
+    box(
+        (start + end) * 0.5,
+        (width, depth, (end - start).length),
+        material,
+        (side, direction.cross(side), direction),
+    )
 
 
 def lathe(center, profile, material, sides=28):
@@ -79,13 +96,21 @@ def lathe(center, profile, material, sides=28):
     for height, radius in profile:
         for side in range(sides):
             angle = math.tau * side / sides
-            points.append(center + Vector((radius * math.cos(angle), height, radius * math.sin(angle))))
+            points.append(
+                center + Vector((radius * math.cos(angle), height, radius * math.sin(angle)))
+            )
     faces = []
     for ring in range(len(profile) - 1):
         for side in range(sides):
             next_side = (side + 1) % sides
-            faces.append((ring * sides + side, (ring + 1) * sides + side,
-                          (ring + 1) * sides + next_side, ring * sides + next_side))
+            faces.append(
+                (
+                    ring * sides + side,
+                    (ring + 1) * sides + side,
+                    (ring + 1) * sides + next_side,
+                    ring * sides + next_side,
+                )
+            )
     geometry(material, center, points, faces)
 
 
@@ -103,8 +128,12 @@ def deck(start, end, width, thickness, palette, decorate, lift):
     # Shallow relief and contraction joints follow the deck's actual slope.
     accent = "verdigris" if surface == "high stone" else "bronze"
     for side in (-1, 1):
-        box(top + across * (width * 0.44 * side) + normal * 0.008,
-            (0.12, 0.016, length * 0.94), accent, axes)
+        box(
+            top + across * (width * 0.44 * side) + normal * 0.008,
+            (0.12, 0.016, length * 0.94),
+            accent,
+            axes,
+        )
     count = max(2, int(length / (0.82 if surface == "dock wood" else 1.65)))
     span = length * 0.83
     for index in range(count):
@@ -123,8 +152,12 @@ def cliff_spur(start, end, width, thickness, index):
     span = min((end - start).length * 0.34, width * 0.70)
     depth = 15.0 + index % 4 * 2.0
     points = []
-    for height, scale, shift in [(0.0, 1.0, 0.0), (-4.0, 1.13, 0.08),
-                                 (-depth * 0.72, 0.74, -0.13), (-depth, 0.26, 0.03)]:
+    for height, scale, shift in [
+        (0.0, 1.0, 0.0),
+        (-4.0, 1.13, 0.08),
+        (-depth * 0.72, 0.74, -0.13),
+        (-depth, 0.26, 0.03),
+    ]:
         for side in range(8):
             angle = math.tau * side / 8
             point = top + UP * height + across * (width * (shift + scale * 0.39 * math.cos(angle)))
@@ -157,20 +190,29 @@ def cover(center, size):
     box(center, size, "slate")
     for side in (-1, 1):
         for y in (-0.42, 0.43):
-            box(center + UP * (height * y) + SOUTH * (side * (depth * 0.5 - 0.01)),
-                (width * 0.96, 0.16, 0.03), "bronze")
+            box(
+                center + UP * (height * y) + SOUTH * (side * (depth * 0.5 - 0.01)),
+                (width * 0.96, 0.16, 0.03),
+                "bronze",
+            )
         for col in (-0.28, 0.28):
-            box(center + EAST * (col * width) + SOUTH * (side * depth * 0.5),
-                (0.13, height * 0.69, 0.04), "high stone")
-        box(center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
-            (0.34, 0.13, 0.045), "verdigris")
+            box(
+                center + EAST * (col * width) + SOUTH * (side * depth * 0.5),
+                (0.13, height * 0.69, 0.04),
+                "high stone",
+            )
+        box(
+            center + UP * (height * 0.19) + SOUTH * (side * depth * 0.5),
+            (0.34, 0.13, 0.045),
+            "verdigris",
+        )
 
 
 def basalt_outcrop(center, size, profile):
     """Export the same convex rock profile that Avian uses for collision."""
     mirror = -1 if center.x > 0 else 1
     rock = bmesh.new()
-    for (x, y, z) in profile:
+    for x, y, z in profile:
         rock.verts.new(center + Vector((x * size[0] * mirror, y * size[1], z * size[2] * mirror)))
     bmesh.ops.convex_hull(rock, input=list(rock.verts))
     bmesh.ops.recalc_face_normals(rock, faces=list(rock.faces))
@@ -222,13 +264,15 @@ def aqueduct_screen(center, size):
             for column in range(3):
                 z = (column - 1) * depth / 3
                 material = "slate" if (row + column) % 3 == 0 else "high stone"
-                box(wall + offset + SOUTH * z,
-                    (0.045, height / 6 - 0.045, depth / 3 - 0.055), material)
+                box(
+                    wall + offset + SOUTH * z,
+                    (0.045, height / 6 - 0.045, depth / 3 - 0.055),
+                    material,
+                )
         box(wall + UP * (height * 0.44), (0.075, 0.12, depth * 0.98), "aqueduct trim")
     top = center + UP * (height * 0.5 - 0.09)
     for end in (-1, 1):
-        box(top + SOUTH * (end * depth * 0.34), (width * 0.92, 0.18, depth * 0.24),
-            "aqueduct trim")
+        box(top + SOUTH * (end * depth * 0.34), (width * 0.92, 0.18, depth * 0.24), "aqueduct trim")
 
 
 def warehouse(center, size):
@@ -242,16 +286,26 @@ def warehouse(center, size):
             material = "red cedar" if board % 3 else "pale wood"
             box(wall + UP * y, (width * 0.97, height / 12 - 0.027, 0.051), material)
         for post in (-0.45, -0.25, 0.25, 0.45):
-            box(wall + UP * (height * 0.5) + EAST * (post * width),
-                (0.15, height * 0.93, 0.095), "dock wood")
+            box(
+                wall + UP * (height * 0.5) + EAST * (post * width),
+                (0.15, height * 0.93, 0.095),
+                "dock wood",
+            )
         for door in (-1, 1):
             middle = wall + EAST * (door * width * 0.12)
             box(middle + UP * (height * 0.39), (width * 0.21, height * 0.72, 0.078), "dock wood")
-            beam(middle + UP * 0.19 - EAST * (width * door * 0.10),
-                 middle + UP * (height * 0.70) + EAST * (width * door * 0.10),
-                 0.089, 0.092, "verdigris")
-            box(middle + UP * (height * 0.43) - EAST * (door * width * 0.07),
-                (0.10, 0.17, 0.11), "bronze")
+            beam(
+                middle + UP * 0.19 - EAST * (width * door * 0.10),
+                middle + UP * (height * 0.70) + EAST * (width * door * 0.10),
+                0.089,
+                0.092,
+                "verdigris",
+            )
+            box(
+                middle + UP * (height * 0.43) - EAST * (door * width * 0.07),
+                (0.10, 0.17, 0.11),
+                "bronze",
+            )
         box(wall + UP * (height * 0.84), (width * 0.66, 0.09, 0.10), "bronze")
     for face in (-1, 1):
         wall = base + EAST * (face * (width * 0.5 - 0.013))
@@ -260,8 +314,11 @@ def warehouse(center, size):
             material = "red cedar" if board % 3 else "pale wood"
             box(wall + UP * y, (0.05, height / 12 - 0.027, depth * 0.97), material)
         for post in (-0.43, 0.43):
-            box(wall + UP * (height * 0.5) + SOUTH * (post * depth),
-                (0.08, height * 0.93, 0.15), "dock wood")
+            box(
+                wall + UP * (height * 0.5) + SOUTH * (post * depth),
+                (0.08, height * 0.93, 0.15),
+                "dock wood",
+            )
         shutter = wall + UP * (height * 0.67)
         box(shutter, (0.07, 0.64, depth * 0.48), "slate")
         for bar in (-0.18, 0.0, 0.18):
@@ -281,8 +338,7 @@ def mooring_post(center, size):
     box(center - UP * 0.12, (width, height - 0.24, depth), "dock wood")
     for fraction in (-0.42, 0.02, 0.13, 0.37, 0.46):
         stripe = center + UP * (fraction * height)
-        box(stripe, (width, 0.10, depth + 0.018),
-            "bronze" if fraction > 0.3 else "pale wood")
+        box(stripe, (width, 0.10, depth + 0.018), "bronze" if fraction > 0.3 else "pale wood")
     box(center + UP * (height * 0.44), (width * 0.65, height * 0.11, depth * 0.65), "signal glass")
 
 
@@ -327,18 +383,42 @@ def bell_court(foot_a, foot_b):
         points = []
         for side in (-1, 1):
             for angle, rad in ((a, 0.0), (b, 0.0), (b, 0.38), (a, 0.38)):
-                points.append(midpoint + axis * (math.cos(angle) * (span + rad))
-                              + UP * (math.sin(angle) * (rise + rad))
-                              + normal * (0.41 * side))
-        geometry("sandstone" if i % 4 == 0 else "high stone", midpoint, points, [
-            (0, 1, 2, 3), (4, 7, 6, 5), (0, 4, 5, 1),
-            (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0),
-        ])
+                points.append(
+                    midpoint
+                    + axis * (math.cos(angle) * (span + rad))
+                    + UP * (math.sin(angle) * (rise + rad))
+                    + normal * (0.41 * side)
+                )
+        geometry(
+            "sandstone" if i % 4 == 0 else "high stone",
+            midpoint,
+            points,
+            [
+                (0, 1, 2, 3),
+                (4, 7, 6, 5),
+                (0, 4, 5, 1),
+                (1, 5, 6, 2),
+                (2, 6, 7, 3),
+                (3, 7, 4, 0),
+            ],
+        )
     crown = midpoint + UP * rise
     bell = crown - UP * 1.32
-    profile = [(0.0, 0.82), (0.0, 0.94), (0.12, 0.94), (0.2, 0.79),
-               (0.5, 0.62), (1.0, 0.46), (1.18, 0.28), (1.24, 0.10),
-               (1.18, 0.06), (1.08, 0.22), (0.55, 0.44), (0.15, 0.70), (0.0, 0.82)]
+    profile = [
+        (0.0, 0.82),
+        (0.0, 0.94),
+        (0.12, 0.94),
+        (0.2, 0.79),
+        (0.5, 0.62),
+        (1.0, 0.46),
+        (1.18, 0.28),
+        (1.24, 0.10),
+        (1.18, 0.06),
+        (1.08, 0.22),
+        (0.55, 0.44),
+        (0.15, 0.70),
+        (0.0, 0.82),
+    ]
     lathe(bell, profile, "bronze")
     lathe(bell, [(0.15, 0.88), (0.24, 0.82)], "verdigris")
     beam(bell + UP * 1.18, crown + UP * 0.22, 0.12, 0.12, "verdigris")
@@ -384,12 +464,17 @@ def compass_rose(center):
         forward = Vector((math.cos(angle), 0.0, math.sin(angle)))
         side = UP.cross(forward)
         tip = center + forward * (2.24 if direction % 2 == 0 else 1.42)
-        geometry("bronze" if direction % 2 == 0 else "slate", center, [
-            center + side * 0.26,
-            tip,
-            center - side * 0.26,
-            center - forward * 0.68,
-        ], [(0, 3, 2, 1)])
+        geometry(
+            "bronze" if direction % 2 == 0 else "slate",
+            center,
+            [
+                center + side * 0.26,
+                tip,
+                center - side * 0.26,
+                center - forward * 0.68,
+            ],
+            [(0, 3, 2, 1)],
+        )
 
 
 def build():
@@ -404,8 +489,11 @@ def build():
     }
     # Order overlapping surfaces at junctions to keep coplanar faces from flickering.
     lifts = {
-        "High Road": 0.017, "Aqueduct side ramps": 0.033, "Stormway": 0.053,
-        "Low Docks": 0.002, "Mooring yards": 0.056,
+        "High Road": 0.017,
+        "Aqueduct side ramps": 0.033,
+        "Stormway": 0.053,
+        "Low Docks": 0.002,
+        "Mooring yards": 0.056,
     }
     label = ""
     count = 0
@@ -413,7 +501,9 @@ def build():
         if "//" in line:
             label = line.split("//", 1)[1].strip()
             count = 0
-        match = re.search(r"start: (\([^)]+\)), end: (\([^)]+\)), width: ([\d.]+), thickness: ([\d.]+)", line)
+        match = re.search(
+            r"start: (\([^)]+\)), end: (\([^)]+\)), width: ([\d.]+), thickness: ([\d.]+)", line
+        )
         if match:
             a, b, width, thickness = match.groups()
             start, end = Vector(ast.literal_eval(a)), Vector(ast.literal_eval(b))
@@ -434,15 +524,22 @@ def build():
             if label.startswith("Twin headlands") or outer_lane_cliff:
                 # Longer islands need several rock buttresses beneath the deck.
                 for bay, (lo, hi) in enumerate(((0.02, 0.35), (0.31, 0.69), (0.65, 0.98))):
-                    cliff_spur(start.lerp(end, lo), start.lerp(end, hi),
-                               float(width), float(thickness), count + bay)
+                    cliff_spur(
+                        start.lerp(end, lo),
+                        start.lerp(end, hi),
+                        float(width),
+                        float(thickness),
+                        count + bay,
+                    )
             elif side_ramp_cliff:
                 cliff_spur(start, end, float(width), float(thickness), count)
             count += 1
 
     cover_pattern = r"center: (\([^)]+\)), size: (\([^)]+\))"
-    solids = [(Vector(ast.literal_eval(a)), ast.literal_eval(b)) for a, b in
-              re.findall(cover_pattern, section("cover", "outcrops"))]
+    solids = [
+        (Vector(ast.literal_eval(a)), ast.literal_eval(b))
+        for a, b in re.findall(cover_pattern, section("cover", "outcrops"))
+    ]
     assert len(solids) == 44, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
@@ -489,8 +586,12 @@ def build():
         mesh.materials.append(materials[title])
         bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, mesh))
     bpy.context.scene.name = "Gale Reach"
-    bpy.ops.export_scene.gltf(filepath=str(HERE / "gale_reach.glb"), export_format="GLB",
-                             export_cameras=False, export_lights=False)
+    bpy.ops.export_scene.gltf(
+        filepath=str(HERE / "gale_reach.glb"),
+        export_format="GLB",
+        export_cameras=False,
+        export_lights=False,
+    )
 
 
 if __name__ == "__main__":

@@ -161,6 +161,7 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
         reconnect_grace: 90,
         snapshot_hz: 20,
         profile: false,
+        managed_room: None,
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -219,6 +220,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         reconnect_grace: 1,
         snapshot_hz: 20,
         profile: false,
+        managed_room: None,
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -267,7 +269,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         f64::from(crosswinds_sim::MATCH_TICK_SECONDS),
     )));
     for _ in 0..240 {
-        if server.world().resource::<Room>().tick >= deadline {
+        if server.world().resource::<Time<Real>>().elapsed() >= deadline {
             break;
         }
         assert!(!server.world().resource::<Room>().lobby.roster().seats[0].bot);
@@ -302,6 +304,7 @@ fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
         reconnect_grace: 90,
         snapshot_hz: 20,
         profile: false,
+        managed_room: None,
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -377,8 +380,10 @@ fn desktop_smoke_peers() {
             (TestClient::connect(address, &ticket), SmokeState::default())
         })
         .collect();
+    let finish = std::env::var_os("CROSSWINDS_SMOKE_FINISH").is_some();
+    let mut driver = CampaignDriver::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(180) {
+    while start.elapsed() < Duration::from_secs(if finish { 250 } else { 180 }) {
         for (client, smoke) in &mut clients {
             client.app.update();
             if client.app.world().get::<Connected>(client.entity).is_none() {
@@ -441,15 +446,20 @@ fn desktop_smoke_peers() {
                             } else {
                                 -0.8
                             };
-                            let frame = InputFrame {
-                                match_id,
-                                sequence: smoke.sequence,
-                                tick,
-                                movement: [facing[2] * step, -facing[0] * step],
-                                facing: [facing[0], facing[2]],
-                                aim: Aim::Direction(facing),
-                                attack_held: (tick + u64::from(player.0) * 8).is_multiple_of(120),
-                                action: None,
+                            let frame = if finish {
+                                driver.input(usize::from(player.0), snapshot, smoke.sequence, tick)
+                            } else {
+                                InputFrame {
+                                    match_id,
+                                    sequence: smoke.sequence,
+                                    tick,
+                                    movement: [facing[2] * step, -facing[0] * step],
+                                    facing: [facing[0], facing[2]],
+                                    aim: Aim::Direction(facing),
+                                    attack_held: (tick + u64::from(player.0) * 8)
+                                        .is_multiple_of(120),
+                                    action: None,
+                                }
                             };
                             smoke.sequence = smoke.sequence.wrapping_add(1);
                             smoke.last_sent = tick;
@@ -473,8 +483,26 @@ fn desktop_smoke_peers() {
                     .send::<RoomChannel>(message);
             }
         }
+        if finish
+            && clients.iter().all(|(_, smoke)| {
+                matches!(
+                    smoke.phase,
+                    Some(RoomPhase::Results {
+                        winner: crosswinds_protocol::Team::Tide,
+                        ..
+                    })
+                )
+            })
+        {
+            println!("All ten queue-assigned seats saw Tide destroy Gale's core.");
+            return;
+        }
         thread::sleep(Duration::from_millis(3));
     }
+    assert!(
+        !finish,
+        "Ten queue-assigned clients did not reach a shared result in time"
+    );
     assert!(clients.iter().all(|(_, smoke)| smoke.sequence > 0));
 }
 
@@ -493,11 +521,8 @@ struct SmokeState {
 #[test]
 fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
     use bevy_time::TimeUpdateStrategy;
-    use crosswinds_protocol::{
-        AbilitySlot, Action, Aim, AnchorFrame, HeroPick, InputChannel, MatchId, TEAM_SIZE, Team,
-    };
-    use crosswinds_sim::{Navigator, Terrain, TowerLine};
-    use glam::{Vec2, Vec3};
+    use crosswinds_protocol::{AnchorFrame, HeroPick, InputChannel, MatchId, Team};
+    use glam::Vec3;
     use lightyear::prelude::{Endpoint, LinkConditionerConfig, RecvLinkConditioner};
 
     let config = Config {
@@ -508,6 +533,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         reconnect_grace: 90,
         snapshot_hz: 20,
         profile: true,
+        managed_room: None,
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -604,25 +630,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
             .all(|seat| seat.connected)
     );
 
-    let terrain = Terrain::gale_reach();
-    let anchor = Vec3::from_array(terrain.anchor().position) + Vec3::Y;
-    let core =
-        terrain.core_position(crosswinds_sim::Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
-    let defense: Vec<_> = terrain
-        .towers
-        .iter()
-        .enumerate()
-        .filter(|(_, site)| {
-            site.team == crosswinds_sim::Team::Gale
-                && (site.lane.as_deref() == Some("stormway") || site.line == TowerLine::CoreGuard)
-        })
-        .map(|(id, site)| {
-            (
-                id as u32,
-                Vec3::from_array(site.position) + Vec3::Y * crosswinds_sim::TOWER_RADIUS,
-            )
-        })
-        .collect();
+    let terrain = crosswinds_sim::Terrain::gale_reach();
 
     for number in 1..=2 {
         let mut first_grant = None;
@@ -691,10 +699,9 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
             RoomPhase::Playing { match_id: id }
         );
 
-        let mut navigators: [Navigator; SEAT_COUNT] = std::array::from_fn(|_| Navigator::default());
+        let mut driver = CampaignDriver::new();
         let mut bridge_opened = [None; SEAT_COUNT];
         let mut bridge_closed = [None; SEAT_COUNT];
-        let mut took_anchor = false;
         let mut elapsed = 0;
         let attempts = if number == 1 { 60 * 360 } else { 180 };
         for sequence in 0..attempts {
@@ -707,12 +714,6 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .1
                     .as_ref()
                     .expect("playing state");
-                let hero = frame
-                    .heroes
-                    .iter()
-                    .find(|hero| hero.player == PlayerId(i as u8))
-                    .unwrap();
-                let position = Vec3::from_array(hero.position);
                 let bridge_open = matches!(frame.anchor, AnchorFrame::Open { .. });
                 if bridge_open {
                     bridge_opened[i].get_or_insert(frame.bridge_effective_tick);
@@ -721,109 +722,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                 {
                     bridge_closed[i].get_or_insert(frame.bridge_effective_tick);
                 }
-                took_anchor |= bridge_open;
-                let visible = |target: Vec3| {
-                    position.distance_squared(target) < 17.0f32.powi(2)
-                        && terrain
-                            .sphere_cast_in_match(
-                                position.to_array(),
-                                target.to_array(),
-                                0.12,
-                                bridge_open,
-                            )
-                            .is_none()
-                };
-                let mut destination = if i < TEAM_SIZE { anchor } else { position };
-                let mut target = None;
-                let mut flanking = false;
-                if i < TEAM_SIZE && took_anchor {
-                    let remaining = |id| {
-                        frame
-                            .towers
-                            .iter()
-                            .any(|tower| tower.id == id && tower.health > 0.0)
-                    };
-                    let tower = defense
-                        .iter()
-                        .filter(|(id, _)| remaining(*id))
-                        .map(|(_, position)| *position)
-                        .min_by(|a, b| {
-                            a.distance_squared(position)
-                                .total_cmp(&b.distance_squared(position))
-                        });
-                    destination = tower.unwrap_or(core).with_y(position.y);
-                    let attack = tower.unwrap_or(core);
-                    if tower.is_some() {
-                        let ray = attack - position;
-                        let along =
-                            ((core - position).dot(ray) / ray.length_squared()).clamp(0.0, 1.0);
-                        flanking = (position + ray * along).distance_squared(core) < 1.6f32.powi(2);
-                        if flanking {
-                            destination = (core
-                                + Vec3::new(-10.0, 0.0, (attack.z - core.z).signum() * 12.0))
-                            .with_y(position.y);
-                        }
-                    }
-                    target = (!flanking && visible(attack))
-                        .then_some(attack)
-                        .or_else(|| {
-                            frame
-                                .minions
-                                .iter()
-                                .filter(|unit| unit.team == Team::Gale)
-                                .map(|unit| {
-                                    Vec3::from_array(unit.position)
-                                        + Vec3::Y * crosswinds_sim::MINION_MODEL_LIFT
-                                })
-                                .filter(|point| visible(*point))
-                                .min_by(|a, b| {
-                                    a.distance_squared(position)
-                                        .total_cmp(&b.distance_squared(position))
-                                })
-                        });
-                }
-                // Give each player a distinct facing and feed the same UDP input path as a desktop client.
-                let steer = if i < TEAM_SIZE
-                    && hero.alive
-                    && position.distance_squared(destination) > 1.2f32.powi(2)
-                    && (flanking
-                        || target.is_none()
-                        || destination.distance_squared(position) > 15.5f32.powi(2))
-                {
-                    navigators[i]
-                        .walking_heading(
-                            terrain,
-                            position,
-                            Vec2::new(destination.x, destination.z),
-                            bridge_open,
-                        )
-                        .with_y(0.0)
-                        .normalize_or_zero()
-                } else {
-                    Vec3::ZERO
-                };
-                let facing = steer
-                    .try_normalize()
-                    .unwrap_or_else(|| Vec3::from_array(hero.facing));
-                let aim = target.map_or(Aim::Direction(facing.to_array()), |target| {
-                    Aim::GroundPoint(target.to_array())
-                });
-                let command = InputFrame {
-                    match_id: id,
-                    sequence,
-                    tick: now + 2,
-                    movement: [steer.x, steer.z],
-                    facing: [facing.x, facing.z],
-                    aim,
-                    attack_held: target.is_some(),
-                    action: if hero.skill_points > 0 {
-                        Some(Action::RankUp(AbilitySlot::First))
-                    } else if target.is_some() && sequence % 4 == 0 {
-                        Some(Action::Cast(AbilitySlot::First))
-                    } else {
-                        None
-                    },
-                };
+                let command = driver.input(i, frame, sequence, now + 2);
                 client
                     .app
                     .world_mut()
@@ -942,7 +841,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
             }));
             break;
         }
-        assert!(took_anchor, "Tide did not capture the storm anchor");
+        assert!(driver.took_anchor, "Tide did not capture the storm anchor");
         for (title, observed) in [("opening", bridge_opened), ("closing", bridge_closed)] {
             let tick = observed[0].expect("the first seat observed the bridge transition");
             assert!(tick > 0);
@@ -961,7 +860,8 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .map(|hero| hero.position)
                     .collect::<Vec<_>>(),
                 round.sim.gale_core,
-                defense
+                driver
+                    .defense
                     .iter()
                     .map(|(id, _)| (*id, round.sim.towers()[*id as usize].health))
                     .collect::<Vec<_>>(),
@@ -1001,6 +901,451 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         assert_eq!(
             server.world().resource::<Room>().lobby.roster().phase,
             RoomPhase::ReadyUp
+        );
+    }
+}
+
+struct CampaignDriver {
+    navigators: [crosswinds_sim::Navigator; SEAT_COUNT],
+    anchor: glam::Vec3,
+    core: glam::Vec3,
+    defense: Vec<(u32, glam::Vec3)>,
+    took_anchor: bool,
+}
+
+impl CampaignDriver {
+    fn new() -> Self {
+        use crosswinds_sim::{Terrain, TowerLine};
+        use glam::Vec3;
+        let terrain = Terrain::gale_reach();
+        let anchor = Vec3::from_array(terrain.anchor().position) + Vec3::Y;
+        let core = terrain.core_position(crosswinds_sim::Team::Gale)
+            + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+        let defense: Vec<_> = terrain
+            .towers
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| {
+                site.team == crosswinds_sim::Team::Gale
+                    && (site.lane.as_deref() == Some("stormway")
+                        || site.line == TowerLine::CoreGuard)
+            })
+            .map(|(id, site)| {
+                (
+                    id as u32,
+                    Vec3::from_array(site.position) + Vec3::Y * crosswinds_sim::TOWER_RADIUS,
+                )
+            })
+            .collect();
+
+        Self {
+            navigators: std::array::from_fn(|_| crosswinds_sim::Navigator::default()),
+            anchor,
+            core,
+            defense,
+            took_anchor: false,
+        }
+    }
+
+    fn input(
+        &mut self,
+        seat: usize,
+        frame: &Snapshot,
+        sequence: u32,
+        tick: ServerTick,
+    ) -> InputFrame {
+        use crosswinds_protocol::{AbilitySlot, Action, Aim, AnchorFrame, TEAM_SIZE, Team};
+        use glam::{Vec2, Vec3};
+        let terrain = crosswinds_sim::Terrain::gale_reach();
+        let hero = frame
+            .heroes
+            .iter()
+            .find(|hero| hero.player == PlayerId(seat as u8))
+            .unwrap();
+        let position = Vec3::from_array(hero.position);
+        let bridge_open = matches!(frame.anchor, AnchorFrame::Open { .. });
+        self.took_anchor |= bridge_open;
+        let visible = |target: Vec3| {
+            position.distance_squared(target) < 17.0f32.powi(2)
+                && terrain
+                    .sphere_cast_in_match(position.to_array(), target.to_array(), 0.12, bridge_open)
+                    .is_none()
+        };
+        let mut destination = if seat < TEAM_SIZE {
+            self.anchor
+        } else {
+            position
+        };
+        let mut target = None;
+        let mut flanking = false;
+        if seat < TEAM_SIZE && self.took_anchor {
+            let remaining = |id| {
+                frame
+                    .towers
+                    .iter()
+                    .any(|tower| tower.id == id && tower.health > 0.0)
+            };
+            let tower = self
+                .defense
+                .iter()
+                .filter(|(id, _)| remaining(*id))
+                .map(|(_, position)| *position)
+                .min_by(|a, b| {
+                    a.distance_squared(position)
+                        .total_cmp(&b.distance_squared(position))
+                });
+            destination = tower.unwrap_or(self.core).with_y(position.y);
+            let attack = tower.unwrap_or(self.core);
+            if tower.is_some() {
+                let ray = attack - position;
+                let along =
+                    ((self.core - position).dot(ray) / ray.length_squared()).clamp(0.0, 1.0);
+                flanking = (position + ray * along).distance_squared(self.core) < 1.6f32.powi(2);
+                if flanking {
+                    destination = (self.core
+                        + Vec3::new(-10.0, 0.0, (attack.z - self.core.z).signum() * 12.0))
+                    .with_y(position.y);
+                }
+            }
+            target = (!flanking && visible(attack))
+                .then_some(attack)
+                .or_else(|| {
+                    frame
+                        .minions
+                        .iter()
+                        .filter(|unit| unit.team == Team::Gale)
+                        .map(|unit| {
+                            Vec3::from_array(unit.position)
+                                + Vec3::Y * crosswinds_sim::MINION_MODEL_LIFT
+                        })
+                        .filter(|point| visible(*point))
+                        .min_by(|a, b| {
+                            a.distance_squared(position)
+                                .total_cmp(&b.distance_squared(position))
+                        })
+                });
+        }
+        // Give each player a distinct facing and feed the same UDP input path as a desktop client.
+        let steer = if seat < TEAM_SIZE
+            && hero.alive
+            && position.distance_squared(destination) > 1.2f32.powi(2)
+            && (flanking
+                || target.is_none()
+                || destination.distance_squared(position) > 15.5f32.powi(2))
+        {
+            self.navigators[seat]
+                .walking_heading(
+                    terrain,
+                    position,
+                    Vec2::new(destination.x, destination.z),
+                    bridge_open,
+                )
+                .with_y(0.0)
+                .normalize_or_zero()
+        } else {
+            Vec3::ZERO
+        };
+        let facing = steer
+            .try_normalize()
+            .unwrap_or_else(|| Vec3::from_array(hero.facing));
+        let aim = target.map_or(Aim::Direction(facing.to_array()), |target| {
+            Aim::GroundPoint(target.to_array())
+        });
+        InputFrame {
+            match_id: frame.match_id,
+            sequence,
+            tick,
+            movement: [steer.x, steer.z],
+            facing: [facing.x, facing.z],
+            aim,
+            attack_held: target.is_some(),
+            action: if hero.skill_points > 0 {
+                Some(Action::RankUp(AbilitySlot::First))
+            } else if target.is_some() && sequence.is_multiple_of(4) {
+                Some(Action::Cast(AbilitySlot::First))
+            } else {
+                None
+            },
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
+    use bevy_time::TimeUpdateStrategy;
+    use crosswinds_protocol::{Aim, HeroPick, InputChannel, MatchId};
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+        managed_room: None,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let mut clients = [PlayerId(0), PlayerId(1)].map(|player| {
+        let invite = ticket(address, key, player, false).unwrap();
+        let mut client = TestClient::connect(address, &invite);
+        assert!(matches!(
+            client.exchange(&mut server, Compatibility::current(), None),
+            ServerRoomMessage::Welcome { player: seat, .. } if seat == player
+        ));
+        client
+    });
+    let step = Duration::from_secs_f64(1.0 / 60.0);
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+    for client in &mut clients {
+        client
+            .app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+    }
+    let id = MatchId(1);
+    {
+        let mut room = server.world_mut().resource_mut::<Room>();
+        let now = room.tick;
+        // The two UDP clients own seats 0 and 1. Fill the other seats in the
+        // lobby so the test can exercise the live transport with two peers.
+        let mut transition = None;
+        for seat in 0..SEAT_COUNT {
+            let player = PlayerId(seat as u8);
+            if seat >= 2 {
+                assert!(room.lobby.connect(player));
+            }
+            assert!(room.lobby.pick(player, HeroPick::Sable));
+            transition = room.lobby.ready(player, true, now).or(transition);
+        }
+        room.apply_transition(transition);
+        for seat in 0..SEAT_COUNT {
+            room.lobby.loaded(PlayerId(seat as u8), id, now);
+        }
+    }
+    fn pump(server: &mut App, clients: &mut [TestClient]) {
+        for client in clients {
+            client.app.update();
+        }
+        server.update();
+    }
+    for _ in 0..100 {
+        pump(&mut server, &mut clients);
+    }
+    assert_eq!(
+        server.world().resource::<Room>().lobby.roster().phase,
+        RoomPhase::Playing { match_id: id }
+    );
+
+    {
+        let sender = &mut clients[0];
+        sender
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+            .unwrap()
+            .send::<RoomChannel>(ClientRoomMessage::RunScript {
+                match_id: id,
+                scripts: vec![(0, "player select: 2|speed: 8x".into()), (2, "w".into())],
+                viewport: [1280, 720],
+            });
+    }
+    for _ in 0..20 {
+        pump(&mut server, &mut clients);
+    }
+    assert!(clients[0].app.world().resource::<Inbox>().0.iter().any(|event| matches!(
+        event,
+        ServerRoomMessage::ScriptFeedback { message, .. } if message.contains("another script")
+    )));
+    assert_eq!(
+        server
+            .world()
+            .resource::<Room>()
+            .round
+            .as_ref()
+            .unwrap()
+            .scripted_seats(),
+        0
+    );
+
+    let original = {
+        let room = server.world().resource::<Room>();
+        let round = room.round.as_ref().unwrap();
+        [PlayerId(0), PlayerId(1)]
+            .map(|player| round.sim.hero_instance(player.into()).unwrap().position)
+    };
+    let sender = &mut clients[0];
+    sender
+        .app
+        .world_mut()
+        .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+        .unwrap()
+        .send::<RoomChannel>(ClientRoomMessage::RunScript {
+            match_id: id,
+            scripts: vec![(
+                0,
+                "speed: 8x|2|wait: player=self: mana: < 335 timeout=0.5|sleep: 1.5".into(),
+            )],
+            viewport: [1280, 720],
+        });
+    let mut accelerated = false;
+    let mut observed = [false; 2];
+    let mut accelerated_ticks = 0;
+    for sequence in 0..150 {
+        let now = server.world().resource::<Room>().tick;
+        let other = &mut clients[1];
+        other
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<InputFrame>>(other.entity)
+            .unwrap()
+            .send::<InputChannel>(InputFrame {
+                match_id: id,
+                sequence,
+                tick: now + if accelerated { 40 } else { 5 },
+                movement: [1.0, 0.0],
+                facing: [1.0, 0.0],
+                aim: Aim::Direction([1.0, 0.0, 0.0]),
+                attack_held: false,
+                action: None,
+            });
+        pump(&mut server, &mut clients);
+        let room = server.world().resource::<Room>();
+        if room.simulation_rate() == 8.0 {
+            accelerated = true;
+            accelerated_ticks = accelerated_ticks.max(room.tick - now);
+        }
+        for (client, seen) in clients.iter().zip(&mut observed) {
+            *seen |= client
+                .app
+                .world()
+                .resource::<Inbox>()
+                .1
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.simulation_rate == 8.0 && snapshot.scripted_seats == 1
+                });
+        }
+        if accelerated && clients[0].app.world().resource::<Inbox>().0.iter().any(|event| matches!(
+            event,
+            ServerRoomMessage::ScriptFeedback { message, .. } if message == "Server script finished"
+        )) {
+            break;
+        }
+    }
+    let room = server.world().resource::<Room>();
+    let round = room.round.as_ref().unwrap();
+    assert_eq!(observed, [true, true]);
+    assert!(accelerated_ticks >= 7);
+    assert_eq!(round.script_rate, 1.0);
+    assert_eq!(round.script_owner(), None);
+    assert!(
+        round
+            .sim
+            .hero_instance(PlayerId(0).into())
+            .unwrap()
+            .position
+            .distance(original[0])
+            > 0.5
+    );
+    assert!(
+        round
+            .sim
+            .hero_instance(PlayerId(1).into())
+            .unwrap()
+            .position
+            .distance(original[1])
+            > 2.0
+    );
+
+    for (sources, expected_mask, expected_exit) in [
+        (
+            vec![
+                (0, "speed: 4x|sleep: 0.4|quit: game".into()),
+                (3, "key: w down|sleep: 0.7|key: w up".into()),
+                (
+                    -1,
+                    "key: w down|sleep: 1.0|key: w up|quit: crosswinds".into(),
+                ),
+            ],
+            (1 << 0) | (1 << 2) | (1 << 5),
+            ScriptExit::Crosswinds,
+        ),
+        (
+            [0, 2, 3, 4, 5, -1, -2, -3, -4, -5]
+                .into_iter()
+                .map(|target| {
+                    let source = if target == 0 {
+                        format!(
+                            "# {}\nspeed: 8x|sleep: 1.0|quit: game",
+                            "script data ".repeat(300)
+                        )
+                    } else {
+                        "mouse delta: x=40 y=0|mouse click: left|sleep: 1.4".into()
+                    };
+                    (target, source)
+                })
+                .collect(),
+            (1 << 10) - 1,
+            ScriptExit::Match,
+        ),
+    ] {
+        for client in &mut clients {
+            client.app.world_mut().resource_mut::<Inbox>().0.clear();
+        }
+        let sender = &mut clients[0];
+        sender
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+            .unwrap()
+            .send::<RoomChannel>(ClientRoomMessage::RunScript {
+                match_id: id,
+                scripts: sources,
+                viewport: [1280, 720],
+            });
+        let mut seen = [false; 2];
+        let mut exit = None;
+        for _ in 0..200 {
+            pump(&mut server, &mut clients);
+            for (client, seen) in clients.iter().zip(&mut seen) {
+                *seen |= client
+                    .app
+                    .world()
+                    .resource::<Inbox>()
+                    .1
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.scripted_seats == expected_mask);
+            }
+            exit = clients[0]
+                .app
+                .world()
+                .resource::<Inbox>()
+                .0
+                .iter()
+                .find_map(|event| match event {
+                    ServerRoomMessage::ScriptFeedback { message, exit, .. }
+                        if message == "Server script finished" =>
+                    {
+                        Some(*exit)
+                    }
+                    _ => None,
+                });
+            if exit.is_some() {
+                break;
+            }
+        }
+        assert_eq!(seen, [true, true]);
+        assert_eq!(exit, Some(expected_exit));
+        assert!(
+            !clients[1]
+                .app
+                .world()
+                .resource::<Inbox>()
+                .0
+                .iter()
+                .any(|event| matches!(event, ServerRoomMessage::ScriptFeedback { .. }))
         );
     }
 }

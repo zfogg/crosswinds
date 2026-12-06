@@ -25,6 +25,7 @@ impl MatchState {
     /// The tick and the input phase both leave events available for presentation or replication.
     /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
     pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
+        self.recent_actions.clear();
         self.remember_positions();
         let mut deferred = Vec::new();
         let mut moved = false;
@@ -50,6 +51,7 @@ impl MatchState {
         &mut self,
         commands: impl IntoIterator<Item = (HeroInstanceId, MatchCommand)>,
     ) -> Vec<(HeroInstanceId, MatchCommand, bool)> {
+        self.recent_actions.clear();
         self.remember_positions();
         let mut moved = [false; CAMPAIGN_TEAM_SIZE * 2];
         let mut deferred = Vec::new();
@@ -115,6 +117,24 @@ impl MatchState {
     }
 
     pub(super) fn apply_hero_command(
+        &mut self,
+        id: HeroInstanceId,
+        command: MatchCommand,
+        max_step: f32,
+        bot: bool,
+    ) -> bool {
+        let applied = self.apply_hero_command_inner(id, command, max_step, bot);
+        if applied {
+            self.recent_actions.push((id, command));
+        }
+        applied
+    }
+
+    pub fn recent_actions(&self) -> &[(HeroInstanceId, MatchCommand)] {
+        &self.recent_actions
+    }
+
+    fn apply_hero_command_inner(
         &mut self,
         id: HeroInstanceId,
         command: MatchCommand,

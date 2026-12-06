@@ -19,6 +19,8 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
+mod objectives;
+mod practice;
 pub use combat_body::{
     AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
 };
@@ -42,6 +44,8 @@ pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+pub use objectives::{ObjectiveEvent, ObjectiveKind};
+pub use practice::PracticeDrill;
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use projectiles::{ProjectileFrame, ProjectileImpact};
@@ -261,10 +265,12 @@ pub struct MatchState {
     campaign_bots: Vec<(HeroInstanceId, bot::Bot)>,
     pub anchor: AnchorState,
     pub events: Vec<SimEvent>,
+    recent_actions: Vec<(HeroInstanceId, MatchCommand)>,
     pub tide_core: f32,
     pub gale_core: f32,
     replica_core_protection: Option<[bool; 2]>,
     pub outcome: MatchOutcome,
+    objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
@@ -280,6 +286,7 @@ struct AttackWindup {
     duration: f32,
     remaining: f32,
     direction: Vec3,
+    point: Option<Vec3>,
 }
 
 impl AttackWindup {
@@ -296,18 +303,19 @@ impl AttackWindup {
             duration,
             remaining: duration,
             direction: actor.aim_direction,
+            point: actor.aim_position,
         });
         actor.attack_cooldown = duration + BASIC_ATTACK_RECOVERY_SECONDS;
         true
     }
 
-    fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Vec3> {
+    fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
         let attack = pending.as_mut()?;
         attack.remaining -= dt;
         if attack.remaining > 0.0 {
             return None;
         }
-        pending.take().map(|attack| attack.direction)
+        pending.take()
     }
 }
 
@@ -357,6 +365,7 @@ impl MatchState {
             campaign_bots: Vec::new(),
             anchor: AnchorState::Ready,
             events: Vec::new(),
+            recent_actions: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
             replica_core_protection: None,
@@ -366,6 +375,7 @@ impl MatchState {
             bolts: Vec::new(),
             replica_projectiles: Vec::new(),
             next_effect_id: 1,
+            objective_log: objectives::ObjectiveLog::default(),
             bot: bot::Bot::default(),
             waves: Waves::default(),
             towers: map
@@ -451,6 +461,7 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        let was_open = self.anchor.is_open();
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
@@ -547,6 +558,7 @@ impl MatchState {
         } else {
             MatchOutcome::InProgress
         };
+        self.record_objectives(was_open);
     }
 
     fn record_hero_stats(&mut self) {
@@ -655,7 +667,12 @@ impl MatchState {
             }
             return;
         }
-        if let Some(direction) = AttackWindup::advance(&mut actor.pending_attack, dt) {
+        if let Some(attack) = AttackWindup::advance(&mut actor.pending_attack, dt) {
+            let direction = if actor.definition.id == HeroId::Brann {
+                attack.direction
+            } else {
+                Bolt::direction_to(actor.position, attack.point, attack.direction)
+            };
             self.release_attack(id, direction);
         }
     }
@@ -1043,6 +1060,12 @@ impl MatchState {
         self.campaign_bots = bots;
     }
 
+    pub fn take_control_from_bot(&mut self, id: HeroInstanceId) -> bool {
+        let old = self.campaign_bots.len();
+        self.campaign_bots.retain(|(active, _)| *active != id);
+        self.campaign_bots.len() < old
+    }
+
     pub fn give_control_to_bot(&mut self, id: HeroInstanceId) {
         if !self.other_heroes.is_empty()
             && self.hero_instance(id).is_some()
@@ -1302,6 +1325,14 @@ impl CombatBody for HeroState {
         }
     }
 
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn mana(&self) -> Option<f32> {
+        Some(self.mana)
+    }
+
     fn is_alive(&self) -> bool {
         self.health > 0.0
     }
@@ -1434,3 +1465,5 @@ fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
         })
         .collect()
 }
+
+pub mod script;

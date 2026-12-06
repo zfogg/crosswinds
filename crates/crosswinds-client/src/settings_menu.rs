@@ -1,12 +1,12 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
-    menu::{MATCH_MENU_PANEL, MATCH_MENU_VEIL, Screen},
+    menu::Screen,
+    modal::{self, font},
     settings::{ClientSettings, DisplayMode, PlayerSettings},
 };
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
     prelude::*,
-    text::FontSize,
     window::{Monitor, PrimaryMonitor},
 };
 
@@ -69,13 +69,17 @@ enum Preference {
     Sensitivity,
     Invert,
     Shake,
+    UiScale,
+    ReducedMotion,
+    #[cfg(debug_assertions)]
+    ScriptOverlay,
 }
 
 impl Preference {
     fn show(self, parent: &mut ChildSpawnerCommands) {
         let label = Label::Preference(self);
         match self {
-            Self::Volume | Self::Sensitivity => adjustment(
+            Self::Volume | Self::Sensitivity | Self::UiScale => adjustment(
                 parent,
                 label,
                 Action::Change(self, -0.1),
@@ -100,6 +104,10 @@ impl Preference {
             }
             Self::Invert => values.invert_y = !values.invert_y,
             Self::Shake => values.camera_shake = !values.camera_shake,
+            Self::UiScale => values.ui_scale = (values.ui_scale + step).clamp(0.75, 1.5),
+            Self::ReducedMotion => values.reduced_motion = !values.reduced_motion,
+            #[cfg(debug_assertions)]
+            Self::ScriptOverlay => values.debug_script_ui = !values.debug_script_ui,
         }
     }
 
@@ -111,22 +119,19 @@ impl Preference {
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
             Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
+            Self::UiScale => format!("Interface size   {:.0}%", values.ui_scale * 100.0),
+            Self::ReducedMotion => format!("Reduced motion   {}", enabled(values.reduced_motion)),
+            #[cfg(debug_assertions)]
+            Self::ScriptOverlay => format!(
+                "Script playback panel   {}",
+                enabled(values.debug_script_ui)
+            ),
         }
     }
 }
 
 #[derive(Component)]
 struct SettingsOverlay;
-
-const BASE: Color = Color::srgb(0.08, 0.17, 0.22);
-const EMPHASIS: Color = Color::srgb(0.17, 0.34, 0.39);
-
-fn font(size: f32) -> TextFont {
-    TextFont {
-        font_size: FontSize::Px(size),
-        ..default()
-    }
-}
 
 fn button(
     parent: &mut ChildSpawnerCommands,
@@ -140,7 +145,7 @@ fn button(
             Button,
             Hovered::default(),
             action,
-            BackgroundColor(BASE),
+            BackgroundColor(modal::BUTTON),
             Node {
                 min_height: Val::Px(if matches!(action, Action::Bind(_)) {
                     26.0
@@ -191,142 +196,111 @@ fn adjustment(parent: &mut ChildSpawnerCommands, label: Label, down: Action, up:
 
 fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
     *page = SettingsPage::default();
-    commands
-        .spawn((
-            SettingsOverlay,
-            GlobalZIndex(20),
-            BackgroundColor(MATCH_MENU_VEIL),
+    modal::spawn(&mut commands, SettingsOverlay, 576.0, |panel| {
+        panel.spawn((Text::new("Settings"), font(25.0)));
+        panel
+            .spawn(Node {
+                column_gap: Val::Px(5.0),
+                ..default()
+            })
+            .with_children(|tabs| {
+                for (text, page) in [
+                    ("Display", Page::Display),
+                    ("Controls", Page::Controls),
+                    ("Aim and audio", Page::AimAudio),
+                ] {
+                    button(tabs, text, Action::Page(page), Val::Percent(32.0), None);
+                }
+            });
+        panel
+            .spawn((
+                Page::Display,
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(5.0),
+                    ..default()
+                },
+            ))
+            .with_children(|form| {
+                form.spawn(Node {
+                    column_gap: Val::Px(5.0),
+                    ..default()
+                })
+                .with_children(|modes| {
+                    for (text, mode) in [
+                        ("Windowed", DisplayMode::Windowed),
+                        ("Fullscreen windowed", DisplayMode::FullscreenWindowed),
+                        ("Exclusive fullscreen", DisplayMode::Fullscreen),
+                    ] {
+                        button(modes, text, Action::Mode(mode), Val::Percent(32.0), None);
+                    }
+                });
+                adjustment(
+                    form,
+                    Label::Resolution,
+                    Action::Resolution(-1),
+                    Action::Resolution(1),
+                );
+                Preference::Vsync.show(form);
+                Preference::UiScale.show(form);
+                Preference::ReducedMotion.show(form);
+            });
+        panel
+            .spawn((
+                Page::Controls,
+                Node {
+                    display: Display::None,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(5.0),
+                    row_gap: Val::Px(4.0),
+                    ..default()
+                },
+            ))
+            .with_children(|form| {
+                for control in ALL {
+                    button(
+                        form,
+                        "",
+                        Action::Bind(control),
+                        Val::Percent(49.0),
+                        Some(Label::Binding(control)),
+                    );
+                }
+            });
+        panel
+            .spawn((
+                Page::AimAudio,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(5.0),
+                    ..default()
+                },
+            ))
+            .with_children(|form| {
+                for setting in [
+                    Preference::Sensitivity,
+                    Preference::Invert,
+                    Preference::Shake,
+                    #[cfg(debug_assertions)]
+                    Preference::ScriptOverlay,
+                    Preference::Volume,
+                ] {
+                    setting.show(form);
+                }
+            });
+        panel.spawn((
+            Label::SaveStatus,
+            Text::default(),
+            font(13.0),
+            TextColor(Color::srgb(1.0, 0.78, 0.61)),
             Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                padding: UiRect::all(Val::Px(8.0)),
+                display: Display::None,
                 ..default()
             },
-        ))
-        .with_children(|overlay| {
-            overlay
-                .spawn((
-                    BackgroundColor(MATCH_MENU_PANEL),
-                    Node {
-                        width: Val::Percent(100.0),
-                        max_width: Val::Px(576.0),
-                        padding: UiRect::all(Val::Px(18.0)),
-                        row_gap: Val::Px(10.0),
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    },
-                ))
-                .with_children(|panel| {
-                    panel.spawn((Text::new("Settings"), font(25.0)));
-                    panel
-                        .spawn(Node {
-                            column_gap: Val::Px(5.0),
-                            ..default()
-                        })
-                        .with_children(|tabs| {
-                            for (text, page) in [
-                                ("Display", Page::Display),
-                                ("Controls", Page::Controls),
-                                ("Aim and audio", Page::AimAudio),
-                            ] {
-                                button(tabs, text, Action::Page(page), Val::Percent(32.0), None);
-                            }
-                        });
-                    panel
-                        .spawn((
-                            Page::Display,
-                            Node {
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(5.0),
-                                ..default()
-                            },
-                        ))
-                        .with_children(|form| {
-                            form.spawn(Node {
-                                column_gap: Val::Px(5.0),
-                                ..default()
-                            })
-                            .with_children(|modes| {
-                                for (text, mode) in [
-                                    ("Windowed", DisplayMode::Windowed),
-                                    ("Fullscreen windowed", DisplayMode::FullscreenWindowed),
-                                    ("Exclusive fullscreen", DisplayMode::Fullscreen),
-                                ] {
-                                    button(
-                                        modes,
-                                        text,
-                                        Action::Mode(mode),
-                                        Val::Percent(32.0),
-                                        None,
-                                    );
-                                }
-                            });
-                            adjustment(
-                                form,
-                                Label::Resolution,
-                                Action::Resolution(-1),
-                                Action::Resolution(1),
-                            );
-                            Preference::Vsync.show(form);
-                        });
-                    panel
-                        .spawn((
-                            Page::Controls,
-                            Node {
-                                display: Display::None,
-                                flex_wrap: FlexWrap::Wrap,
-                                column_gap: Val::Px(5.0),
-                                row_gap: Val::Px(4.0),
-                                ..default()
-                            },
-                        ))
-                        .with_children(|form| {
-                            for control in ALL {
-                                button(
-                                    form,
-                                    "",
-                                    Action::Bind(control),
-                                    Val::Percent(49.0),
-                                    Some(Label::Binding(control)),
-                                );
-                            }
-                        });
-                    panel
-                        .spawn((
-                            Page::AimAudio,
-                            Node {
-                                display: Display::None,
-                                flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(5.0),
-                                ..default()
-                            },
-                        ))
-                        .with_children(|form| {
-                            for setting in [
-                                Preference::Sensitivity,
-                                Preference::Invert,
-                                Preference::Shake,
-                                Preference::Volume,
-                            ] {
-                                setting.show(form);
-                            }
-                        });
-                    panel.spawn((
-                        Label::SaveStatus,
-                        Text::default(),
-                        font(13.0),
-                        TextColor(Color::srgb(1.0, 0.78, 0.61)),
-                        Node {
-                            display: Display::None,
-                            ..default()
-                        },
-                    ));
-                    button(panel, "Back  Esc", Action::Back, Val::Percent(100.0), None);
-                });
-        });
+        ));
+        button(panel, "Back  Esc", Action::Back, Val::Percent(100.0), None);
+    });
 }
 
 fn interact(
@@ -493,11 +467,7 @@ fn refresh(
             Action::Bind(control) => page.rebinding == Some(control),
             _ => false,
         };
-        let desired = if selected || hovered.get() || pressed {
-            EMPHASIS
-        } else {
-            BASE
-        };
+        let desired = modal::button_color(hovered.get(), selected || pressed);
         if color.0 != desired {
             color.0 = desired;
         }

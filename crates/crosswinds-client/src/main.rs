@@ -9,20 +9,30 @@ use crosswinds_sim::{
     SimEvent, Team, Terrain,
 };
 
+mod action_recording;
 mod art_textures;
 mod avatar;
 mod bindings;
+mod campaign_api;
+mod campaign_queue;
+mod capture_file;
 mod cast_visual;
 mod deaths;
+mod debrief;
+#[cfg(debug_assertions)]
+mod debug_menu;
 mod debug_view;
 mod fireball;
+mod hero_picker;
 mod hud;
 mod impacts;
 mod loading;
 mod menu;
 mod minimap;
 mod minion_visual;
+mod modal;
 mod net;
+mod practice;
 mod renderer;
 mod reticle;
 mod scenery;
@@ -35,6 +45,9 @@ mod shoulder;
 mod sound;
 mod status_visual;
 mod storm_bridge;
+mod team_hud;
+mod ui_style;
+mod view_transition;
 mod water;
 mod zone_visual;
 use bindings::Control;
@@ -75,107 +88,174 @@ struct TowerVisual(usize);
 
 fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
+    if args.get_flag("script-list-builtins") {
+        script::print_builtins();
+        return AppExit::Success;
+    }
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
-    let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
+    let mut sources = script::batch::sources(&args).unwrap_or_else(|error| error.exit());
+    let targeted = !sources.is_empty();
+    if (targeted || invite.is_some())
+        && let Some(primary) = script::primary_source(&args).unwrap_or_else(|error| error.exit())
+    {
+        sources.insert(0, (0, primary));
+    }
+    let online_script = if invite.is_some() && !sources.is_empty() {
+        if !cfg!(debug_assertions) {
+            screenshots::cli()
+                .error(
+                    clap::error::ErrorKind::InvalidValue,
+                    "Online scripts require a debug client",
+                )
+                .exit();
+        }
+        Some(std::mem::take(&mut sources))
+    } else {
+        None
+    };
+    if targeted && invite.is_none() {
+        script::batch::validate_local(&sources).unwrap_or_else(|error| error.exit());
+    }
+    let script = if targeted || invite.is_some() {
+        script::Script::empty()
+    } else {
+        script::Script::from_args(&args).unwrap_or_else(|error| error.exit())
+    };
+    let local_scripts = if targeted && invite.is_none() {
+        sources
+    } else {
+        Vec::new()
+    };
+    if args.get_flag("headless") {
+        let result = if local_scripts.is_empty() {
+            script::run_headless(script)
+        } else {
+            script::run_headless_batch(local_scripts)
+        };
+        return match result {
+            Ok(game) => {
+                println!("Script passed at {:.3}s", game.time);
+                AppExit::Success
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                AppExit::error()
+            }
+        };
+    }
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
     let settings = settings::ClientSettings::load();
     let game = MatchState::new(HeroId::Sable);
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
-    App::new()
-        .add_plugins((
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(settings.window()),
-                    ..default()
-                })
-                .set(renderer::plugin()),
-            scenery::GaleReachArt,
-            storm_bridge::StormBridge,
-            water::GaleWater,
-            avatar::HeroArt,
-            menu::MatchMenu,
-            loading::LoadGaleReach,
-            settings_menu::SettingsMenu,
-            hud::CombatHud,
-            impacts::DamageReadouts,
-            minimap::Minimap,
-            fireball::Fireballs,
-            deaths::DeathFeedback,
-            debug_view::DebugViews,
-            minion_visual::MinionVisuals,
-        ))
-        .add_plugins((
-            art_textures::ArtTextures,
-            zone_visual::ZoneVisuals,
-            status_visual::StatusVisuals,
-            scoreboard::Scoreboard,
-        ))
-        .add_plugins(screenshots)
-        .add_plugins(script)
-        .add_plugins(net::OnlinePlay { invite })
-        .insert_resource(settings)
-        .insert_resource(ClearColor(HORIZON))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.77, 0.83, 1.0),
-            brightness: 360.0,
-            ..default()
-        })
-        .insert_resource(Game(game))
-        .insert_resource(previous)
-        .init_resource::<PlayerInput>()
-        .init_resource::<shoulder::CameraShake>()
-        .insert_resource(look)
-        .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
-        .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
-        .add_systems(
-            PreUpdate,
-            (shoulder::update_look, sample_input)
-                .chain()
-                .after(InputSystems)
-                .run_if(loading::match_frame_ready)
+    let mut app = App::new();
+    app.add_plugins((
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(settings.window()),
+                ..default()
+            })
+            .set(renderer::plugin()),
+        scenery::GaleReachArt,
+        storm_bridge::StormBridge,
+        water::GaleWater,
+        avatar::HeroArt,
+        menu::MatchMenu,
+        loading::LoadGaleReach,
+        settings_menu::SettingsMenu,
+        hud::CombatHud,
+        impacts::DamageReadouts,
+        minimap::Minimap,
+        fireball::Fireballs,
+        deaths::DeathFeedback,
+        debug_view::DebugViews,
+        minion_visual::MinionVisuals,
+    ))
+    .add_plugins((
+        art_textures::ArtTextures,
+        zone_visual::ZoneVisuals,
+        status_visual::StatusVisuals,
+        scoreboard::Scoreboard,
+        team_hud::TeamHud,
+        practice::Practice,
+    ))
+    .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
+    .add_plugins(screenshots)
+    .add_plugins(script)
+    .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
+    .add_plugins(action_recording::ActionRecording);
+    #[cfg(debug_assertions)]
+    app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));
+    app.add_plugins(net::OnlinePlay {
+        invite,
+        script: online_script,
+    })
+    .insert_resource(settings)
+    .insert_resource(ClearColor(HORIZON))
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.77, 0.83, 1.0),
+        brightness: 360.0,
+        ..default()
+    })
+    .insert_resource(Game(game))
+    .insert_resource(previous)
+    .init_resource::<PlayerInput>()
+    .init_resource::<shoulder::CameraShake>()
+    .insert_resource(look)
+    .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+    .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
+    .add_systems(
+        PreUpdate,
+        (shoulder::update_look, sample_input)
+            .chain()
+            .after(InputSystems)
+            .run_if(script::can_tick)
+            .run_if(script::frame_controls)
+            .run_if(action_recording::accepting_live_input)
+            .run_if(loading::match_frame_ready)
+            .run_if(in_state(Screen::Playing)),
+    )
+    .add_systems(
+        Update,
+        (
+            present_actors.after(shoulder::apply_shake),
+            present_camera,
+            present_shockwaves,
+            cast_visual::present.run_if(in_state(LiveMatch)),
+            present_towers,
+            avatar::animate_joints,
+            scenery::animate_cores,
+            reticle::update_reticle,
+            sound::mix_ambience,
+            shoulder::apply_shake
+                .after(present_camera)
                 .run_if(in_state(Screen::Playing)),
-        )
-        .add_systems(
-            Update,
-            (
-                present_actors.after(shoulder::apply_shake),
-                present_camera,
-                present_shockwaves,
-                cast_visual::present.run_if(in_state(LiveMatch)),
-                present_towers,
-                avatar::animate_joints,
-                scenery::animate_cores,
-                reticle::update_reticle,
-                sound::mix_ambience,
-                shoulder::apply_shake
-                    .after(present_camera)
-                    .run_if(in_state(Screen::Playing)),
-            ),
-        )
-        .add_systems(
-            Update,
-            (settings::select_display_mode, settings::apply_display_mode).chain(),
-        )
-        .add_systems(Last, settings::flush)
-        .add_systems(
-            OnEnter(Screen::Playing),
-            (
-                show_match_hud,
-                shoulder::capture_cursor,
-                shoulder::clear_shake,
-            ),
-        )
-        .add_systems(OnExit(Screen::Playing), hide_match_hud)
-        .add_systems(
-            FixedUpdate,
-            (tick, (sound::play, shoulder::record_shake))
-                .chain()
-                .run_if(loading::match_frame_ready)
-                .run_if(in_state(LiveMatch)),
-        )
-        .run()
+        ),
+    )
+    .add_systems(
+        Update,
+        (settings::select_display_mode, settings::apply_display_mode).chain(),
+    )
+    .add_systems(Last, settings::flush)
+    .add_systems(
+        OnEnter(Screen::Playing),
+        (
+            show_match_hud,
+            shoulder::capture_cursor,
+            shoulder::clear_shake,
+        ),
+    )
+    .add_systems(OnExit(Screen::Playing), hide_match_hud)
+    .add_systems(
+        FixedUpdate,
+        (tick, (sound::play, shoulder::record_shake))
+            .chain()
+            .run_if(script::can_tick)
+            .run_if(loading::match_frame_ready)
+            .run_if(in_state(LiveMatch)),
+    )
+    .run()
 }
 
 const COAST_FOG: FogFalloff = FogFalloff::Linear {
@@ -201,6 +281,7 @@ fn setup(
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        view_transition::ViewFrame::default(),
         scenery::storm_sky(&mut images),
         Bloom {
             intensity: 0.11,
@@ -239,14 +320,21 @@ fn setup(
 }
 
 fn sample_input(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     look: Res<ShoulderLook>,
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
-    seats: Option<Res<script::ScriptSeats>>,
+    (seats, device): (
+        Option<Res<script::ScriptSeats>>,
+        Option<Res<script::ScriptDevice>>,
+    ),
+    (previous, fixed): (Res<PreviousPositions>, Res<Time<Fixed>>),
 ) {
+    let (keys, mouse) = device
+        .as_deref()
+        .filter(|device| device.fixed)
+        .map_or((&*keys, &*mouse), |device| (&device.keys, &device.mouse));
     if !look.captured {
         if look.hud_cursor {
             input.movement = Vec3::ZERO;
@@ -258,7 +346,7 @@ fn sample_input(
         return;
     }
     let bindings = settings.bindings();
-    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(&keys)));
+    let pressed = |control| f32::from(u8::from(bindings.get(control).pressed(keys)));
     input.facing = look.heading() * Vec3::NEG_Z;
     input.movement = look.heading()
         * Vec3::new(
@@ -284,13 +372,13 @@ fn sample_input(
     {
         let slot = bindings.get(Control::Ability(index));
         let id = ability.id;
-        let pressed = slot.just_pressed(&keys);
+        let pressed = slot.just_pressed(keys);
         if !id.uses_ground_target() {
             casts[index] = pressed.then_some(id);
             continue;
         }
         input.held_ground_slots[index] |= pressed;
-        if input.held_ground_slots[index] && !slot.pressed(&keys) {
+        if input.held_ground_slots[index] && !slot.pressed(keys) {
             input.held_ground_slots[index] = false;
             casts[index] = Some(id);
         } else if input.held_ground_slots[index] {
@@ -298,19 +386,24 @@ fn sample_input(
         }
     }
     for (slot, ability) in hero.definition.abilities.iter().enumerate() {
-        if bindings.get(Control::Rank(slot)).just_pressed(&keys) {
+        if bindings.get(Control::Rank(slot)).just_pressed(keys) {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
             });
         }
     }
     let mouse_attack = mouse.just_pressed(MouseButton::Left);
-    let keyboard_attack = bindings.get(Control::Attack).just_pressed(&keys);
+    let keyboard_attack = bindings.get(Control::Attack).just_pressed(keys);
     if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
         return;
     }
 
-    let target = aim_at_position(&game.0, Vec3::from_array(hero.position.to_array()), &look);
+    let position = if device.as_ref().is_some_and(|device| device.fixed) {
+        Vec3::from_array(hero.position.to_array())
+    } else {
+        camera_subject_position(&game.0, hero, &previous, fixed.overstep_fraction())
+    };
+    let target = aim_at_position(&game.0, position, &look);
     input.pending.push(MatchCommand::AimAt {
         point: target.point.to_array(),
     });
@@ -358,20 +451,83 @@ fn presentation_time(match_time: f32, fixed: &Time<Fixed>) -> f32 {
             .as_secs_f32()
 }
 
+type TickReplay<'w> = (
+    Option<ResMut<'w, action_recording::History>>,
+    Option<ResMut<'w, ShoulderLook>>,
+    Option<ResMut<'w, script::ScriptInput>>,
+);
+
+type TickAutomation<'w> = (
+    Option<ResMut<'w, script::batch::LocalScripts>>,
+    Option<ResMut<'w, screenshots::CapturePlan>>,
+    Option<ResMut<'w, Time<Fixed>>>,
+    MessageWriter<'w, AppExit>,
+);
+
 fn tick(
-    mut game: ResMut<Game>,
-    mut input: ResMut<PlayerInput>,
-    mut previous: ResMut<PreviousPositions>,
-    screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
+    (mut game, mut input, mut previous): (
+        ResMut<Game>,
+        ResMut<PlayerInput>,
+        ResMut<PreviousPositions>,
+    ),
+    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
+    (mut history, mut look, mut script): TickReplay,
+    (mut batch, mut captures, mut fixed, mut exit): TickAutomation,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
     }
+    if let Some(script) = &mut script {
+        script.consume_step();
+    }
     *previous = positions(&game.0);
-    if *screen.get() == Screen::Playing {
+    let replay = history.as_mut().and_then(|history| history.next_frame());
+    let replaying = history.as_ref().is_some_and(|history| history.replaying);
+    let mut leaving_match = false;
+    if let Some(batch) = batch.as_deref_mut().filter(|batch| batch.active()) {
+        let before = batch.speed;
+        let disposition = batch.step(
+            &mut game.0,
+            &mut input,
+            *screen.get() == Screen::Playing,
+            look.as_deref_mut(),
+            captures.as_deref_mut(),
+        );
+        if (before != batch.speed
+            || disposition.is_some()
+            || captures
+                .as_deref()
+                .is_some_and(screenshots::CapturePlan::script_captures_pending))
+            && let Some(fixed) = &mut fixed
+        {
+            let overstep = fixed.overstep();
+            fixed.discard_overstep(overstep);
+        }
+        match disposition {
+            Some(crosswinds_sim::script::ScriptExit::Match) => {
+                leaving_match = true;
+                next.set(Screen::Title);
+            }
+            Some(crosswinds_sim::script::ScriptExit::Crosswinds) => {
+                exit.write(if batch.failure.is_some() {
+                    AppExit::error()
+                } else {
+                    AppExit::Success
+                });
+            }
+            _ => {}
+        }
+    } else if let Some(frame) = replay {
+        if let Some(look) = &mut look {
+            **look = frame.look;
+        }
+        input.pending.clear();
+        game.0.step(frame.commands);
+    } else if replaying {
+        return;
+    } else if *screen.get() == Screen::Playing {
         let movement = MatchCommand::Move {
             direction: input.movement.to_array(),
         };
@@ -382,9 +538,18 @@ fn tick(
         let actor = seats
             .as_ref()
             .map_or(primary, |seats| seats.controlled(&game.0).instance);
-        let commands = [movement, facing]
+        let commands: Vec<_> = [movement, facing]
             .into_iter()
-            .chain(input.pending.drain(..));
+            .chain(input.pending.drain(..))
+            .collect();
+        if let (Some(history), Some(look)) = (&mut history, &look) {
+            history.capture(
+                &game.0,
+                look,
+                &commands,
+                script.as_ref().is_some_and(|script| script.active),
+            );
+        }
         let background = seats.as_ref().and_then(|seats| seats.background.as_ref());
         if actor == primary && background.is_none() {
             game.0.step(commands);
@@ -405,12 +570,27 @@ fn tick(
                     ),
                 ]
             });
-            game.0
-                .step_campaign(commands.map(|command| (actor, command)).chain(background));
+            game.0.step_campaign(
+                commands
+                    .into_iter()
+                    .map(|command| (actor, command))
+                    .chain(background),
+            );
         }
     } else {
         input.pending.clear();
+        if let (Some(history), Some(look)) = (&mut history, &look) {
+            history.capture(
+                &game.0,
+                look,
+                &[],
+                script.as_ref().is_some_and(|script| script.active),
+            );
+        }
         game.0.step([]);
+    }
+    if !replaying && let Some(history) = &mut history {
+        history.observe(&game.0);
     }
     for event in &game.0.events {
         if let SimEvent::HeroRespawned(team) = event {
@@ -421,7 +601,7 @@ fn tick(
             }
         }
     }
-    if game.0.outcome != MatchOutcome::InProgress {
+    if !leaving_match && game.0.outcome != MatchOutcome::InProgress {
         next.set(Screen::Results);
     }
 }
@@ -578,6 +758,21 @@ fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
     }
 }
 
+fn camera_subject_position(
+    game: &MatchState,
+    hero: &crosswinds_sim::HeroState,
+    previous: &PreviousPositions,
+    alpha: f32,
+) -> Vec3 {
+    if hero.instance == game.hero.instance {
+        previous
+            .hero
+            .lerp(Vec3::from_array(hero.position.to_array()), alpha)
+    } else {
+        render_hero_position(hero, alpha)
+    }
+}
+
 fn coast_camera(terrain: &Terrain) -> Transform {
     let court = Vec3::from_array(terrain.anchor().position);
     Transform::from_translation(court + Vec3::new(-57.0, 121.0, 105.0))
@@ -602,7 +797,10 @@ fn present_camera(
         fog.falloff = match screen.get() {
             Screen::Playing
             | Screen::EscMenu
+            | Screen::LeaveConfirm
             | Screen::MatchSettings
+            | Screen::DebugMatch
+            | Screen::DebugResults
             | Screen::Results
             | Screen::OnlineLoading => MATCH_FOG,
             _ => COAST_FOG,
@@ -613,31 +811,32 @@ fn present_camera(
         | Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings
+        | Screen::DebugTitle
+        | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
             *transform = coast_camera(Terrain::gale_reach());
         }
         Screen::Playing
         | Screen::EscMenu
+        | Screen::LeaveConfirm
         | Screen::MatchSettings
+        | Screen::DebugMatch
+        | Screen::DebugResults
         | Screen::Results
         | Screen::OnlineLoading => {
-            let current = Vec3::from_array(game.0.hero.position.to_array());
-            let alpha = time.overstep_fraction();
-            let hero = previous.hero.lerp(current, alpha);
-            if let Some(seats) = seats.as_ref() {
-                let viewed = seats.viewed(&game.0);
-                let position = if viewed.instance == game.0.hero.instance {
-                    hero
-                } else {
-                    render_hero_position(viewed, alpha)
-                };
-                *transform = seats
-                    .look_for(&game.0, viewed, &look)
-                    .camera(position, game.0.shortcut_active());
-            } else {
-                *transform = look.camera(hero, game.0.shortcut_active());
-            }
+            let viewed = seats
+                .as_ref()
+                .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+            let position =
+                camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
+            let viewed_look = seats
+                .as_ref()
+                .map(|seats| seats.look_for(&game.0, viewed, &look));
+            *transform = viewed_look
+                .as_ref()
+                .unwrap_or(&look)
+                .camera(position, game.0.shortcut_active());
         }
     }
 }
@@ -900,9 +1099,12 @@ mod input_tests {
             Control::Rank(1),
             bindings::KeyBinding::from_key(KeyCode::F5).unwrap(),
         );
+        let game = MatchState::new(HeroId::Sable);
         app.insert_resource(look)
             .insert_resource(settings)
-            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
@@ -941,8 +1143,11 @@ mod input_tests {
         let mut app = App::new();
         let mut look = ShoulderLook::default();
         look.captured = true;
+        let game = MatchState::new(HeroId::Ione);
         app.insert_resource(look)
-            .insert_resource(Game(MatchState::new(HeroId::Ione)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
             .init_resource::<settings::ClientSettings>()
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()

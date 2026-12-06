@@ -1,11 +1,16 @@
-use std::{collections::VecDeque, fs, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use bevy::{
     ecs::system::SystemParam,
     input::{
         ButtonState, InputSystems,
         keyboard::{Key, KeyboardInput, NativeKey},
-        mouse::{MouseButtonInput, MouseMotion},
+        mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
     },
     prelude::*,
     reflect::{
@@ -24,19 +29,33 @@ use crate::{
     shoulder::ShoulderLook,
 };
 
+use crosswinds_sim::script::{
+    TickSleep, checks, inline_segments, parse_point, parse_sleep_seconds,
+};
+pub(crate) const FILE_EXTENSION: &str = "crosswinds-script";
+
+pub(crate) mod batch;
+#[cfg(debug_assertions)]
+pub(crate) mod dashboard;
 mod scenario;
 mod seats;
 mod session;
+mod speed;
 use scenario::{Goal, Objective, Target};
 pub(crate) use seats::ScriptSeats;
 use session::MatchMode;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Instruction {
     Button(Button, Gesture),
     MouseMove(Vec2),
+    MouseDelta(Vec2),
+    Scroll(Vec2),
     Sleep(f64),
+    Speed(speed::Speed),
     Screenshot,
+    Assert(checks::Condition),
+    Wait(checks::Condition, f32),
     Navigate { point: Vec2, wait: bool },
     JoinNavigation,
     Objective(Goal),
@@ -62,27 +81,96 @@ enum Gesture {
     Up,
 }
 
-pub(crate) struct Script(Vec<Instruction>);
+#[derive(Clone, Default)]
+struct Source {
+    line: usize,
+    text: String,
+}
+
+pub(crate) struct Script(
+    Vec<Instruction>,
+    Option<crate::action_recording::Tape>,
+    Vec<Source>,
+);
+
+mod builtins;
+mod headless;
+pub(crate) use headless::{run as run_headless, run_batch as run_headless_batch};
+
+pub(crate) fn print_builtins() {
+    for (name, _) in builtins::ALL {
+        println!("{name}");
+    }
+}
+
+fn read_script_file(path: &Path) -> Result<(PathBuf, String), clap::Error> {
+    let read_error = |path: &Path, error: io::Error| {
+        screenshots::cli().error(
+            ErrorKind::Io,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    };
+    let suffix = format!(".{FILE_EXTENSION}");
+    let encoded = path.as_os_str().as_encoded_bytes();
+    let has_suffix = encoded
+        .len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| encoded[start..].eq_ignore_ascii_case(suffix.as_bytes()));
+    match fs::read_to_string(path) {
+        Ok(source) => Ok((path.to_owned(), source)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !has_suffix => {
+            let mut candidate = path.as_os_str().to_os_string();
+            candidate.push(suffix);
+            let candidate = PathBuf::from(candidate);
+            let source =
+                fs::read_to_string(&candidate).map_err(|error| read_error(&candidate, error))?;
+            Ok((candidate, source))
+        }
+        Err(error) => Err(read_error(path, error)),
+    }
+}
+
+pub(crate) fn primary_source(args: &clap::ArgMatches) -> Result<Option<String>, clap::Error> {
+    let source = if let Some(path) = args.get_one::<PathBuf>("script-file") {
+        Some(read_script_file(path)?.1)
+    } else {
+        args.get_one::<String>("script").cloned()
+    };
+    Ok(source)
+}
 
 impl Script {
+    pub(crate) fn empty() -> Self {
+        Self(Vec::new(), None, Vec::new())
+    }
+
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
         if let Some(path) = args.get_one::<PathBuf>("script-file") {
-            let body = fs::read_to_string(path).map_err(|err| {
-                clap::Error::raw(
-                    ErrorKind::Io,
-                    format!("cannot read {}: {err}", path.display()),
-                )
-            })?;
+            let (path, body) = read_script_file(path)?;
             Self::parse(&body, false).map_err(|err| {
                 screenshots::cli()
                     .error(ErrorKind::InvalidValue, format!("{}:{err}", path.display()))
+            })
+        } else if let Some(name) = args.get_one::<String>("script-builtin") {
+            let source = builtins::ALL
+                .iter()
+                .find(|(candidate, _)| candidate == name)
+                .map(|(_, source)| *source)
+                .ok_or_else(|| {
+                    screenshots::cli().error(
+                        ErrorKind::InvalidValue,
+                        format!("unknown built-in script {name:?}. Use --script-list-builtins."),
+                    )
+                })?;
+            Self::parse(source, false).map_err(|error| {
+                screenshots::cli().error(ErrorKind::InvalidValue, format!("{name}:{error}"))
             })
         } else if let Some(body) = args.get_one::<String>("script") {
             Self::parse(body, true).map_err(|err| {
                 screenshots::cli().error(ErrorKind::InvalidValue, format!("--script:{err}"))
             })
         } else {
-            Ok(Self(Vec::new()))
+            Ok(Self::empty())
         }
     }
 
@@ -90,30 +178,46 @@ impl Script {
         Self::parse_at(body, inline, Screen::Title)
     }
 
-    fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
-        let separator = if inline { '|' } else { '\n' };
-        let commands = body
-            .trim_start_matches('\u{feff}')
-            .split(separator)
-            .enumerate()
-            .filter_map(|(index, line)| {
-                let line = line.split_once('#').map_or(line, |(code, _)| code).trim();
-                (!line.is_empty()).then(|| {
-                    parse_instruction(line)
-                        .map(|instruction| (index + 1, instruction))
-                        .map_err(|err| format!("{}: {err}", index + 1))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+    pub(crate) fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
+        let body = body.trim_start_matches('\u{feff}');
+        let segments = if inline {
+            inline_segments(body)
+        } else {
+            body.lines().collect()
+        };
+        let first = segments
+            .iter()
+            .copied()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'));
+        if first.is_some_and(|line| line.starts_with("record:")) {
+            return crate::action_recording::Tape::parse(&segments.join("\n"))
+                .map(|tape| Self(Vec::new(), Some(tape), Vec::new()));
+        }
+        let mut commands = Vec::new();
+        let mut source = Vec::new();
+        for (index, raw) in segments.into_iter().enumerate() {
+            let line = raw.split_once('#').map_or(raw, |(code, _)| code).trim();
+            if line.is_empty() {
+                continue;
+            }
+            let number = index + 1;
+            let instruction =
+                parse_instruction(line).map_err(|error| format!("{number}: {error}"))?;
+            commands.push((number, instruction));
+            source.push(Source {
+                line: number,
+                text: line.into(),
+            });
+        }
         if commands.is_empty() {
             return Err("1: no script commands".into());
         }
         session::validate(&commands, initial)?;
         Ok(Self(
-            commands
-                .into_iter()
-                .map(|(_, instruction)| instruction)
-                .collect(),
+            commands.into_iter().map(|(_, command)| command).collect(),
+            None,
+            source,
         ))
     }
 
@@ -150,6 +254,8 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         }
         "mouse click" => parse_button(value, mouse_button),
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
+        "mouse delta" => parse_point(value, ["x", "y"]).map(Instruction::MouseDelta),
+        "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
             "game" => Ok(Instruction::QuitGame),
@@ -179,6 +285,10 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             _ => Err("expected death or respawn".into()),
         },
         "sleep" => parse_sleep(value),
+        "speed" => speed::Speed::parse(value).map(Instruction::Speed),
+        "assert" => checks::Condition::parse(value).map(Instruction::Assert),
+        "wait" => checks::Condition::parse_wait(value)
+            .map(|(condition, timeout)| Instruction::Wait(condition, timeout)),
         _ => Err(format!("unknown command {command:?}")),
     }
 }
@@ -193,13 +303,7 @@ fn parse_role(value: &str) -> Result<TeamRole, String> {
 }
 
 fn parse_sleep(value: &str) -> Result<Instruction, String> {
-    let seconds = value
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .ok_or("sleep needs finite, non-negative seconds")?;
-    Ok(Instruction::Sleep(seconds))
+    parse_sleep_seconds(value).map(Instruction::Sleep)
 }
 
 fn parse_navigation(value: &str) -> Result<Instruction, String> {
@@ -265,36 +369,27 @@ fn mouse_button(name: &str) -> Option<Button> {
     }
 }
 
-fn parse_point(value: &str, axes: [&str; 2]) -> Result<Vec2, String> {
-    let expected = || format!("expected {}=NUMBER {}=NUMBER", axes[0], axes[1]);
-    let mut point = [None; 2];
-    for field in value.split_whitespace() {
-        let (axis, coordinate) = field.split_once('=').ok_or_else(expected)?;
-        let axis = axes
-            .iter()
-            .position(|&candidate| candidate == axis)
-            .ok_or_else(expected)?;
-        let coordinate = coordinate
-            .parse::<f32>()
-            .ok()
-            .filter(|number| number.is_finite())
-            .ok_or("coordinates must be finite numbers")?;
-        if point[axis].replace(coordinate).is_some() {
-            return Err("each coordinate must occur once".into());
-        }
-    }
-    match point {
-        [Some(x), Some(y)] => Ok(Vec2::new(x, y)),
-        _ => Err(expected()),
-    }
-}
-
-#[derive(Resource)]
+#[derive(Default, Resource)]
 pub(crate) struct ScriptInput {
     commands: VecDeque<Instruction>,
+    source: VecDeque<Source>,
+    current: Source,
+    elapsed: f64,
+    command_started: f64,
+    waiting: Option<WaitState>,
+    checks: checks::CheckState,
+    failure: Option<String>,
+    pub(crate) paused: bool,
+    step_tick: bool,
+    step_dispatched: bool,
+    pub(crate) stop_requested: bool,
+    exit_on_failure: bool,
     held: Vec<Button>,
     release: Option<Button>,
     wake: f64,
+    sleep_ticks: TickSleep,
+    speed: speed::Speed,
+    skip_tick: bool,
     pointer: Option<Vec2>,
     objective: Option<Objective>,
     navigation: Option<Objective>,
@@ -304,46 +399,164 @@ pub(crate) struct ScriptInput {
     pub(crate) active: bool,
 }
 
+struct WaitState {
+    condition: checks::Condition,
+    deadline: f32,
+    locked: Option<checks::Identity>,
+}
+
 impl Plugin for Script {
     fn build(&self, app: &mut App) {
-        if !self.0.is_empty() {
-            app.insert_resource(ScriptInput {
-                commands: self.0.clone().into(),
-                held: Vec::new(),
-                release: None,
-                wake: 0.0,
-                pointer: None,
-                objective: None,
-                navigation: None,
-                wait_for_navigation: false,
-                waiting_for_screen: None,
-                exit_capture_deadline: None,
-                active: true,
-            })
-            .init_resource::<ScriptSeats>()
-            .add_systems(PreUpdate, play_script.before(InputSystems))
-            .add_systems(
-                FixedUpdate,
-                scenario::drive_objective
-                    .before(crate::tick)
-                    .run_if(in_state(Screen::Playing)),
-            );
+        app.insert_resource(ScriptInput {
+            exit_on_failure: true,
+            ..ScriptInput::with_commands(self.0.clone(), self.2.clone())
+        })
+        .init_resource::<ScriptSeats>()
+        .init_resource::<ScriptDevice>()
+        .add_systems(First, speed::configure.before(bevy::time::TimeSystems))
+        .add_systems(
+            RunFixedMainLoop,
+            speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+        )
+        .add_systems(
+            PreUpdate,
+            (reset_device_mode, play_script.run_if(frame_commands))
+                .chain()
+                .before(InputSystems),
+        )
+        .add_systems(
+            FixedPreUpdate,
+            (
+                begin_script_tick,
+                play_script.run_if(tick_commands),
+                (crate::shoulder::update_look, crate::sample_input)
+                    .chain()
+                    .run_if(tick_commands)
+                    .run_if(can_tick),
+            )
+                .chain()
+                .run_if(crate::loading::match_frame_ready),
+        )
+        .add_systems(
+            FixedUpdate,
+            scenario::drive_objective
+                .before(crate::tick)
+                .run_if(can_tick)
+                .run_if(in_state(Screen::Playing)),
+        )
+        .add_systems(FixedPostUpdate, speed::finish_batch_at_results)
+        .add_systems(
+            FixedUpdate,
+            remember_checks.after(crate::tick).run_if(can_check),
+        );
+        if let Some(tape) = self.1.clone() {
+            app.init_resource::<crate::action_recording::History>();
+            app.world_mut()
+                .resource_mut::<crate::action_recording::History>()
+                .stage(tape);
         }
     }
 }
 
+impl Script {
+    pub(crate) fn launch(
+        self,
+        input: &mut ScriptInput,
+        history: &mut crate::action_recording::History,
+        initial: Screen,
+    ) {
+        history.replaying = false;
+        *input = ScriptInput::with_commands(self.0, self.2);
+        if input.active {
+            input.waiting_for_screen = Some(initial);
+        }
+        if let Some(tape) = self.1 {
+            history.stage(tape);
+        }
+    }
+}
+
+impl ScriptInput {
+    fn with_commands(commands: Vec<Instruction>, source: Vec<Source>) -> Self {
+        Self {
+            active: !commands.is_empty(),
+            commands: commands.into(),
+            source: source.into(),
+            ..default()
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct ScriptDevice {
+    pub(crate) fixed: bool,
+    pub(crate) keys: ButtonInput<KeyCode>,
+    pub(crate) mouse: ButtonInput<MouseButton>,
+    pub(crate) motion: Vec2,
+    pub(crate) scroll: f32,
+}
+
+fn reset_device_mode(mut device: ResMut<ScriptDevice>) {
+    device.fixed = false;
+}
+
+fn begin_script_tick(mut script: ResMut<ScriptInput>, mut device: ResMut<ScriptDevice>) {
+    script.skip_tick = false;
+    device.fixed = true;
+    device.keys.clear();
+    device.mouse.clear();
+    device.motion = Vec2::ZERO;
+    device.scroll = 0.0;
+}
+
+fn tick_commands(
+    script: Res<ScriptInput>,
+    screen: Res<State<Screen>>,
+    online: Option<Res<crate::net::Online>>,
+) -> bool {
+    script.active
+        && *screen.get() == Screen::Playing
+        && !online.is_some_and(|online| online.round.is_some())
+}
+
+fn frame_commands(
+    script: Res<ScriptInput>,
+    screen: Res<State<Screen>>,
+    online: Option<Res<crate::net::Online>>,
+    captures: Option<Res<screenshots::CapturePlan>>,
+) -> bool {
+    script.stop_requested
+        || script.failure.is_some()
+        || captures.is_some_and(|plan| plan.script_captures_pending())
+        || !tick_commands(script, screen, online)
+}
+
+pub(crate) fn frame_controls(
+    script: Option<Res<ScriptInput>>,
+    online: Option<Res<crate::net::Online>>,
+) -> bool {
+    !script.is_some_and(|script| script.active)
+        || online.is_some_and(|online| online.round.is_some())
+}
+
 #[derive(SystemParam)]
 struct VirtualInput<'w> {
+    device: ResMut<'w, ScriptDevice>,
     keys: MessageWriter<'w, KeyboardInput>,
     buttons: MessageWriter<'w, MouseButtonInput>,
     motion: MessageWriter<'w, MouseMotion>,
     cursor: MessageWriter<'w, CursorMoved>,
+    scroll: MessageWriter<'w, MouseWheel>,
 }
 
 impl VirtualInput<'_> {
     fn button(&mut self, window: Entity, button: Button, state: ButtonState) {
         match button {
             Button::Key(key_code) => {
+                match state {
+                    ButtonState::Pressed => self.device.keys.press(key_code),
+                    ButtonState::Released => self.device.keys.release(key_code),
+                }
                 self.keys.write(KeyboardInput {
                     key_code,
                     logical_key: Key::Unidentified(NativeKey::Unidentified),
@@ -354,12 +567,23 @@ impl VirtualInput<'_> {
                 });
             }
             Button::Mouse(button) => {
+                match state {
+                    ButtonState::Pressed => self.device.mouse.press(button),
+                    ButtonState::Released => self.device.mouse.release(button),
+                }
                 self.buttons.write(MouseButtonInput {
                     button,
                     state,
                     window,
                 });
             }
+        }
+    }
+    fn motion(&mut self, delta: Vec2) {
+        if self.device.fixed {
+            self.device.motion += delta;
+        } else {
+            self.motion.write(MouseMotion { delta });
         }
     }
 }
@@ -374,67 +598,123 @@ struct GameSession<'w> {
     seats: ResMut<'w, ScriptSeats>,
     player_input: ResMut<'w, PlayerInput>,
     shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
+    online: Option<Res<'w, crate::net::Online>>,
 }
 
 fn play_script(
     mut script: ResMut<ScriptInput>,
-    clock: Res<Time<Real>>,
-    screen: Res<State<Screen>>,
+    (clock, screen): (Res<Time<Real>>, Res<State<Screen>>),
     mut session: GameSession,
-    window: Single<(Entity, &Window), With<PrimaryWindow>>,
+    window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
     mut captures: Option<ResMut<screenshots::CapturePlan>>,
+    mut fixed: ResMut<Time<Fixed>>,
 ) {
     if !script.active || *screen.get() == Screen::Loading {
         return;
     }
-    let (entity, window) = *window;
-    if let Some(button) = script.release.take() {
-        script.held.retain(|&held| held != button);
-        input.button(entity, button, ButtonState::Released);
+    let Ok((entity, window)) = window.single() else {
+        return;
+    };
+    if session
+        .online
+        .as_ref()
+        .is_some_and(|online| online.round.is_some())
+    {
+        script.fail(
+            session.game.0.time,
+            "Submit the whole gameplay script to the debug server",
+        );
+    }
+    let on_tick = input.device.fixed;
+    if script.stop_requested {
+        session
+            .seats
+            .default_player(&session.game.0, &mut session.look);
+        finish_script(&mut script, &mut input, entity);
+        *session.player_input = PlayerInput::default();
+        script.end_batch(&mut fixed, on_tick);
         return;
     }
-    if *screen.get() == Screen::LoadFailed {
-        error!("game script stopped because Gale Reach could not load");
-        script.waiting_for_screen = None;
-        script.commands.clear();
+    if let Some(failure) = script.failure.as_ref() {
+        error!("{failure}");
+        session
+            .seats
+            .default_player(&session.game.0, &mut session.look);
+        if script.exit_on_failure {
+            session.exit.write(AppExit::error());
+        }
+        finish_script(&mut script, &mut input, entity);
+        *session.player_input = PlayerInput::default();
+        script.end_batch(&mut fixed, on_tick);
+        return;
     }
+    if captures
+        .as_deref()
+        .is_some_and(screenshots::CapturePlan::script_captures_pending)
+    {
+        let now = clock.elapsed_secs_f64();
+        let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
+        if now >= deadline {
+            script.fail(session.game.0.time, "timed out waiting for a screenshot");
+        }
+        return;
+    }
+    script.exit_capture_deadline = None;
     if let Some(expected) = script.waiting_for_screen {
         if expected != *screen.get() {
             return;
         }
         script.waiting_for_screen = None;
     }
+    if script.paused {
+        if !script.step_tick || script.step_dispatched {
+            return;
+        }
+        script.step_dispatched = true;
+        script.elapsed += f64::from(crosswinds_sim::MATCH_TICK_SECONDS);
+    } else if on_tick {
+        script.elapsed += fixed.timestep().as_secs_f64();
+    } else {
+        script.elapsed += clock.delta_secs_f64();
+    }
+    if let Some(button) = script.release.take() {
+        script.held.retain(|&held| held != button);
+        input.button(entity, button, ButtonState::Released);
+        return;
+    }
+    if *screen.get() == Screen::LoadFailed {
+        script.fail(session.game.0.time, "Gale Reach could not load");
+        return;
+    }
     if (script.objective.is_some() || script.navigation.is_some())
         && *screen.get() != Screen::Playing
     {
-        error!("game script stopped because gameplay controls are unavailable");
-        script.objective = None;
-        script.navigation = None;
-        script.commands.clear();
+        script.fail(session.game.0.time, "gameplay controls are unavailable");
+        return;
+    }
+    if on_tick {
+        script.sleep_ticks.advance();
+    } else if script.sleep_ticks.pending() {
+        script.wake = script.elapsed + std::mem::take(&mut script.sleep_ticks).seconds_left();
     }
     if (*screen.get() == Screen::Playing && session.game.0.time == 0.0)
-        || clock.elapsed_secs_f64() < script.wake
+        || script.sleep_ticks.pending()
+        || script.elapsed < script.wake
         || script.objective.is_some()
         || (script.wait_for_navigation && script.navigation.is_some())
     {
         return;
     }
-    if matches!(script.commands.front(), Some(Instruction::QuitCrosswinds))
-        && captures
-            .as_deref()
-            .is_some_and(screenshots::CapturePlan::script_captures_pending)
-    {
-        let now = clock.elapsed_secs_f64();
-        let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
-        if now >= deadline {
-            error!("Game script timed out waiting for screenshots before closing Crosswinds");
-            finish_script(&mut script, &mut input, entity);
-            session.exit.write(AppExit::error());
-        }
+    if script.waiting.is_some() {
         return;
     }
-    match script.commands.pop_front() {
+    let command = script.commands.pop_front();
+    if command.is_some() {
+        script.current = script.source.pop_front().unwrap_or_default();
+        script.command_started = script.elapsed;
+    }
+    match command {
         Some(Instruction::Button(button, Gesture::Up)) => {
             script.held.retain(|&held| held != button);
             input.button(entity, button, ButtonState::Released);
@@ -447,14 +727,19 @@ fn play_script(
             if gesture == Gesture::Tap {
                 script.release = Some(button);
             }
+            if on_tick && let Button::Key(key) = button {
+                let destination = crate::menu::keyboard_destination(*screen.get(), key);
+                if destination != *screen.get() {
+                    script.waiting_for_screen = Some(destination);
+                    script.end_batch(&mut fixed, true);
+                }
+            }
         }
         Some(Instruction::MouseMove(point)) => {
             if *screen.get() == Screen::Playing && !script.held.contains(&Button::Key(KeyCode::Tab))
             {
                 let center = window.resolution.size() * 0.5;
-                input.motion.write(MouseMotion {
-                    delta: point - center,
-                });
+                input.motion(point - center);
             } else {
                 let delta = script.pointer.replace(point).map(|old| point - old);
                 input.cursor.write(CursorMoved {
@@ -464,11 +749,75 @@ fn play_script(
                 });
             }
         }
-        Some(Instruction::Sleep(seconds)) => script.wake = clock.elapsed_secs_f64() + seconds,
+        Some(Instruction::MouseDelta(delta)) => {
+            input.motion(delta);
+        }
+        Some(Instruction::Scroll(delta)) if on_tick => input.device.scroll = delta.y,
+        Some(Instruction::Scroll(delta)) => {
+            input.scroll.write(MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: delta.x,
+                y: delta.y,
+                window: entity,
+                phase: TouchPhase::Moved,
+            });
+        }
+        Some(Instruction::Sleep(seconds)) if on_tick => {
+            script.sleep_ticks = TickSleep::new(seconds);
+        }
+        Some(Instruction::Sleep(seconds)) => script.wake = script.elapsed + seconds,
+        Some(Instruction::Speed(speed)) => {
+            if !on_tick {
+                script.fail(
+                    session.game.0.time,
+                    "speed requires a local Bot Match during gameplay",
+                );
+                return;
+            }
+            script.speed = speed;
+            // Apply the new rate when the next frame budgets its ticks.
+            speed::discard_batch(&mut fixed);
+        }
+        Some(Instruction::Assert(_) | Instruction::Wait(_, _))
+            if !screen.get().match_is_live() && *screen.get() != Screen::Results =>
+        {
+            script.fail(session.game.0.time, "a combat-body check requires a match");
+        }
+        Some(Instruction::Assert(condition)) => {
+            let game = &session.game.0;
+            let actor = session.seats.controlled(game);
+            let body = condition.observe(game, actor, &script.checks, None);
+            if !body.is_some_and(|body| condition.matches(body)) {
+                script.fail(
+                    game.time,
+                    format!("assertion failed (observed {})", condition.actual(body)),
+                );
+            }
+        }
+        Some(Instruction::Wait(condition, timeout)) => {
+            let game = &session.game.0;
+            let actor = session.seats.controlled(game);
+            let body = condition.observe(game, actor, &script.checks, None);
+            if !body.is_some_and(|body| condition.matches(body)) {
+                if game.outcome != crosswinds_sim::MatchOutcome::InProgress {
+                    script.fail(
+                        game.time,
+                        format!("match already ended (observed {})", condition.actual(body)),
+                    );
+                    return;
+                }
+                script.waiting = Some(WaitState {
+                    condition,
+                    deadline: game.time + timeout,
+                    locked: body.map(checks::Observed::identity),
+                });
+            }
+        }
         Some(Instruction::Screenshot) => {
             if let Some(captures) = captures.as_deref_mut() {
                 captures.request_from_script();
             }
+            script.end_batch(&mut fixed, on_tick);
         }
         Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
             let game = &session.game.0;
@@ -480,14 +829,15 @@ fn play_script(
             script.wait_for_navigation = wait;
         }
         Some(Instruction::Navigate { .. }) => {
-            error!("Game script failed to navigate: navigation requires an active match");
-            script.commands.clear();
+            script.fail(session.game.0.time, "navigation requires an active match");
         }
         Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
         Some(Instruction::SelectCamera(role)) if screen.get().match_is_live() => {
             if !session.seats.select_view(&session.game.0, role) {
-                error!("Game script could not view the {} seat", role.label());
-                script.commands.clear();
+                script.fail(
+                    session.game.0.time,
+                    format!("cannot view the {} seat", role.label()),
+                );
             }
         }
         Some(Instruction::SelectPlayer(role)) if screen.get().match_is_live() => {
@@ -501,8 +851,10 @@ fn play_script(
                 .seats
                 .switch_player(&session.game.0, role, &mut session.look)
             {
-                error!("Game script could not control the {} seat", role.label());
-                script.commands.clear();
+                script.fail(
+                    session.game.0.time,
+                    format!("cannot control the {} seat", role.label()),
+                );
             }
         }
         Some(Instruction::ResetCameraPlayer) if screen.get().match_is_live() => {
@@ -520,29 +872,34 @@ fn play_script(
             | Instruction::ResetCameraPlayer
             | Instruction::ResetCameraView,
         ) => {
-            error!("Game script seat and camera commands require an active match");
-            script.commands.clear();
+            script.fail(
+                session.game.0.time,
+                "seat and camera commands require an active match",
+            );
         }
         Some(Instruction::Objective(goal)) if *screen.get() == Screen::Playing => {
             let game = &session.game.0;
             script.objective = Some(Objective::new(goal, game, session.seats.controlled(game)));
         }
         Some(Instruction::Objective(goal)) => {
-            error!("Game script failed {goal:?}: objectives require an active match");
-            script.commands.clear();
+            script.fail(
+                session.game.0.time,
+                format!("{goal:?} requires an active match"),
+            );
         }
         Some(Instruction::NewGame(mode)) => {
             if *screen.get() != Screen::Title {
-                error!(
-                    "Game script cannot start a new game from {:?}",
-                    screen.get()
+                script.fail(
+                    session.game.0.time,
+                    format!("cannot start a new game from {:?}", screen.get()),
                 );
-                script.commands.clear();
                 return;
             }
             let Ok(hero) = mode.starting_hero() else {
-                error!("Game script cannot start {mode:?} because it is not available yet");
-                script.commands.clear();
+                script.fail(
+                    session.game.0.time,
+                    format!("{mode:?} is not available yet"),
+                );
                 return;
             };
             release_inputs(&mut script, &mut input, entity);
@@ -552,13 +909,25 @@ fn play_script(
                 &mut session.look,
                 &mut session.previous,
             );
-            if script.commands.iter().take_while(|command| !matches!(command, Instruction::QuitGame)).any(
-                |command| matches!(command, Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) if *role != TeamRole::Top),
-            ) {
+            if script
+                .commands
+                .iter()
+                .take_while(|command| !matches!(command, Instruction::QuitGame))
+                .any(|command| match command {
+                    Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) => {
+                        *role != TeamRole::Top
+                    }
+                    Instruction::Assert(condition) | Instruction::Wait(condition, _) => {
+                        condition.needs_squad()
+                    }
+                    _ => false,
+                })
+            {
                 session.game.0 = MatchState::squad_practice(hero);
                 *session.previous = crate::positions(&session.game.0);
             }
             *session.seats = ScriptSeats::default();
+            script.checks = checks::CheckState::default();
             script.waiting_for_screen = Some(Screen::Playing);
             session.next.set(Screen::Playing);
         }
@@ -568,17 +937,22 @@ fn play_script(
             script.navigation = None;
             script.wait_for_navigation = false;
             *session.seats = ScriptSeats::default();
+            script.speed = speed::Speed::default();
+            script.end_batch(&mut fixed, on_tick);
             if *screen.get() != Screen::Title {
                 script.waiting_for_screen = Some(Screen::Title);
                 session.next.set(Screen::Title);
             }
         }
         Some(Instruction::QuitCrosswinds) => {
+            script.end_batch(&mut fixed, on_tick);
             finish_script(&mut script, &mut input, entity);
             session.exit.write(AppExit::Success);
         }
         None if script.navigation.is_some() => {}
         None => {
+            script.end_batch(&mut fixed, on_tick);
+            *session.player_input = PlayerInput::default();
             session
                 .seats
                 .default_player(&session.game.0, &mut session.look);
@@ -596,7 +970,105 @@ fn release_inputs(script: &mut ScriptInput, input: &mut VirtualInput, window: En
 fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Entity) {
     release_inputs(script, input, window);
     script.active = false;
+    script.speed = speed::Speed::default();
+    script.paused = false;
+    script.step_tick = false;
+    script.stop_requested = false;
+    script.waiting = None;
+    script.objective = None;
+    script.navigation = None;
     info!("Game script finished");
+}
+
+impl ScriptInput {
+    fn end_batch(&mut self, fixed: &mut Time<Fixed>, on_tick: bool) {
+        if on_tick {
+            self.skip_tick = true;
+            speed::discard_batch(fixed);
+        }
+    }
+
+    fn fail(&mut self, time: f32, reason: impl std::fmt::Display) {
+        let tick = (f64::from(time) * f64::from(crosswinds_sim::MATCH_TICK_HZ)).round() as u64;
+        self.failure = Some(format!(
+            "Script line {}, tick {tick}, {}: {reason}",
+            self.current.line, self.current.text
+        ));
+    }
+
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) fn request_step(&mut self) {
+        self.paused = true;
+        self.step_tick = true;
+        self.step_dispatched = false;
+    }
+
+    pub(crate) fn consume_step(&mut self) {
+        self.step_tick = false;
+    }
+}
+
+pub(crate) fn can_tick(
+    script: Option<Res<ScriptInput>>,
+    online: Option<Res<crate::net::Online>>,
+    history: Option<Res<crate::action_recording::History>>,
+    captures: Option<Res<screenshots::CapturePlan>>,
+    screen: Option<Res<State<Screen>>>,
+    batch: Option<Res<batch::LocalScripts>>,
+) -> bool {
+    if batch.is_some_and(|batch| batch.active())
+        && captures
+            .as_ref()
+            .is_some_and(|plan| plan.script_captures_pending())
+    {
+        return false;
+    }
+    let tape = history.is_some_and(|history| history.playing_tape());
+    online.is_some_and(|online| online.round.is_some())
+        || script.is_none_or(|script| {
+            !script.skip_tick
+                && (!script.active || !captures.is_some_and(|plan| plan.script_captures_pending()))
+                && !screen.is_some_and(|screen| {
+                    *screen.get() == Screen::Playing
+                        && script
+                            .waiting_for_screen
+                            .is_some_and(|expected| expected != Screen::Playing)
+                })
+                && ((!script.active && !tape) || !script.paused || script.step_tick)
+        })
+}
+
+fn can_check(script: Res<ScriptInput>, screen: Res<State<Screen>>) -> bool {
+    script.active && screen.get().match_is_live()
+}
+
+fn remember_checks(mut script: ResMut<ScriptInput>, game: Res<Game>, seats: Res<ScriptSeats>) {
+    if script.failure.is_some() {
+        return;
+    }
+    script.checks.record(&game.0);
+    let Some(mut wait) = script.waiting.take() else {
+        return;
+    };
+    let actor = seats.controlled(&game.0);
+    let body = wait
+        .condition
+        .observe(&game.0, actor, &script.checks, wait.locked);
+    if body.is_some_and(|body| wait.condition.matches(body)) {
+        return;
+    }
+    if game.0.time >= wait.deadline || game.0.outcome != crosswinds_sim::MatchOutcome::InProgress {
+        script.fail(
+            game.0.time,
+            format!(
+                "wait ended before the condition became true (observed {})",
+                wait.condition.actual(body)
+            ),
+        );
+    } else {
+        wait.locked = wait.locked.or_else(|| body.map(checks::Observed::identity));
+        script.waiting = Some(wait);
+    }
 }
 
 #[cfg(test)]
@@ -682,6 +1154,7 @@ mod tests {
                 (crate::shoulder::update_look, crate::sample_input)
                     .chain()
                     .after(InputSystems)
+                    .run_if(frame_controls)
                     .run_if(in_state(Screen::Playing)),
             )
             .add_systems(FixedUpdate, crate::tick.run_if(in_state(Screen::Playing)))
@@ -849,11 +1322,21 @@ mod tests {
             .insert_resource(Game(game))
             .init_resource::<PlayerInput>()
             .init_resource::<ShoulderLook>()
+            .init_resource::<crate::settings::ClientSettings>()
             .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(4)))
-            .add_systems(FixedUpdate, crate::tick)
+            .add_systems(
+                FixedUpdate,
+                crate::tick
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(can_tick),
+            )
             .add_plugins(Script::parse(script, true).unwrap());
-        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.world_mut().spawn((
+            Window::default(),
+            bevy::window::CursorOptions::default(),
+            PrimaryWindow,
+        ));
         let mut first_match = false;
         let mut returned_to_title = false;
         let mut second_match = false;
@@ -862,7 +1345,7 @@ mod tests {
             app.update();
             let world = app.world();
             let screen = world.resource::<State<Screen>>().get();
-            let keys = world.resource::<ButtonInput<KeyCode>>();
+            let keys = &world.resource::<ScriptDevice>().keys;
             if keys.just_pressed(KeyCode::KeyX) {
                 assert_eq!(*screen, Screen::Playing);
                 assert!(world.resource::<Game>().0.time > 0.0);
@@ -905,19 +1388,24 @@ mod tests {
                 .insert_resource(Game(game))
                 .init_resource::<PlayerInput>()
                 .init_resource::<crate::shoulder::ShoulderLook>()
+                .init_resource::<crate::settings::ClientSettings>()
                 .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
                 .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
                     17,
                 )))
-                .add_systems(FixedUpdate, crate::tick)
+                .add_systems(FixedUpdate, crate::tick.run_if(can_tick))
                 .add_plugins(Script::parse_at(body, true, Screen::Playing).unwrap());
-            app.world_mut().spawn((Window::default(), PrimaryWindow));
+            app.world_mut().spawn((
+                Window::default(),
+                bevy::window::CursorOptions::default(),
+                PrimaryWindow,
+            ));
             let mut pressed = false;
             let mut pressed_during_sleep_route = false;
             for _ in 0..1500 {
                 app.update();
                 let world = app.world();
-                let keys = world.resource::<ButtonInput<KeyCode>>();
+                let keys = &world.resource::<ScriptDevice>().keys;
                 let arrived = world.resource::<Game>().0.hero.position.xz().distance(goal) <= 0.45;
                 if keys.just_pressed(KeyCode::KeyX) {
                     assert_eq!(arrived, !asynchronous);
@@ -950,7 +1438,8 @@ mod tests {
                 );
                 assert!(
                     !app.world()
-                        .resource::<ButtonInput<KeyCode>>()
+                        .resource::<ScriptDevice>()
+                        .keys
                         .pressed(KeyCode::KeyX)
                 );
             }

@@ -1,19 +1,17 @@
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+pub(crate) use crosswinds_sim::script::CAMERA_FOCUS_HEIGHT;
+use crosswinds_sim::script::{LookAngles, camera_distance, clip_boom, scroll_zoom};
+use std::f32::consts::FRAC_PI_2;
 
 use bevy::{
-    input::mouse::AccumulatedMouseMotion,
+    input::mouse::{AccumulatedMouseMotion, MouseScrollUnit, MouseWheel},
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use crosswinds_sim::{Combatant, SimEvent, Terrain};
+use crosswinds_sim::{Combatant, SimEvent};
 
 use crate::{CameraRig, Game, settings::ClientSettings};
 
-pub(crate) const CAMERA_FOCUS_HEIGHT: f32 = 0.78;
-const YAW_SPEED: f32 = 9.0;
-const PITCH_SPEED: f32 = 6.0;
-const MIN_PITCH: f32 = -1.15;
-const MAX_PITCH: f32 = 0.9;
+const SCROLL_PIXELS_PER_LINE: f32 = 40.0;
 
 #[derive(Default, Resource)]
 pub(crate) struct CameraShake {
@@ -81,78 +79,19 @@ pub(crate) fn apply_shake(
     }
     if let Ok(mut camera) = camera.single_mut() {
         let decay = (1.0 - age / 0.20).powi(2) * shake.strength;
-        let offset = camera.rotation
-            * Vec3::new((age * 113.0).sin(), (age * 157.0).sin() * 0.46, 0.0)
-            * decay;
-        let to = camera.translation + offset;
-        if Terrain::gale_reach()
-            .sphere_cast_in_match(
-                camera.translation.to_array(),
-                to.to_array(),
-                0.11,
-                game.0.shortcut_active(),
-            )
-            .is_none()
-        {
-            camera.translation = to;
-        }
+        // Roll around the reticle so the shake cannot displace the aiming ray.
+        camera.rotate_local_z((age * 113.0).sin() * decay);
     }
 }
 
-#[derive(Clone, Resource)]
+#[derive(Clone, Debug, PartialEq, Resource, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ShoulderLook {
     view: LookAngles,
     orbit: Option<LookAngles>,
+    #[serde(default)]
+    zoom: f32,
     pub(crate) captured: bool,
     pub(crate) hud_cursor: bool,
-}
-
-#[derive(Clone, Copy)]
-struct LookAngles {
-    yaw: f32,
-    pitch: f32,
-    yaw_remaining: f32,
-    pitch_target: f32,
-}
-
-impl LookAngles {
-    fn new(yaw: f32, pitch: f32) -> Self {
-        Self {
-            yaw,
-            pitch,
-            yaw_remaining: 0.0,
-            pitch_target: pitch,
-        }
-    }
-
-    fn toward(&mut self, yaw: f32, pitch: f32) {
-        self.yaw_remaining = (yaw - self.yaw + PI).rem_euclid(TAU) - PI;
-        self.pitch_target = pitch.clamp(MIN_PITCH, MAX_PITCH);
-    }
-
-    fn mouse(&mut self, delta: Vec2) {
-        self.yaw_remaining = (self.yaw_remaining - delta.x).clamp(-TAU, TAU);
-        self.pitch_target = (self.pitch_target - delta.y).clamp(MIN_PITCH, MAX_PITCH);
-    }
-
-    fn advance(&mut self, seconds: f32) {
-        let seconds = seconds.min(0.1);
-        let turn = self
-            .yaw_remaining
-            .clamp(-YAW_SPEED * seconds, YAW_SPEED * seconds);
-        self.yaw = (self.yaw + turn).rem_euclid(TAU);
-        self.yaw_remaining -= turn;
-        self.pitch +=
-            (self.pitch_target - self.pitch).clamp(-PITCH_SPEED * seconds, PITCH_SPEED * seconds);
-    }
-
-    fn settled(self) -> bool {
-        self.yaw_remaining.abs() < 0.0001 && (self.pitch_target - self.pitch).abs() < 0.0001
-    }
-
-    fn rotation(self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
-    }
 }
 
 impl Default for ShoulderLook {
@@ -160,6 +99,7 @@ impl Default for ShoulderLook {
         Self {
             view: LookAngles::new(-FRAC_PI_2, -0.16),
             orbit: None,
+            zoom: 0.0,
             captured: false,
             hud_cursor: false,
         }
@@ -167,11 +107,24 @@ impl Default for ShoulderLook {
 }
 
 impl ShoulderLook {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.view.is_finite()
+            && self.orbit.is_none_or(LookAngles::is_finite)
+            && (0.0..=1.0).contains(&self.zoom)
+    }
+
+    pub(crate) fn set_script_view(&mut self, view: LookAngles, zoom: f32) {
+        self.view = view;
+        self.zoom = zoom;
+        self.orbit = None;
+    }
+
+    fn scroll(&mut self, lines: f32) {
+        self.zoom = scroll_zoom(self.zoom, lines);
+    }
+
     pub(crate) fn face_script_direction(&mut self, direction: Vec3) {
-        self.view.toward(
-            (-direction.x).atan2(-direction.z),
-            direction.y.atan2(direction.with_y(0.0).length()),
-        );
+        self.view.face(direction);
     }
 
     pub(crate) fn orbiting(&self) -> bool {
@@ -195,14 +148,15 @@ impl ShoulderLook {
     }
 
     pub(crate) fn heading(&self) -> Quat {
-        Quat::from_rotation_y(self.view.yaw)
+        self.view.heading()
     }
 
     pub(crate) fn camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
         if let Some(orbit) = self.orbit {
             let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
             let rotation = orbit.rotation();
-            let position = clip_boom(focus, rotation * Vec3::Z * 4.6, shortcut_active);
+            let boom = rotation * Vec3::Z * (camera_distance(self.zoom));
+            let position = clip_boom(focus, boom, shortcut_active);
             // The radial boom always points at the subject, even when terrain shortens it.
             Transform::from_translation(position).with_rotation(rotation)
         } else {
@@ -211,10 +165,8 @@ impl ShoulderLook {
     }
 
     pub(crate) fn aim_camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
-        let rotation = self.view.rotation();
-        let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
-        let boom = self.heading() * Vec3::X * 0.88 + rotation * Vec3::Z * 4.6;
-        Transform::from_translation(clip_boom(focus, boom, shortcut_active)).with_rotation(rotation)
+        let pose = self.view.aim_pose(hero, shortcut_active, self.zoom);
+        Transform::from_translation(pose.translation).with_rotation(pose.rotation)
     }
 
     fn turn(&mut self, mouse: Vec2, orbit_pressed: bool, elapsed: f32) {
@@ -244,14 +196,6 @@ impl ShoulderLook {
     pub(crate) fn step_script_turn(&mut self, seconds: f32) {
         self.settle_script_turn(seconds);
     }
-}
-
-fn clip_boom(focus: Vec3, boom: Vec3, shortcut_active: bool) -> Vec3 {
-    let desired = focus + boom;
-    let clearance = Terrain::gale_reach()
-        .sphere_cast_in_match(focus.to_array(), desired.to_array(), 0.25, shortcut_active)
-        .map_or(1.0, |hit| (hit - 0.01).max(0.0));
-    focus + boom * clearance
 }
 
 pub(crate) fn capture_cursor(
@@ -292,14 +236,35 @@ pub(crate) fn set_cursor_capture(cursor: &mut CursorOptions, captured: bool) {
 }
 
 pub(crate) fn update_look(
-    keys: Res<ButtonInput<KeyCode>>,
-    motion: Res<AccumulatedMouseMotion>,
+    (keys, motion): (Res<ButtonInput<KeyCode>>, Res<AccumulatedMouseMotion>),
+    mut wheel: MessageReader<MouseWheel>,
     settings: Res<ClientSettings>,
     time: Res<Time<Real>>,
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
-    script: Option<Res<crate::script::ScriptInput>>,
+    (script, device): (
+        Option<Res<crate::script::ScriptInput>>,
+        Option<Res<crate::script::ScriptDevice>>,
+    ),
 ) {
+    let scroll = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y,
+            MouseScrollUnit::Pixel => event.y / SCROLL_PIXELS_PER_LINE,
+        })
+        .sum();
+    let (keys, motion, seconds, scroll) = device.as_deref().filter(|device| device.fixed).map_or(
+        (&*keys, motion.delta, time.delta_secs(), scroll),
+        |device| {
+            (
+                &device.keys,
+                device.motion,
+                crosswinds_sim::MATCH_TICK_SECONDS,
+                device.scroll,
+            )
+        },
+    );
     let Ok((mut window, mut cursor)) = window.single_mut() else {
         return;
     };
@@ -315,22 +280,95 @@ pub(crate) fn update_look(
     set_cursor_capture(&mut cursor, physical_capture);
 
     if look.captured {
+        look.scroll(scroll);
         let (sensitivity, invert_y) = settings.mouse_look();
         let scale = 0.0025 * sensitivity;
         let vertical = if invert_y { -1.0 } else { 1.0 };
         let delta = if was_captured {
-            motion.delta * Vec2::new(scale, scale * vertical)
+            motion * Vec2::new(scale, scale * vertical)
         } else {
             Vec2::ZERO
         };
         let orbit = keys.pressed(KeyCode::AltLeft) && keys.pressed(KeyCode::ShiftLeft);
-        look.turn(delta, orbit, time.delta_secs());
+        look.turn(delta, orbit, seconds);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crosswinds_sim::Terrain;
+    use crosswinds_sim::script::{YAW_SPEED, shoulder_offset};
+    use std::f32::consts::PI;
+
+    #[test]
+    fn recorded_looks_without_zoom_load_at_the_widest_view() {
+        let look = ShoulderLook::default();
+        let new_record = ron::to_string(&look).unwrap();
+        let old_record = new_record.replace("zoom:0.0,", "");
+        assert_ne!(old_record, new_record);
+        assert_eq!(ron::from_str::<ShoulderLook>(&old_record).unwrap(), look);
+    }
+
+    #[test]
+    fn shoulder_zoom_preserves_framing_and_clamps_its_distance() {
+        let hero = Terrain::gale_reach().hero_spawn(crosswinds_sim::Team::Tide);
+        let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
+        let mut look = ShoulderLook::for_spawn([1.0, 0.0, 0.0]);
+        let wide = look.camera(hero, false);
+        assert!(
+            (wide.translation.distance(focus) - camera_distance(0.0).hypot(shoulder_offset(0.0)))
+                .abs()
+                < 0.001
+        );
+        look.scroll(-100.0);
+        assert_eq!(look.camera(hero, false), wide);
+        look.scroll(3.0);
+        let middle = look.camera(hero, false);
+        look.scroll(100.0);
+        let close = look.camera(hero, false);
+        assert_eq!(wide.rotation, close.rotation);
+        assert!(middle.translation.distance(focus) > close.translation.distance(focus));
+        let depth = |camera: Transform| camera.forward().dot(focus - camera.translation);
+        assert!((depth(wide) / depth(close) - 2.5).abs() < 0.001);
+        let side = look.heading() * Vec3::X;
+        assert!(((close.translation - focus).dot(side) - shoulder_offset(1.0)).abs() < 0.001);
+        look.scroll(100.0);
+        assert_eq!(look.camera(hero, false), close);
+        look.scroll(-100.0);
+        assert_eq!(look.camera(hero, false), wide);
+    }
+
+    #[test]
+    fn zoom_while_orbiting_carries_back_to_the_shoulder_view() {
+        let hero = Terrain::gale_reach().hero_spawn(crosswinds_sim::Team::Tide);
+        let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
+        let mut look = ShoulderLook::for_spawn([1.0, 0.0, 0.0]);
+        let heading = look.heading();
+        look.turn(Vec2::new(PI, 0.0), true, 0.1);
+        look.scroll(6.0);
+        for _ in 0..30 {
+            look.turn(Vec2::ZERO, true, 1.0 / 60.0);
+        }
+        let camera = look.camera(hero, false);
+        assert!((camera.translation.distance(focus) - camera_distance(1.0)).abs() < 0.001);
+        assert!(
+            camera
+                .forward()
+                .dot((focus - camera.translation).normalize())
+                > 0.999
+        );
+        assert_eq!(look.heading(), heading);
+        for _ in 0..30 {
+            look.turn(Vec2::ZERO, false, 1.0 / 60.0);
+        }
+        assert!(!look.orbiting());
+        assert!((look.heading() * Vec3::NEG_Z).dot(heading * Vec3::NEG_Z) > 0.999);
+        let camera = look.camera(hero, false);
+        assert!(
+            (camera.forward().dot(focus - camera.translation) - camera_distance(1.0)).abs() < 0.001
+        );
+    }
 
     #[test]
     fn quick_mouse_moves_and_scripted_headings_take_time_to_turn() {

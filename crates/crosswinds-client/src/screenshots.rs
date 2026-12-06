@@ -4,7 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::{Instant, SystemTime},
+    time::Instant,
 };
 
 use bevy::{
@@ -20,9 +20,7 @@ use bevy::{
         },
     },
 };
-use chrono::{DateTime, Utc};
 use clap::{Arg, ArgAction, Command, error::ErrorKind};
-use uuid::Uuid;
 
 use crate::{Game, menu::Screen};
 
@@ -54,18 +52,19 @@ impl Screenshots {
             script_requests: 0,
             script_submitted: 0,
             script_completed: 0,
+            script_deadline: None,
         }))
     }
 }
 
 pub(crate) fn cli() -> Command {
-    Command::new("crosswinds-client")
+    let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
         .arg(
             Arg::new("invite")
                 .long("invite")
                 .value_name("FILE")
-                .conflicts_with_all(["script", "script-file"])
+                .conflicts_with_all(["script-builtin", "headless"])
                 .help("Join an online Campaign room using its seat invitation file.")
                 .value_parser(clap::value_parser!(PathBuf)),
         )
@@ -91,7 +90,7 @@ pub(crate) fn cli() -> Command {
             Arg::new("script")
                 .long("script")
                 .value_name("COMMANDS")
-                .conflicts_with("script-file")
+                .conflicts_with_all(["script-file", "script-builtin"])
                 .help("Run game input commands separated by |."),
         )
         .arg(
@@ -101,6 +100,40 @@ pub(crate) fn cli() -> Command {
                 .value_parser(clap::value_parser!(PathBuf))
                 .help("Run game input commands from a UTF-8 file. Conflicts with --script."),
         )
+        .arg(Arg::new("script-builtin").long("script-builtin").value_name("NAME")
+            .conflicts_with("script-file").help("Run a bundled script by name, without a suffix."))
+        .arg(Arg::new("script-list-builtins").long("script-list-builtins")
+            .action(ArgAction::SetTrue)
+            .conflicts_with_all(["script", "script-file", "script-builtin", "headless", "invite", "screenshot", "screenshot-dir"])
+            .help("List bundled script names and exit."))
+        .arg(Arg::new("headless").long("headless").action(ArgAction::SetTrue)
+            .conflicts_with_all(["screenshot", "screenshot-dir"])
+            .help("Run a script without a window or renderer."));
+    if cfg!(debug_assertions) {
+        command
+            .arg(
+                Arg::new("script-for-player")
+                    .long("script-for-player")
+                    .value_names(["SIDE", "ROLE", "SCRIPT"])
+                    .num_args(3)
+                    .action(ArgAction::Append)
+                    .conflicts_with_all(["script-list-builtins", "script-builtin"])
+                    .help(
+                        "Run an inline script for a teammate or opponent. SIDE is friend or foe.",
+                    ),
+            )
+            .arg(
+                Arg::new("script-file-for-player")
+                    .long("script-file-for-player")
+                    .value_names(["SIDE", "ROLE", "FILE"])
+                    .num_args(3)
+                    .action(ArgAction::Append)
+                    .conflicts_with_all(["script-list-builtins", "script-builtin"])
+                    .help("Run a script file for a teammate or opponent. SIDE is friend or foe."),
+            )
+    } else {
+        command
+    }
 }
 
 fn capture_options(matches: clap::ArgMatches) -> Result<(Vec<f64>, Option<PathBuf>), clap::Error> {
@@ -172,15 +205,12 @@ pub(crate) struct CapturePlan {
     script_requests: usize,
     script_submitted: usize,
     script_completed: usize,
+    script_deadline: Option<(Instant, Entity)>,
 }
 
 impl CapturePlan {
     fn path_for(&self, label: &str) -> PathBuf {
-        let now = DateTime::<Utc>::from(SystemTime::now());
-        let timestamp = now.format("%Y-%m-%dT%H-%M-%S%.3fZ");
-        let hash = Uuid::new_v4().simple();
-        self.directory
-            .join(format!("crosswinds-{timestamp}-{hash}-{label}.png"))
+        self.directory.join(crate::capture_file::name(label, "png"))
     }
 
     pub(crate) fn request_from_script(&mut self) {
@@ -359,6 +389,15 @@ fn request_screenshot(
     mut plan: ResMut<CapturePlan>,
     toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
+    if let Some((deadline, entity)) = plan.script_deadline
+        && Instant::now() >= deadline
+    {
+        warn!("Timed out waiting for a scripted screenshot");
+        commands.entity(entity).try_despawn();
+        plan.script_completed = plan.script_submitted;
+        plan.script_deadline = None;
+        show_toast(&mut commands, &toasts, "Screenshot timed out".into());
+    }
     if plan.hotkey_requests > 0 {
         plan.hotkey_requests -= 1;
         match capture_path(&plan, "printscreen") {
@@ -384,7 +423,7 @@ fn request_screenshot(
         }
         return;
     }
-    if plan.script_submitted < plan.script_requests {
+    if plan.script_submitted < plan.script_requests && plan.script_deadline.is_none() {
         plan.script_submitted += 1;
         let path = match capture_path(&plan, &format!("script-{:03}", plan.script_submitted)) {
             Ok(path) => path,
@@ -395,12 +434,20 @@ fn request_screenshot(
             }
         };
         let mut save = save_to_disk(path);
-        commands.spawn(Screenshot::primary_window()).observe(
-            move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
-                save(image);
-                plan.script_completed += 1;
-            },
-        );
+        let submitted = plan.script_submitted;
+        let entity = commands
+            .spawn(Screenshot::primary_window())
+            .observe(
+                move |image: On<ScreenshotCaptured>, mut plan: ResMut<CapturePlan>| {
+                    if plan.script_submitted == submitted && plan.script_completed < submitted {
+                        save(image);
+                        plan.script_completed = submitted;
+                        plan.script_deadline = None;
+                    }
+                },
+            )
+            .id();
+        plan.script_deadline = Some((Instant::now() + std::time::Duration::from_secs(5), entity));
         return;
     }
     let Some(start) = start.0.get() else { return };
@@ -426,6 +473,30 @@ mod tests {
         capture_options(cli().try_get_matches_from(
             std::iter::once("crosswinds-client").chain(args.iter().copied()),
         )?)
+    }
+
+    #[test]
+    fn dropped_script_capture_releases_the_tick_gate() {
+        let mut app = App::new();
+        let entity = app.world_mut().spawn_empty().id();
+        app.insert_resource(CapturePlan {
+            pending: VecDeque::new(),
+            directory: PathBuf::new(),
+            hotkey_requests: 0,
+            script_requests: 1,
+            script_submitted: 1,
+            script_completed: 0,
+            script_deadline: Some((Instant::now(), entity)),
+        })
+        .init_resource::<FirstMatchFrame>()
+        .add_systems(Last, request_screenshot);
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<CapturePlan>()
+                .script_captures_pending()
+        );
+        assert!(app.world().get_entity(entity).is_err());
     }
 
     #[test]
@@ -490,6 +561,66 @@ mod tests {
         assert_eq!(default.file_name().unwrap(), "crosswinds");
         if let Some(pictures) = dirs::picture_dir() {
             assert_eq!(default, pictures.join("crosswinds"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod script_cli_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_list_is_standalone_and_builtin_runs_can_request_screenshots() {
+        assert!(
+            cli()
+                .try_get_matches_from(["crosswinds", "--script-list-builtins"])
+                .is_ok()
+        );
+        for flags in [
+            vec!["--script", "new game: bot-match"],
+            vec!["--script-file", "walk.crosswinds-script"],
+            vec!["--script-builtin", "scout-high-road"],
+            vec!["--headless"],
+            vec!["--screenshot"],
+        ] {
+            assert!(
+                cli()
+                    .try_get_matches_from(
+                        ["crosswinds", "--script-list-builtins"]
+                            .into_iter()
+                            .chain(flags)
+                    )
+                    .is_err()
+            );
+        }
+        assert!(
+            cli()
+                .try_get_matches_from([
+                    "crosswinds",
+                    "--script-builtin",
+                    "scout-high-road",
+                    "--screenshot-dir",
+                    "."
+                ])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn builtin_source_conflicts_with_inline_and_file_sources() {
+        for flags in [
+            ["--script", "Enter"],
+            ["--script-file", "walk.crosswinds-script"],
+        ] {
+            assert!(
+                cli()
+                    .try_get_matches_from(
+                        ["crosswinds", "--script-builtin", "scout-high-road"]
+                            .into_iter()
+                            .chain(flags)
+                    )
+                    .is_err()
+            );
         }
     }
 }

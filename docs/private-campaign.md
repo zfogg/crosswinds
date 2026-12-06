@@ -2,18 +2,18 @@
 
 Use the same Crosswinds build on the host and all ten desktops. The server runs without a window or GPU and hosts one room.
 
-~~~sh
+```sh
 cargo build --locked --release -p crosswinds-server
 cargo build --locked --release -p crosswinds-client
-~~~
+```
 
 ## Start the room
 
 For players on the same network, use the host’s LAN address and a UDP port. Replace the example address with one the players can reach.
 
-~~~sh
+```sh
 cargo run --locked --release -p crosswinds-server -- --bind 0.0.0.0:5000 --public-address 192.168.1.25:5000 --invites campaign-invites
-~~~
+```
 
 For a same-machine test, omit both address flags. The room defaults to `127.0.0.1:5000`. If players are connecting from outside your network, use a reachable address and allow the chosen UDP port through the host firewall and any router in the path.
 
@@ -23,9 +23,9 @@ The server creates the invitation directory and writes ten seat files. Give each
 
 Open **Online Campaign** from the title screen. Drop your invitation file into the room window or copy its path and choose **Paste invite path**. You can also open the room directly from the command line.
 
-~~~sh
+```sh
 cargo run --locked --release -p crosswinds-client -- --invite ./seat-03.token
-~~~
+```
 
 Pick a hero and choose **Ready**. Players on either team can pick the same hero. When the tenth seat is ready, each client loads Gale Reach and the server schedules the start. A stalled or interrupted load sends everyone back to ready-up.
 
@@ -39,9 +39,9 @@ Pass `--profile` to log the server’s p95 and maximum tick processing time, how
 
 On a headless host, run the automated ten-seat loopback test with:
 
-~~~sh
+```sh
 cargo test --locked -p crosswinds-server ten_udp_clients -- --nocapture
-~~~
+```
 
 The loopback test drives join, load, storm bridge opening and closing, a midmatch reconnect, core defeat, and a rematch. Set `CROSSWINDS_PLAYTEST_NETWORK=1` for a real-time run with 50 ms of added latency in each direction, jitter, and 2% packet loss. A real-time run takes several minutes.
 

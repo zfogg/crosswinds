@@ -1,0 +1,381 @@
+use bevy::{
+    input::{InputPlugin, InputSystems},
+    prelude::*,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
+    window::{CursorMoved, CursorOptions, PrimaryWindow, WindowEvent},
+};
+use crosswinds_sim::{HeroId, MATCH_TICK_HZ, MatchState};
+
+use crate::{
+    Game, PlayerInput, ShoulderLook,
+    action_recording::{ActionRecording, History, accepting_live_input},
+    menu::{LiveMatch, MatchMenu, Screen},
+    positions, sample_input,
+    settings::ClientSettings,
+    shoulder, tick,
+};
+
+use super::{Script, ScriptInput, can_tick, frame_controls};
+
+const MAX_TICKS: usize = MATCH_TICK_HZ as usize * 900;
+
+pub(crate) fn run(script: Script) -> Result<MatchState, String> {
+    if script.0.is_empty() && script.1.is_none() {
+        return Err("headless mode needs --script, --script-file, or --script-builtin".into());
+    }
+    run_app(make_app(script))
+}
+
+pub(crate) fn run_batch(sources: super::batch::Sources) -> Result<MatchState, String> {
+    run_app(make_app_with_batch(Script::empty(), sources))
+}
+
+fn run_app(mut app: App) -> Result<MatchState, String> {
+    for _ in 0..MAX_TICKS {
+        app.update();
+        let world = app.world();
+        let input = world.resource::<ScriptInput>();
+        if let Some(error) = &input.failure {
+            return Err(error.clone());
+        }
+        let batch = world.get_resource::<super::batch::LocalScripts>();
+        if let Some(error) = batch
+            .filter(|batch| !batch.pending())
+            .and_then(|batch| batch.failure.as_ref())
+        {
+            return Err(error.clone());
+        }
+        if !batch.is_some_and(|batch| batch.pending())
+            && !input.active
+            && !world.resource::<History>().playing_tape()
+        {
+            return Ok(app
+                .world_mut()
+                .remove_resource::<Game>()
+                .expect("headless game")
+                .0);
+        }
+    }
+    let input = app.world().resource::<ScriptInput>();
+    Err(format!(
+        "Script line {} exceeded the headless simulation limit",
+        input.current.line
+    ))
+}
+
+fn make_app(script: Script) -> App {
+    make_app_with_batch(script, Vec::new())
+}
+
+fn make_app_with_batch(script: Script, sources: super::batch::Sources) -> App {
+    let mut app = App::new();
+    let game = MatchState::new(HeroId::Sable);
+    let cadence = Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ));
+    app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, MatchMenu))
+        .insert_state(Screen::Title)
+        .add_message::<CursorMoved>()
+        .add_message::<WindowEvent>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(cadence.timestep()))
+        .insert_resource(cadence)
+        .init_resource::<PlayerInput>()
+        .init_resource::<ClientSettings>()
+        .insert_resource(positions(&game))
+        .insert_resource(ShoulderLook::for_spawn(game.hero.facing.to_array()))
+        .insert_resource(Game(game))
+        .add_plugins((
+            script,
+            ActionRecording,
+            super::batch::LocalScriptPlugin(sources),
+        ))
+        .add_systems(OnEnter(Screen::Playing), shoulder::capture_cursor)
+        .add_systems(
+            PreUpdate,
+            (shoulder::update_look, sample_input)
+                .chain()
+                .after(InputSystems)
+                .run_if(in_state(Screen::Playing))
+                .run_if(accepting_live_input)
+                .run_if(frame_controls)
+                .run_if(can_tick),
+        )
+        .add_systems(
+            FixedUpdate,
+            tick.run_if(in_state(LiveMatch)).run_if(can_tick),
+        );
+    app.world_mut()
+        .spawn((Window::default(), CursorOptions::default(), PrimaryWindow));
+    app.finish();
+    app.cleanup();
+    app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::builtins;
+
+    fn play(source: &str) -> Result<MatchState, String> {
+        run(Script::parse(source, false).unwrap())
+    }
+
+    #[test]
+    fn scripted_wheel_zoom_keeps_moving_shots_on_the_reticle() {
+        use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent, Terrain};
+
+        let mut distances = Vec::new();
+        for steps in [0, 3, 99] {
+            let source = format!(
+                "new game: bot-match|scroll: x=0 y={steps}|mouse delta: x=0 y=38|sleep: 0.3|\
+                 mouse click: left|key: d down|sleep: 0.2|key: d up|sleep: 1"
+            );
+            let mut app = make_app(Script::parse(&source, true).unwrap());
+            let mut aim = None;
+            let mut expected_impact = None;
+            let mut impacted = false;
+            for _ in 0..180 {
+                app.update();
+                let world = app.world();
+                let game = &world.resource::<Game>().0;
+                let look = world.resource::<ShoulderLook>();
+                for event in &game.events {
+                    match *event {
+                        SimEvent::AttackStarted { source, .. }
+                            if source == game.hero.combatant() =>
+                        {
+                            let origin = game.hero.position;
+                            let camera = look.camera(origin, game.shortcut_active());
+                            let focus = origin + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
+                            distances.push(camera.forward().dot(focus - camera.translation));
+                            let contact = crate::aim_at_position(game, origin, look);
+                            assert!(contact.target.is_none());
+                            assert!(
+                                contact.point.distance(origin) < game.hero.definition.attack_range
+                            );
+                            assert!(
+                                (contact.point - camera.translation)
+                                    .cross(*camera.forward())
+                                    .length()
+                                    < 0.001
+                            );
+                            aim = Some((origin, contact.point));
+                        }
+                        SimEvent::AttackReleased { source, position }
+                            if source == game.hero.combatant() =>
+                        {
+                            let (origin, point) = aim.unwrap();
+                            assert!(origin.distance(position) > 0.2);
+                            let bolt = game
+                                .projectile_frames()
+                                .find(|bolt| bolt.team == game.hero.team)
+                                .unwrap();
+                            let direction = Vec3::from_array(bolt.direction);
+                            assert!((point - position).cross(direction).length() < 0.002);
+                            assert!((point - position).dot(direction) > 0.0);
+                            let fraction = Terrain::gale_reach()
+                                .sphere_cast_in_match(
+                                    position.to_array(),
+                                    point.to_array(),
+                                    PROJECTILE_RADIUS,
+                                    game.shortcut_active(),
+                                )
+                                .expect("a bolt aimed at the deck should hit the deck");
+                            expected_impact = Some(position.lerp(point, fraction));
+                        }
+                        SimEvent::ProjectileImpact(impact)
+                            if impact.source == game.hero.combatant() =>
+                        {
+                            let expected = expected_impact.unwrap();
+                            assert!(
+                                impact.center.distance(expected) < 0.02,
+                                "{impact:?}, expected={expected}"
+                            );
+                            impacted = true;
+                        }
+                        _ => {}
+                    }
+                }
+                let script = world.resource::<ScriptInput>();
+                assert!(script.failure.is_none(), "{:?}", script.failure);
+                if !script.active {
+                    break;
+                }
+            }
+            assert!(impacted, "scroll lines: {steps}");
+        }
+        let [wide, middle, close] = distances.as_slice() else {
+            panic!("expected one shot at each zoom, got {distances:?}");
+        };
+        assert!(wide > middle && middle > close);
+        assert!((wide / close - 2.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn bundled_scenarios_use_the_production_script_runtime() {
+        for (name, source) in builtins::ALL {
+            play(source).unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+
+    #[test]
+    fn builtin_lookup_accepts_the_exact_suffix_free_name() {
+        let parse = |name| {
+            let args = crate::screenshots::cli()
+                .try_get_matches_from(["crosswinds", "--script-builtin", name])
+                .unwrap();
+            Script::from_args(&args)
+        };
+        assert!(parse("scout-high-road").is_ok());
+        assert!(parse("scout-high-road.crosswinds-script").is_err());
+        assert!(parse("unknown-scenario").is_err());
+    }
+
+    #[test]
+    fn inline_or_is_not_a_command_delimiter() {
+        let source =
+            "new game: bot-match|assert: player=self: mana: < 1 || >= 340|quit: crosswinds";
+        run(Script::parse(source, true).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn assertion_errors_report_line_tick_and_actual_value() {
+        let error = play("new game: bot-match\n# comment\nassert: player=self: mana: < 1")
+            .err()
+            .unwrap();
+        assert!(error.contains("line 3, tick "), "{error}");
+        assert!(error.contains("mana=340.000"), "{error}");
+    }
+
+    #[test]
+    fn a_check_cannot_read_a_previous_match_from_the_title_screen() {
+        let script = Script::parse(
+            "new game: bot-match\nsleep: 0.5\nassert: player=self: alive",
+            false,
+        )
+        .unwrap();
+        let mut app = make_app(script);
+        for _ in 0..10 {
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Title);
+        for _ in 0..40 {
+            app.update();
+        }
+        let failure = app
+            .world()
+            .resource::<ScriptInput>()
+            .failure
+            .as_deref()
+            .unwrap();
+        assert!(failure.contains("line 3") && failure.contains("requires a match"));
+    }
+
+    #[test]
+    fn every_gameplay_tick_matches_in_timed_fast_and_uncapped_playback() {
+        #[derive(Debug, PartialEq)]
+        struct Tick {
+            time: f32,
+            position: Vec3,
+            facing: Vec3,
+            mana: f32,
+            health: f32,
+            enemy: Vec3,
+            enemy_health: f32,
+            look: ShoulderLook,
+            events: Vec<crosswinds_sim::SimEvent>,
+        }
+
+        #[derive(Default, Resource)]
+        struct Trace(Vec<Tick>);
+
+        fn capture(game: Res<Game>, look: Res<ShoulderLook>, mut trace: ResMut<Trace>) {
+            let game = &game.0;
+            if trace.0.last().is_some_and(|tick| tick.time == game.time) {
+                return;
+            }
+            trace.0.push(Tick {
+                time: game.time,
+                position: game.hero.position,
+                facing: game.hero.facing,
+                mana: game.hero.mana,
+                health: game.hero.health,
+                enemy: game.enemy.position,
+                enemy_health: game.enemy.health,
+                look: look.clone(),
+                events: game.events.clone(),
+            });
+        }
+
+        fn trace(rate: &str) -> (usize, Vec<Tick>) {
+            let source = format!(
+                "new game: bot-match|speed: {rate}|2|wait: player=self: mana: < 335 timeout=2|\
+                 key: w down|mouse delta: x=7 y=3|scroll: x=0 y=3|sleep: 0.13|key: w up|\
+                 mouse click: left|navigate: x=-213.087 y=-90.515 async|\
+                 sleep: 0.5|navigate: wait|assert: player=self: position: x=-213.087 y=-90.515|\
+                 screenshot|quit: crosswinds"
+            );
+            let mut app = make_app(Script::parse(&source, true).unwrap());
+            app.init_resource::<Trace>()
+                .add_systems(FixedUpdate, capture.after(tick).run_if(in_state(LiveMatch)));
+            for frames in 1..2000 {
+                app.update();
+                let input = app.world().resource::<ScriptInput>();
+                assert!(input.failure.is_none(), "{:?}", input.failure);
+                if !input.active {
+                    return (
+                        frames,
+                        app.world_mut().remove_resource::<Trace>().unwrap().0,
+                    );
+                }
+            }
+            panic!("script did not finish");
+        }
+
+        let (normal_frames, normal) = trace("1");
+        let (fast_frames, fast) = trace("8x");
+        let (uncapped_frames, uncapped) = trace("uncapped");
+        assert_eq!(fast, normal);
+        assert_eq!(uncapped, normal);
+        assert!(fast_frames * 3 < normal_frames);
+        assert!(uncapped_frames < fast_frames);
+        assert!(normal.iter().any(|step| step.mana < 335.0));
+        assert!(normal.iter().any(|step| !step.events.is_empty()));
+    }
+
+    #[test]
+    fn pause_and_step_gate_the_production_match_tick() {
+        let script = Script::parse("new game: bot-match\nsleep: 5", false).unwrap();
+        let mut app = make_app(script);
+        for _ in 0..20 {
+            app.update();
+        }
+        let initial = app.world().resource::<Game>().0.time;
+        assert!(initial > 0.0);
+        app.world_mut().resource_mut::<ScriptInput>().paused = true;
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Game>().0.time, initial);
+        app.world_mut().resource_mut::<ScriptInput>().request_step();
+        app.update();
+        let stepped = app.world().resource::<Game>().0.time;
+        assert!((stepped - initial - crosswinds_sim::MATCH_TICK_SECONDS).abs() < 1e-5);
+        app.update();
+        assert_eq!(app.world().resource::<Game>().0.time, stepped);
+    }
+
+    #[test]
+    fn a_wait_times_out_in_simulation_time_and_stops_the_script() {
+        let error =
+            play("new game: bot-match\nwait: player death timeout=0.5\nassert: player=self: dead")
+                .err()
+                .unwrap();
+        assert!(error.contains("line 2, tick "), "{error}");
+        assert!(
+            error.contains("observed Player id=") && error.contains("alive"),
+            "{error}"
+        );
+    }
+}

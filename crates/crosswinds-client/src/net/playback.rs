@@ -33,6 +33,7 @@ pub(crate) struct Playback {
     pending_events: VecDeque<MatchEvent>,
     last_event: Option<(u64, u16)>,
     predicted_cast: Option<(u32, AbilitySlot, u64)>,
+    presented_tick: f64,
 }
 
 impl Playback {
@@ -55,6 +56,7 @@ impl Playback {
             queued_actions: VecDeque::new(),
             pending_events: VecDeque::new(),
             predicted_cast: None,
+            presented_tick: 0.0,
         }
     }
 
@@ -89,12 +91,22 @@ impl Playback {
         if snapshot.match_id != self.id || snapshot.tick <= newest.tick {
             return;
         }
+        let rate_changed = snapshot.simulation_rate != newest.simulation_rate;
+        let control_changed =
+            (snapshot.scripted_seats ^ newest.scripted_seats) & (1 << self.player.0) != 0;
+        if rate_changed || control_changed {
+            self.last_submitted_tick = None;
+            self.submitted.clear();
+            self.predicted_cast = None;
+        }
         if let Some(last) = snapshot.last_input {
             self.submitted
                 .retain(|frame| matches!(frame.sequence.wrapping_sub(last), 1..=0x7fff_ffff));
         }
-        self.submitted
-            .retain(|frame| snapshot.tick.saturating_sub(frame.tick) <= 12);
+        self.submitted.retain(|frame| {
+            snapshot.tick.saturating_sub(frame.tick)
+                <= (12.0 * snapshot.simulation_rate.max(1.0)) as u64
+        });
         for event in &snapshot.events {
             let id = (event.tick, event.ordinal);
             if self.last_event.is_none_or(|last| id > last) {
@@ -125,8 +137,11 @@ impl Playback {
     }
 
     fn estimated_server_tick(&self, now: f64) -> f64 {
-        self.snapshots.back().expect("baseline").tick as f64
-            + (now - self.received).max(0.0) * f64::from(MATCH_TICK_HZ)
+        let latest = self.snapshots.back().expect("baseline");
+        latest.tick as f64
+            + (now - self.received).max(0.0)
+                * f64::from(MATCH_TICK_HZ)
+                * f64::from(latest.simulation_rate)
     }
 
     fn make_input(
@@ -137,7 +152,13 @@ impl Playback {
         now: f64,
     ) -> Option<InputFrame> {
         let newest = self.snapshots.back().expect("baseline");
-        let tick = self.estimated_server_tick(now) as u64 + INPUT_LEAD;
+        if newest.scripted_seats & (1 << self.player.0) != 0 {
+            input.pending.clear();
+            self.queued_actions.clear();
+            return None;
+        }
+        let lead = (INPUT_LEAD as f32 * newest.simulation_rate.max(1.0)).ceil() as u64;
+        let tick = self.estimated_server_tick(now) as u64 + lead;
         let forward = if active && input.facing.length_squared() > 0.99 {
             input.facing
         } else {
@@ -216,10 +237,17 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
-        let target = (self.estimated_server_tick(now) - DISPLAY_DELAY).clamp(
+        if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
+            game.set_replica_objectives(&newest.objectives);
+        }
+        let target = (self.estimated_server_tick(now)
+            - DISPLAY_DELAY * f64::from(newest.simulation_rate.max(1.0)))
+        .max(self.presented_tick)
+        .clamp(
             self.snapshots.front().expect("baseline").tick as f64,
             newest.tick as f64,
         );
+        self.presented_tick = target;
         let before = self
             .snapshots
             .iter()
@@ -243,27 +271,37 @@ impl Playback {
             let map = Terrain::gale_reach();
             let current_bridge =
                 matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
-            for frame in &self.submitted {
-                let bridge = if frame.tick < newest.bridge_effective_tick {
-                    self.snapshots
-                        .iter()
-                        .rfind(|snapshot| snapshot.tick <= frame.tick)
-                        .map_or(!current_bridge, |snapshot| {
-                            matches!(
-                                snapshot.anchor,
-                                crosswinds_protocol::AnchorFrame::Open { .. }
-                            )
-                        })
+            let stride = newest.simulation_rate.max(1.0).ceil() as u64;
+            let mut frames = self.submitted.iter().peekable();
+            while let Some(frame) = frames.next() {
+                let (start, end) = if stride == 1 {
+                    (frame.tick, frame.tick + 1)
                 } else {
-                    current_bridge
+                    let end = frames.peek().map_or(frame.tick + stride, |next| next.tick);
+                    (frame.tick.max(newest.tick + 1), end)
                 };
-                hero.position = map.predict_hero_movement(
-                    hero.position,
-                    [frame.movement[0], 0.0, frame.movement[1]].into(),
-                    MATCH_TICK_SECONDS,
-                    local.speed_multiplier,
-                    bridge,
-                );
+                for tick in start..end.min(frame.tick + 9 * stride) {
+                    let bridge = if tick < newest.bridge_effective_tick {
+                        self.snapshots
+                            .iter()
+                            .rfind(|snapshot| snapshot.tick <= tick)
+                            .map_or(!current_bridge, |snapshot| {
+                                matches!(
+                                    snapshot.anchor,
+                                    crosswinds_protocol::AnchorFrame::Open { .. }
+                                )
+                            })
+                    } else {
+                        current_bridge
+                    };
+                    hero.position = map.predict_hero_movement(
+                        hero.position,
+                        [frame.movement[0], 0.0, frame.movement[1]].into(),
+                        MATCH_TICK_SECONDS,
+                        local.speed_multiplier,
+                        bridge,
+                    );
+                }
             }
         }
         if hero.cast.is_none()
@@ -585,6 +623,7 @@ pub(super) fn advance(
     time: Res<Time<Real>>,
     frames: Option<Res<MatchFrames>>,
     mut links: Query<&mut MessageSender<InputFrame>, With<Connected>>,
+    mut history: Option<ResMut<crate::action_recording::History>>,
 ) {
     if !matches!(
         online.roster.as_ref().map(|room| room.phase),
@@ -603,7 +642,17 @@ pub(super) fn advance(
     };
     let now = time.elapsed_secs_f64();
     let active = *screen.get() == Screen::Playing;
-    if let Some(frame) = round.make_input(&game.0, &mut input, active, now) {
+    let frame = round.make_input(&game.0, &mut input, active, now);
+    if let Some(history) = &mut history
+        && let Some(snapshot) = round.snapshots.back()
+    {
+        history.observe_online(
+            snapshot,
+            round.player,
+            frame.as_ref().map(|frame| frame.tick),
+        );
+    }
+    if let Some(frame) = frame {
         let redundancy = round.submitted.iter().rev().skip(1).take(2);
         for input in redundancy {
             sender.send::<InputChannel>(*input);
@@ -628,6 +677,26 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn accelerated_snapshots_keep_manual_input_for_uncontrolled_seats() {
+        let mut snapshot = world(120);
+        snapshot.simulation_rate = 8.0;
+        snapshot.scripted_seats = 1;
+        let mut scripted = Playback::new(snapshot.clone(), PlayerId(0), 1.0);
+        let mut manual = Playback::new(snapshot, PlayerId(5), 1.0);
+        let game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput::default();
+        assert!(scripted.make_input(&game, &mut input, true, 1.0).is_none());
+        let frame = manual.make_input(&game, &mut input, true, 1.0).unwrap();
+        assert_eq!(frame.tick, 160);
+        assert!((manual.estimated_server_tick(1.25) - 240.0).abs() < 0.001);
+        let mut reset = world(145);
+        reset.simulation_rate = 1.0;
+        manual.push(reset, 1.28);
+        let frame = manual.make_input(&game, &mut input, true, 1.28).unwrap();
+        assert_eq!(frame.tick, 150);
+    }
 
     fn world(tick: u64) -> Snapshot {
         let map = Terrain::gale_reach();
@@ -659,8 +728,11 @@ mod tests {
             cast: None,
         };
         Snapshot {
+            objectives: Vec::new(),
             match_id: MatchId(1),
             tick,
+            simulation_rate: 1.0,
+            scripted_seats: 0,
             time: tick as f32 * MATCH_TICK_SECONDS,
             last_input: None,
             heroes: vec![
@@ -681,6 +753,39 @@ mod tests {
             shockwaves: Vec::new(),
             events: Vec::new(),
         }
+    }
+
+    #[test]
+    fn campaign_action_history_deduplicates_events_and_omits_unseen_players() {
+        let mut history = crate::action_recording::History::default();
+        let local = PlayerId(0);
+        let enemy = PlayerId(5);
+        history.observe_online(&world(100), local, None);
+        let mut visible = world(103);
+        visible.heroes[1].position[0] += 1.0;
+        visible.events.push(MatchEvent {
+            tick: 102,
+            ordinal: 0,
+            effect: GameplayEvent::Attack {
+                source: NetEntityId::Hero(enemy),
+                team: Team::Gale,
+                position: visible.heroes[1].position,
+            },
+        });
+        history.observe_online(&visible, local, None);
+        history.observe_online(&visible, local, None);
+        assert_eq!(history.rows[&enemy.0].len(), 2);
+        assert!(
+            history.rows[&enemy.0]
+                .iter()
+                .any(|row| row.contains("Tick 102  Basic attack"))
+        );
+        let mut hidden = world(106);
+        hidden.heroes[1].vitals = None;
+        hidden.events = visible.events;
+        hidden.events[0].tick = 105;
+        history.observe_online(&hidden, local, None);
+        assert_eq!(history.rows[&enemy.0].len(), 2);
     }
 
     #[test]
@@ -719,6 +824,48 @@ mod tests {
             map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
         );
         assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn accelerated_prediction_replays_each_simulation_tick() {
+        let mut baseline = world(100);
+        baseline.simulation_rate = 8.0;
+        let start = baseline.heroes[0].position.into();
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        playback.present(&mut game, 0.0);
+        let expected = (0..8).fold(start, |position, _| {
+            Terrain::gale_reach().predict_hero_movement(
+                position,
+                [1.0, 0.0, 0.0].into(),
+                MATCH_TICK_SECONDS,
+                1.0,
+                false,
+            )
+        });
+        assert_eq!(game.hero.position, expected);
+
+        let reset = world(108);
+        playback.push(reset, 1.0);
+        assert!(playback.submitted.is_empty());
+        playback.make_input(&game, &mut input, true, 1.0).unwrap();
+        playback.present(&mut game, 1.0);
+        assert_eq!(
+            game.hero.position,
+            Terrain::gale_reach().predict_hero_movement(
+                start,
+                [1.0, 0.0, 0.0].into(),
+                MATCH_TICK_SECONDS,
+                1.0,
+                false,
+            )
+        );
     }
 
     #[test]

@@ -4,7 +4,10 @@ use crosswinds_protocol::{
     Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomRoster, ServerTick,
     TEAM_SIZE, Team,
 };
-use crosswinds_sim::{HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent};
+use crosswinds_sim::{
+    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
+    script::{ScriptBatch, ScriptExit, Speed},
+};
 
 use crate::{lobby::SEAT_COUNT, replication};
 
@@ -15,6 +18,9 @@ pub(crate) struct LiveRound {
     pub sim: MatchState,
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<MatchEvent>,
+    script: Option<(PlayerId, ScriptBatch)>,
+    pub script_rate: f64,
+    pub script_feedback: Vec<(PlayerId, String, ScriptExit)>,
     pending_casts: [Option<u32>; SEAT_COUNT],
 }
 
@@ -31,7 +37,51 @@ impl LiveRound {
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
+            script: None,
+            script_rate: 1.0,
+            script_feedback: Vec::new(),
         }
+    }
+
+    pub fn start_script(
+        &mut self,
+        player: PlayerId,
+        sources: &[(i8, String)],
+        viewport: [u16; 2],
+    ) -> Result<(), String> {
+        if !cfg!(debug_assertions) {
+            return Err("Online scripts require a debug server".into());
+        }
+        if self.script.is_some() {
+            return Err("This match already has a running script batch".into());
+        }
+        let batch = ScriptBatch::compile(&self.sim, player.into(), sources, viewport, true)?;
+        self.script = Some((player, batch));
+        Ok(())
+    }
+
+    pub fn script_owner(&self) -> Option<PlayerId> {
+        self.script.as_ref().map(|(player, _)| *player)
+    }
+
+    pub fn scripted_seats(&self) -> u16 {
+        self.script.as_ref().map_or(0, |(_, scripts)| {
+            (0..SEAT_COUNT).fold(0, |mask, index| {
+                mask | (u16::from(scripts.controls(PlayerId(index as u8).into())) << index)
+            })
+        })
+    }
+
+    pub fn end_script(&mut self, message: String, apply_exit: bool) {
+        if let Some((owner, batch)) = self.script.take() {
+            let exit = if apply_exit {
+                batch.requested_exit()
+            } else {
+                ScriptExit::None
+            };
+            self.script_feedback.push((owner, message, exit));
+        }
+        self.script_rate = 1.0;
     }
 
     pub fn step(
@@ -40,7 +90,34 @@ impl LiveRound {
         inputs: [Option<InputFrame>; SEAT_COUNT],
     ) -> Option<Team> {
         let mut commands = Vec::with_capacity(SEAT_COUNT * 5);
+        let mut scripted = self.scripted_seats();
+        let previous_rate = self.script_rate;
+        if let Some((submitter, mut scripts)) = self.script.take() {
+            let step = scripts.step(&self.sim);
+            for (actor, _) in &step.commands {
+                scripted |= 1 << actor.0;
+                self.sim.take_control_from_bot(*actor);
+            }
+            if let Some(Speed::Timed(rate)) = step.speed {
+                self.script_rate = rate;
+            }
+            commands.extend(step.commands);
+            for error in step.errors {
+                self.script_feedback
+                    .push((submitter, error, ScriptExit::None));
+            }
+            if step.finished {
+                self.script_rate = 1.0;
+                self.script_feedback
+                    .push((submitter, "Server script finished".into(), step.exit));
+            } else {
+                self.script = Some((submitter, scripts));
+            }
+        }
         for (i, input) in inputs.iter().enumerate() {
+            if scripted & (1 << i) != 0 {
+                continue;
+            }
             let Some(input) = input else { continue };
             let player = PlayerId(i as u8);
             let id = player.into();
@@ -82,8 +159,9 @@ impl LiveRound {
             }
         }
         let outcomes = self.sim.step_campaign(commands);
-        self.events
-            .retain(|event| tick - event.tick <= EVENT_HISTORY);
+        self.events.retain(|event| {
+            tick - event.tick <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
+        });
         let mut effects = Vec::new();
         for event in &self.sim.events {
             match *event {
@@ -109,7 +187,8 @@ impl LiveRound {
         }
         for (id, command, accepted) in outcomes {
             let i = usize::from(id.0);
-            if matches!(command, MatchCommand::Cast { .. })
+            if scripted & (1 << i) == 0
+                && matches!(command, MatchCommand::Cast { .. })
                 && let Some(InputFrame {
                     sequence,
                     action: Some(Action::Cast(slot)),

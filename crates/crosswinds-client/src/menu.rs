@@ -6,7 +6,9 @@ use bevy::{
 };
 use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
-use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, positions, shoulder};
+use crate::view_transition::{SlideXyAligned, ViewAnimation, ViewTransition, ViewTransitions};
+use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
+use crate::{hero_picker, ui_style as style};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(crate) enum Screen {
@@ -16,11 +18,16 @@ pub(crate) enum Screen {
     Title,
     TitleSettings,
     Heroes,
+    CampaignQueue,
     OnlineRoom,
     OnlineLoading,
     Playing,
     EscMenu,
+    LeaveConfirm,
     MatchSettings,
+    DebugTitle,
+    DebugMatch,
+    DebugResults,
     Results,
 }
 
@@ -28,7 +35,12 @@ impl Screen {
     pub(crate) fn match_is_live(self) -> bool {
         matches!(
             self,
-            Self::Playing | Self::EscMenu | Self::MatchSettings | Self::OnlineLoading
+            Self::Playing
+                | Self::EscMenu
+                | Self::LeaveConfirm
+                | Self::MatchSettings
+                | Self::DebugMatch
+                | Self::OnlineLoading
         )
     }
 }
@@ -51,24 +63,35 @@ enum Action {
     Online,
     Title,
     Play(HeroId),
+    Try(HeroId),
     OpenEscMenu,
+    Debug,
     Resume,
     Rematch,
+    QueueAgain,
     Settings,
     ExitCrosswinds,
+    CancelLeave,
+    ConfirmLeave,
 }
 
 impl Action {
     fn destination(self, screen: Screen) -> Screen {
         match self {
             Self::Heroes => Screen::Heroes,
-            Self::Online => Screen::OnlineRoom,
+            Self::Online => Screen::CampaignQueue,
+            Self::QueueAgain => Screen::CampaignQueue,
             Self::Title => Screen::Title,
-            Self::Play(_) | Self::Resume | Self::Rematch => Screen::Playing,
+            Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
+            Self::Debug if screen == Screen::Title => Screen::DebugTitle,
+            Self::Debug if screen == Screen::Results => Screen::DebugResults,
+            Self::Debug => Screen::DebugMatch,
             Self::Settings if screen == Screen::EscMenu => Screen::MatchSettings,
             Self::Settings => Screen::TitleSettings,
             Self::ExitCrosswinds => screen,
+            Self::CancelLeave => Screen::EscMenu,
+            Self::ConfirmLeave => Screen::Title,
         }
     }
 }
@@ -99,8 +122,8 @@ const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
 #[derive(Component)]
 struct Overlay;
 
-pub(crate) const MATCH_MENU_PANEL: Color = Color::srgba(0.025, 0.065, 0.09, 0.70);
-pub(crate) const MATCH_MENU_VEIL: Color = Color::srgba(0.02, 0.05, 0.08, 0.24);
+#[derive(Default, Resource)]
+struct LeaveRequest(Option<Action>);
 
 pub(crate) struct MatchMenu;
 
@@ -108,16 +131,20 @@ impl Plugin for MatchMenu {
     fn build(&self, app: &mut App) {
         app.init_state::<Screen>()
             .add_computed_state::<LiveMatch>()
+            .add_plugins(ViewTransitions)
+            .init_resource::<LeaveRequest>()
             .add_systems(OnEnter(Screen::Loading), show_menu)
             .add_systems(OnEnter(Screen::LoadFailed), show_menu)
             .add_systems(OnEnter(Screen::Title), show_menu)
             .add_systems(OnEnter(Screen::Heroes), show_menu)
             .add_systems(OnEnter(Screen::EscMenu), show_menu)
+            .add_systems(OnEnter(Screen::LeaveConfirm), show_menu)
             .add_systems(OnEnter(Screen::Results), show_menu)
             .add_systems(OnExit(Screen::Title), clear_menu)
             .add_systems(OnExit(Screen::Loading), clear_menu)
             .add_systems(OnExit(Screen::Heroes), clear_menu)
             .add_systems(OnExit(Screen::EscMenu), clear_menu)
+            .add_systems(OnExit(Screen::LeaveConfirm), clear_menu)
             .add_systems(OnExit(Screen::Results), clear_menu)
             .add_systems(OnExit(Screen::Playing), suspend_controls)
             .add_systems(Update, menu_input);
@@ -129,6 +156,8 @@ fn show_menu(
     screen: Res<State<Screen>>,
     game: Res<Game>,
     online: Option<Res<crate::net::Online>>,
+    assets: Option<Res<AssetServer>>,
+    leave: Res<LeaveRequest>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -138,30 +167,63 @@ fn show_menu(
             "Gale Reach could not load. Restart to try again.",
         ),
         Screen::Title => {
-            actions.push((Action::Heroes, "Enter", "Play offline".to_owned()));
-            actions.push((Action::Online, "", "Online Campaign".into()));
+            actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
+            actions.push((Action::Online, "C", "Campaign".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
-            ("Crosswinds", "Gale Reach")
+            ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
                 let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
                 actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
+                let name = hero
+                    .name
+                    .split_once(',')
+                    .map_or(hero.name.as_str(), |(name, _)| name);
+                actions.push((Action::Try(hero.id), "", format!("Try {name}")));
             }
             actions.push((Action::Title, "Esc", "Back".into()));
             ("Choose a hero", "Lead Tide on Gale Reach.")
         }
         Screen::EscMenu => {
-            actions.push((Action::Resume, "Esc", "Back to game".into()));
+            actions.push((Action::Resume, "Esc", "Resume".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             actions.push((Action::Title, "", "Exit match".into()));
             actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
-            ("Match menu", "")
+            ("Match menu", "Match is live")
         }
-        Screen::TitleSettings | Screen::MatchSettings => return,
+        Screen::LeaveConfirm => {
+            let quitting = matches!(leave.0, Some(Action::ExitCrosswinds));
+            actions.push((Action::CancelLeave, "Esc", "Stay in match".into()));
+            actions.push((
+                Action::ConfirmLeave,
+                "",
+                if quitting {
+                    "Quit Crosswinds"
+                } else {
+                    "Leave match"
+                }
+                .into(),
+            ));
+            ("Leave this match?", "The other players will keep playing.")
+        }
+        Screen::TitleSettings
+        | Screen::MatchSettings
+        | Screen::DebugTitle
+        | Screen::DebugMatch
+        | Screen::DebugResults => {
+            return;
+        }
         Screen::Results => {
-            if online.is_some_and(|session| session.round.is_some()) {
-                actions.push((Action::Rematch, "R", "Return to room".into()));
+            if online
+                .as_ref()
+                .is_some_and(|session| session.round.is_some())
+            {
+                if online.as_ref().is_some_and(|session| session.managed) {
+                    actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                } else {
+                    actions.push((Action::Rematch, "R", "Return to room".into()));
+                }
                 actions.push((Action::Title, "", "Exit match".into()));
             } else {
                 actions.push((Action::Rematch, "R", "Play again".into()));
@@ -173,9 +235,23 @@ fn show_menu(
                 MatchOutcome::InProgress => return,
             }
         }
-        Screen::Playing | Screen::OnlineRoom | Screen::OnlineLoading => return,
+        Screen::Playing | Screen::CampaignQueue | Screen::OnlineRoom | Screen::OnlineLoading => {
+            return;
+        }
     };
-    let esc_menu = *screen.get() == Screen::EscMenu;
+    let contents = |panel: &mut ChildSpawnerCommands| {
+        let result = (*screen.get() == Screen::Results).then(|| {
+            (
+                &game.0,
+                online.as_ref().and_then(|online| online.round.as_ref()),
+            )
+        });
+        draw_menu(panel, heading, detail, actions, assets.as_deref(), result)
+    };
+    if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
+        modal::spawn(&mut commands, Overlay, 430.0, contents);
+        return;
+    }
     let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
@@ -186,112 +262,155 @@ fn show_menu(
     commands
         .spawn((
             Overlay,
+            style::FocusScope,
             GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: if esc_menu {
-                    JustifyContent::Center
-                } else {
-                    JustifyContent::Start
-                },
+                justify_content: JustifyContent::Start,
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
-            BackgroundColor(if esc_menu {
-                MATCH_MENU_VEIL
-            } else {
-                Color::srgba(0.02, 0.05, 0.08, veil)
-            }),
+            BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
             root.spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(430.0),
+                    max_width: Val::Px(
+                        if matches!(screen.get(), Screen::Heroes | Screen::Results) {
+                            920.0
+                        } else {
+                            430.0
+                        },
+                    ),
+                    max_height: Val::Percent(100.0),
+                    overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
                     padding: UiRect::all(Val::Px(22.0)),
+                    border_radius: BorderRadius::all(Val::Px(20.0)),
                     ..default()
                 },
-                BackgroundColor(if esc_menu {
-                    MATCH_MENU_PANEL
-                } else {
-                    Color::srgb(0.035, 0.105, 0.15)
-                }),
+                BackgroundColor(style::PANEL),
+                hero_picker::ScrollPanel,
             ))
-            .with_children(|panel| {
-                panel.spawn((
-                    Text::new(heading),
-                    TextFont {
-                        font_size: FontSize::Px(34.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.82, 0.96, 1.0)),
-                ));
-                if !detail.is_empty() {
-                    panel.spawn((
-                        Text::new(detail),
-                        TextFont {
-                            font_size: FontSize::Px(15.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.64, 0.81, 0.87)),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(7.0)),
-                            ..default()
-                        },
-                    ));
-                }
-                for (action, key, label) in actions {
-                    panel
-                        .spawn((
-                            Button,
-                            Hovered::default(),
-                            action,
-                            Node {
-                                min_height: Val::Px(35.0),
-                                padding: UiRect::horizontal(Val::Px(11.0)),
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::SpaceBetween,
-                                ..default()
-                            },
-                            BackgroundColor(button_color(false, false)),
-                        ))
-                        .with_children(|row| {
-                            row.spawn((
-                                Text::new(label),
-                                TextFont {
-                                    font_size: FontSize::Px(17.0),
-                                    ..default()
-                                },
-                            ));
-                            if !key.is_empty() {
-                                row.spawn((
-                                    Text::new(key),
-                                    TextFont {
-                                        font_size: FontSize::Px(14.0),
-                                        ..default()
-                                    },
-                                    TextColor(Color::srgb(0.65, 0.88, 0.95)),
-                                ));
-                            }
-                        });
-                }
-            });
+            .with_children(contents);
         });
 }
 
-fn button_color(hovered: bool, pressed: bool) -> Color {
-    if pressed {
-        Color::srgb(0.16, 0.32, 0.39)
-    } else if hovered {
-        Color::srgb(0.11, 0.25, 0.32)
-    } else {
-        Color::srgb(0.08, 0.17, 0.22)
+fn draw_menu(
+    panel: &mut ChildSpawnerCommands,
+    heading: &str,
+    detail: &str,
+    actions: Vec<(Action, &str, String)>,
+    assets: Option<&AssetServer>,
+    result: Option<(&MatchState, Option<&crate::net::Playback>)>,
+) {
+    panel.spawn((
+        Text::new(heading),
+        style::heading(38.0),
+        TextColor(style::CREAM),
+    ));
+    if !detail.is_empty() {
+        panel.spawn((
+            Text::new(detail),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..default()
+            },
+            TextColor(style::MUTED),
+            Node {
+                margin: UiRect::bottom(Val::Px(7.0)),
+                ..default()
+            },
+        ));
     }
+    if let Some((game, round)) = result {
+        crate::debrief::draw(panel, game, round);
+    }
+    if actions
+        .iter()
+        .any(|(action, _, _)| matches!(action, Action::Play(_)))
+    {
+        panel.spawn(hero_picker::list()).with_children(|cards| {
+            for (action, key, _) in &actions {
+                if let Action::Play(id) = action
+                    && let Some(hero) = HeroDefinition::roster().iter().find(|hero| hero.id == *id)
+                {
+                    hero_picker::card(cards, hero, assets, *action, key);
+                }
+            }
+        });
+    }
+    let (practice, actions): (Vec<_>, Vec<_>) = actions
+        .into_iter()
+        .filter(|(action, _, _)| !matches!(action, Action::Play(_)))
+        .partition(|(action, _, _)| matches!(action, Action::Try(_)));
+    if !practice.is_empty() {
+        panel.spawn(hero_picker::list()).with_children(|row| {
+            for (action, key, label) in practice {
+                menu_button(row, action, key, label);
+            }
+        });
+    }
+    for (action, key, label) in actions {
+        menu_button(panel, action, key, label);
+    }
+}
+
+fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, label: String) {
+    let primary = matches!(
+        action,
+        Action::Heroes
+            | Action::Resume
+            | Action::QueueAgain
+            | Action::Rematch
+            | Action::CancelLeave
+    );
+    let ink = if primary { style::INK } else { style::CREAM };
+    panel
+        .spawn((
+            Button,
+            Hovered::default(),
+            action,
+            Node {
+                min_height: Val::Px(35.0),
+                flex_grow: if matches!(action, Action::Try(_)) {
+                    1.0
+                } else {
+                    0.0
+                },
+                padding: UiRect::horizontal(Val::Px(11.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                border_radius: BorderRadius::all(Val::Px(8.0)),
+                ..default()
+            },
+            BackgroundColor(style::control_color(primary, false)),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                Text::new(label),
+                TextColor(ink),
+                TextFont {
+                    font_size: FontSize::Px(17.0),
+                    ..default()
+                },
+            ));
+            if !key.is_empty() {
+                row.spawn((
+                    Text::new(key),
+                    TextFont {
+                        font_size: FontSize::Px(14.0),
+                        ..default()
+                    },
+                    TextColor(ink),
+                ));
+            }
+        });
 }
 
 fn clear_menu(mut commands: Commands, roots: Query<Entity, With<Overlay>>) {
@@ -320,13 +439,18 @@ type MenuButtons<'w, 's> = Query<
         Option<Ref<'static, Pressed>>,
         &'static Action,
         &'static mut BackgroundColor,
+        Option<&'static mut BorderColor>,
     ),
 >;
 
 fn menu_input(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
-    mut next: ResMut<NextState<Screen>>,
+    (mut next, mut fade, mut leave): (
+        ResMut<NextState<Screen>>,
+        ResMut<ViewTransition>,
+        ResMut<LeaveRequest>,
+    ),
     (mut game, mut look, mut previous): (
         ResMut<Game>,
         ResMut<ShoulderLook>,
@@ -334,32 +458,91 @@ fn menu_input(
     ),
     mut exit: MessageWriter<AppExit>,
     mut buttons: MenuButtons,
-    mut online: Option<ResMut<crate::net::Online>>,
+    (mut online, mut queue, mut practice): (
+        Option<ResMut<crate::net::Online>>,
+        Option<ResMut<crate::campaign_queue::Queue>>,
+        Option<ResMut<crate::practice::PracticeSession>>,
+    ),
 ) {
+    if fade.blocks_input() {
+        return;
+    }
     let mut click = None;
-    for (hovered, pressed, &action, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(button_color(
-            hovered.get(),
-            pressed.is_some(),
+    for (hovered, pressed, &action, mut color, border) in &mut buttons {
+        let active = hovered.get() || pressed.is_some();
+        if let Some(mut border) = border {
+            border.set_if_neq(BorderColor::all(if active {
+                style::PINK
+            } else {
+                style::RULE
+            }));
+        }
+        color.set_if_neq(BackgroundColor(style::control_color(
+            matches!(
+                action,
+                Action::Heroes
+                    | Action::Resume
+                    | Action::QueueAgain
+                    | Action::Rematch
+                    | Action::CancelLeave
+            ),
+            active,
         )));
         if pressed.is_some_and(|state| state.is_added()) {
             click = Some(action);
         }
     }
     let action = click.or_else(|| keyboard_action(*screen.get(), &keys));
-    let Some(action) = action else {
+    let Some(mut action) = action else {
         return;
     };
+    let managed_result = *screen.get() == Screen::Results
+        && online
+            .as_ref()
+            .is_some_and(|session| session.managed && session.round.is_some());
+    if managed_result && matches!(action, Action::Rematch) {
+        action = Action::QueueAgain;
+    }
+    if needs_leave_confirmation(
+        *screen.get(),
+        online
+            .as_ref()
+            .is_some_and(|session| session.round.is_some()),
+        action,
+    ) {
+        leave.0 = Some(if matches!(action, Action::ExitCrosswinds) {
+            action
+        } else {
+            Action::Title
+        });
+        next.set(Screen::LeaveConfirm);
+        return;
+    }
+    if matches!(action, Action::ConfirmLeave) {
+        action = leave.0.take().unwrap_or(Action::CancelLeave);
+    } else if matches!(action, Action::CancelLeave) {
+        leave.0 = None;
+    }
     match action {
         Action::ExitCrosswinds => {
             exit.write(AppExit::Success);
             return;
         }
         Action::Play(hero) => reset_bot_match(hero, &mut game, &mut look, &mut previous),
-        Action::Title => {
+        Action::Try(hero) => {
+            if let Some(practice) = &mut practice {
+                practice.begin(hero, &mut game);
+                *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+                *previous = positions(&game.0);
+            }
+        }
+        Action::Title | Action::QueueAgain => {
             if let Some(session) = &mut online
                 && session.round.is_some()
             {
+                if managed_result && let Some(queue) = &mut queue {
+                    queue.finish_assignment(matches!(action, Action::QueueAgain));
+                }
                 session.leave();
             }
         }
@@ -369,7 +552,9 @@ fn menu_input(
                     .as_ref()
                     .is_some_and(|session| session.round.is_some()) =>
         {
-            if let Some(session) = &mut online {
+            if let Some(session) = &mut online
+                && !session.managed
+            {
                 session
                     .outgoing
                     .push(crosswinds_protocol::ClientRoomMessage::ReturnToRoom);
@@ -383,7 +568,33 @@ fn menu_input(
         }
         _ => {}
     }
-    next.set(action.destination(*screen.get()));
+    let target = action.destination(*screen.get());
+    match (*screen.get(), target) {
+        (Screen::Title, Screen::Heroes | Screen::CampaignQueue) => {
+            fade.go_with(
+                target,
+                ViewAnimation::FadeAndSlide(SlideXyAligned::from_turns(0.5)),
+            );
+        }
+        (Screen::Heroes, Screen::Title) => {
+            fade.go_with(
+                target,
+                ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0)),
+            );
+        }
+        (Screen::Heroes | Screen::Results, _)
+        | (Screen::EscMenu | Screen::LeaveConfirm, Screen::Title) => fade.go(target),
+        _ => next.set(target),
+    }
+}
+
+fn needs_leave_confirmation(screen: Screen, connected: bool, action: Action) -> bool {
+    connected
+        && screen == Screen::EscMenu
+        && matches!(
+            action,
+            Action::Title | Action::Heroes | Action::ExitCrosswinds
+        )
 }
 
 fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action> {
@@ -391,18 +602,36 @@ fn keyboard_action(screen: Screen, keys: &ButtonInput<KeyCode>) -> Option<Action
 }
 
 pub(crate) fn keyboard_destination(screen: Screen, key: KeyCode) -> Screen {
+    if cfg!(debug_assertions) && key == KeyCode::Backquote {
+        match screen {
+            Screen::DebugTitle => return Screen::Title,
+            Screen::DebugMatch => return Screen::Playing,
+            Screen::DebugResults => return Screen::Results,
+            _ => {}
+        }
+    }
     action_for_key(screen, |candidate| candidate == key)
         .map_or(screen, |action| action.destination(screen))
 }
 
 fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<Action> {
     match screen {
+        Screen::Title | Screen::Playing | Screen::Results
+            if cfg!(debug_assertions) && pressed(KeyCode::Backquote) =>
+        {
+            Some(Action::Debug)
+        }
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
+        Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
         | Screen::LoadFailed
         | Screen::TitleSettings
         | Screen::MatchSettings
+        | Screen::CampaignQueue
+        | Screen::DebugTitle
+        | Screen::DebugMatch
+        | Screen::DebugResults
         | Screen::OnlineRoom
         | Screen::OnlineLoading => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
@@ -412,6 +641,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
             .find_map(|((key, _), hero)| pressed(key).then_some(Action::Play(hero.id))),
         Screen::Playing => pressed(KeyCode::Escape).then_some(Action::OpenEscMenu),
         Screen::EscMenu if pressed(KeyCode::Escape) => Some(Action::Resume),
+        Screen::LeaveConfirm => pressed(KeyCode::Escape).then_some(Action::CancelLeave),
         Screen::Results if pressed(KeyCode::KeyR) => Some(Action::Rematch),
         Screen::EscMenu | Screen::Results => pressed(KeyCode::KeyH).then_some(Action::Heroes),
     }
@@ -433,6 +663,10 @@ mod tests {
             keyboard_action(Screen::Title, &keys),
             Some(Action::Heroes)
         ));
+        assert_eq!(
+            keyboard_destination(Screen::Title, KeyCode::KeyC),
+            Screen::CampaignQueue
+        );
     }
 
     #[test]
@@ -443,6 +677,9 @@ mod tests {
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
         app.add_plugins((MinimalPlugins, StatesPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(17),
+            ))
             .init_resource::<crate::settings::ClientSettings>()
             .insert_resource(positions(&initial))
             .insert_resource(Game(initial))
@@ -473,6 +710,9 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .reset_all();
             app.update();
+            while app.world().resource::<ViewTransition>().blocks_input() {
+                app.update();
+            }
         };
         let screen = |app: &App| *app.world().resource::<State<Screen>>().get();
         assert_eq!(screen(&app), Screen::Title);
@@ -579,6 +819,9 @@ mod tests {
             app.world_mut().entity_mut(button).insert(Pressed);
             app.update();
             app.update();
+            while app.world().resource::<ViewTransition>().blocks_input() {
+                app.update();
+            }
         };
         press(&mut app, KeyCode::Escape);
         click(&mut app, |action| matches!(action, Action::Resume));
@@ -595,6 +838,35 @@ mod tests {
             exits
                 .read(app.world().resource::<Messages<AppExit>>())
                 .any(|exit| *exit == AppExit::Success)
+        );
+    }
+
+    #[test]
+    fn leaving_an_online_match_requires_confirmation_and_keeps_the_match_live() {
+        assert!(needs_leave_confirmation(
+            Screen::EscMenu,
+            true,
+            Action::Title
+        ));
+        assert!(needs_leave_confirmation(
+            Screen::EscMenu,
+            true,
+            Action::ExitCrosswinds
+        ));
+        assert!(!needs_leave_confirmation(
+            Screen::EscMenu,
+            false,
+            Action::Title
+        ));
+        assert!(!needs_leave_confirmation(
+            Screen::Results,
+            true,
+            Action::Title
+        ));
+        assert!(Screen::LeaveConfirm.match_is_live());
+        assert_eq!(
+            keyboard_destination(Screen::LeaveConfirm, KeyCode::Escape),
+            Screen::EscMenu
         );
     }
 }

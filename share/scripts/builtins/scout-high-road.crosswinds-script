@@ -1,0 +1,14 @@
+# Loop around the Tide approach, then take the permanent path to High Road.
+new game: bot-match
+screenshot
+navigate: x=-222 y=-112
+navigate: x=-222 y=-124
+navigate: x=-214 y=-124
+navigate: x=-209.631 y=-100.214
+navigate: x=-161.256 y=-58.189
+screenshot
+navigate: x=-178.533 y=-219.822
+navigate: x=-109.422 y=-226.288
+screenshot
+assert: player=self: position: x=-109.422 y=-226.288
+assert: tower=ally/Left3: alive

@@ -12,13 +12,31 @@ For a quick check, pass a single quoted value to `--script`. Use `|` between com
 cargo run -p crosswinds-client -- --script "new game: bot-match|key: w down|sleep: 2.5|key: w up|screenshot"
 ```
 
-For anything you plan to keep or edit, use a UTF-8 file with one command per line.
+For anything you plan to keep or edit, use a UTF-8 file with one command per line. Crosswinds names its examples and exported recordings with the `.crosswinds-script` extension. The debug script picker uses that extension to find saved scripts. Both `--script-file` and `--script-file-for-player` open the path you give them first. If it is missing, they try appending `.crosswinds-script` once.
 
 ```sh
-cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.script
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.crosswinds-script
 ```
 
-Choose one flag per launch. The client rejects a command line with both. Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+
+Choose one script source per launch.
+
+| Flag                    | Input                                                                    |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `--script TEXT`         | Inline commands separated by `\|`. Quote the whole value.                |
+| `--script-file PATH`    | A UTF-8 file with one command per line.                                  |
+| `--script-builtin NAME` | A scenario bundled with the game. Use the name without a file extension. |
+
+```sh
+crosswinds-client --script-list-builtins
+crosswinds-client --script-builtin walk-down-mid-lane-and-shoot-minions
+crosswinds-client --headless --script-builtin destroy-outer-mid-tower
+```
+
+`--script-list-builtins` prints one name per line and exits without opening a window. The bundled scenarios run on the Gale Reach Campaign map in a local Bot Match. They cover all three lanes, a fight with the bot, mana spent on Sidestep, and a push against the outer middle tower.
+
+Add `--headless` to any script source to run the same input and match systems without opening a window or waiting for wall-clock time. The runner skips in-script screenshot markers. It returns a nonzero exit code on script failures. Use `--screenshot-dir ./captures` with a rendered run to save the checkpoints.
 
 ## Start and leave matches
 
@@ -40,36 +58,72 @@ The middle PNG in this example shows the title screen. The `campaign` and `arena
 
 ## Keys, mouse, and timing
 
-| Command | What it does |
-| --- | --- |
-| `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12` | Tap a key. A tap presses on one update and releases on the next. |
-| `key: w down`, `key: w up` | Hold a physical key until its release. The client uses your current bindings. |
-| `mouse move: x=587 y=612` | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
-| `mouse click: left` | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`. |
-| `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released. |
-| `sleep: 5.2` | Pause the script for 5.2 real-time seconds. The match and any background navigation keep running. |
+| Command                                          | What it does                                                                                                                                                                                                 |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `x`, `X`, `Enter`, `PageUp`, `Spacebar`, `F12`   | Tap a key. A tap presses on one update and releases on the next.                                                                                                                                             |
+| `key: w down`, `key: w up`                       | Hold a physical key until its release. The client uses your current bindings.                                                                                                                                |
+| `mouse move: x=587 y=612`                        | Move the virtual pointer. In menus the numbers are logical window pixels from the top left. During gameplay the offset from the window center turns the camera. The move does not warp your desktop pointer. |
+| `mouse delta: x=32.5 y=-4`                       | Send relative mouse motion through the normal shoulder-camera controls.                                                                                                                                      |
+| `scroll: x=0 y=-3`                               | Scroll three wheel lines down. Use a positive `y` to scroll up.                                                                                                                                              |
+| `mouse click: left`                              | Press and release a mouse button. You can also use `right`, `middle`, `back`, or `forward`.                                                                                                                  |
+| `mouse click: left down`, `mouse click: left up` | Control when a mouse button is released.                                                                                                                                                                     |
+| `sleep: 5.2`                                     | Pause the script for 5.2 game seconds during Bot Match gameplay. On menus this uses real time. The match and any background navigation keep running.                                                         |
 
 A letter name is case-insensitive. `X` and `x` both tap the X key. To hold two keys together, use two `down` commands and release each explicitly. The script releases its remaining held inputs when it ends, and the game stays open.
 
 `key down: w`, `key up: w`, and `sleep 5` also work.
 
+## Run a Bot Match faster
+
+`speed: 8x` runs the match at eight times real time. Use a multiplier from `0.1x` to `32x`, or use `speed: uncapped` to run ticks in batches without waiting for real time. `speed: 0` also selects uncapped playback. Use `speed: 1` to return to normal speed.
+
+```text
+new game: bot-match
+speed: uncapped
+navigate: x=-161.256 y=-58.189
+speed: 1
+screenshot
+```
+
+A speed change keeps the match at 60 simulation ticks per game second. Gameplay input, navigation, sleeps, and wait timeouts use those ticks at every speed. A three-second gameplay sleep still covers 180 simulation ticks. Screenshots hold the checkpoint for the renderer, even during uncapped playback. Menus use wall-clock timing. The client restores normal speed when the script finishes or leaves the match. Debug online matches also support timed speed changes through the host.
+
+## Script several seats
+
+Debug builds accept repeatable `--script-for-player SIDE ROLE SCRIPT` and `--script-file-for-player SIDE ROLE FILE`. The side is `friend` or `foe`. Use role numbers 1 through 5 or names such as `top`, `jungler`, `mid`, `support`, and `adc`. Use `--script` or `--script-file` for your own seat. For example, this starts a local Bot Match and scripts both mid seats alongside the local Top player.
+
+```powershell
+crosswinds-client --script 'speed: 8x|navigate: x=-161.256 y=-58.189' `
+  --script-for-player friend mid 'key: w down|sleep: 2|key: w up' `
+  --script-for-player foe mid 'key: w down|sleep: 2|key: w up'
+```
+
+Supply one script per seat for up to ten running together. Crosswinds checks every `player select` before starting the batch. A script can switch to an unclaimed ally, and a seat selected by another script is already claimed. Shared speed changes apply to the whole match. If several scripts issue speed on the same tick, the submitting player's script takes priority, followed by seat order.
+
+A script that calls `quit: game` or `quit: crosswinds` ends its part of the batch. Crosswinds waits for the other scripts to finish. If any called `quit: crosswinds`, the submitting client's application exits. Otherwise a `quit: game` returns that client to the title screen. The match keeps running if neither command was used.
+
+## Run scripts in an online match
+
+Use a debug client and debug host. The debug **Run Script** menu submits a gameplay script for your seat. To start a batch from the command line, add `--invite` and the same script flags when joining a Campaign room. The client submits the entire batch once gameplay begins. The host validates the scripts against the authenticated seat, holds them in match memory, and dispatches gameplay commands at fixed ticks. Other players can continue playing on seats the scripts are not controlling.
+
+Online scripts support gameplay keys with default bindings, mouse movement, scroll zoom and left clicks, navigation, engagement, waits, assertions, and timed speeds from `0.1x` to `32x`. Uncapped speed is available in local play. Menus, camera spectator selection, and starting a new match stay local. Use the client `--screenshot` option for online captures. Online script exit requests affect the submitting client only.
+
 ## Control and view teammates
 
 Use the same seat numbers for `player select` and `camera select`. Both count from the start of your own team's lineup.
 
-| Seat | Role |
-| --- | --- |
-| 1 | Top |
-| 2 | Jungler |
-| 3 | Mid |
-| 4 | Support |
-| 5 | ADC |
+| Seat | Role    |
+| ---- | ------- |
+| 1    | Top     |
+| 2    | Jungler |
+| 3    | Mid     |
+| 4    | Support |
+| 5    | ADC     |
 
 `player select: 3` sends movement, mouse aim, attacks, and ability commands to Mid while the camera keeps following its current hero. A key held on the previous player is released when you switch. If that player has an asynchronous route running, they continue along it. `navigate: wait` still waits for that route. `camera select: 3` makes the camera follow Mid without changing who receives input.
 
 `camera reset: player` returns the camera to the original hero. Follow it with `camera reset: view` to clear the original hero's orbit and restore their usual shoulder view. On its own, `camera reset: view` resets the hero currently being watched. Neither command changes which player the script controls.
 
-~~~text
+```text
 new game: bot-match
 player select: 3
 key: w down
@@ -82,7 +136,7 @@ sleep: 1
 screenshot
 camera reset: player
 camera reset: view
-~~~
+```
 
 The first screenshot is from the original hero. The second is from Mid. A script that selects seats 2–5 starts squad practice so those seats are present from the first tick. These commands are for offline scripts. When the script ends, keyboard and mouse control return to the original hero.
 
@@ -93,6 +147,8 @@ Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you
 ### Look at your hero
 
 Hold Left Alt and Left Shift together to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
+
+Scroll up to zoom in and down to zoom out, including while orbiting. Each match starts at the widest view. Six wheel lines reach the closest view, where the hero appears about 2.5 times larger.
 
 ```text
 new game: bot-match
@@ -129,14 +185,14 @@ screenshot
 
 The second capture is taken during the walk. The third marks arrival at Stormway, and the last shows the route into High Road. If navigation has already arrived, `navigate: wait` continues immediately. A new `navigate` replaces the current destination. While an async route is active, the route controls movement and you can still move the camera or fire. Even if you omit the final wait, the route keeps running after the last command.
 
-When you pick coordinates, start with a known landmark on a lane. A point over open water or inside a wall may be unreachable. The bundled [walk.script](../share/scripts/examples/walk.script) includes a loop near the Tide base and a longer run between two lanes.
+When you pick coordinates, start with a known landmark on a lane. A point over open water or inside a wall may be unreachable. The bundled [walk.crosswinds-script](../share/scripts/examples/walk.crosswinds-script) includes a loop near the Tide base and a longer run between two lanes.
 
 ## Combat and respawns
 
 `engage: bot`, `engage: minion`, and `engage: tower` approach and attack a target using the hero's usual range, windup, damage, and cooldowns. The script advances only when the player is credited with the kill. Navigate to the fight first and use `engage` to finish it.
 
-- [bot-combat.script](../share/scripts/examples/bot-combat.script) meets the enemy hero on Stormway and takes a screenshot after the kill.
-- [kill-minions.script](../share/scripts/examples/kill-minions.script) last-hits three enemy minions, then destroys the outer tower.
+- [bot-combat.crosswinds-script](../share/scripts/examples/bot-combat.crosswinds-script) meets the enemy hero on Stormway and takes a screenshot after the kill.
+- [kill-minions.crosswinds-script](../share/scripts/examples/kill-minions.crosswinds-script) last-hits three enemy minions, then destroys the outer tower.
 - Use `wait for: death` to wait until the player is down. Follow it with `screenshot` to capture the death state, or with `wait for: respawn` to continue from base.
 
 ## Save screenshots
@@ -148,7 +204,7 @@ Put `screenshot` after the action you want to see. For a projectile in flight, a
 You can use scheduled captures in the same run. In this example, one PNG comes from the first rendered match tick, another comes 2.5 seconds later, and the script saves its own numbered PNGs.
 
 ```sh
-cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
+cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.crosswinds-script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
 ```
 
 All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a UTC timestamp like `2026-12-05T09-40-38.369Z` and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
@@ -156,3 +212,44 @@ All captures use `--screenshot-dir`. Relative paths are based on the launch dire
 ## Troubleshooting
 
 If a script seems stuck, first check whether it is still loading, waiting for a route, or waiting for a combat result. Set `RUST_LOG=info` to log completed goals, kills, and screenshot paths. The “Game script failed” message includes the goal and the hero's position. A route failure prevents later commands from running, so a post-arrival screenshot only appears when the route actually finishes.
+
+## Record and replay a match
+
+Start a Bot Match in a debug build and play normally. Press Backtick to open Debug, then choose **Action History**. The list starts with your hero's newest actions. Use the player arrows to switch heroes and the wheel or Page Up and Page Down to browse older entries. Each row includes its UTC timestamp and simulation tick. Campaign history shows your local input and the other players' visible actions reported by the room.
+
+**Export match** saves a playable Bot Match recording in `crosswinds/scripts/` under your OS app-data directory. Debug stays available from the results screen. In **Run Script**, paste a script or select a saved file from the newest-first list. Run closes the panel and starts the script. Exported recordings also work with `--script-file`.
+
+An exported script begins with `record: sable` (or the hero you played). Each numbered `tick:` block contains any raw input events and a `frame:` line with the camera and commands the engine consumed. Empty input intervals still advance every tick. Playback starts a fresh Bot Match and applies each frame at its original tick, regardless of rendering frame rate. The final state stays on screen until you press a key or click.
+
+## Wait for events and check the match
+
+`assert` checks the current tick. `wait` lets the match continue until the same condition is true.
+
+```text
+assert: player=3: mana: <= 800 && >= 400
+assert: player=adc: health: == 0 || > 100
+assert: player=self: position: x=500 y=543
+assert: tower=Left3: dead
+assert: minion=last-killed: dead
+wait: player death timeout=80
+wait: player=self: alive timeout=80
+wait: minion=nearest: dead timeout=15
+```
+
+A failure reports the script line, match tick, and observed value. A wait defaults to 30 seconds of simulation time. Append `timeout=5.2` to change it. If the target has yet to appear, the wait keeps looking. Once it finds a body, it follows that ID. `wait: player death` is short for `wait: player=self: dead`.
+
+| Target | Selectors                                                                                                                                                                                                                                            |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Player | `self` follows the player you control. `1` to `5` and `top`, `jungler`, `mid`, `support`, `adc` select seats on your team. `enemy/mid` selects the opposing mid player.                                                                              |
+| Tower  | `Left1` through `Left3` are High Road, `Mid1` through `Mid3` are Stormway, and `Right1` through `Right3` are Low Docks. Each lane is numbered from the base out. `BaseLeft` and `BaseRight` are the two core guards as seen from their owner's base. |
+| Minion | `last-killed` is the latest kill credited to the controlled player during the script. A bare numeric ID also works.                                                                                                                                  |
+
+All three accept `id=12`, `nearest`, `nth=2` for second nearest, and `x=18 y=30` for the body closest to that point. Ties go to the lower ID. Towers and minions default to the enemy team. A player lookup by nearest or by coordinates checks both teams and can find the controlled player. Prefix a selector with `ally/`, `enemy/`, or `any/` to choose a side explicitly. A minion's ID remains usable after its death during the script.
+
+Use `alive`, `dead`, `health: COMPARISON`, or `position: x=X y=Y` for any body. Players also support `mana: COMPARISON`. The six operators are `==`, `!=`, `<`, `<=`, `>`, and `>=`. Each comparison reads the same stat, and `&&` binds more tightly than `||`. Both operators work in quoted inline scripts. Position uses world X and Z like `navigate`. The default tolerance is 0.45 world units. Append `within=1.5` to change it.
+
+## Follow a script while it runs
+
+In debug builds, the translucent playback panel shows the current command, its timer, and total playback time. While navigating, it shows the destination and whether it is replanning. Use **Settings > Script overlay** to hide it.
+
+In a Bot Match, **Pause** or the Pause key freezes the script and simulation and frees the cursor. While playback is running, hold Tab to use the cursor. **Step tick** or Scroll Lock advances one tick and leaves the match paused. **Stop** ends playback and releases its held inputs. Online matches keep running at live speed, and Stop is still available.

@@ -1,0 +1,6 @@
+new game: bot-match
+navigate: x=-207.328 y=-64.654
+navigate: x=-184.292 y=19.397
+assert: player=self: position: x=-184.292 y=19.397
+assert: tower=ally/Right2: alive
+screenshot

@@ -154,6 +154,10 @@ impl CombatBody for Minion {
         }
     }
 
+    fn health(&self) -> f32 {
+        self.health
+    }
+
     fn is_alive(&self) -> bool {
         self.health > 0.0
     }

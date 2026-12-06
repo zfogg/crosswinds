@@ -67,12 +67,17 @@ class Brush:
         self.draw.line(self.coordinates(points), fill=fill, width=max(1, round(width * self.scale)))
 
     def arc(self, bounds, start, end, fill, width=1):
-        self.draw.arc(self.coordinates(bounds), start, end, fill=fill,
-                      width=max(1, round(width * self.scale)))
+        self.draw.arc(
+            self.coordinates(bounds), start, end, fill=fill, width=max(1, round(width * self.scale))
+        )
 
     def ellipse(self, bounds, fill=None, outline=None, width=1):
-        self.draw.ellipse(self.coordinates(bounds), fill=fill, outline=outline,
-                          width=max(1, round(width * self.scale)))
+        self.draw.ellipse(
+            self.coordinates(bounds),
+            fill=fill,
+            outline=outline,
+            width=max(1, round(width * self.scale)),
+        )
 
     def polygon(self, points, fill):
         self.draw.polygon(self.coordinates(points), fill=fill)
@@ -85,51 +90,79 @@ class Brush:
 
     def point(self, point, fill):
         x, y = point
-        self.ellipse((x - .4, y - .4, x + .4, y + .4), fill=fill)
+        self.ellipse((x - 0.4, y - 0.4, x + 0.4, y + 0.4), fill=fill)
 
 
 def mark(draw, at, radius, color, motif):
     x, y = at
     r = radius
     if motif == "leaf":
-        draw.polygon([(x, y + r), (x - r * .65, y), (x - r * .4, y - r * .6),
-                      (x + r * .55, y - r), (x + r * .63, y - r * .05)], fill=color)
-        draw.line([(x, y + r), (x + r * .21, y - r * .49)], fill=tint(color, -53),
-                  width=max(1, round(r / 7)))
+        draw.polygon(
+            [
+                (x, y + r),
+                (x - r * 0.65, y),
+                (x - r * 0.4, y - r * 0.6),
+                (x + r * 0.55, y - r),
+                (x + r * 0.63, y - r * 0.05),
+            ],
+            fill=color,
+        )
+        draw.line(
+            [(x, y + r), (x + r * 0.21, y - r * 0.49)],
+            fill=tint(color, -53),
+            width=max(1, round(r / 7)),
+        )
     elif motif == "shell":
-        draw.arc((x - r, y - r, x + r, y + r), 180, 360, fill=color,
-                 width=max(1, round(r / 5)))
-        draw.arc((x - r * .56, y - r * .61, x + r * .56, y + r * .61),
-                 180, 360, fill=color, width=max(1, round(r / 7)))
-        draw.ellipse((x - r * .15, y, x + r * .15, y + r * .30), fill=color)
+        draw.arc((x - r, y - r, x + r, y + r), 180, 360, fill=color, width=max(1, round(r / 5)))
+        draw.arc(
+            (x - r * 0.56, y - r * 0.61, x + r * 0.56, y + r * 0.61),
+            180,
+            360,
+            fill=color,
+            width=max(1, round(r / 7)),
+        )
+        draw.ellipse((x - r * 0.15, y, x + r * 0.15, y + r * 0.30), fill=color)
     else:
-        draw.polygon([(x, y - r), (x + r * .23, y - r * .24), (x + r * .68, y),
-                      (x + r * .23, y + r * .24), (x, y + r),
-                      (x - r * .23, y + r * .24), (x - r * .68, y),
-                      (x - r * .23, y - r * .24)], fill=color)
+        draw.polygon(
+            [
+                (x, y - r),
+                (x + r * 0.23, y - r * 0.24),
+                (x + r * 0.68, y),
+                (x + r * 0.23, y + r * 0.24),
+                (x, y + r),
+                (x - r * 0.23, y + r * 0.24),
+                (x - r * 0.68, y),
+                (x - r * 0.23, y - r * 0.24),
+            ],
+            fill=color,
+        )
 
 
 def hero_texture(hero, surface):
     coat, gold, light = map(rgb, HEROES[hero][:3])
     motif = HEROES[hero][3]
     color = {
-        "fabric": coat, "seam": tint(coat, -22), "trim": gold,
-        "steel": tint(coat, -25), "leather": rgb("#625066"),
-        "shadow": rgb("#24334e"), "rune": light,
+        "fabric": coat,
+        "seam": tint(coat, -22),
+        "trim": gold,
+        "steel": tint(coat, -25),
+        "leather": rgb("#625066"),
+        "shadow": rgb("#24334e"),
+        "rune": light,
     }[surface]
     resolution = MASTER_SIZE if surface in ("fabric", "seam", "trim") else DETAIL_SIZE
     image = Image.new("RGB", (resolution, resolution))
     draw = Brush(image)
     for row in range(resolution):
         y = row / resolution
-        glow = 16 * math.cos((y - .26) * math.tau) + 9 - y * 18
+        glow = 16 * math.cos((y - 0.26) * math.tau) + 9 - y * 18
         draw.draw.line((0, row, resolution - 1, row), fill=tint(color, glow))
     if surface in ("fabric", "seam"):
         # Interlaced threads, with a small shadow against each raised strand.
         for y in range(3, SIZE, 3):
             for x in range(3 + (y // 3 % 2) * 2, SIZE, 4):
-                draw.line((x, y, x + 1.6, y), fill=tint(color, 22), width=.44)
-                draw.line((x, y + .62, x + 1.5, y + .62), fill=tint(color, -25), width=.33)
+                draw.line((x, y, x + 1.6, y), fill=tint(color, 22), width=0.44)
+                draw.line((x, y + 0.62, x + 1.5, y + 0.62), fill=tint(color, -25), width=0.33)
         for y in range(12, SIZE, 19):
             for x in range(8 + (y // 19 % 2) * 10, SIZE, 21):
                 draw.line((x, y, x + 3, y + 2), fill=tint(color, 19), width=2)
@@ -137,7 +170,7 @@ def hero_texture(hero, surface):
             draw.line((0, y, SIZE, y), fill=tint(color, -31), width=8)
             for x in range(4, SIZE, 12):
                 draw.line((x, y, x + 5, y), fill=tint(gold, -10), width=3)
-                draw.line((x + .6, y - .7, x + 4.4, y - .7), fill=tint(gold, 30), width=.42)
+                draw.line((x + 0.6, y - 0.7, x + 4.4, y - 0.7), fill=tint(gold, 30), width=0.42)
         mark(draw, (128, 119), 37, tint(color, -37), motif)
         mark(draw, (128, 114), 29, gold, motif)
         for x in (56, 200):
@@ -158,8 +191,7 @@ def eye_texture(hero):
     image = Image.new("RGB", (DETAIL_SIZE, DETAIL_SIZE), "#263750")
     draw = Brush(image)
     for x in (64, 192):
-        draw.rounded_rectangle((x - 36, 28, x + 36, 226), radius=28,
-                               fill=HEROES[hero][2])
+        draw.rounded_rectangle((x - 36, 28, x + 36, 226), radius=28, fill=HEROES[hero][2])
         draw.ellipse((x - 20, 47, x + 5, 106), fill="#fff6e8")
     return image
 
@@ -190,7 +222,7 @@ def terrain_texture(color, style, resolution=DETAIL_SIZE):
                     bloom = rng.choice(((229, 175, 194), (228, 213, 161), (178, 174, 214)))
                     for dx, dy in ((0, -3), (-3, 0), (3, 0)):
                         draw.ellipse((x + dx - 2, y + dy - 2, x + dx + 2, y + dy + 2), fill=bloom)
-                        draw.line((x + dx, y + dy, x, y), fill=tint(bloom, -20), width=.4)
+                        draw.line((x + dx, y + dy, x, y), fill=tint(bloom, -20), width=0.4)
                     draw.point((x, y), fill=(246, 221, 157))
     elif style == "stone":
         for row in range(4):
@@ -210,10 +242,12 @@ def terrain_texture(color, style, resolution=DETAIL_SIZE):
             for i in range(4):
                 offset = 8 + i * 9
                 phase = rng.uniform(0, math.tau)
-                points = [(x / 2, y + offset + 4 * math.sin(x / (2 * SIZE) * math.tau + phase))
-                          for x in range(2 * SIZE + 1)]
+                points = [
+                    (x / 2, y + offset + 4 * math.sin(x / (2 * SIZE) * math.tau + phase))
+                    for x in range(2 * SIZE + 1)
+                ]
                 draw.line(points, fill=tint(shade, -13 + 8 * i), width=2)
-                draw.line([(x, y + 2.1) for x, y in points], fill=tint(shade, 9), width=.38)
+                draw.line([(x, y + 2.1) for x, y in points], fill=tint(shade, 9), width=0.38)
             if style == "wood":
                 x = 44 + (row % 3) * 77
                 draw.ellipse((x - 14, y + 18, x + 14, y + 32), outline=tint(shade, -21), width=2)
@@ -226,7 +260,7 @@ def terrain_texture(color, style, resolution=DETAIL_SIZE):
             mark(draw, (x, y), 25, tint(color, 32), "star")
     for _ in range(260):
         x, y = rng.uniform(2, 254), rng.uniform(2, 254)
-        bump = rng.uniform(.3, 1.1)
+        bump = rng.uniform(0.3, 1.1)
         draw.ellipse((x, y, x + bump * 1.8, y + bump), fill=tint(color, rng.randint(-14, 14)))
     for i in range(34):
         x, y = rng.randrange(7, 248), rng.randrange(7, 248)
@@ -236,8 +270,7 @@ def terrain_texture(color, style, resolution=DETAIL_SIZE):
             moss = (118, 159, 133)
             draw.ellipse((x - 6, y - 3, x + 6, y + 3), fill=moss)
             for dx, dy in ((0, -3), (-3, 0), (3, 0), (0, 3)):
-                draw.ellipse((x + dx - 2, y + dy - 2, x + dx + 2, y + dy + 2),
-                             fill=(248, 207, 217))
+                draw.ellipse((x + dx - 2, y + dy - 2, x + dx + 2, y + dy + 2), fill=(248, 207, 217))
             draw.point((x, y), fill=(244, 190, 110))
         else:
             draw.ellipse((x, y, x + size * 2, y + size), fill=tint(color, rng.randint(-12, 19)))
@@ -256,15 +289,15 @@ class Model:
         contents = path.read_bytes()
         length, kind = struct.unpack_from("<I4s", contents, 12)
         assert contents[:4] == b"glTF" and kind == b"JSON"
-        self.doc = json.loads(contents[20:20 + length])
-        self.data = bytearray(contents[28 + length:])
+        self.doc = json.loads(contents[20 : 20 + length])
+        self.data = bytearray(contents[28 + length :])
         extras = self.doc["asset"].setdefault("extras", {})
         base = extras.get("sprite_texture_base")
         if base:
             # The baker owns all material textures and UVs in these exports.
-            del self.data[base["bytes"]:]
+            del self.data[base["bytes"] :]
             for key in ("accessors", "bufferViews", "materials"):
-                del self.doc[key][base[key]:]
+                del self.doc[key][base[key] :]
             for key in ("images", "textures", "samplers"):
                 self.doc.pop(key)
         else:
@@ -289,8 +322,14 @@ class Model:
     def uv(self, points):
         values = b"".join(struct.pack("<2f", *point) for point in points)
         accessors = self.doc["accessors"]
-        accessors.append({"bufferView": self.view(values, 34962), "componentType": 5126,
-                          "type": "VEC2", "count": len(points)})
+        accessors.append(
+            {
+                "bufferView": self.view(values, 34962),
+                "componentType": 5126,
+                "type": "VEC2",
+                "count": len(points),
+            }
+        )
         return len(accessors) - 1
 
     def points(self, index):
@@ -299,18 +338,22 @@ class Model:
         offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
         stride = view.get("byteStride", 12)
         assert accessor["componentType"] == 5126 and accessor["type"] == "VEC3"
-        return [struct.unpack_from("<3f", self.data, offset + i * stride)
-                for i in range(accessor["count"])]
+        return [
+            struct.unpack_from("<3f", self.data, offset + i * stride)
+            for i in range(accessor["count"])
+        ]
 
     def paint(self, material, image, roughness, metallic=0.0):
         images = self.doc.setdefault("images", [])
         textures = self.doc.setdefault("textures", [])
         textures.append({"source": len(images), "sampler": 0})
-        images.append({"name": material["name"], "bufferView": self.view(png(image)),
-                       "mimeType": "image/png"})
+        images.append(
+            {"name": material["name"], "bufferView": self.view(png(image)), "mimeType": "image/png"}
+        )
         material["pbrMetallicRoughness"] = {
             "baseColorTexture": {"index": len(textures) - 1},
-            "metallicFactor": metallic, "roughnessFactor": roughness,
+            "metallicFactor": metallic,
+            "roughnessFactor": roughness,
         }
         return len(textures) - 1
 
@@ -319,10 +362,17 @@ class Model:
         self.doc["buffers"][0]["byteLength"] = len(self.data)
         description = json.dumps(self.doc, separators=(",", ":")).encode()
         description += b" " * (-len(description) % 4)
-        header = struct.pack("<4sIIII", b"glTF", 2, 28 + len(description) + len(self.data),
-                             len(description), int.from_bytes(b"JSON", "little"))
-        self.path.write_bytes(header + description + struct.pack("<I4s", len(self.data), b"BIN\0")
-                              + self.data)
+        header = struct.pack(
+            "<4sIIII",
+            b"glTF",
+            2,
+            28 + len(description) + len(self.data),
+            len(description),
+            int.from_bytes(b"JSON", "little"),
+        )
+        self.path.write_bytes(
+            header + description + struct.pack("<I4s", len(self.data), b"BIN\0") + self.data
+        )
 
 
 def landscape():
@@ -331,8 +381,14 @@ def landscape():
     for material in materials:
         name = material["name"]
         color, style = TERRAIN[name]
-        resolution = MASTER_SIZE if name in ("basalt", "high stone", "causeway", "dock wood") else DETAIL_SIZE
-        model.paint(material, terrain_texture(color, style, resolution), .78 if style == "stone" else .65)
+        resolution = (
+            MASTER_SIZE
+            if name in ("basalt", "high stone", "causeway", "dock wood")
+            else DETAIL_SIZE
+        )
+        model.paint(
+            material, terrain_texture(color, style, resolution), 0.78 if style == "stone" else 0.65
+        )
     for mesh in model.doc["meshes"]:
         for primitive in mesh["primitives"]:
             attributes = primitive["attributes"]
@@ -359,17 +415,18 @@ def avatar(hero):
     materials = model.doc["materials"]
     for material in materials:
         name = material["name"]
-        model.paint(material, hero_texture(hero, name), .49 if name == "trim" else .76, .06)
+        model.paint(material, hero_texture(hero, name), 0.49 if name == "trim" else 0.76, 0.06)
         if name == "rune":
-            material["emissiveFactor"] = [.28, .27, .38]
-    eye_material = {"name": "eyes", "emissiveFactor": [.74, .83, .82]}
-    eye_texture_index = model.paint(eye_material, eye_texture(hero), .62)
+            material["emissiveFactor"] = [0.28, 0.27, 0.38]
+    eye_material = {"name": "eyes", "emissiveFactor": [0.74, 0.83, 0.82]}
+    eye_texture_index = model.paint(eye_material, eye_texture(hero), 0.62)
     eye_material["emissiveTexture"] = {"index": eye_texture_index}
     materials.append(eye_material)
     rune = next(i for i, material in enumerate(materials) if material["name"] == "rune")
     for mesh in model.doc["meshes"]:
-        mesh["primitives"] = [part for part in mesh["primitives"]
-                              if not part.get("extras", {}).get("sprite_ornament")]
+        mesh["primitives"] = [
+            part for part in mesh["primitives"] if not part.get("extras", {}).get("sprite_ornament")
+        ]
         for primitive in list(mesh["primitives"]):
             attributes = primitive["attributes"]
             positions = model.points(attributes["POSITION"])
@@ -383,19 +440,25 @@ def avatar(hero):
                 split_visor(model, mesh, primitive, positions)
                 continue
             axes = list(zip(*positions))
-            bounds = [(min(axis), max(max(axis) - min(axis), .001)) for axis in axes]
-            uvs = [((x - bounds[0][0]) / bounds[0][1],
-                    1 - (y - bounds[1][0]) / bounds[1][1]) for x, y, _ in positions]
+            bounds = [(min(axis), max(max(axis) - min(axis), 0.001)) for axis in axes]
+            uvs = [
+                ((x - bounds[0][0]) / bounds[0][1], 1 - (y - bounds[1][0]) / bounds[1][1])
+                for x, y, _ in positions
+            ]
             if body and materials[primitive["material"]]["name"] == "fabric":
-                uvs = [(u, (1 - (y - .03) / .67) if y <= .71 else .045)
-                       for (u, _), (_, y, _) in zip(uvs, positions)]
+                uvs = [
+                    (u, (1 - (y - 0.03) / 0.67) if y <= 0.71 else 0.045)
+                    for (u, _), (_, y, _) in zip(uvs, positions)
+                ]
             attributes["TEXCOORD_0"] = model.uv(uvs)
     model.write()
 
 
 def split_visor(model, mesh, primitive, positions):
     # On rebake the original index accessor is still the source of both pieces.
-    index = primitive.setdefault("extras", {}).setdefault("sprite_visor_indices", primitive["indices"])
+    index = primitive.setdefault("extras", {}).setdefault(
+        "sprite_visor_indices", primitive["indices"]
+    )
     accessor = model.doc["accessors"][index]
     view = model.doc["bufferViews"][accessor["bufferView"]]
     offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
@@ -403,37 +466,49 @@ def split_visor(model, mesh, primitive, positions):
     indices = struct.unpack_from(f"<{accessor['count']}{code}", model.data, offset)
     visor, ornament = [], []
     for start in range(0, len(indices), 3):
-        triangle = indices[start:start + 3]
-        part = visor if all(positions[i][2] < -.18 for i in triangle) else ornament
+        triangle = indices[start : start + 3]
+        part = visor if all(positions[i][2] < -0.18 for i in triangle) else ornament
         part.extend(triangle)
     assert visor
     xs, ys = [[positions[i][axis] for i in visor] for axis in (0, 1)]
     left, bottom = min(xs), min(ys)
     width, height = max(xs) - left, max(ys) - bottom
-    primitive["attributes"]["TEXCOORD_0"] = model.uv([
-        (min(.999, max(0., (x - left) / width)), min(.999, max(0., 1 - (y - bottom) / height)))
-        for x, y, _ in positions
-    ])
+    primitive["attributes"]["TEXCOORD_0"] = model.uv(
+        [
+            (
+                min(0.999, max(0.0, (x - left) / width)),
+                min(0.999, max(0.0, 1 - (y - bottom) / height)),
+            )
+            for x, y, _ in positions
+        ]
+    )
     if ornament:
         # The ornament remains in the original rune material.
-        mesh["primitives"].append({
-            "attributes": {**primitive["attributes"], "TEXCOORD_0": model.uv([
-                ((x + .2) / .4, y) for x, y, _ in positions
-            ])},
-            "indices": pack_indices(model, ornament, code, accessor["componentType"]),
-            "material": primitive["material"],
-            "extras": {"sprite_ornament": True},
-        })
+        mesh["primitives"].append(
+            {
+                "attributes": {
+                    **primitive["attributes"],
+                    "TEXCOORD_0": model.uv([((x + 0.2) / 0.4, y) for x, y, _ in positions]),
+                },
+                "indices": pack_indices(model, ornament, code, accessor["componentType"]),
+                "material": primitive["material"],
+                "extras": {"sprite_ornament": True},
+            }
+        )
     primitive["indices"] = pack_indices(model, visor, code, accessor["componentType"])
     primitive["material"] = model.base["materials"]
 
 
 def pack_indices(model, indices, code, component):
     accessors = model.doc["accessors"]
-    accessors.append({
-        "bufferView": model.view(struct.pack(f"<{len(indices)}{code}", *indices), 34963),
-        "type": "SCALAR", "componentType": component, "count": len(indices),
-    })
+    accessors.append(
+        {
+            "bufferView": model.view(struct.pack(f"<{len(indices)}{code}", *indices), 34963),
+            "type": "SCALAR",
+            "componentType": component,
+            "count": len(indices),
+        }
+    )
     return len(accessors) - 1
 
 

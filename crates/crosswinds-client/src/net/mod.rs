@@ -8,17 +8,20 @@ use bevy::prelude::*;
 use crosswinds_protocol::CampaignProtocol;
 use lightyear::prelude::client::ClientPlugins;
 
-pub(crate) use connect::Online;
+pub(crate) use connect::{Online, script_viewport};
 pub(crate) use playback::Playback;
 
 pub(crate) struct OnlinePlay {
     pub invite: Option<PathBuf>,
+    pub script: Option<Vec<(i8, String)>>,
 }
 
 impl Plugin for OnlinePlay {
     fn build(&self, app: &mut App) {
+        let mut online = Online::new(self.invite.clone());
+        online.pending_script = self.script.clone();
         app.add_plugins((ClientPlugins::default(), CampaignProtocol))
-            .insert_resource(Online::new(self.invite.clone()))
+            .insert_resource(online)
             .add_systems(
                 Update,
                 (

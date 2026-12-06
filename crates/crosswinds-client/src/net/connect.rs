@@ -3,10 +3,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use bevy::prelude::*;
+use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
-    Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
-    RoomRoster, ServerRoomMessage, Snapshot, Team,
+    Baseline, ClientRoomMessage, Compatibility, MatchId, PingKind, PlayerId, RoomChannel,
+    RoomPhase, RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -17,7 +17,9 @@ use lightyear::{
     },
 };
 
-use crate::{Game, PreviousPositions, ShoulderLook, menu::Screen, positions};
+use crate::{
+    Game, PreviousPositions, ShoulderLook, menu::Screen, positions, view_transition::ViewTransition,
+};
 
 use super::playback::Playback;
 
@@ -25,10 +27,14 @@ use super::playback::Playback;
 pub(crate) struct Online {
     pub(crate) invite: Option<PathBuf>,
     pub(crate) status: String,
+    pub(crate) managed: bool,
+    managed_invite: Option<Vec<u8>>,
     pub(crate) player: Option<PlayerId>,
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
+    pub(crate) team_pings: Vec<(PlayerId, PingKind)>,
+    pub(crate) pending_script: Option<Vec<(i8, String)>>,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
     joining_ticket: Option<Vec<u8>>,
@@ -55,10 +61,14 @@ impl Online {
         Self {
             invite,
             status: String::new(),
+            managed: false,
+            managed_invite: None,
             player: None,
             roster: None,
             round: None,
             outgoing: Vec::new(),
+            team_pings: Vec::new(),
+            pending_script: None,
             link: None,
             rejoin: None,
             joining_ticket: None,
@@ -72,7 +82,43 @@ impl Online {
         }
     }
 
+    pub(crate) fn run_script(
+        &mut self,
+        scripts: Vec<(i8, String)>,
+        viewport: [u16; 2],
+    ) -> Result<(), String> {
+        if !cfg!(debug_assertions) {
+            return Err("Online scripts require a debug client".into());
+        }
+        let Some(RoomPhase::Playing { match_id }) = self.roster.as_ref().map(|room| room.phase)
+        else {
+            return Err("Join a live match before sending a script".into());
+        };
+        if let Some(player) = self.player
+            && let Some((_, role)) = crosswinds_sim::HeroInstanceId::from(player).team_role()
+            && scripts
+                .iter()
+                .any(|(target, _)| *target == role.number() as i8)
+        {
+            return Err("Use --script or --script-file to script your own player".into());
+        }
+        self.outgoing.push(ClientRoomMessage::RunScript {
+            match_id,
+            scripts,
+            viewport,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn assign(&mut self, invitation: Vec<u8>, status: String) {
+        self.managed = true;
+        self.managed_invite = Some(invitation);
+        self.status = status;
+    }
+
     pub(crate) fn leave(&mut self) {
+        self.managed = false;
+        self.managed_invite = None;
         self.leaving = true;
         self.invite = None;
         self.round = None;
@@ -83,6 +129,8 @@ impl Online {
         self.loading = None;
         self.acked_load = None;
         self.outgoing.clear();
+        self.team_pings.clear();
+        self.pending_script = None;
         self.next_attempt = None;
         self.status.clear();
     }
@@ -157,7 +205,11 @@ pub(super) fn connect(
     {
         return;
     }
-    let bytes = if let Some(path) = online.invite.take() {
+    let bytes = if let Some(bytes) = online.managed_invite.take() {
+        online.next_attempt = None;
+        online.joining_ticket = Some(bytes.clone());
+        bytes
+    } else if let Some(path) = online.invite.take() {
         online.next_attempt = None;
         online.joining_ticket = None;
         match std::fs::read(path) {
@@ -204,9 +256,9 @@ pub(super) fn connect(
     online.started = time.elapsed();
     online.hello_sent = false;
     online.status = if online.rejoin.is_some() {
-        "Reconnecting…".into()
+        "Reconnecting...".into()
     } else {
-        "Connecting…".into()
+        "Connecting...".into()
     };
     online.link = Some(commands.spawn((client, UdpIo::default())).id());
 }
@@ -227,15 +279,19 @@ type LinkMessages<'w, 's> = Query<
 pub(super) fn exchange(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    time: Res<Time<Real>>,
-    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
-    frames: Option<Res<crate::loading::MatchFrames>>,
+    (time, frames): (Res<Time<Real>>, Option<Res<crate::loading::MatchFrames>>),
+    (screen, mut next, transition): (
+        Res<State<Screen>>,
+        ResMut<NextState<Screen>>,
+        Option<ResMut<ViewTransition>>,
+    ),
     mut view: (
         ResMut<Game>,
         ResMut<ShoulderLook>,
         ResMut<PreviousPositions>,
     ),
     mut links: LinkMessages,
+    (window, mut exit): (Query<&Window, With<PrimaryWindow>>, MessageWriter<AppExit>),
 ) {
     let Some(entity) = online.link else { return };
     let Ok((connected, disconnected, mut send, mut messages, mut baselines, mut snapshots)) =
@@ -248,7 +304,7 @@ pub(super) fn exchange(
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
             commands.entity(entity).despawn();
             online.link = None;
-            online.status = "Connection lost. Reconnecting…".into();
+            online.status = "Connection lost. Reconnecting...".into();
             if online.rejoin.is_some() || online.joining_ticket.is_some() {
                 online.next_attempt = Some(time.elapsed() + Duration::from_secs(1));
             } else {
@@ -267,6 +323,15 @@ pub(super) fn exchange(
             reconnect: online.rejoin.as_ref().map(|grant| grant.proof),
         });
         online.hello_sent = true;
+    }
+    if *screen.get() == Screen::Playing
+        && let Some(source) = online.pending_script.take()
+    {
+        let viewport = script_viewport(window.single().ok());
+        if let Err(error) = online.run_script(source, viewport) {
+            warn!("{error}");
+            online.status = error;
+        }
     }
     for message in online.outgoing.drain(..) {
         send.send::<RoomChannel>(message);
@@ -309,14 +374,51 @@ pub(super) fn exchange(
                 online.round = None;
                 next.set(Screen::OnlineRoom);
             }
+            ServerRoomMessage::ScriptFeedback {
+                match_id,
+                message,
+                exit: disposition,
+            } => {
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id)
+                {
+                    info!("{message}");
+                    online.status = message;
+                    match disposition {
+                        ScriptExit::None => {}
+                        ScriptExit::Match => {
+                            online.leave();
+                            next.set(Screen::Title);
+                        }
+                        ScriptExit::Crosswinds => {
+                            exit.write(AppExit::Success);
+                        }
+                    }
+                }
+            }
             ServerRoomMessage::Load { match_id, .. } => {
                 online.loading = Some(match_id);
                 online.acked_load = None;
-                online.status = "Preparing Gale Reach…".into();
+                online.status = "Preparing Gale Reach...".into();
             }
             ServerRoomMessage::Roster(roster) => {
                 if online.update_roster(roster, *screen.get()) {
                     next.set(Screen::OnlineRoom);
+                }
+            }
+            ServerRoomMessage::Ping {
+                match_id,
+                player,
+                kind,
+            } => {
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id)
+                {
+                    online.team_pings.push((player, kind));
                 }
             }
         }
@@ -379,12 +481,24 @@ pub(super) fn exchange(
         RoomPhase::Loading { match_id } if online.acked_load != Some(match_id) => {
             online.acked_load = Some(match_id);
             send.send::<RoomChannel>(ClientRoomMessage::Loaded(match_id));
-            online.status = "Waiting for the other players…".into();
+            online.status = "Waiting for the other players...".into();
         }
-        RoomPhase::Scheduled { .. } => online.status = "Starting Campaign…".into(),
-        RoomPhase::Playing { .. } if connected => next.set(Screen::Playing),
+        RoomPhase::Scheduled { .. } => online.status = "Starting Campaign...".into(),
+        RoomPhase::Playing { .. } if connected => {
+            if let Some(mut transition) = transition {
+                transition.go(Screen::Playing);
+            } else {
+                next.set(Screen::Playing);
+            }
+        }
         _ => {}
     }
+}
+
+pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
+    window.map_or([1280, 720], |window| {
+        [window.width() as u16, window.height() as u16]
+    })
 }
 
 #[cfg(test)]
