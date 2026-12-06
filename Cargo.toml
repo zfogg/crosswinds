@@ -30,3 +30,7 @@ glam = "0.33.12"
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
