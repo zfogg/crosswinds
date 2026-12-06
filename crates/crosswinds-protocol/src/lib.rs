@@ -20,8 +20,8 @@ pub use replication::{
     ZoneFrame,
 };
 pub use room::{
-    CampaignMap, ClientRoomMessage, HeroPick, RoomPhase, RoomRoster, Seat, ServerRoomMessage,
-    TEAM_SIZE, Team,
+    CampaignMap, ClientRoomMessage, HeroPick, RoomPhase, RoomRoster, ScriptExit, Seat,
+    ServerRoomMessage, TEAM_SIZE, Team,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{

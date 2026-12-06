@@ -24,7 +24,14 @@ pub(crate) fn run(script: Script) -> Result<MatchState, String> {
     if script.0.is_empty() && script.1.is_none() {
         return Err("headless mode needs --script, --script-file, or --script-builtin".into());
     }
-    let mut app = make_app(script);
+    run_app(make_app(script))
+}
+
+pub(crate) fn run_batch(sources: super::batch::Sources) -> Result<MatchState, String> {
+    run_app(make_app_with_batch(Script::empty(), sources))
+}
+
+fn run_app(mut app: App) -> Result<MatchState, String> {
     for _ in 0..MAX_TICKS {
         app.update();
         let world = app.world();
@@ -32,7 +39,17 @@ pub(crate) fn run(script: Script) -> Result<MatchState, String> {
         if let Some(error) = &input.failure {
             return Err(error.clone());
         }
-        if !input.active && !world.resource::<History>().playing_tape() {
+        let batch = world.get_resource::<super::batch::LocalScripts>();
+        if let Some(error) = batch
+            .filter(|batch| !batch.pending())
+            .and_then(|batch| batch.failure.as_ref())
+        {
+            return Err(error.clone());
+        }
+        if !batch.is_some_and(|batch| batch.pending())
+            && !input.active
+            && !world.resource::<History>().playing_tape()
+        {
             return Ok(app
                 .world_mut()
                 .remove_resource::<Game>()
@@ -48,6 +65,10 @@ pub(crate) fn run(script: Script) -> Result<MatchState, String> {
 }
 
 fn make_app(script: Script) -> App {
+    make_app_with_batch(script, Vec::new())
+}
+
+fn make_app_with_batch(script: Script, sources: super::batch::Sources) -> App {
     let mut app = App::new();
     let game = MatchState::new(HeroId::Sable);
     let cadence = Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ));
@@ -62,7 +83,11 @@ fn make_app(script: Script) -> App {
         .insert_resource(positions(&game))
         .insert_resource(ShoulderLook::for_spawn(game.hero.facing.to_array()))
         .insert_resource(Game(game))
-        .add_plugins((script, ActionRecording))
+        .add_plugins((
+            script,
+            ActionRecording,
+            super::batch::LocalScriptPlugin(sources),
+        ))
         .add_systems(OnEnter(Screen::Playing), shoulder::capture_cursor)
         .add_systems(
             PreUpdate,

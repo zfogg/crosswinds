@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 
-use bevy::prelude::*;
-use crosswinds_sim::{
+use crate::{
     CombatBody, Combatant, HeroState, MatchState, SimEvent, Team, TeamRole, Terrain, TowerLine,
 };
+#[cfg(test)]
+use glam::Vec3;
+use glam::{Vec2, Vec3Swizzles};
 
 use super::parse_point;
 
@@ -33,7 +35,7 @@ enum Side {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Condition {
+pub struct Condition {
     kind: Kind,
     side: Side,
     selector: Selection,
@@ -100,7 +102,7 @@ impl Comparison {
 }
 
 impl Condition {
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, String> {
         let (target, rule) = text
             .split_once(':')
             .ok_or("expected a target and condition, such as player=self: dead")?;
@@ -148,7 +150,7 @@ impl Condition {
         })
     }
 
-    pub(super) fn parse_wait(text: &str) -> Result<(Self, f32), String> {
+    pub fn parse_wait(text: &str) -> Result<(Self, f32), String> {
         let (text, timeout) = if let Some((text, tail)) =
             text.trim().rsplit_once(char::is_whitespace)
             && let Some(value) = tail.strip_prefix("timeout=")
@@ -182,7 +184,7 @@ impl Condition {
         Ok((Self::parse(text)?, timeout))
     }
 
-    pub(super) fn needs_squad(&self) -> bool {
+    pub fn needs_squad(&self) -> bool {
         self.kind == Kind::Player
             && matches!(self.selector, Selection::Role(role) if role != TeamRole::Top)
     }
@@ -195,7 +197,7 @@ impl Condition {
         }
     }
 
-    pub(super) fn observe(
+    pub fn observe(
         &self,
         game: &MatchState,
         actor: &HeroState,
@@ -273,7 +275,7 @@ impl Condition {
         }
     }
 
-    pub(super) fn matches(&self, body: Observed) -> bool {
+    pub fn matches(&self, body: Observed) -> bool {
         match &self.predicate {
             Predicate::Alive(expected) => body.alive == *expected,
             Predicate::Position { point, within } => body.point.distance(*point) <= *within,
@@ -290,7 +292,7 @@ impl Condition {
         }
     }
 
-    pub(super) fn actual(&self, body: Option<Observed>) -> String {
+    pub fn actual(&self, body: Option<Observed>) -> String {
         let Some(body) = body else {
             return "target not found".into();
         };
@@ -431,10 +433,10 @@ fn parse_predicate(text: &str) -> Result<Predicate, String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Identity(Team, u32);
+pub struct Identity(Team, u32);
 
 #[derive(Clone, Copy)]
-pub(super) struct Observed {
+pub struct Observed {
     team: Team,
     id: u32,
     point: Vec2,
@@ -460,19 +462,19 @@ impl Observed {
         }
     }
 
-    pub(super) fn identity(self) -> Identity {
+    pub fn identity(self) -> Identity {
         Identity(self.team, self.id)
     }
 }
 
 #[derive(Default)]
-pub(super) struct CheckState {
+pub struct CheckState {
     dead_minions: BTreeMap<u32, Observed>,
     last_killed: BTreeMap<u8, u32>,
 }
 
 impl CheckState {
-    pub(super) fn record(&mut self, game: &MatchState) {
+    pub fn record(&mut self, game: &MatchState) {
         for event in &game.events {
             let SimEvent::Death(death) = event else {
                 continue;
@@ -501,7 +503,7 @@ impl CheckState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosswinds_sim::HeroId;
+    use crate::HeroId;
 
     #[test]
     fn comparisons_use_all_operators_and_and_binds_before_or() {
@@ -577,7 +579,7 @@ mod tests {
         let team = game.enemy.team;
         let id = 42;
         let position = Vec3::new(5.0, 0.0, 10.0);
-        game.events.push(SimEvent::Death(crosswinds_sim::Death {
+        game.events.push(SimEvent::Death(crate::Death {
             killer: game.hero.combatant(),
             victim: Combatant::Minion { team, id },
             position,

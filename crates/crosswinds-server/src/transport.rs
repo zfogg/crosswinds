@@ -1,9 +1,12 @@
-use bevy_app::{App, AppExit, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update};
+use bevy_app::{
+    App, AppExit, First, FixedUpdate, PostUpdate, PreUpdate, ScheduleRunnerPlugin, Update,
+};
 use bevy_ecs::prelude::*;
-use bevy_time::TimePlugin;
+use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, RoomChannel, RoomPhase, ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
+    PlayerId, RoomChannel, RoomPhase, ScriptExit, ServerRoomMessage, ServerTick, Snapshot,
+    SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
@@ -35,7 +38,7 @@ use crate::{
 struct Session {
     connection: Option<Entity>,
     reconnect: Reconnect,
-    reserved_until: Option<ServerTick>,
+    reserved_until: Option<Duration>,
     input: SeatInput,
 }
 
@@ -45,7 +48,7 @@ struct Room {
     key: Key,
     lobby: Lobby,
     sessions: [Session; SEAT_COUNT],
-    grace_ticks: u64,
+    grace: Duration,
     tick: ServerTick,
     seed: u64,
     round: Option<LiveRound>,
@@ -134,7 +137,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ)),
         sessions: std::array::from_fn(|_| Session::default()),
-        grace_ticks: u64::from(config.reconnect_grace) * u64::from(MATCH_TICK_HZ),
+        grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
         seed,
         round: None,
@@ -145,6 +148,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
             .profile
             .then(super::metrics::CampaignMetrics::default),
     })
+    .add_systems(First, configure_rate.before(TimeSystems))
     .add_systems(Update, receive)
     .add_systems(FixedUpdate, tick_room);
     if config.profile {
@@ -270,6 +274,27 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                     room.sessions[slot].reconnect.confirm(proof);
                     None
                 }
+                ClientRoomMessage::RunScript {
+                    match_id,
+                    scripts,
+                    viewport,
+                } => {
+                    let message = if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && let Some(round) = &mut room.round
+                    {
+                        round
+                            .start_script(player, &scripts, viewport)
+                            .map_or_else(|error| error, |()| "Server script started".into())
+                    } else {
+                        "Join a live match before sending a script".into()
+                    };
+                    sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
+                        match_id,
+                        message,
+                        exit: ScriptExit::None,
+                    });
+                    None
+                }
                 ClientRoomMessage::Hello { .. } => unreachable!(),
             };
             transition = next.or(transition);
@@ -279,6 +304,13 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                 && room.sessions[slot].connection == Some(entity)
             {
                 let now = room.tick;
+                if room
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.scripted_seats() & (1 << slot) != 0)
+                {
+                    continue;
+                }
                 let _ = room.sessions[slot].input.submit(match_id, now, input);
             }
         }
@@ -289,11 +321,21 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
     }
 }
 
-fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
+fn configure_rate(room: Res<Room>, mut time: ResMut<Time<Virtual>>) {
+    time.set_relative_speed_f64(room.simulation_rate());
+}
+
+fn tick_room(
+    mut room: ResMut<Room>,
+    mut connections: Connections,
+    mut fixed: ResMut<Time<Fixed>>,
+    real: Res<Time<Real>>,
+) {
     let started = room.metrics.as_ref().map(|_| Instant::now());
     room.tick += 1;
     let now = room.tick;
-    let grace = room.grace_ticks;
+    let rate = room.simulation_rate();
+    let grace = room.grace;
     let mut transition = None;
     let mut changed = false;
     for i in 0..SEAT_COUNT {
@@ -305,12 +347,17 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
         {
             session.connection = None;
             session.input.disconnect();
-            session.reserved_until = Some(now + grace);
+            session.reserved_until = Some(real.elapsed() + grace);
+            if let Some(round) = &mut room.round
+                && round.script_owner() == Some(player)
+            {
+                round.end_script("Script stopped when its player disconnected".into());
+            }
             transition = room.lobby.disconnect(player).or(transition);
             changed = true;
         } else if session
             .reserved_until
-            .is_some_and(|deadline| now >= deadline)
+            .is_some_and(|deadline| real.elapsed() >= deadline)
         {
             session.reserved_until = None;
             if room.lobby.hand_to_bot(player) {
@@ -326,15 +373,53 @@ fn tick_room(mut room: ResMut<Room>, mut connections: Connections) {
     let mut finished = false;
     if matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         let inputs = std::array::from_fn(|i| room.sessions[i].input.for_tick(now));
+        let bots = room.lobby.roster().seats.each_ref().map(|seat| seat.bot);
         let round = room.round.as_mut().expect("started round");
+        for (index, bot) in bots.into_iter().enumerate() {
+            if bot && round.scripted_seats() & (1 << index) == 0 {
+                round.sim.give_control_to_bot(PlayerId(index as u8).into());
+            }
+        }
         if let Some(winner) = round.step(now, inputs) {
+            round.end_script("Script stopped at match end".into());
             finished = room.lobby.finish(winner);
             changed |= finished;
         }
     }
+    if let Some((match_id, feedback)) = room
+        .round
+        .as_mut()
+        .map(|round| (round.id, std::mem::take(&mut round.script_feedback)))
+    {
+        for (player, message, exit) in feedback {
+            if let Some(entity) = room.sessions[usize::from(player.0)].connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                let exit = match exit {
+                    crosswinds_sim::script::ScriptExit::None => ScriptExit::None,
+                    crosswinds_sim::script::ScriptExit::Match => ScriptExit::Match,
+                    crosswinds_sim::script::ScriptExit::Crosswinds => ScriptExit::Crosswinds,
+                };
+                sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
+                    match_id,
+                    message,
+                    exit,
+                });
+            }
+        }
+    }
+    let new_rate = room.simulation_rate();
+    if rate != new_rate {
+        let overstep = fixed.overstep();
+        fixed.discard_overstep(overstep);
+        for session in &mut room.sessions {
+            session.input.set_rate(now, new_rate);
+        }
+    }
     let snapshot_hz = u64::from(room.snapshot_hz);
-    let tick_hz = u64::from(MATCH_TICK_HZ);
-    let snapshot_due = now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
+    let tick_hz = (f64::from(MATCH_TICK_HZ) * new_rate.max(1.0)).ceil() as u64;
+    let snapshot_due =
+        rate != new_rate || now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
     if finished || (snapshot_due && matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
     {
         for (i, session) in room.sessions.iter().enumerate() {
@@ -420,6 +505,10 @@ fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
 }
 
 impl Room {
+    fn simulation_rate(&self) -> f64 {
+        self.round.as_ref().map_or(1.0, |round| round.script_rate)
+    }
+
     fn apply_transition(&mut self, transition: Option<Transition>) {
         match transition {
             Some(Transition::Load(id)) => {

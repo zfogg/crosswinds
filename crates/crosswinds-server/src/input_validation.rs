@@ -20,9 +20,19 @@ pub struct SeatInput {
     queued: BTreeMap<ServerTick, InputFrame>,
     held: Option<(ServerTick, InputFrame)>,
     last_processed: Option<u32>,
+    rate_scale: u64,
 }
 
 impl SeatInput {
+    pub fn set_rate(&mut self, now: ServerTick, rate: f64) {
+        let scale = rate.ceil().max(1.0) as u64;
+        if scale != self.rate_scale.max(1) {
+            self.queued
+                .retain(|tick, _| *tick <= now.saturating_add(MAX_LEAD_TICKS * scale));
+        }
+        self.rate_scale = scale;
+    }
+
     pub fn submit(
         &mut self,
         match_id: MatchId,
@@ -32,7 +42,9 @@ impl SeatInput {
         if frame.match_id != match_id {
             return Err(InputRejection::WrongMatch);
         }
-        if !(now.saturating_sub(MAX_LATE_TICKS)..=now.saturating_add(MAX_LEAD_TICKS))
+        let scale = self.rate_scale.max(1);
+        let late = MAX_LATE_TICKS * scale;
+        if !(now.saturating_sub(late)..=now.saturating_add(MAX_LEAD_TICKS * scale))
             .contains(&frame.tick)
         {
             return Err(InputRejection::TickOutsideWindow);
@@ -66,19 +78,20 @@ impl SeatInput {
             return Err(InputRejection::InvalidVector);
         }
         self.queued
-            .retain(|tick, _| now.saturating_sub(*tick) <= MAX_LATE_TICKS);
+            .retain(|tick, _| now.saturating_sub(*tick) <= late);
         self.queued.insert(frame.tick, frame);
         Ok(())
     }
 
     /// Select at most one frame to move the hero. Holding the last frame carries no cast or rank-up.
     pub fn for_tick(&mut self, now: ServerTick) -> Option<InputFrame> {
+        let scale = self.rate_scale.max(1);
         while let Some((&tick, _)) = self.queued.first_key_value() {
             if tick > now {
                 break;
             }
             let (_, frame) = self.queued.pop_first().expect("first frame was present");
-            if now - tick > MAX_LATE_TICKS
+            if now - tick > MAX_LATE_TICKS * scale
                 || self
                     .last_processed
                     .is_some_and(|last| !newer(frame.sequence, last))
@@ -96,7 +109,7 @@ impl SeatInput {
             return Some(frame);
         }
         self.held
-            .filter(|(updated, _)| now.saturating_sub(*updated) < HOLD_TICKS)
+            .filter(|(updated, _)| now.saturating_sub(*updated) < HOLD_TICKS * scale)
             .map(|(_, frame)| frame)
     }
 

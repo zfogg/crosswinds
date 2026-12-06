@@ -33,6 +33,7 @@ pub(crate) struct Playback {
     pending_events: VecDeque<MatchEvent>,
     last_event: Option<(u64, u16)>,
     predicted_cast: Option<(u32, AbilitySlot, u64)>,
+    presented_tick: f64,
 }
 
 impl Playback {
@@ -55,6 +56,7 @@ impl Playback {
             queued_actions: VecDeque::new(),
             pending_events: VecDeque::new(),
             predicted_cast: None,
+            presented_tick: 0.0,
         }
     }
 
@@ -89,12 +91,22 @@ impl Playback {
         if snapshot.match_id != self.id || snapshot.tick <= newest.tick {
             return;
         }
+        let rate_changed = snapshot.simulation_rate != newest.simulation_rate;
+        let control_changed =
+            (snapshot.scripted_seats ^ newest.scripted_seats) & (1 << self.player.0) != 0;
+        if rate_changed || control_changed {
+            self.last_submitted_tick = None;
+            self.submitted.clear();
+            self.predicted_cast = None;
+        }
         if let Some(last) = snapshot.last_input {
             self.submitted
                 .retain(|frame| matches!(frame.sequence.wrapping_sub(last), 1..=0x7fff_ffff));
         }
-        self.submitted
-            .retain(|frame| snapshot.tick.saturating_sub(frame.tick) <= 12);
+        self.submitted.retain(|frame| {
+            snapshot.tick.saturating_sub(frame.tick)
+                <= (12.0 * snapshot.simulation_rate.max(1.0)) as u64
+        });
         for event in &snapshot.events {
             let id = (event.tick, event.ordinal);
             if self.last_event.is_none_or(|last| id > last) {
@@ -125,8 +137,11 @@ impl Playback {
     }
 
     fn estimated_server_tick(&self, now: f64) -> f64 {
-        self.snapshots.back().expect("baseline").tick as f64
-            + (now - self.received).max(0.0) * f64::from(MATCH_TICK_HZ)
+        let latest = self.snapshots.back().expect("baseline");
+        latest.tick as f64
+            + (now - self.received).max(0.0)
+                * f64::from(MATCH_TICK_HZ)
+                * f64::from(latest.simulation_rate)
     }
 
     fn make_input(
@@ -137,7 +152,13 @@ impl Playback {
         now: f64,
     ) -> Option<InputFrame> {
         let newest = self.snapshots.back().expect("baseline");
-        let tick = self.estimated_server_tick(now) as u64 + INPUT_LEAD;
+        if newest.scripted_seats & (1 << self.player.0) != 0 {
+            input.pending.clear();
+            self.queued_actions.clear();
+            return None;
+        }
+        let lead = (INPUT_LEAD as f32 * newest.simulation_rate.max(1.0)).ceil() as u64;
+        let tick = self.estimated_server_tick(now) as u64 + lead;
         let forward = if active && input.facing.length_squared() > 0.99 {
             input.facing
         } else {
@@ -216,10 +237,14 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
-        let target = (self.estimated_server_tick(now) - DISPLAY_DELAY).clamp(
+        let target = (self.estimated_server_tick(now)
+            - DISPLAY_DELAY * f64::from(newest.simulation_rate.max(1.0)))
+        .max(self.presented_tick)
+        .clamp(
             self.snapshots.front().expect("baseline").tick as f64,
             newest.tick as f64,
         );
+        self.presented_tick = target;
         let before = self
             .snapshots
             .iter()
@@ -672,6 +697,8 @@ mod tests {
         Snapshot {
             match_id: MatchId(1),
             tick,
+            simulation_rate: 1.0,
+            scripted_seats: 0,
             time: tick as f32 * MATCH_TICK_SECONDS,
             last_input: None,
             heroes: vec![

@@ -1,40 +1,9 @@
 use bevy::prelude::*;
 
-use super::ScriptInput;
+use super::{ScriptInput, batch::LocalScripts};
 use crate::{menu::Screen, net::Online, screenshots::CapturePlan};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Speed {
-    Timed(f64),
-    Uncapped,
-}
-
-impl Default for Speed {
-    fn default() -> Self {
-        Self::Timed(1.0)
-    }
-}
-
-impl Speed {
-    pub(super) fn parse(value: &str) -> Result<Self, String> {
-        let value = value.trim();
-        if value.eq_ignore_ascii_case("uncapped") {
-            return Ok(Self::Uncapped);
-        }
-        let ratio = value
-            .strip_suffix('x')
-            .unwrap_or(value)
-            .parse::<f64>()
-            .ok()
-            .filter(|ratio| *ratio == 0.0 || (0.1..=32.0).contains(ratio))
-            .ok_or("speed needs a multiplier from 0.1 to 32, or uncapped (0)")?;
-        Ok(if ratio == 0.0 {
-            Self::Uncapped
-        } else {
-            Self::Timed(ratio)
-        })
-    }
-}
+pub(super) use crosswinds_sim::script::Speed;
 
 fn active_speed(script: &ScriptInput, screen: Screen, online: Option<&Online>) -> Option<Speed> {
     (script.active
@@ -50,10 +19,16 @@ pub(super) fn configure(
     screen: Res<State<Screen>>,
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
+    batch: Option<Res<LocalScripts>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let capture_pending = captures.is_some_and(|plan| plan.script_captures_pending());
-    let ratio = match active_speed(&script, *screen.get(), online.as_deref()) {
+    let speed = batch
+        .as_deref()
+        .filter(|batch| batch.active())
+        .map(|batch| batch.speed)
+        .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
+    let ratio = match speed {
         Some(_) if script.paused || capture_pending => 0.0,
         Some(Speed::Uncapped) => 0.0,
         Some(Speed::Timed(ratio)) => ratio,
@@ -67,12 +42,18 @@ pub(super) fn supply_batch(
     screen: Res<State<Screen>>,
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
+    batch: Option<Res<LocalScripts>>,
     mut fixed: ResMut<Time<Fixed>>,
 ) {
     if captures.is_some_and(|plan| plan.script_captures_pending()) {
         return;
     }
-    let ticks = match active_speed(&script, *screen.get(), online.as_deref()) {
+    let speed = batch
+        .as_deref()
+        .filter(|batch| batch.active())
+        .map(|batch| batch.speed)
+        .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
+    let ticks = match speed {
         Some(_) if script.paused => u32::from(script.step_tick),
         // Yield to the window and renderer between uncapped batches.
         Some(Speed::Uncapped) => 256,

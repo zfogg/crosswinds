@@ -57,13 +57,13 @@ impl Screenshots {
 }
 
 pub(crate) fn cli() -> Command {
-    Command::new("crosswinds-client")
+    let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
         .arg(
             Arg::new("invite")
                 .long("invite")
                 .value_name("FILE")
-                .conflicts_with_all(["script", "script-file", "script-builtin", "headless"])
+                .conflicts_with_all(["script-builtin", "headless"])
                 .help("Join an online Campaign room using its seat invitation file.")
                 .value_parser(clap::value_parser!(PathBuf)),
         )
@@ -107,7 +107,32 @@ pub(crate) fn cli() -> Command {
             .help("List bundled script names and exit."))
         .arg(Arg::new("headless").long("headless").action(ArgAction::SetTrue)
             .conflicts_with_all(["screenshot", "screenshot-dir"])
-            .help("Run a script without a window or renderer."))
+            .help("Run a script without a window or renderer."));
+    if cfg!(debug_assertions) {
+        command
+            .arg(
+                Arg::new("script-for-player")
+                    .long("script-for-player")
+                    .value_names(["SIDE", "ROLE", "SCRIPT"])
+                    .num_args(3)
+                    .action(ArgAction::Append)
+                    .conflicts_with_all(["script-list-builtins", "script-builtin"])
+                    .help(
+                        "Run an inline script for a teammate or opponent. SIDE is friend or foe.",
+                    ),
+            )
+            .arg(
+                Arg::new("script-file-for-player")
+                    .long("script-file-for-player")
+                    .value_names(["SIDE", "ROLE", "FILE"])
+                    .num_args(3)
+                    .action(ArgAction::Append)
+                    .conflicts_with_all(["script-list-builtins", "script-builtin"])
+                    .help("Run a script file for a teammate or opponent. SIDE is friend or foe."),
+            )
+    } else {
+        command
+    }
 }
 
 fn capture_options(matches: clap::ArgMatches) -> Result<(Vec<f64>, Option<PathBuf>), clap::Error> {

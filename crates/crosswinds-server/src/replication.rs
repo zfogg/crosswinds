@@ -33,6 +33,8 @@ impl Visibility {
         Snapshot {
             match_id: round.id,
             tick,
+            simulation_rate: round.script_rate as f32,
+            scripted_seats: round.scripted_seats(),
             last_input,
             time: sim.time,
             heroes: sim

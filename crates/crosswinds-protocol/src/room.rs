@@ -68,6 +68,19 @@ pub enum ClientRoomMessage {
     Loaded(MatchId),
     ReturnToRoom,
     ConfirmReconnect([u8; 32]),
+    RunScript {
+        match_id: MatchId,
+        scripts: Vec<(i8, String)>,
+        viewport: [u16; 2],
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ScriptExit {
+    #[default]
+    None,
+    Match,
+    Crosswinds,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -79,6 +92,11 @@ pub enum ServerRoomMessage {
     },
     Incompatible(Incompatible),
     JoinDenied,
+    ScriptFeedback {
+        match_id: MatchId,
+        message: String,
+        exit: ScriptExit,
+    },
     Roster(RoomRoster),
     Load {
         match_id: MatchId,

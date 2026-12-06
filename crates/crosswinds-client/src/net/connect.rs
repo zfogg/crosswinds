@@ -3,10 +3,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use bevy::prelude::*;
+use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
     Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
-    RoomRoster, ServerRoomMessage, Snapshot, Team,
+    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -31,6 +31,7 @@ pub(crate) struct Online {
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
+    pub(crate) pending_script: Option<Vec<(i8, String)>>,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
     joining_ticket: Option<Vec<u8>>,
@@ -63,6 +64,7 @@ impl Online {
             roster: None,
             round: None,
             outgoing: Vec::new(),
+            pending_script: None,
             link: None,
             rejoin: None,
             joining_ticket: None,
@@ -74,6 +76,34 @@ impl Online {
             initial_launch,
             leaving: false,
         }
+    }
+
+    pub(crate) fn run_script(
+        &mut self,
+        scripts: Vec<(i8, String)>,
+        viewport: [u16; 2],
+    ) -> Result<(), String> {
+        if !cfg!(debug_assertions) {
+            return Err("Online scripts require a debug client".into());
+        }
+        let Some(RoomPhase::Playing { match_id }) = self.roster.as_ref().map(|room| room.phase)
+        else {
+            return Err("Join a live match before sending a script".into());
+        };
+        if let Some(player) = self.player
+            && let Some((_, role)) = crosswinds_sim::HeroInstanceId::from(player).team_role()
+            && scripts
+                .iter()
+                .any(|(target, _)| *target == role.number() as i8)
+        {
+            return Err("Use --script or --script-file to script your own player".into());
+        }
+        self.outgoing.push(ClientRoomMessage::RunScript {
+            match_id,
+            scripts,
+            viewport,
+        });
+        Ok(())
     }
 
     pub(crate) fn assign(&mut self, invitation: Vec<u8>, status: String) {
@@ -95,6 +125,7 @@ impl Online {
         self.loading = None;
         self.acked_load = None;
         self.outgoing.clear();
+        self.pending_script = None;
         self.next_attempt = None;
         self.status.clear();
     }
@@ -252,6 +283,8 @@ pub(super) fn exchange(
         ResMut<PreviousPositions>,
     ),
     mut links: LinkMessages,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Some(entity) = online.link else { return };
     let Ok((connected, disconnected, mut send, mut messages, mut baselines, mut snapshots)) =
@@ -283,6 +316,15 @@ pub(super) fn exchange(
             reconnect: online.rejoin.as_ref().map(|grant| grant.proof),
         });
         online.hello_sent = true;
+    }
+    if *screen.get() == Screen::Playing
+        && let Some(source) = online.pending_script.take()
+    {
+        let viewport = script_viewport(window.single().ok());
+        if let Err(error) = online.run_script(source, viewport) {
+            warn!("{error}");
+            online.status = error;
+        }
     }
     for message in online.outgoing.drain(..) {
         send.send::<RoomChannel>(message);
@@ -324,6 +366,30 @@ pub(super) fn exchange(
                     "The seat is unavailable. Ask the host for a fresh invitation.".into();
                 online.round = None;
                 next.set(Screen::OnlineRoom);
+            }
+            ServerRoomMessage::ScriptFeedback {
+                match_id,
+                message,
+                exit: disposition,
+            } => {
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id)
+                {
+                    info!("{message}");
+                    online.status = message;
+                    match disposition {
+                        ScriptExit::None => {}
+                        ScriptExit::Match => {
+                            online.leave();
+                            next.set(Screen::Title);
+                        }
+                        ScriptExit::Crosswinds => {
+                            exit.write(AppExit::Success);
+                        }
+                    }
+                }
             }
             ServerRoomMessage::Load { match_id, .. } => {
                 online.loading = Some(match_id);
@@ -443,4 +509,10 @@ mod tests {
         assert!(!online.expects_baseline(id));
         assert!(online.expects_baseline(next));
     }
+}
+
+pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
+    window.map_or([1280, 720], |window| {
+        [window.width() as u16, window.height() as u16]
+    })
 }

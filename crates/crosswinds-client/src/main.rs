@@ -87,9 +87,43 @@ fn main() -> AppExit {
         return AppExit::Success;
     }
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
-    let script = script::Script::from_args(&args).unwrap_or_else(|error| error.exit());
+    let primary_source = script::primary_source(&args).unwrap_or_else(|error| error.exit());
+    let mut sources =
+        script::batch::sources(&args, primary_source).unwrap_or_else(|error| error.exit());
+    let targeted = sources.iter().any(|(target, _)| *target != 0);
+    let online_script = if invite.is_some() && !sources.is_empty() {
+        if !cfg!(debug_assertions) {
+            screenshots::cli()
+                .error(
+                    clap::error::ErrorKind::InvalidValue,
+                    "Online scripts require a debug client",
+                )
+                .exit();
+        }
+        Some(std::mem::take(&mut sources))
+    } else {
+        None
+    };
+    if targeted && invite.is_none() {
+        script::batch::validate_local(&sources).unwrap_or_else(|error| error.exit());
+    }
+    let script = if targeted || invite.is_some() {
+        script::Script::empty()
+    } else {
+        script::Script::from_args(&args).unwrap_or_else(|error| error.exit())
+    };
+    let local_scripts = if targeted && invite.is_none() {
+        sources
+    } else {
+        Vec::new()
+    };
     if args.get_flag("headless") {
-        return match script::run_headless(script) {
+        let result = if local_scripts.is_empty() {
+            script::run_headless(script)
+        } else {
+            script::run_headless_batch(local_scripts)
+        };
+        return match result {
             Ok(game) => {
                 println!("Script passed at {:.3}s", game.time);
                 AppExit::Success
@@ -138,75 +172,79 @@ fn main() -> AppExit {
     .add_plugins(campaign_queue::CampaignQueueMenu)
     .add_plugins(screenshots)
     .add_plugins(script)
+    .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
     app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));
-    app.add_plugins(net::OnlinePlay { invite })
-        .insert_resource(settings)
-        .insert_resource(ClearColor(HORIZON))
-        .insert_resource(GlobalAmbientLight {
-            color: Color::srgb(0.77, 0.83, 1.0),
-            brightness: 360.0,
-            ..default()
-        })
-        .insert_resource(Game(game))
-        .insert_resource(previous)
-        .init_resource::<PlayerInput>()
-        .init_resource::<shoulder::CameraShake>()
-        .insert_resource(look)
-        .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
-        .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
-        .add_systems(
-            PreUpdate,
-            (shoulder::update_look, sample_input)
-                .chain()
-                .after(InputSystems)
-                .run_if(script::can_tick)
-                .run_if(script::frame_controls)
-                .run_if(action_recording::accepting_live_input)
-                .run_if(loading::match_frame_ready)
+    app.add_plugins(net::OnlinePlay {
+        invite,
+        script: online_script,
+    })
+    .insert_resource(settings)
+    .insert_resource(ClearColor(HORIZON))
+    .insert_resource(GlobalAmbientLight {
+        color: Color::srgb(0.77, 0.83, 1.0),
+        brightness: 360.0,
+        ..default()
+    })
+    .insert_resource(Game(game))
+    .insert_resource(previous)
+    .init_resource::<PlayerInput>()
+    .init_resource::<shoulder::CameraShake>()
+    .insert_resource(look)
+    .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+    .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
+    .add_systems(
+        PreUpdate,
+        (shoulder::update_look, sample_input)
+            .chain()
+            .after(InputSystems)
+            .run_if(script::can_tick)
+            .run_if(script::frame_controls)
+            .run_if(action_recording::accepting_live_input)
+            .run_if(loading::match_frame_ready)
+            .run_if(in_state(Screen::Playing)),
+    )
+    .add_systems(
+        Update,
+        (
+            present_actors.after(shoulder::apply_shake),
+            present_camera,
+            present_shockwaves,
+            cast_visual::present.run_if(in_state(LiveMatch)),
+            present_towers,
+            avatar::animate_joints,
+            scenery::animate_cores,
+            reticle::update_reticle,
+            sound::mix_ambience,
+            shoulder::apply_shake
+                .after(present_camera)
                 .run_if(in_state(Screen::Playing)),
-        )
-        .add_systems(
-            Update,
-            (
-                present_actors.after(shoulder::apply_shake),
-                present_camera,
-                present_shockwaves,
-                cast_visual::present.run_if(in_state(LiveMatch)),
-                present_towers,
-                avatar::animate_joints,
-                scenery::animate_cores,
-                reticle::update_reticle,
-                sound::mix_ambience,
-                shoulder::apply_shake
-                    .after(present_camera)
-                    .run_if(in_state(Screen::Playing)),
-            ),
-        )
-        .add_systems(
-            Update,
-            (settings::select_display_mode, settings::apply_display_mode).chain(),
-        )
-        .add_systems(Last, settings::flush)
-        .add_systems(
-            OnEnter(Screen::Playing),
-            (
-                show_match_hud,
-                shoulder::capture_cursor,
-                shoulder::clear_shake,
-            ),
-        )
-        .add_systems(OnExit(Screen::Playing), hide_match_hud)
-        .add_systems(
-            FixedUpdate,
-            (tick, (sound::play, shoulder::record_shake))
-                .chain()
-                .run_if(script::can_tick)
-                .run_if(loading::match_frame_ready)
-                .run_if(in_state(LiveMatch)),
-        )
-        .run()
+        ),
+    )
+    .add_systems(
+        Update,
+        (settings::select_display_mode, settings::apply_display_mode).chain(),
+    )
+    .add_systems(Last, settings::flush)
+    .add_systems(
+        OnEnter(Screen::Playing),
+        (
+            show_match_hud,
+            shoulder::capture_cursor,
+            shoulder::clear_shake,
+        ),
+    )
+    .add_systems(OnExit(Screen::Playing), hide_match_hud)
+    .add_systems(
+        FixedUpdate,
+        (tick, (sound::play, shoulder::record_shake))
+            .chain()
+            .run_if(script::can_tick)
+            .run_if(loading::match_frame_ready)
+            .run_if(in_state(LiveMatch)),
+    )
+    .run()
 }
 
 const COAST_FOG: FogFalloff = FogFalloff::Linear {
@@ -407,6 +445,12 @@ fn tick(
         Option<ResMut<ShoulderLook>>,
         Option<ResMut<script::ScriptInput>>,
     ),
+    (mut batch, mut captures, mut fixed, mut exit): (
+        Option<ResMut<script::batch::LocalScripts>>,
+        Option<ResMut<screenshots::CapturePlan>>,
+        Option<ResMut<Time<Fixed>>>,
+        MessageWriter<AppExit>,
+    ),
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
@@ -417,7 +461,38 @@ fn tick(
     *previous = positions(&game.0);
     let replay = history.as_mut().and_then(|history| history.next_frame());
     let replaying = history.as_ref().is_some_and(|history| history.replaying);
-    if let Some(frame) = replay {
+    if let Some(batch) = batch.as_deref_mut().filter(|batch| batch.active()) {
+        let before = batch.speed;
+        let disposition = batch.step(
+            &mut game.0,
+            &mut input,
+            *screen.get() == Screen::Playing,
+            look.as_deref_mut(),
+            captures.as_deref_mut(),
+        );
+        if before != batch.speed
+            || disposition.is_some()
+            || captures
+                .as_deref()
+                .is_some_and(screenshots::CapturePlan::script_captures_pending)
+        {
+            if let Some(fixed) = &mut fixed {
+                let overstep = fixed.overstep();
+                fixed.discard_overstep(overstep);
+            }
+        }
+        match disposition {
+            Some(crosswinds_sim::script::ScriptExit::Match) => next.set(Screen::Title),
+            Some(crosswinds_sim::script::ScriptExit::Crosswinds) => {
+                exit.write(if batch.failure.is_some() {
+                    AppExit::error()
+                } else {
+                    AppExit::Success
+                });
+            }
+            _ => {}
+        }
+    } else if let Some(frame) = replay {
         if let Some(look) = &mut look {
             **look = frame.look;
         }

@@ -1,0 +1,239 @@
+use std::{fs, path::Path};
+
+use bevy::{prelude::*, window::PrimaryWindow};
+use clap::error::ErrorKind;
+use crosswinds_sim::{
+    HeroId, HeroInstanceId, MatchState, TeamRole,
+    script::{ScriptBatch, ScriptExit, Speed},
+};
+
+use crate::{
+    Game, PlayerInput, PreviousPositions, ShoulderLook, menu::Screen, positions, screenshots,
+};
+
+pub(crate) type Sources = Vec<(i8, String)>;
+
+pub(crate) fn sources(
+    args: &clap::ArgMatches,
+    primary: Option<String>,
+) -> Result<Sources, clap::Error> {
+    let mut scripts = primary
+        .map(|source| (0, source))
+        .into_iter()
+        .collect::<Vec<_>>();
+    if !cfg!(debug_assertions) {
+        return Ok(scripts);
+    }
+    for (flag, file) in [
+        ("script-for-player", false),
+        ("script-file-for-player", true),
+    ] {
+        if let Some(occurrences) = args.get_occurrences::<String>(flag) {
+            for occurrence in occurrences {
+                let parts: Vec<_> = occurrence.collect();
+                let target = seat(parts[0], parts[1])
+                    .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))?;
+                let source = if file {
+                    fs::read_to_string(Path::new(parts[2])).map_err(|error| {
+                        screenshots::cli().error(ErrorKind::Io, format!("{}: {error}", parts[2]))
+                    })?
+                } else {
+                    parts[2].clone()
+                };
+                scripts.push((target, source));
+            }
+        }
+    }
+    Ok(scripts)
+}
+
+fn seat(side: &str, name: &str) -> Result<i8, &'static str> {
+    let side = match side {
+        "friend" => 1,
+        "foe" => -1,
+        _ => return Err("Use friend for your team or foe for the opposing team"),
+    };
+    let role = TeamRole::ALL
+        .into_iter()
+        .find(|role| role.label().eq_ignore_ascii_case(name))
+        .or_else(|| name.parse().ok().and_then(TeamRole::from_number))
+        .ok_or("Use a role name or a team seat number from 1 to 5")?;
+    Ok(side * role.number() as i8)
+}
+
+pub(crate) fn validate_local(sources: &Sources) -> Result<(), clap::Error> {
+    let game = MatchState::squad_practice(HeroId::Sable);
+    ScriptBatch::compile(&game, game.hero.instance, sources, [1280, 720], false)
+        .map(|_| ())
+        .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))
+}
+
+pub(crate) struct LocalScriptPlugin(pub Sources);
+
+impl Plugin for LocalScriptPlugin {
+    fn build(&self, app: &mut App) {
+        if self.0.is_empty() {
+            return;
+        }
+        app.insert_resource(LocalScripts {
+            pending: Some(self.0.clone()),
+            batch: None,
+            speed: Speed::default(),
+            failure: None,
+            suspended_bots: Vec::new(),
+        })
+        .add_systems(OnEnter(Screen::Title), start);
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct LocalScripts {
+    pending: Option<Sources>,
+    batch: Option<ScriptBatch>,
+    pub speed: Speed,
+    pub failure: Option<String>,
+    suspended_bots: Vec<HeroInstanceId>,
+}
+
+fn start(
+    mut scripts: ResMut<LocalScripts>,
+    mut game: ResMut<Game>,
+    mut previous: ResMut<PreviousPositions>,
+    mut look: ResMut<ShoulderLook>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut screen: ResMut<NextState<Screen>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(sources) = scripts.pending.take() else {
+        return;
+    };
+    let new_game = MatchState::squad_practice(HeroId::Sable);
+    let viewport = crate::net::script_viewport(window.single().ok());
+    match ScriptBatch::compile(&new_game, new_game.hero.instance, &sources, viewport, false) {
+        Ok(batch) => {
+            scripts.batch = Some(batch);
+            *previous = positions(&new_game);
+            *look = ShoulderLook::for_spawn(new_game.hero.facing.to_array());
+            game.0 = new_game;
+            screen.set(Screen::Playing);
+        }
+        Err(error) => {
+            error!("{error}");
+            scripts.failure = Some(error);
+            exit.write(AppExit::error());
+        }
+    }
+}
+
+impl LocalScripts {
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some() || self.batch.is_some()
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        game: &mut MatchState,
+        input: &mut PlayerInput,
+        playing: bool,
+        look: Option<&mut ShoulderLook>,
+        captures: Option<&mut screenshots::CapturePlan>,
+    ) -> Option<ScriptExit> {
+        let batch = self.batch.as_mut()?;
+        let primary = game.hero.instance;
+        let controlled = batch.controls(primary);
+        let mut step = batch.step(game);
+        if let (Some(look), Some(view)) = (look, batch.view_for(primary)) {
+            look.set_script_view(view);
+        }
+        if let Some(speed) = step.speed {
+            self.speed = speed;
+        }
+        for (actor, _) in &step.commands {
+            if game.take_control_from_bot(*actor) {
+                self.suspended_bots.push(*actor);
+            }
+        }
+        self.suspended_bots.retain(|actor| {
+            if batch.controls(*actor) {
+                return true;
+            }
+            game.give_control_to_bot(*actor);
+            false
+        });
+        if playing && !controlled && !step.commands.iter().any(|(actor, _)| *actor == primary) {
+            step.commands.extend(
+                [
+                    crate::MatchCommand::Move {
+                        direction: input.movement.to_array(),
+                    },
+                    crate::MatchCommand::Face {
+                        direction: input.facing.to_array(),
+                    },
+                ]
+                .into_iter()
+                .chain(input.pending.drain(..))
+                .map(|command| (primary, command)),
+            );
+        }
+        input.pending.clear();
+        if !step.errors.is_empty() {
+            for error in &step.errors {
+                error!("{error}");
+            }
+            self.failure = Some(step.errors.join("\n"));
+        }
+        if step.screenshot
+            && let Some(captures) = captures
+        {
+            captures.request_from_script();
+        }
+        if step.finished {
+            self.batch = None;
+            self.speed = Speed::default();
+            return Some(step.exit);
+        }
+        game.step_campaign(step.commands);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_cli_resolves_named_and_numbered_seats_from_repeated_flags() {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let matches = screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--script-for-player",
+                "friend",
+                "mid",
+                "sleep: 1",
+                "--script-for-player",
+                "foe",
+                "5",
+                "sleep: 2",
+            ])
+            .unwrap();
+        let parsed = sources(&matches, Some("sleep: 3".into())).unwrap();
+        assert_eq!(
+            parsed.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
+            [0, 3, -5]
+        );
+        assert!(validate_local(&parsed).is_ok());
+        assert!(
+            validate_local(&vec![(1, "sleep: 1".into())])
+                .unwrap_err()
+                .to_string()
+                .contains("--script")
+        );
+    }
+}

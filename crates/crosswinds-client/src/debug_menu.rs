@@ -134,7 +134,7 @@ fn close(mut commands: Commands, roots: Query<Entity, With<Overlay>>) {
 
 fn interact(
     (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
-    (game, online): (Res<Game>, Res<crate::net::Online>),
+    (game, mut online): (Res<Game>, ResMut<crate::net::Online>),
     (keys, mut wheel): (Res<ButtonInput<KeyCode>>, MessageReader<MouseWheel>),
     mut buttons: Query<(
         &ButtonAction,
@@ -144,6 +144,7 @@ fn interact(
     )>,
     mut panel: ResMut<Panel>,
     (mut history, mut input): (ResMut<History>, ResMut<ScriptInput>),
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let resume = match *screen.get() {
         Screen::DebugMatch => Screen::Playing,
@@ -285,7 +286,11 @@ fn interact(
                     return;
                 };
                 if online.round.is_some() {
-                    panel.status = "Leave the Campaign match before running a script.".into();
+                    let viewport = crate::net::script_viewport(window.single().ok());
+                    match online.run_script(vec![(0, text.clone())], viewport) {
+                        Ok(()) => next.set(resume),
+                        Err(error) => panel.status = error,
+                    }
                     return;
                 }
                 if input.active || history.playing_tape() {

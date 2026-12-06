@@ -9,6 +9,8 @@ pub struct Baseline(pub Snapshot);
 pub struct Snapshot {
     pub match_id: MatchId,
     pub tick: ServerTick,
+    pub simulation_rate: f32,
+    pub scripted_seats: u16,
     pub time: f32,
     pub last_input: Option<u32>,
     pub heroes: Vec<HeroFrame>,

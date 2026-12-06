@@ -1045,6 +1045,12 @@ impl MatchState {
         self.campaign_bots = bots;
     }
 
+    pub fn take_control_from_bot(&mut self, id: HeroInstanceId) -> bool {
+        let old = self.campaign_bots.len();
+        self.campaign_bots.retain(|(active, _)| *active != id);
+        self.campaign_bots.len() < old
+    }
+
     pub fn give_control_to_bot(&mut self, id: HeroInstanceId) {
         if !self.other_heroes.is_empty()
             && self.hero_instance(id).is_some()
@@ -1444,3 +1450,5 @@ fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
         })
         .collect()
 }
+
+pub mod script;

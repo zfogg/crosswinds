@@ -43,3 +43,93 @@ fn uncapped_playback_returns_to_the_game_after_using_the_match_menu() {
     );
     assert!(output.status.success(), "{output:?}");
 }
+
+#[cfg(debug_assertions)]
+mod batches {
+    use super::*;
+    use std::fs;
+
+    fn headless(args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_crosswinds-client"))
+            .arg("--headless")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn one_opponent_script_can_run_without_a_primary_script() {
+        let result = headless(&[
+            "--script-for-player",
+            "foe",
+            "adc",
+            "2|wait: player=self: mana: < 335 timeout=1",
+        ]);
+        assert!(result.status.success(), "{result:?}");
+    }
+
+    #[test]
+    fn a_file_script_can_outlast_the_primary_scripts_quit() {
+        let file = std::env::temp_dir().join(format!("crosswinds-{}.script", uuid::Uuid::new_v4()));
+        fs::write(
+            &file,
+            "sleep: 1.0\n2\nwait: player=self: mana: < 335 timeout=1\nquit: crosswinds\n",
+        )
+        .unwrap();
+        let result = headless(&[
+            "--script",
+            "new game: bot-match|speed: 0|quit: game",
+            "--script-file-for-player",
+            "friend",
+            "support",
+            file.to_str().unwrap(),
+        ]);
+        fs::remove_file(file).unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let output = String::from_utf8(result.stdout).unwrap();
+        let time = output
+            .trim()
+            .trim_start_matches("Script passed at ")
+            .trim_end_matches('s')
+            .parse::<f32>()
+            .unwrap();
+        assert!(time >= 1.0, "{output}");
+    }
+
+    #[test]
+    fn conflicts_fail_before_a_bot_match_starts() {
+        let result = headless(&[
+            "--script",
+            "player select: 3|w",
+            "--script-for-player",
+            "friend",
+            "mid",
+            "2",
+        ]);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("another script"));
+    }
+
+    #[test]
+    fn ten_scripts_can_run_both_teams_in_one_bot_match() {
+        let mut args = vec![
+            "--script",
+            "speed: uncapped|2|wait: player=self: mana: < 335 timeout=1",
+        ];
+        for (team, roles) in [
+            ("friend", &["jungler", "mid", "support", "adc"][..]),
+            ("foe", &["top", "jungler", "mid", "support", "adc"][..]),
+        ] {
+            for role in roles {
+                args.extend([
+                    "--script-for-player",
+                    team,
+                    role,
+                    "2|wait: player=self: mana: < 335 timeout=1|sleep: 0.3",
+                ]);
+            }
+        }
+        let result = headless(&args);
+        assert!(result.status.success(), "{result:?}");
+    }
+}

@@ -25,7 +25,10 @@ use crate::{
     shoulder::ShoulderLook,
 };
 
-mod checks;
+use crosswinds_sim::script::{
+    TickSleep, checks, inline_segments, parse_point, parse_sleep_seconds,
+};
+pub(crate) mod batch;
 #[cfg(debug_assertions)]
 pub(crate) mod dashboard;
 mod scenario;
@@ -86,7 +89,7 @@ pub(crate) struct Script(
 
 mod builtins;
 mod headless;
-pub(crate) use headless::run as run_headless;
+pub(crate) use headless::{run as run_headless, run_batch as run_headless_batch};
 
 pub(crate) fn print_builtins() {
     for (name, _) in builtins::ALL {
@@ -94,7 +97,22 @@ pub(crate) fn print_builtins() {
     }
 }
 
+pub(crate) fn primary_source(args: &clap::ArgMatches) -> Result<Option<String>, clap::Error> {
+    let source = if let Some(path) = args.get_one::<PathBuf>("script-file") {
+        Some(fs::read_to_string(path).map_err(|error| {
+            screenshots::cli().error(ErrorKind::Io, format!("{}: {error}", path.display()))
+        })?)
+    } else {
+        args.get_one::<String>("script").cloned()
+    };
+    Ok(source)
+}
+
 impl Script {
+    pub(crate) fn empty() -> Self {
+        Self(Vec::new(), None, Vec::new())
+    }
+
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
         if let Some(path) = args.get_one::<PathBuf>("script-file") {
             let body = fs::read_to_string(path).map_err(|err| {
@@ -126,7 +144,7 @@ impl Script {
                 screenshots::cli().error(ErrorKind::InvalidValue, format!("--script:{err}"))
             })
         } else {
-            Ok(Self(Vec::new(), None, Vec::new()))
+            Ok(Self::empty())
         }
     }
 
@@ -180,25 +198,6 @@ impl Script {
     pub(crate) fn has_screenshots(&self) -> bool {
         self.0.contains(&Instruction::Screenshot)
     }
-}
-
-fn inline_segments(input: &str) -> Vec<&str> {
-    let mut segments = Vec::new();
-    let mut start = 0;
-    let mut bytes = input.bytes().enumerate().peekable();
-    while let Some((offset, byte)) = bytes.next() {
-        if byte != b'|' {
-            continue;
-        }
-        if bytes.peek().is_some_and(|&(_, next)| next == b'|') {
-            bytes.next();
-        } else {
-            segments.push(&input[start..offset]);
-            start = offset + 1;
-        }
-    }
-    segments.push(&input[start..]);
-    segments
 }
 
 fn parse_instruction(line: &str) -> Result<Instruction, String> {
@@ -278,13 +277,7 @@ fn parse_role(value: &str) -> Result<TeamRole, String> {
 }
 
 fn parse_sleep(value: &str) -> Result<Instruction, String> {
-    let seconds = value
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .ok_or("sleep needs finite, non-negative seconds")?;
-    Ok(Instruction::Sleep(seconds))
+    parse_sleep_seconds(value).map(Instruction::Sleep)
 }
 
 fn parse_navigation(value: &str) -> Result<Instruction, String> {
@@ -350,30 +343,6 @@ fn mouse_button(name: &str) -> Option<Button> {
     }
 }
 
-fn parse_point(value: &str, axes: [&str; 2]) -> Result<Vec2, String> {
-    let expected = || format!("expected {}=NUMBER {}=NUMBER", axes[0], axes[1]);
-    let mut point = [None; 2];
-    for field in value.split_whitespace() {
-        let (axis, coordinate) = field.split_once('=').ok_or_else(expected)?;
-        let axis = axes
-            .iter()
-            .position(|&candidate| candidate == axis)
-            .ok_or_else(expected)?;
-        let coordinate = coordinate
-            .parse::<f32>()
-            .ok()
-            .filter(|number| number.is_finite())
-            .ok_or("coordinates must be finite numbers")?;
-        if point[axis].replace(coordinate).is_some() {
-            return Err("each coordinate must occur once".into());
-        }
-    }
-    match point {
-        [Some(x), Some(y)] => Ok(Vec2::new(x, y)),
-        _ => Err(expected()),
-    }
-}
-
 #[derive(Default, Resource)]
 pub(crate) struct ScriptInput {
     commands: VecDeque<Instruction>,
@@ -392,7 +361,7 @@ pub(crate) struct ScriptInput {
     held: Vec<Button>,
     release: Option<Button>,
     wake: f64,
-    sleep_ticks: u64,
+    sleep_ticks: TickSleep,
     speed: speed::Speed,
     skip_tick: bool,
     pointer: Option<Vec2>,
@@ -695,13 +664,12 @@ fn play_script(
         return;
     }
     if on_tick {
-        script.sleep_ticks = script.sleep_ticks.saturating_sub(1);
-    } else if script.sleep_ticks > 0 {
-        let remaining = std::mem::take(&mut script.sleep_ticks);
-        script.wake = script.elapsed + remaining as f64 / f64::from(crosswinds_sim::MATCH_TICK_HZ);
+        script.sleep_ticks.advance();
+    } else if script.sleep_ticks.pending() {
+        script.wake = script.elapsed + std::mem::take(&mut script.sleep_ticks).seconds_left();
     }
     if (*screen.get() == Screen::Playing && session.game.0.time == 0.0)
-        || script.sleep_ticks > 0
+        || script.sleep_ticks.pending()
         || script.elapsed < script.wake
         || script.objective.is_some()
         || (script.wait_for_navigation && script.navigation.is_some())
@@ -764,7 +732,7 @@ fn play_script(
             });
         }
         Some(Instruction::Sleep(seconds)) if on_tick => {
-            script.sleep_ticks = (seconds * f64::from(crosswinds_sim::MATCH_TICK_HZ)).ceil() as u64;
+            script.sleep_ticks = TickSleep::new(seconds);
         }
         Some(Instruction::Sleep(seconds)) => script.wake = script.elapsed + seconds,
         Some(Instruction::Speed(speed)) => {
@@ -1015,7 +983,15 @@ pub(crate) fn can_tick(
     history: Option<Res<crate::action_recording::History>>,
     captures: Option<Res<screenshots::CapturePlan>>,
     screen: Option<Res<State<Screen>>>,
+    batch: Option<Res<batch::LocalScripts>>,
 ) -> bool {
+    if batch.is_some_and(|batch| batch.active())
+        && captures
+            .as_ref()
+            .is_some_and(|plan| plan.script_captures_pending())
+    {
+        return false;
+    }
     let tape = history.is_some_and(|history| history.playing_tape());
     online.is_some_and(|online| online.round.is_some())
         || script.is_none_or(|script| {

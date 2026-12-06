@@ -269,7 +269,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         f64::from(crosswinds_sim::MATCH_TICK_SECONDS),
     )));
     for _ in 0..240 {
-        if server.world().resource::<Room>().tick >= deadline {
+        if server.world().resource::<Time<Real>>().elapsed() >= deadline {
             break;
         }
         assert!(!server.world().resource::<Room>().lobby.roster().seats[0].bot);
@@ -1067,5 +1067,254 @@ impl CampaignDriver {
                 None
             },
         }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
+    use bevy_time::TimeUpdateStrategy;
+    use crosswinds_protocol::{Aim, HeroPick, InputChannel, MatchId};
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+        managed_room: None,
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let mut clients = [PlayerId(0), PlayerId(1)].map(|player| {
+        let invite = ticket(address, key, player, false).unwrap();
+        let mut client = TestClient::connect(address, &invite);
+        assert!(matches!(
+            client.exchange(&mut server, Compatibility::current(), None),
+            ServerRoomMessage::Welcome { player: seat, .. } if seat == player
+        ));
+        client
+    });
+    let step = Duration::from_secs_f64(1.0 / 60.0);
+    server.insert_resource(TimeUpdateStrategy::ManualDuration(step));
+    for client in &mut clients {
+        client
+            .app
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+    }
+    let id = MatchId(1);
+    {
+        let mut room = server.world_mut().resource_mut::<Room>();
+        let now = room.tick;
+        // The two UDP clients own seats 0 and 1. Fill the other seats in the
+        // lobby so the test can exercise the live transport with two peers.
+        let mut transition = None;
+        for seat in 0..SEAT_COUNT {
+            let player = PlayerId(seat as u8);
+            if seat >= 2 {
+                assert!(room.lobby.connect(player));
+            }
+            assert!(room.lobby.pick(player, HeroPick::Sable));
+            transition = room.lobby.ready(player, true, now).or(transition);
+        }
+        room.apply_transition(transition);
+        for seat in 0..SEAT_COUNT {
+            room.lobby.loaded(PlayerId(seat as u8), id, now);
+        }
+    }
+    fn pump(server: &mut App, clients: &mut [TestClient]) {
+        for client in clients {
+            client.app.update();
+        }
+        server.update();
+    }
+    for _ in 0..100 {
+        pump(&mut server, &mut clients);
+    }
+    assert_eq!(
+        server.world().resource::<Room>().lobby.roster().phase,
+        RoomPhase::Playing { match_id: id }
+    );
+
+    let original = {
+        let room = server.world().resource::<Room>();
+        let round = room.round.as_ref().unwrap();
+        [PlayerId(0), PlayerId(1)]
+            .map(|player| round.sim.hero_instance(player.into()).unwrap().position)
+    };
+    let sender = &mut clients[0];
+    sender
+        .app
+        .world_mut()
+        .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+        .unwrap()
+        .send::<RoomChannel>(ClientRoomMessage::RunScript {
+            match_id: id,
+            scripts: vec![(
+                0,
+                "speed: 8x|2|wait: player=self: mana: < 335 timeout=0.5|sleep: 1.5".into(),
+            )],
+            viewport: [1280, 720],
+        });
+    let mut accelerated = false;
+    let mut observed = [false; 2];
+    let mut accelerated_ticks = 0;
+    for sequence in 0..150 {
+        let now = server.world().resource::<Room>().tick;
+        let other = &mut clients[1];
+        other
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<InputFrame>>(other.entity)
+            .unwrap()
+            .send::<InputChannel>(InputFrame {
+                match_id: id,
+                sequence,
+                tick: now + if accelerated { 40 } else { 5 },
+                movement: [1.0, 0.0],
+                facing: [1.0, 0.0],
+                aim: Aim::Direction([1.0, 0.0, 0.0]),
+                attack_held: false,
+                action: None,
+            });
+        pump(&mut server, &mut clients);
+        let room = server.world().resource::<Room>();
+        if room.simulation_rate() == 8.0 {
+            accelerated = true;
+            accelerated_ticks = accelerated_ticks.max(room.tick - now);
+        }
+        for (client, seen) in clients.iter().zip(&mut observed) {
+            *seen |= client
+                .app
+                .world()
+                .resource::<Inbox>()
+                .1
+                .as_ref()
+                .is_some_and(|snapshot| {
+                    snapshot.simulation_rate == 8.0 && snapshot.scripted_seats == 1
+                });
+        }
+        if accelerated && clients[0].app.world().resource::<Inbox>().0.iter().any(|event| matches!(
+            event,
+            ServerRoomMessage::ScriptFeedback { message, .. } if message == "Server script finished"
+        )) {
+            break;
+        }
+    }
+    let room = server.world().resource::<Room>();
+    let round = room.round.as_ref().unwrap();
+    assert_eq!(observed, [true, true]);
+    assert!(accelerated_ticks >= 7);
+    assert_eq!(round.script_rate, 1.0);
+    assert_eq!(round.script_owner(), None);
+    assert!(
+        round
+            .sim
+            .hero_instance(PlayerId(0).into())
+            .unwrap()
+            .position
+            .distance(original[0])
+            > 0.5
+    );
+    assert!(
+        round
+            .sim
+            .hero_instance(PlayerId(1).into())
+            .unwrap()
+            .position
+            .distance(original[1])
+            > 2.0
+    );
+
+    for (sources, expected_mask, expected_exit) in [
+        (
+            vec![
+                (0, "speed: 4x|sleep: 0.4|quit: game".into()),
+                (3, "key: w down|sleep: 0.7|key: w up".into()),
+                (
+                    -1,
+                    "key: w down|sleep: 1.0|key: w up|quit: crosswinds".into(),
+                ),
+            ],
+            (1 << 0) | (1 << 2) | (1 << 5),
+            ScriptExit::Crosswinds,
+        ),
+        (
+            [0, 2, 3, 4, 5, -1, -2, -3, -4, -5]
+                .into_iter()
+                .map(|target| {
+                    let source = if target == 0 {
+                        format!(
+                            "# {}\nspeed: 8x|sleep: 1.0|quit: game",
+                            "script data ".repeat(300)
+                        )
+                    } else {
+                        "mouse delta: x=40 y=0|mouse click: left|sleep: 1.4".into()
+                    };
+                    (target, source)
+                })
+                .collect(),
+            (1 << 10) - 1,
+            ScriptExit::Match,
+        ),
+    ] {
+        for client in &mut clients {
+            client.app.world_mut().resource_mut::<Inbox>().0.clear();
+        }
+        let sender = &mut clients[0];
+        sender
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(sender.entity)
+            .unwrap()
+            .send::<RoomChannel>(ClientRoomMessage::RunScript {
+                match_id: id,
+                scripts: sources,
+                viewport: [1280, 720],
+            });
+        let mut seen = [false; 2];
+        let mut exit = None;
+        for _ in 0..200 {
+            pump(&mut server, &mut clients);
+            for (client, seen) in clients.iter().zip(&mut seen) {
+                *seen |= client
+                    .app
+                    .world()
+                    .resource::<Inbox>()
+                    .1
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.scripted_seats == expected_mask);
+            }
+            exit = clients[0]
+                .app
+                .world()
+                .resource::<Inbox>()
+                .0
+                .iter()
+                .find_map(|event| match event {
+                    ServerRoomMessage::ScriptFeedback { message, exit, .. }
+                        if message == "Server script finished" =>
+                    {
+                        Some(*exit)
+                    }
+                    _ => None,
+                });
+            if exit.is_some() {
+                break;
+            }
+        }
+        assert_eq!(seen, [true, true]);
+        assert_eq!(exit, Some(expected_exit));
+        assert!(
+            !clients[1]
+                .app
+                .world()
+                .resource::<Inbox>()
+                .0
+                .iter()
+                .any(|event| matches!(event, ServerRoomMessage::ScriptFeedback { .. }))
+        );
     }
 }
