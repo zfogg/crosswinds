@@ -91,6 +91,79 @@ async fn response_json<T: DeserializeOwned>(response: Response) -> T {
 }
 
 #[tokio::test]
+#[ignore = "requires a PlayFab title key and two live tickets for the same disposable player"]
+async fn postgres_live_playfab_tickets_issue_sessions_for_one_profile() {
+    let get = |name| std::env::var(name).unwrap_or_else(|_| panic!("Set {name} for the live test"));
+    let title = get("CROSSWINDS_PLAYFAB_TITLE_ID");
+    let secret = get("CROSSWINDS_PLAYFAB_SECRET_KEY");
+    let tickets = [
+        get("CROSSWINDS_PLAYFAB_TEST_REGISTRATION_TICKET"),
+        get("CROSSWINDS_PLAYFAB_TEST_SIGN_IN_TICKET"),
+    ];
+    let verifier = auth_api::PlayFabVerifier::new(Some(title), Some(secret)).unwrap();
+    test_database::run(|pool| async move {
+        let app = auth_api::router(pool.clone(), verifier);
+        let response = request(
+            &app,
+            Method::POST,
+            "/v1/auth/session",
+            None,
+            Some(json!({"playfab_session_ticket": "crosswinds-invalid-live-test-ticket"})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response_json::<AccountError>(response).await.code,
+            "invalid_session"
+        );
+
+        let mut sessions: Vec<AccountSession> = Vec::new();
+        for ticket in tickets {
+            let response = request(
+                &app,
+                Method::POST,
+                "/v1/auth/session",
+                None,
+                Some(json!({"playfab_session_ticket": ticket})),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            sessions.push(response_json(response).await);
+        }
+        assert_eq!(sessions[0].player, sessions[1].player);
+        assert!(sessions[0].access_token != sessions[1].access_token);
+        let players: i64 = sqlx::query_scalar("SELECT count(*) FROM players")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(players, 1);
+
+        let revoked = Some(sessions[0].access_token.as_str());
+        let current = Some(sessions[1].access_token.as_str());
+        assert_eq!(
+            request(&app, Method::DELETE, "/v1/auth/session", revoked, None)
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request(&app, Method::GET, "/v1/me", revoked, None)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let response = request(&app, Method::GET, "/v1/me", current, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json::<PlayerProfile>(response).await,
+            sessions[1].player
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn malformed_and_rejected_tickets_return_structured_errors_without_opening_a_database() {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://127.0.0.1:1/unused")

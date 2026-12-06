@@ -60,6 +60,22 @@ their original profile after cutover while its installation credential is
 retained. Private room invitations and offline Bot Match work without a Campaign
 account.
 
+### Standalone sign-in smoke test
+
+Use a disposable player in a PlayFab test title. Put its registration and email
+sign-in session tickets in `CROSSWINDS_PLAYFAB_TEST_REGISTRATION_TICKET` and
+`CROSSWINDS_PLAYFAB_TEST_SIGN_IN_TICKET` in the test process environment. Set
+the title ID and server key for that title, and run this against the Compose test
+database:
+
+```sh
+CROSSWINDS_DATABASE_NAME=crosswinds_test cargo test -p crosswinds-matchmaker --test accounts postgres_live_playfab_tickets_issue_sessions_for_one_profile -- --ignored
+```
+
+The test sends both tickets through the matchmaker's account API and confirms
+they map to the same profile. It also checks that revoking one Crosswinds
+session leaves the other usable. The database schema is temporary.
+
 ### Steam test build
 
 Build the client with `cargo build --release -p crosswinds-client --features steam`.
