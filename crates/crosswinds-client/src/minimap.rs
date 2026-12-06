@@ -5,9 +5,10 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     text::FontSize,
 };
-use crosswinds_sim::{Team, Terrain};
+use crosswinds_protocol::PingKind;
+use crosswinds_sim::{AnchorState, Team, Terrain};
 
-use crate::{Game, MatchHud, menu::LiveMatch};
+use crate::{Game, MatchHud, menu::LiveMatch, team_hud::TeamSignals, ui_style as style};
 
 const WIDTH: u32 = 220;
 const HEIGHT: u32 = 170;
@@ -35,6 +36,9 @@ struct MapImage {
     texture: Handle<Image>,
     lanes: Vec<u8>,
 }
+
+#[derive(Component)]
+struct BridgeReadout;
 
 fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let map = Terrain::gale_reach();
@@ -78,7 +82,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         .spawn((
             MatchHud,
             Visibility::Hidden,
-            BackgroundColor(Color::srgba(0.025, 0.055, 0.08, 0.96)),
+            BackgroundColor(style::PANEL),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(16.0),
@@ -86,12 +90,19 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 width: Val::Px(214.0),
                 max_width: Val::Percent(30.0),
                 padding: UiRect::all(Val::Px(5.0)),
+                border_radius: BorderRadius::all(Val::Px(9.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(4.0),
                 ..default()
             },
         ))
         .with_children(|hud| {
+            hud.spawn((
+                BridgeReadout,
+                Text::default(),
+                style::heading(13.0),
+                TextColor(style::PINK),
+            ));
             hud.spawn((
                 ImageNode::new(texture.clone()),
                 Node {
@@ -116,6 +127,11 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     ));
                 }
             });
+            hud.spawn((
+                Text::new("Alt+Z Anchor · Alt+X Cross · Alt+V Fall back"),
+                style::text(11.0),
+                TextColor(style::MUTED),
+            ));
         });
     commands.insert_resource(MapImage { texture, lanes });
 }
@@ -125,7 +141,19 @@ fn refresh(
     map_image: Res<MapImage>,
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<f32>>,
+    mut label: Single<&mut Text, With<BridgeReadout>>,
+    signals: Res<TeamSignals>,
+    time: Res<Time<Real>>,
 ) {
+    label.set_if_neq(Text::new(match game.0.anchor {
+        AnchorState::Ready => "Storm anchor ready".into(),
+        AnchorState::Capturing { remaining, .. } => {
+            format!("Anchor capture · {:.0}s", remaining.ceil())
+        }
+        AnchorState::Scheduled { .. } => "Bridge opening · High ↔ Docks".into(),
+        AnchorState::Open { remaining } => format!("Bridge closes in {:.0}s", remaining.ceil()),
+        AnchorState::Cooling { remaining } => format!("Anchor returns in {:.0}s", remaining.ceil()),
+    }));
     let now = game.0.time;
     if last.is_some_and(|previous| now >= previous && now - previous < 0.085) {
         return;
@@ -139,11 +167,20 @@ fn refresh(
     };
     pixels.copy_from_slice(&map_image.lanes);
     let map = Terrain::gale_reach();
+    let [a, b] = map
+        .shortcut_endpoints()
+        .map(|point| project(map, point.to_array()));
     if game.0.shortcut_active() {
-        let [a, b] = map
-            .shortcut_endpoints()
-            .map(|point| project(map, point.to_array()));
         line(pixels, a, b, 1, [92, 226, 232, 255]);
+    }
+    let landing = match game.0.anchor {
+        AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
+        AnchorState::Open { .. } => [172, 239, 222, 255],
+        _ => [129, 100, 145, 255],
+    };
+    for endpoint in [a, b] {
+        dot(pixels, endpoint, 4, landing);
+        dot(pixels, endpoint, 2, [24, 21, 40, 255]);
     }
     for site in &map.cores {
         dot(pixels, project(map, site.position), 5, team_ink(site.team));
@@ -191,6 +228,26 @@ fn refresh(
         line(pixels, at, direction, 1, PLAYER);
         dot(pixels, at, 4, [7, 19, 22, 255]);
         dot(pixels, at, 3, PLAYER);
+    }
+    if let Some((_, kind)) = signals.visible(time.elapsed_secs_f64()) {
+        let (points, color): (&[IVec2], Ink) = match kind {
+            PingKind::Contest => (std::slice::from_ref(&anchor), [255, 188, 212, 255]),
+            PingKind::Cross => (&[a, b], [172, 239, 222, 255]),
+            PingKind::Retreat => (&[a, b], [255, 198, 166, 255]),
+        };
+        for &point in points {
+            ring(pixels, point, color);
+        }
+    }
+}
+
+fn ring(pixels: &mut [u8], center: IVec2, color: Ink) {
+    for x in -8..=8 {
+        for y in -8..=8 {
+            if (39..=64).contains(&(x * x + y * y)) {
+                dot(pixels, center + IVec2::new(x, y), 0, color);
+            }
+        }
     }
 }
 

@@ -73,6 +73,17 @@ pub enum ClientRoomMessage {
         scripts: Vec<(i8, String)>,
         viewport: [u16; 2],
     },
+    Ping {
+        match_id: MatchId,
+        kind: PingKind,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PingKind {
+    Contest,
+    Cross,
+    Retreat,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -102,5 +113,10 @@ pub enum ServerRoomMessage {
         match_id: MatchId,
         map: CampaignMap,
         seed: u64,
+    },
+    Ping {
+        match_id: MatchId,
+        player: PlayerId,
+        kind: PingKind,
     },
 }

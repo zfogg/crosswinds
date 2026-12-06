@@ -40,6 +40,7 @@ struct Session {
     reconnect: Reconnect,
     reserved_until: Option<Duration>,
     input: SeatInput,
+    last_ping: Option<Duration>,
 }
 
 #[derive(Resource)]
@@ -199,10 +200,11 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     Ok((app, bound))
 }
 
-fn receive(mut room: ResMut<Room>, mut connections: Connections) {
+fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<Real>>) {
     let mut changed = false;
     let mut transition = None;
     let mut new_seats = [false; SEAT_COUNT];
+    let mut team_pings = Vec::new();
     for (entity, remote, mut messages, mut inputs, mut sender, _, _) in &mut connections {
         let PeerId::Netcode(peer_id) = remote.0 else {
             continue;
@@ -295,6 +297,14 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
                     });
                     None
                 }
+                ClientRoomMessage::Ping { match_id, kind } => {
+                    if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
+                    {
+                        team_pings.push((player, match_id, kind));
+                    }
+                    None
+                }
                 ClientRoomMessage::Hello { .. } => unreachable!(),
             };
             transition = next.or(transition);
@@ -316,9 +326,49 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections) {
         }
     }
     room.apply_transition(transition);
+    for (player, match_id, kind) in team_pings {
+        if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+        {
+            continue;
+        }
+        let team = usize::from(player.0) / crosswinds_protocol::TEAM_SIZE;
+        for session in room
+            .sessions
+            .chunks_exact(crosswinds_protocol::TEAM_SIZE)
+            .nth(team)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(entity) = session.connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                sender.send::<RoomChannel>(ServerRoomMessage::Ping {
+                    match_id,
+                    player,
+                    kind,
+                });
+            }
+        }
+    }
     if changed || transition.is_some() {
         broadcast(&room, &mut connections, new_seats, transition);
     }
+}
+
+fn ping_permitted(last: &mut Option<Duration>, now: Duration) -> bool {
+    if last.is_some_and(|last| now.saturating_sub(last) < Duration::from_millis(950)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[test]
+fn team_ping_rate_limit_uses_wall_time() {
+    let mut last = None;
+    assert!(ping_permitted(&mut last, Duration::ZERO));
+    assert!(!ping_permitted(&mut last, Duration::from_millis(949)));
+    assert!(ping_permitted(&mut last, Duration::from_millis(950)));
 }
 
 fn configure_rate(room: Res<Room>, mut time: ResMut<Time<Virtual>>) {

@@ -5,8 +5,8 @@ use std::{
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
-    Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
-    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team,
+    Baseline, ClientRoomMessage, Compatibility, MatchId, PingKind, PlayerId, RoomChannel,
+    RoomPhase, RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -33,6 +33,7 @@ pub(crate) struct Online {
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
+    pub(crate) team_pings: Vec<(PlayerId, PingKind)>,
     pub(crate) pending_script: Option<Vec<(i8, String)>>,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
@@ -66,6 +67,7 @@ impl Online {
             roster: None,
             round: None,
             outgoing: Vec::new(),
+            team_pings: Vec::new(),
             pending_script: None,
             link: None,
             rejoin: None,
@@ -127,6 +129,7 @@ impl Online {
         self.loading = None;
         self.acked_load = None;
         self.outgoing.clear();
+        self.team_pings.clear();
         self.pending_script = None;
         self.next_attempt = None;
         self.status.clear();
@@ -403,6 +406,19 @@ pub(super) fn exchange(
             ServerRoomMessage::Roster(roster) => {
                 if online.update_roster(roster, *screen.get()) {
                     next.set(Screen::OnlineRoom);
+                }
+            }
+            ServerRoomMessage::Ping {
+                match_id,
+                player,
+                kind,
+            } => {
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id)
+                {
+                    online.team_pings.push((player, kind));
                 }
             }
         }

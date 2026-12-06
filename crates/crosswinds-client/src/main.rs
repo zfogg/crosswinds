@@ -43,6 +43,7 @@ mod shoulder;
 mod sound;
 mod status_visual;
 mod storm_bridge;
+mod team_hud;
 mod ui_style;
 mod view_transition;
 mod water;
@@ -174,6 +175,7 @@ fn main() -> AppExit {
         zone_visual::ZoneVisuals,
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
+        team_hud::TeamHud,
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(screenshots)
