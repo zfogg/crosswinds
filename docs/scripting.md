@@ -18,7 +18,25 @@ For anything you plan to keep or edit, use a UTF-8 file with one command per lin
 cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-minions.script
 ```
 
-Choose one flag per launch. The client rejects a command line with both. Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
+
+Launch with one of these script sources:
+
+| Flag | Input |
+| --- | --- |
+| `--script TEXT` | Inline commands separated by `\|`. Quote the whole value. |
+| `--script-file PATH` | A UTF-8 file with one command per line. |
+| `--script-builtin NAME` | A scenario bundled with the game. Use the name without a file extension. |
+
+```sh
+crosswinds-client --script-list-builtins
+crosswinds-client --script-builtin walk-down-mid-lane-and-shoot-minions
+crosswinds-client --headless --script-builtin destroy-outer-mid-tower
+```
+
+`--script-list-builtins` prints one name per line and exits without opening a window. The bundled scenarios run on the Gale Reach Campaign map in a local Bot Match. They cover all three lanes, a fight with the bot, mana spent on Sidestep, and a push against the outer middle tower.
+
+Add `--headless` to any script source to run the same input and match systems without opening a window or waiting for wall-clock time. The runner skips in-script screenshot markers. It returns a nonzero exit code on script failures. Use `--screenshot-dir ./captures` with a rendered run to save the checkpoints.
 
 ## Start and leave matches
 
@@ -166,3 +184,36 @@ Start a Bot Match in a debug build and play normally. Press Backtick to open Deb
 **Export match** saves a playable Bot Match recording in `crosswinds/scripts/` under your OS app-data directory. Debug stays available from the results screen. In **Run Script**, paste a script or select a saved file from the newest-first list. Run closes the panel and starts the script. Exported recordings also work with `--script-file`.
 
 An exported script begins with `record: sable` (or the hero you played). Each numbered `tick:` block contains any raw input events and a `frame:` line with the camera and commands the engine consumed. Empty input intervals still advance every tick. Playback starts a fresh Bot Match and applies each frame at its original tick, regardless of rendering frame rate. The final state stays on screen until you press a key or click.
+
+## Wait for events and check the match
+
+`assert` checks the current tick. `wait` lets the match continue until the same condition is true.
+
+```text
+assert: player=3: mana: <= 800 && >= 400
+assert: player=adc: health: == 0 || > 100
+assert: player=self: position: x=500 y=543
+assert: tower=Left3: dead
+assert: minion=last-killed: dead
+wait: player death timeout=80
+wait: player=self: alive timeout=80
+wait: minion=nearest: dead timeout=15
+```
+
+A failure reports the script line, match tick, and observed value. A wait defaults to 30 seconds of simulation time. Append `timeout=5.2` to change it. If the target has yet to appear, the wait keeps looking. Once it finds a body, it follows that ID. `wait: player death` is short for `wait: player=self: dead`.
+
+| Target | Selectors |
+| --- | --- |
+| Player | `self` follows the player you control. `1` to `5` and `top`, `jungler`, `mid`, `support`, `adc` select seats on your team. `enemy/mid` selects the opposing mid player. |
+| Tower | `Left1` through `Left3` are High Road, `Mid1` through `Mid3` are Stormway, and `Right1` through `Right3` are Low Docks. Each lane is numbered from the base out. `BaseLeft` and `BaseRight` are the two core guards as seen from their owner's base. |
+| Minion | `last-killed` is the latest kill credited to the controlled player during the script. A bare numeric ID also works. |
+
+All three accept `id=12`, `nearest`, `nth=2` for second nearest, and `x=18 y=30` for the body closest to that point. Ties go to the lower ID. Towers and minions default to the enemy team. A player lookup by nearest or by coordinates checks both teams and can find the controlled player. Prefix a selector with `ally/`, `enemy/`, or `any/` to choose a side explicitly. A minion's ID remains usable after its death during the script.
+
+Use `alive`, `dead`, `health: COMPARISON`, or `position: x=X y=Y` for any body. Players also support `mana: COMPARISON`. The six operators are `==`, `!=`, `<`, `<=`, `>`, and `>=`. Each comparison reads the same stat, and `&&` binds more tightly than `||`. Both operators work in quoted inline scripts. Position uses world X and Z like `navigate`. The default tolerance is 0.45 world units. Append `within=1.5` to change it.
+
+## Follow a script while it runs
+
+In debug builds, the translucent playback panel shows the current command, its timer, and total playback time. While navigating, it shows the destination and whether it is replanning. Use **Settings > Script overlay** to hide it.
+
+In a Bot Match, **Pause** or the Pause key freezes the script and simulation and frees the cursor. While playback is running, hold Tab to use the cursor. **Step tick** or Scroll Lock advances one tick and leaves the match paused. **Stop** ends playback and releases its held inputs. Online matches keep running at live speed, and Stop is still available.

@@ -223,10 +223,10 @@ fn spawn(
             BackgroundColor(modal::PANEL),
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(14.0),
-                right: Val::Px(14.0),
+                top: Val::Px(64.0),
+                left: Val::Px(14.0),
                 width: Val::Percent(94.0),
-                max_width: Val::Px(440.0),
+                max_width: Val::Px(380.0),
                 padding: UiRect::all(Val::Px(12.0)),
                 row_gap: Val::Px(5.0),
                 flex_direction: FlexDirection::Column,

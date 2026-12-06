@@ -8,4 +8,5 @@ navigate: x=0 y=0
 engage: bot
 wait: player=enemy: dead timeout=2
 assert: player=self: alive
+sleep: 0.7
 screenshot
