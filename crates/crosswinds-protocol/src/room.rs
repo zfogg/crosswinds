@@ -55,6 +55,28 @@ pub struct Seat {
 pub struct RoomRoster {
     pub phase: RoomPhase,
     pub seats: [Seat; TEAM_SIZE * 2],
+    pub profiles: RoomProfiles,
+}
+
+pub type RoomProfiles = [Option<RoomProfile>; TEAM_SIZE * 2];
+pub const ROOM_PROFILES_FILE: &str = "profiles.json";
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RoomProfile {
+    pub display_name: String,
+    pub public_tag: String,
+}
+
+impl RoomProfile {
+    pub fn handle(&self) -> String {
+        format!("{}#{}", self.display_name, self.public_tag)
+    }
+}
+
+impl RoomRoster {
+    pub fn profile(&self, player: PlayerId) -> Option<&RoomProfile> {
+        self.profiles.get(usize::from(player.0))?.as_ref()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

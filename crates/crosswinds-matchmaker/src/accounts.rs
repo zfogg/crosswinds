@@ -1,6 +1,6 @@
 //! Durable Campaign profiles and opaque matchmaker sessions.
 
-use crosswinds_protocol::accounts::PlayerProfile;
+use crosswinds_protocol::{RoomProfile, RoomProfiles, accounts::PlayerProfile};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -178,6 +178,28 @@ pub async fn rename(
     .bind(display_name)
     .fetch_optional(pool)
     .await
+}
+
+pub async fn room_profiles(pool: &PgPool, reservation: Uuid) -> sqlx::Result<RoomProfiles> {
+    let rows: Vec<(i16, String, i64)> = sqlx::query_as(
+        "SELECT q.seat, p.display_name, p.public_tag FROM queue_players q
+         JOIN players p ON p.id = q.player_id WHERE q.reservation_id = $1
+           AND q.seat IS NOT NULL AND p.playfab_id IS NOT NULL",
+    )
+    .bind(reservation)
+    .fetch_all(pool)
+    .await?;
+    let mut profiles = RoomProfiles::default();
+    for (seat, display_name, tag) in rows {
+        let slot = profiles.get_mut(seat as usize).ok_or_else(|| {
+            sqlx::Error::Protocol("Managed room profile has an invalid seat".into())
+        })?;
+        *slot = Some(RoomProfile {
+            display_name,
+            public_tag: format!("{tag:06}"),
+        });
+    }
+    Ok(profiles)
 }
 
 #[cfg(test)]

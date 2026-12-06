@@ -15,6 +15,38 @@ use uuid::Uuid;
 #[path = "support/postgres.rs"]
 mod test_database;
 
+#[tokio::test]
+async fn postgres_room_snapshot_contains_only_public_identity_in_the_correct_seat() {
+    test_database::run(|pool| async move {
+        let session = accounts::issue_session(&pool, "profile-test", None, 10).await?.unwrap();
+        let account = accounts::rename(&pool, session.account.id, "Sunrise")
+            .await?
+            .unwrap()
+            .profile();
+        let other = storage::identify(&pool, Uuid::new_v4()).await?;
+        let reservation = Uuid::new_v4();
+        sqlx::query("INSERT INTO reservations (id, region, deadline, state) VALUES ($1, 'test', 0, 'starting')")
+            .bind(reservation).execute(&pool).await?;
+        for (id, seat) in [(other, 1_i16), (session.account.id, 8)] {
+            let ticket = Uuid::new_v4();
+            sqlx::query("INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, 0)")
+                .bind(ticket).execute(&pool).await?;
+            sqlx::query("INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat)
+                         VALUES ($1, $2, '{}'::jsonb, 0, $3, $4)")
+                .bind(id).bind(ticket).bind(reservation).bind(seat).execute(&pool).await?;
+        }
+        let snapshot = accounts::room_profiles(&pool, reservation).await?;
+        assert_eq!(snapshot.iter().flatten().count(), 1);
+        assert!(snapshot[1].is_none());
+        assert_eq!(snapshot[8].as_ref().unwrap().handle(), account.handle);
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        assert!(!wire.contains(&account.player_id));
+        assert!(!wire.contains("profile-test"));
+        assert!(!wire.contains(&session.token));
+        Ok(())
+    }).await.unwrap();
+}
+
 struct StubPlayFab;
 
 impl TicketVerifier for StubPlayFab {

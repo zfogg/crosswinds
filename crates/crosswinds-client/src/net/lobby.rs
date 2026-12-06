@@ -180,10 +180,14 @@ pub(super) fn update(
 }
 
 fn roster_label(online: &Online, team: Team, slot: usize, field: RosterField) -> String {
-    let Some(seat) = online
-        .roster
-        .as_ref()
-        .and_then(|room| room.seats.iter().filter(|seat| seat.team == team).nth(slot))
+    let Some(roster) = online.roster.as_ref() else {
+        return String::new();
+    };
+    let Some(seat) = roster
+        .seats
+        .iter()
+        .filter(|seat| seat.team == team)
+        .nth(slot)
     else {
         return String::new();
     };
@@ -192,10 +196,15 @@ fn roster_label(online: &Online, team: Team, slot: usize, field: RosterField) ->
             let is_local = Some(seat.player) == online.player;
             if online.managed {
                 let role = TeamRole::ALL[slot].label();
-                if is_local {
+                let label = if is_local {
                     format!("{role} (you)")
                 } else {
                     role.into()
+                };
+                if let Some(profile) = roster.profile(seat.player) {
+                    format!("{label}\n{}", profile.handle())
+                } else {
+                    label
                 }
             } else if is_local {
                 "You".into()

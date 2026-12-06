@@ -3197,6 +3197,7 @@ dependencies = [
  "crosswinds-sim",
  "glam",
  "lightyear",
+ "serde_json",
  "subtle",
 ]
 
