@@ -1,5 +1,6 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
+    frame_pacing::NativeRefresh,
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
     settings::{ClientSettings, DisplayMode, PlayerSettings},
@@ -56,6 +57,7 @@ enum Action {
     Resolution(i32),
     Bind(Control),
     Change(Preference, f32),
+    DefaultFrameRate,
     Back,
 }
 
@@ -108,10 +110,13 @@ impl Preference {
         }
     }
 
-    fn change(self, values: &mut PlayerSettings, step: f32) {
+    fn change(self, values: &mut PlayerSettings, step: f32, default_fps: u32) {
         match self {
             Self::Vsync => values.vsync = !values.vsync,
-            Self::FrameRate => values.max_fps = values.max_fps.saturating_add_signed(step as i32),
+            Self::FrameRate => {
+                let current = values.max_fps.unwrap_or(default_fps);
+                values.max_fps = Some(current.saturating_add_signed(step as i32));
+            }
             Self::Volume => values.master_volume = (values.master_volume + step).clamp(0.0, 1.0),
             Self::Sensitivity => {
                 values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0);
@@ -129,8 +134,12 @@ impl Preference {
         let enabled = |state| if state { "On" } else { "Off" };
         match self {
             Self::Vsync => format!("VSync   {}", enabled(values.vsync)),
-            Self::FrameRate if values.max_fps == 0 => "Frame limit   Unlimited".into(),
-            Self::FrameRate => format!("Frame limit   {} FPS", values.max_fps),
+            Self::FrameRate => match values.max_fps {
+                None if cfg!(debug_assertions) => "Frame limit   Default (60 FPS)".into(),
+                None => "Frame limit   Monitor refresh".into(),
+                Some(0) => "Frame limit   Unlimited".into(),
+                Some(fps) => format!("Frame limit   {fps} FPS"),
+            },
             Self::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
@@ -350,6 +359,13 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 );
                 Preference::Vsync.show(form);
                 Preference::FrameRate.show(form);
+                button(
+                    form,
+                    "Use default frame limit",
+                    Action::DefaultFrameRate,
+                    Val::Percent(100.0),
+                    None,
+                );
                 Preference::UiScale.show(form);
                 opacity_slider(form, settings.values().minimap_opacity);
                 Preference::ReducedMotion.show(form);
@@ -417,6 +433,7 @@ fn interact(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
+    native_refresh: Option<Res<NativeRefresh>>,
     mut settings: ResMut<ClientSettings>,
     mut page: ResMut<SettingsPage>,
     buttons: Query<&Action, Added<Pressed>>,
@@ -506,8 +523,12 @@ fn interact(
                 });
             }
             Action::Change(preference, step) => {
-                settings.change(|values| preference.change(values, step))
+                let default_fps = native_refresh
+                    .as_deref()
+                    .map_or(60, NativeRefresh::default_limit);
+                settings.change(|values| preference.change(values, step, default_fps));
             }
+            Action::DefaultFrameRate => settings.change(|values| values.max_fps = None),
         }
     }
 }
