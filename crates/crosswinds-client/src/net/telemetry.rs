@@ -1,8 +1,12 @@
 use std::time::Duration;
 
-use crosswinds_telemetry::{
-    KeyValue, Operation, Samples, WindowGauge, elapsed_millis,
-    opentelemetry::metrics::{Counter, Histogram},
+use gotel::{
+    metrics::{Samples, WindowGauge, elapsed_millis},
+    opentelemetry::{
+        KeyValue,
+        metrics::{Counter, Histogram},
+    },
+    process::Span as Operation,
 };
 
 pub(super) struct ClientMetrics {
@@ -20,7 +24,7 @@ pub(super) struct ClientMetrics {
 
 impl ClientMetrics {
     pub fn new() -> Option<Self> {
-        let meter = crosswinds_telemetry::meter()?;
+        let meter = gotel::process::meter("crosswinds")?;
         Some(Self {
             duration: meter
                 .f64_histogram("client.frame.duration")
@@ -99,7 +103,7 @@ impl ClientMetrics {
                 gauge.record(p95, &[]);
             }
         }
-        crosswinds_telemetry::export_completed_windows();
+        gotel::process::export_completed_windows();
         self.since = Some(time);
     }
 }

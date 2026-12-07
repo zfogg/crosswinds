@@ -30,13 +30,15 @@ so loading a historical capture does not fire a current alert.
 
 ## Gotel Rust support
 
-Crosswinds shares the provider and explicit context APIs in \`crosswinds-telemetry\`.
-The Rust SDK owns the HTTP exporters and Axum request middleware. The shared layer
-starts only with an explicit OTLP base endpoint, honors \`OTEL_SDK_DISABLED\`, and
-waits up to three seconds for normal process-exit flush. The matchmaker handles
-Ctrl+C and Unix termination, and managed rooms flush on their normal exit after
-writing a result. Safe operational errors export correlated structured records
-alongside the trace without copying console messages or driver errors.
+The shared runtime, context propagation and windowed metrics live in `gotel`.
+Each executable supplies its service identity and uses the same OTLP environment.
+Set a shared endpoint, a signal-specific endpoint, or an explicit
+`OTEL_TRACES_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=otlp`, or `OTEL_LOGS_EXPORTER=otlp`
+to enable export. Signal-specific OTLP settings override the shared settings.
+The runtime honors `OTEL_SDK_DISABLED` and waits up to three seconds for a final flush.
+The matchmaker handles Ctrl+C and Unix termination. Managed rooms flush on normal
+exit after writing a result. Safe operational errors export correlated structured
+records without copying console messages or driver errors.
 
 The pinned [gotel Rust changes](https://github.com/zfogg/gotel/pull/25) add composable tracing/log layers, ureq 3
 HTTP instrumentation and propagation, and a SQLx 0.9 adapter that sees the same
@@ -49,10 +51,9 @@ The `service.name` resource identifies the executable.
 Set `service.name` in each executable to `crosswinds-client`,
 `crosswinds-matchmaker` or `crosswinds-server`. Add the build revision as
 `service.version`, a deployment environment, a unique `service.instance.id` per process
-start, and a bounded region where known. Use a shared Crosswinds telemetry crate for
-gotel bootstrap and context handling. Leave telemetry off unless the process is
-explicitly configured. Gate independent client rollout behind opt-in, and export only
-to the configured destination. Preserve existing console logging and `--profile`.
+start, and a bounded region where known. Each executable starts gotel with the
+shared Crosswinds configuration. Telemetry is opt-in, including in the client.
+Preserve existing console logging and `--profile`.
 
 For a local host run, set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:28087`,

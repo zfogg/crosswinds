@@ -46,9 +46,13 @@ impl CampaignMetrics {
 }
 
 use crate::input_validation::InputRejection;
-use crosswinds_telemetry::{
-    KeyValue, Operation, Samples, WindowGauge, elapsed_millis,
-    opentelemetry::metrics::{Counter, Histogram},
+use gotel::{
+    metrics::{Samples, WindowGauge, elapsed_millis},
+    opentelemetry::{
+        KeyValue,
+        metrics::{Counter, Histogram},
+    },
+    process::Span as Operation,
 };
 use std::time::Instant;
 
@@ -71,7 +75,7 @@ pub(crate) struct RoomMetrics {
 
 impl RoomMetrics {
     pub fn new(managed: bool) -> Option<Self> {
-        let meter = crosswinds_telemetry::meter()?;
+        let meter = gotel::process::meter("crosswinds")?;
         let region = std::env::var("CROSSWINDS_ROOM_REGION")
             .ok()
             .filter(|region| {
@@ -121,7 +125,7 @@ impl RoomMetrics {
         }
     }
 
-    pub fn record(&mut self, start: Instant, rate: f64, parent: &crosswinds_telemetry::Context) {
+    pub fn record(&mut self, start: Instant, rate: f64, parent: &gotel::opentelemetry::Context) {
         if self.rate != rate {
             self.reset();
             self.rate = rate;
@@ -169,7 +173,7 @@ impl RoomMetrics {
             if ratio > 0.05 {
                 let anomaly = Operation::at(
                     "server.tick_anomaly",
-                    crosswinds_telemetry::SpanKind::Internal,
+                    gotel::opentelemetry::trace::SpanKind::Internal,
                     parent,
                     std::time::SystemTime::now(),
                 );
@@ -182,7 +186,7 @@ impl RoomMetrics {
             self.wire_bytes.record(bytes, &self.tags);
         }
         if samples >= 300 || max_wire_p95.is_some() {
-            crosswinds_telemetry::export_completed_windows();
+            gotel::process::export_completed_windows();
         }
         self.overruns = 0;
         self.active_since = Some(start);

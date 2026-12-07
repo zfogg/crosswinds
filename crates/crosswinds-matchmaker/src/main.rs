@@ -14,8 +14,12 @@ use axum::{
 use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
-use crosswinds_telemetry::{
-    Context, Operation, Runtime, SpanKind, TraceHeaders, WindowGauge, axum as otel_axum,
+use gotel::{
+    metrics::WindowGauge,
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+    propagation::TraceHeaders,
+    tracers::axum as otel_axum,
 };
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -67,6 +71,9 @@ struct Service {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
 
+#[path = "../../telemetry_config.rs"]
+mod telemetry_config;
+
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let command = Cli::parse().command;
     match command {
@@ -75,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         }
         serve => {
-            let _telemetry = Runtime::start("crosswinds-matchmaker");
+            let _telemetry = telemetry_config::Telemetry::start("crosswinds-matchmaker");
             serve_async(serve)
         }
     }
@@ -121,7 +128,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 .route("/v1/ready", post(ready))
                 .route("/v1/queue/{match_id}/leave", post(leave_assignment))
                 .with_state(state.clone());
-            if let Some(otel) = crosswinds_telemetry::application() {
+            if let Some(otel) = gotel::process::application() {
                 let tracer = otel_axum::Tracer::new(otel)?;
                 app = app.layer(axum::middleware::from_fn_with_state(
                     tracer,
@@ -424,19 +431,19 @@ async fn worker(
 }
 
 struct QueueMetrics {
-    players: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    players: gotel::opentelemetry::metrics::Gauge<u64>,
     oldest: WindowGauge,
-    search: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
-    lag: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
-    cycle: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
-    pool_size: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
-    pool_idle: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
-    conflicts: crosswinds_telemetry::opentelemetry::metrics::Counter<u64>,
+    search: gotel::opentelemetry::metrics::Histogram<f64>,
+    lag: gotel::opentelemetry::metrics::Histogram<f64>,
+    cycle: gotel::opentelemetry::metrics::Histogram<f64>,
+    pool_size: gotel::opentelemetry::metrics::Gauge<u64>,
+    pool_idle: gotel::opentelemetry::metrics::Gauge<u64>,
+    conflicts: gotel::opentelemetry::metrics::Counter<u64>,
 }
 
 impl QueueMetrics {
     fn new() -> Option<Self> {
-        let meter = crosswinds_telemetry::meter()?;
+        let meter = gotel::process::meter("crosswinds")?;
         Some(Self {
             players: meter
                 .u64_gauge("queue.players")
@@ -520,7 +527,7 @@ async fn match_waiting(
             };
             metrics.search.record(
                 started.elapsed().as_secs_f64(),
-                &[crosswinds_telemetry::KeyValue::new("outcome", outcome)],
+                &[gotel::opentelemetry::KeyValue::new("outcome", outcome)],
             );
         }
         let Some(pair) = pair else { break };

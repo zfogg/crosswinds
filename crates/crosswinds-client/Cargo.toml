@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-crosswinds-telemetry.workspace = true
+gotel = { workspace = true, features = ["http-ureq", "tracing"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 bevy.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -64,7 +64,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 // A transaction holds this lock only while it updates queue membership, never
 // while Rust scores matches or while a room process starts.
 async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
-    let acquire = crosswinds_telemetry::Operation::start("db.begin");
+    let acquire = gotel::process::Span::start("db.begin");
     let begun = pool.begin().await;
     acquire.finish(
         if begun.is_ok() { "begun" } else { "failed" },
@@ -78,7 +78,7 @@ async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
 }
 
 pub async fn identify(pool: &PgPool, bearer: Uuid) -> sqlx::Result<Uuid> {
-    use crosswinds_telemetry::{Context, sequel::Dialect, sqlx09::Tracer};
+    use gotel::{opentelemetry::Context, sequel::Dialect, tracers::sqlx09::Tracer};
     use sqlx::{SqlSafeStr, SqlStr};
     use std::sync::OnceLock;
 
@@ -99,7 +99,7 @@ pub async fn identify(pool: &PgPool, bearer: Uuid) -> sqlx::Result<Uuid> {
             .bind(digest.as_bytes().as_slice())
             .fetch_one(pool)
     };
-    if let Some(app) = crosswinds_telemetry::application() {
+    if let Some(app) = gotel::process::application() {
         let tracer = TRACER.get_or_init(|| {
             Tracer::new(app, "postgresql", Dialect::PostgreSql, "campaign")
                 .expect("static database naming")

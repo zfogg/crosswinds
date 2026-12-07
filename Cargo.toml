@@ -6,7 +6,6 @@ members = [
   "crates/crosswinds-client",
   "crates/crosswinds-server",
   "crates/crosswinds-matchmaker",
-  "crates/crosswinds-telemetry",
 ]
 
 [workspace.package]
@@ -22,7 +21,9 @@ bevy_app = "0.20.1"
 bevy_math = "0.20.1"
 parry3d = "0.31.1"
 pathfinding = "4.16"
-crosswinds-telemetry = { path = "crates/crosswinds-telemetry" }
+gotel = { git = "https://github.com/zfogg/gotel", rev = "050ec3c29235fe3aaebf69f21ec3999202537eb2", features = [
+  "process",
+] }
 crosswinds-sim = { path = "crates/crosswinds-sim" }
 crosswinds-protocol = { path = "crates/crosswinds-protocol" }
 lightyear = { version = "0.31.0", default-features = false, features = ["std", "netcode", "udp"] }

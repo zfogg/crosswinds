@@ -6,8 +6,12 @@ use std::{
 };
 
 use crosswinds_matchmaker::storage::{self, Room};
-use crosswinds_telemetry::opentelemetry::trace::FutureExt;
-use crosswinds_telemetry::{Context, Operation, SpanKind, TraceHeaders};
+use gotel::opentelemetry::trace::FutureExt;
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+    propagation::TraceHeaders,
+};
 use tokio::{
     fs,
     process::{Child, Command},
@@ -50,7 +54,7 @@ impl Rooms {
         self.provisioning.retain(|id, _| active.contains(id));
         for room in &rooms {
             if room.state == "starting"
-                && crosswinds_telemetry::application().is_some()
+                && gotel::process::application().is_some()
                 && !self.provisioning.contains_key(&room.id)
             {
                 let admissions = match storage::admission_contexts(&service.pool, room.id).await {
@@ -181,7 +185,7 @@ impl Rooms {
                     },
                     result.as_ref().err().map(|_| "room.publish"),
                 );
-                if result? && crosswinds_telemetry::application().is_some() {
+                if result? && gotel::process::application().is_some() {
                     match storage::published_ticket_times(&service.pool, room.id).await {
                         Ok(tickets) => {
                             for queued_at in tickets {

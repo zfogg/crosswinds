@@ -8,7 +8,10 @@ use std::{
 };
 
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
-use crosswinds_telemetry::{Context, Operation, SpanKind};
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+};
 use uuid::Uuid;
 
 pub(super) enum Request {
@@ -26,7 +29,7 @@ pub(super) struct Connection {
     credential: Uuid,
     agent: ureq::Agent,
     pending: Option<Mutex<mpsc::Receiver<Completed>>>,
-    apply_lag: Option<crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>>,
+    apply_lag: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
     changing_queue: bool,
 }
 
@@ -60,7 +63,7 @@ impl Connection {
                 .build()
                 .into(),
             pending: None,
-            apply_lag: crosswinds_telemetry::meter().map(|meter| {
+            apply_lag: gotel::process::meter("crosswinds").map(|meter| {
                 meter
                     .f64_histogram("client.queue.apply_lag")
                     .with_unit("s")
@@ -175,28 +178,28 @@ fn request_queue(
     let authorization = format!("Bearer {credential}");
     let url = format!("{endpoint}/v1/queue");
     let response = match request {
-        Request::Status => crosswinds_telemetry::ureq::inject(agent.get(&url), context)
+        Request::Status => gotel::tracers::ureq::inject(agent.get(&url), context)
             .header("Authorization", &authorization)
             .call(),
-        Request::Cancel => crosswinds_telemetry::ureq::inject(agent.delete(&url), context)
+        Request::Cancel => gotel::tracers::ureq::inject(agent.delete(&url), context)
             .header("Authorization", &authorization)
             .call(),
         Request::LeaveAssignment(id) => {
             let id = Uuid::parse_str(&id)
                 .map_err(|_| (None, "Invalid Campaign assignment".into(), None))?;
-            crosswinds_telemetry::ureq::inject(agent.post(format!("{url}/{id}/leave")), context)
+            gotel::tracers::ureq::inject(agent.post(format!("{url}/{id}/leave")), context)
                 .header("Authorization", &authorization)
                 .send_empty()
         }
         Request::Answer(answer) => {
-            crosswinds_telemetry::ureq::inject(agent.post(format!("{endpoint}/v1/ready")), context)
+            gotel::tracers::ureq::inject(agent.post(format!("{endpoint}/v1/ready")), context)
                 .header("Authorization", &authorization)
                 .send_json(answer)
         }
         Request::Join(mut entry) => {
             entry.region_ping_ms = measure_regions(agent, endpoint, entry.max_ping_ms)
                 .map_err(|message| (None, message, Some("queue.region_probe")))?;
-            crosswinds_telemetry::ureq::inject(agent.post(&url), context)
+            gotel::tracers::ureq::inject(agent.post(&url), context)
                 .header("Authorization", &authorization)
                 .send_json(entry)
         }

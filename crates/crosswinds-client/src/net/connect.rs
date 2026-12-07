@@ -1,4 +1,4 @@
-use crosswinds_telemetry::Operation;
+use gotel::process::Span as Operation;
 
 use std::{
     path::PathBuf,

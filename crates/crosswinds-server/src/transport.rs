@@ -9,7 +9,11 @@ use crosswinds_protocol::{
     SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
-use crosswinds_telemetry::{Context, Operation, SpanKind, TraceHeaders};
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+    propagation::TraceHeaders,
+};
 use lightyear::{
     netcode::{Key, try_generate_key},
     prelude::server::{NetcodeConfig, NetcodeServer, ServerPlugins, ServerUdpIo, Start},
@@ -191,11 +195,10 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let mut app = App::new();
     app.add_plugins(bevy_log::LogPlugin {
         custom_layer: |_| {
-            let app = crosswinds_telemetry::application()?;
-            Some(Box::new(crosswinds_telemetry::tracing::logs(
-                app,
-                |event| event.target() == "campaign_telemetry",
-            )))
+            let app = gotel::process::application()?;
+            Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
+                event.target() == "campaign_telemetry"
+            })))
         },
         ..Default::default()
     });
@@ -229,7 +232,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     .add_systems(First, configure_rate.before(TimeSystems))
     .add_systems(Update, receive)
     .add_systems(FixedUpdate, tick_room);
-    if config.profile || crosswinds_telemetry::application().is_some() {
+    if config.profile || gotel::process::application().is_some() {
         app.add_systems(
             PreUpdate,
             measure_receive

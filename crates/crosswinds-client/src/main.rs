@@ -86,8 +86,11 @@ struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
 
+#[path = "../../telemetry_config.rs"]
+mod telemetry_config;
+
 fn main() -> AppExit {
-    let _telemetry = crosswinds_telemetry::Runtime::start("crosswinds-client");
+    let _telemetry = telemetry_config::Telemetry::start("crosswinds-client");
     let args = screenshots::cli().get_matches();
     if args.get_flag("script-list-builtins") {
         script::print_builtins();
@@ -160,11 +163,10 @@ fn main() -> AppExit {
             .set(renderer::plugin())
             .set(bevy::log::LogPlugin {
                 custom_layer: |_| {
-                    let app = crosswinds_telemetry::application()?;
-                    Some(Box::new(crosswinds_telemetry::tracing::logs(
-                        app,
-                        |event| event.target() == "campaign_telemetry",
-                    )))
+                    let app = gotel::process::application()?;
+                    Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
+                        event.target() == "campaign_telemetry"
+                    })))
                 },
                 ..default()
             }),
