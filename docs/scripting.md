@@ -205,6 +205,17 @@ When you pick coordinates, start with a known landmark on a lane. A point over o
 - [kill-minions.crosswinds-script](../share/scripts/examples/kill-minions.crosswinds-script) last-hits three enemy minions, then destroys the outer tower.
 - Use `wait for: death` to wait until the player is down. Follow it with `screenshot` to capture the death state, or with `wait for: respawn` to continue from base.
 
+## Check minion waves
+
+Run the wave fixtures with a graphical desktop to verify the assertions and save screenshots. Use separate screenshot directories to keep each run's checkpoint numbers together.
+
+```sh
+crosswinds-client --script-file share/scripts/features/minion-wave-composition.crosswinds-script --screenshot-dir ./captures/minion-composition
+crosswinds-client --script-file share/scripts/features/minion-wave-clash.crosswinds-script --screenshot-dir ./captures/minion-clash
+```
+
+The composition fixture checks the alternating mage and archer lineups. The clash fixture checks the front and back rows as they approach on High Road and captures the engagement.
+
 ## Save screenshots
 
 Put `screenshot` after the action you want to see. For a projectile in flight, add a short sleep after the attack input so the windup has time to finish. For arrival, take the screenshot after a blocking `navigate` or `navigate: wait`.
@@ -254,7 +265,7 @@ A failure reports the script line, match tick, and observed value. A wait defaul
 | Tower  | `Left1` through `Left3` are High Road, `Mid1` through `Mid3` are Stormway, and `Right1` through `Right3` are Low Docks. Each lane is numbered from the base out. `BaseLeft` and `BaseRight` are the two core guards as seen from their owner's base. |
 | Minion | `last-killed` is the latest kill credited to the controlled player during the script. A bare numeric ID also works.                                                                                                                                  |
 
-All three accept `id=12`, `nearest`, `nth=2` for second nearest, and `x=18 y=30` for the body closest to that point. Ties go to the lower ID. Towers and minions default to the enemy team. A player lookup by nearest or by coordinates checks both teams and can find the controlled player. Prefix a selector with `ally/`, `enemy/`, or `any/` to choose a side explicitly. A minion's ID remains usable after its death during the script.
+All three accept `id=12`, `nearest`, `nth=2` for second nearest, and `x=18 y=30` for the body closest to that point. Ties go to the lower ID. Towers and minions default to the enemy team. A player lookup by nearest or by coordinates checks both teams and can find the controlled player. Prefix a selector with `ally/`, `enemy/`, or `any/` to choose a side explicitly. A minion's ID remains usable after its death during the script. Use a kind check such as `assert: minion=ally/id=20: kind: mage` on a live minion. The available kinds are `melee`, `mage`, and `archer`.
 
 Use `alive`, `dead`, `health: COMPARISON`, or `position: x=X y=Y` for any body. Players also support `mana: COMPARISON`. The six operators are `==`, `!=`, `<`, `<=`, `>`, and `>=`. Each comparison reads the same stat, and `&&` binds more tightly than `||`. Both operators work in quoted inline scripts. Position uses world X and Z like `navigate`. The default tolerance is 0.45 world units. Append `within=1.5` to change it.
 

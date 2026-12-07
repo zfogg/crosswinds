@@ -9,11 +9,16 @@ use crate::{
 };
 
 const WAVE_INTERVAL: f32 = 12.0;
-const MINION_SPAWN_SPACING: f32 = 0.75;
+const ROW_DELAY: f32 = 1.0;
+const FORMATION_RUNOUT: f32 = 11.0;
+const ROW_WIDTH: u8 = 3;
+const COLUMN_SPACING: f32 = 1.18;
+const RANGED_RETREAT_DISTANCE: f32 = 2.65;
+const RANGED_STANDOFF: f32 = 3.25;
 const MARCH_SPACING: f32 = MINION_RADIUS * 2.0 + 0.10;
-const WAVE_ENGAGEMENT_RANGE: f32 = 2.0;
+const WAVE_ENGAGEMENT_RANGE: f32 = 5.2;
 const MINION_SPEED: f32 = 2.7;
-const REACH: f32 = 1.2;
+
 const ATTACK_WINDUP: f32 = 0.21;
 const ATTACK_CADENCE: f32 = 0.80;
 const AGGRO_RANGE: f32 = 7.5;
@@ -25,6 +30,70 @@ const CHASE_FOOTING_TOLERANCE: f32 = 0.24;
 pub const MINION_RADIUS: f32 = 0.45;
 pub const CORE_RADIUS: f32 = 1.15;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub enum MinionKind {
+    Melee,
+    Mage,
+    Archer,
+}
+
+impl MinionKind {
+    fn reach(self) -> f32 {
+        match self {
+            Self::Melee => 1.2,
+            Self::Mage | Self::Archer => 4.8,
+        }
+    }
+
+    fn damage_multiplier(self) -> f32 {
+        match self {
+            Self::Melee => 1.25,
+            Self::Mage => 1.0,
+            Self::Archer => 0.85,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WaveSlot {
+    kind: MinionKind,
+    column: f32,
+}
+
+impl WaveSlot {
+    fn new(index: u8, mage_majority: bool) -> Self {
+        let kind = match index % 6 {
+            0..=2 => MinionKind::Melee,
+            3 => MinionKind::Mage,
+            4 => MinionKind::Archer,
+            _ if mage_majority => MinionKind::Mage,
+            _ => MinionKind::Archer,
+        };
+        let column = [0.0, -COLUMN_SPACING, COLUMN_SPACING][usize::from(index % ROW_WIDTH)];
+        Self { kind, column }
+    }
+}
+
+/// Pick among the nearest target and up to four farther targets. Unavailable
+/// alternatives give their probability back to the nearest target.
+fn target_rank(roll: u32, count: usize) -> usize {
+    let rank = match roll {
+        0..=71 => 0,
+        72..=85 => 1,
+        86..=93 => 2,
+        94..=97 => 3,
+        _ => 4,
+    };
+    if rank < count { rank } else { 0 }
+}
+
+fn target_roll(id: u32, strike: u32) -> u32 {
+    let mut value = id.wrapping_add(strike.wrapping_mul(0x9e37_79b9));
+    value = (value ^ (value >> 16)).wrapping_mul(0x7feb_352d);
+    value = (value ^ (value >> 15)).wrapping_mul(0x846c_a68b);
+    (value ^ (value >> 16)) % 100
+}
+
 #[derive(Debug)]
 pub struct Minion {
     pub(crate) id: u32,
@@ -33,10 +102,14 @@ pub struct Minion {
     pub facing: Vec3,
     pub team: Team,
     pub health: f32,
+    pub kind: MinionKind,
+    column: f32,
+    strike_count: u32,
     previous: Vec3,
     previous_facing: Vec3,
     lane: usize,
     waypoint: usize,
+    march_destination: Option<(usize, Vec3)>,
     attack_cooldown: f32,
     attack: Option<(WaveTarget, f32)>,
     replica_pose: Option<f32>,
@@ -86,8 +159,12 @@ impl Minion {
             previous_facing: frame.facing,
             team: frame.team,
             health: frame.health,
+            kind: frame.kind,
+            column: 0.0,
+            strike_count: 0,
             lane: 0,
             waypoint: 0,
+            march_destination: None,
             attack_cooldown: 0.0,
             attack: None,
             replica_pose: Some(frame.pose),
@@ -111,8 +188,45 @@ impl Minion {
         dt: f32,
         blockers: impl Iterator<Item = CollisionFootprint> + Clone,
     ) {
+        self.position = self.walk_step(map, destination, dt, blockers);
+        self.turn(self.position - self.previous);
+    }
+
+    fn steer_around(
+        &mut self,
+        map: &Terrain,
+        destination: Vec3,
+        dt: f32,
+        blockers: impl Iterator<Item = CollisionFootprint> + Clone,
+    ) {
+        let start = self.position;
+        let step = |point| self.walk_step(map, point, dt, blockers.clone());
+        let direct = step(destination);
+        let minimum_step = (dt * MINION_SPEED * 0.25).powi(2);
+        self.position = if direct.distance_squared(start) >= minimum_step {
+            direct
+        } else {
+            // Go around bodies in our path, favoring the side of our marching column.
+            let forward = (destination - start).with_y(0.0).normalize_or_zero();
+            let side = Vec3::Y.cross(forward) * if self.column < 0.0 { -1.0 } else { 1.0 };
+            [side, -side]
+                .into_iter()
+                .map(|direction| step(start + direction))
+                .find(|point| point.distance_squared(start) >= minimum_step)
+                .unwrap_or(direct)
+        };
+        self.turn(self.position - self.previous);
+    }
+
+    fn walk_step(
+        &self,
+        map: &Terrain,
+        destination: Vec3,
+        dt: f32,
+        blockers: impl Iterator<Item = CollisionFootprint> + Clone,
+    ) -> Vec3 {
         let speed = MINION_SPEED * if self.is_slowed() { 0.45 } else { 1.0 };
-        self.position = map.move_with_bodies(
+        map.move_with_bodies(
             CollisionFootprint::minion(self.position),
             (destination - self.position).clamp_length_max(speed * dt),
             true,
@@ -120,8 +234,7 @@ impl Minion {
             GroundedBody::Minion,
             BodyInteraction::Block,
             blockers,
-        );
-        self.turn(self.position - self.previous);
+        )
     }
 
     fn can_chase(&self, map: &Terrain, target: Vec3, ground_offset: f32) -> bool {
@@ -207,8 +320,9 @@ pub(crate) struct Waves {
     pub units: Vec<Minion>,
     until_next: f32,
     spawned_in_wave: u8,
-    attacks: Vec<(Combatant, WaveTarget, f32)>,
-    pending_spawns: Vec<(usize, Team)>,
+    attacks: Vec<(Combatant, WaveTarget, f32, f32)>,
+    pending_spawns: Vec<(usize, Team, WaveSlot)>,
+    mage_majority: bool,
     next_id: u32,
 }
 
@@ -220,6 +334,7 @@ impl Default for Waves {
             spawned_in_wave: 0,
             attacks: Vec::new(),
             pending_spawns: Vec::new(),
+            mage_majority: true,
             next_id: 0,
         }
     }
@@ -289,22 +404,28 @@ impl Waves {
     ) -> WaveDamage {
         self.until_next -= dt;
         let count = map.minions_per_wave.get();
-        let spacing = MINION_SPAWN_SPACING.min(WAVE_INTERVAL * 0.5 / f32::from(count));
+        let rows = count.div_ceil(ROW_WIDTH);
+        let spacing = ROW_DELAY.min(WAVE_INTERVAL * 0.5 / f32::from(rows));
         if self.until_next <= 0.0 {
-            self.spawned_in_wave += 1;
-            if self.spawned_in_wave == count {
-                self.until_next += WAVE_INTERVAL - spacing * f32::from(count - 1);
+            let end = self.spawned_in_wave.saturating_add(ROW_WIDTH).min(count);
+            for index in self.spawned_in_wave..end {
+                let slot = WaveSlot::new(index, self.mage_majority);
+                for lane in 0..map.lanes.len() {
+                    for team in [Team::Tide, Team::Gale] {
+                        self.pending_spawns.push((lane, team, slot));
+                    }
+                }
+            }
+            self.spawned_in_wave = end;
+            if end == count {
+                self.until_next += WAVE_INTERVAL - spacing * f32::from(rows - 1);
                 self.spawned_in_wave = 0;
+                self.mage_majority = !self.mage_majority;
             } else {
                 self.until_next += spacing;
             }
-            for lane in 0..map.lanes.len() {
-                for team in [Team::Tide, Team::Gale] {
-                    self.pending_spawns.push((lane, team));
-                }
-            }
         }
-        self.pending_spawns.retain(|&(lane, team)| {
+        self.pending_spawns.retain(|&(lane, team, slot)| {
             let origin = map.core_position(team) + Vec3::Y * MINION_RADIUS;
             let blockers = heroes
                 .iter()
@@ -317,9 +438,22 @@ impl Waves {
                         .filter_map(HorizontalCollider::collision_footprint),
                 );
             let entry = map.lane_route(lane, team).nth(1).unwrap_or(origin);
-            let outward = (entry - origin).with_y(0.0).normalize_or_zero();
-            let preferred =
-                map.move_minion(origin, outward * (CORE_RADIUS + MINION_RADIUS + 0.2), false);
+            let approach = (entry - origin).with_y(0.0);
+            let outward = approach.normalize_or_zero();
+            // Give neighboring lanes room to separate before spawning an entire row abreast.
+            let core_clearance = CORE_RADIUS + MINION_RADIUS + 0.2;
+            let runout = if count >= ROW_WIDTH {
+                FORMATION_RUNOUT
+                    .min(approach.length() * 0.5)
+                    .max(core_clearance)
+            } else {
+                core_clearance
+            };
+            let preferred = map.move_minion(
+                origin,
+                outward * runout + Vec3::Y.cross(outward) * slot.column,
+                false,
+            );
             let Some(position) = map.clear_spawn(
                 CollisionFootprint::minion(preferred),
                 GroundedBody::Minion,
@@ -337,8 +471,12 @@ impl Waves {
                 previous_facing: facing,
                 team,
                 health: map.minion_health,
+                kind: slot.kind,
+                column: slot.column,
+                strike_count: 0,
                 lane,
                 waypoint: 1,
+                march_destination: None,
                 attack_cooldown: 0.0,
                 attack: None,
                 replica_pose: None,
@@ -359,6 +497,7 @@ impl Waves {
         // Resolve minion damage together so the iteration order cannot favor either team.
         self.attacks.clear();
         let mut damage = WaveDamage::default();
+        let mut reachable = Vec::new();
         for i in 0..self.units.len() {
             let unit = &self.units[i];
             if !unit.is_alive() {
@@ -373,7 +512,7 @@ impl Waves {
                     .map(|&index| &self.units[index])
             };
             let in_reach = |body: Hurtbox| {
-                let reach = REACH - MINION_RADIUS + body.radius;
+                let reach = unit.kind.reach() - MINION_RADIUS + body.radius;
                 body.team != unit.team
                     && unit.position.distance_squared(body.position) <= reach * reach
                     && map
@@ -430,11 +569,20 @@ impl Waves {
                     .then_some((focus, reachable.then_some(body.position)))
             });
             let core = map.core_position(unit.team.opponent());
-            let waypoint = map
-                .lane_route(unit.lane, unit.team)
-                .nth(unit.waypoint)
-                .filter(|point| *point != core)
-                .map(|point| point + Vec3::Y * MINION_RADIUS);
+            let waypoint = unit
+                .march_destination
+                .filter(|&(index, _)| index == unit.waypoint)
+                .map(|(_, point)| point)
+                .or_else(|| {
+                    let mut route = map
+                        .lane_route(unit.lane, unit.team)
+                        .skip(unit.waypoint.saturating_sub(1));
+                    let segment_start = route.next()?;
+                    let point = route.next().filter(|point| *point != core)?;
+                    let forward = (point - segment_start).with_y(0.0).normalize_or_zero();
+                    let center = point + Vec3::Y * MINION_RADIUS;
+                    Some(map.move_minion(center, Vec3::Y.cross(forward) * unit.column, false))
+                });
             let nearest_guard = waypoint
                 .is_none()
                 .then(|| {
@@ -453,29 +601,43 @@ impl Waves {
                         })
                 })
                 .flatten();
+            let ranged = unit.kind != MinionKind::Melee;
+            reachable.clear();
+            let mut closest_chase = None;
+            let mut closest_threat = None;
+            if focus.is_none() {
+                for other in nearby().filter(|other| other.team != unit.team) {
+                    let gap = unit.position.distance_squared(other.previous);
+                    let body = Hurtbox {
+                        position: other.previous,
+                        ..other.hurtbox()
+                    };
+                    if in_reach(body) {
+                        reachable.push((gap, other.id));
+                        if ranged
+                            && gap < RANGED_RETREAT_DISTANCE.powi(2)
+                            && closest_threat.is_none_or(|(distance, _)| gap < distance)
+                        {
+                            closest_threat = Some((gap, body.position));
+                        }
+                    } else if other.lane == unit.lane
+                        && gap <= WAVE_ENGAGEMENT_RANGE.powi(2)
+                        && closest_chase.is_none_or(|best| (gap, other.id) < best)
+                        && unit.can_chase(map, body.position, MINION_RADIUS)
+                    {
+                        closest_chase = Some((gap, other.id));
+                    }
+                }
+            }
+            reachable.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let rank = target_rank(target_roll(unit.id, unit.strike_count), reachable.len());
             let target = if let Some((focus, _)) = focus {
                 Some(WaveTarget::Hero(focus.hero))
             } else {
-                nearby()
-                    .filter(|other| {
-                        let body = Hurtbox {
-                            position: other.previous,
-                            ..other.hurtbox()
-                        };
-                        body.team != unit.team
-                            && (in_reach(body)
-                                || (other.lane == unit.lane
-                                    && unit.position.distance_squared(body.position)
-                                        <= WAVE_ENGAGEMENT_RANGE.powi(2)
-                                    && unit.can_chase(map, body.position, MINION_RADIUS)))
-                    })
-                    .min_by(|a, b| {
-                        unit.position
-                            .distance_squared(a.previous)
-                            .total_cmp(&unit.position.distance_squared(b.previous))
-                            .then_with(|| a.id.cmp(&b.id))
-                    })
-                    .map(|other| WaveTarget::Minion(other.id))
+                reachable
+                    .get(rank)
+                    .map(|&(_, id)| WaveTarget::Minion(id))
+                    .or_else(|| closest_chase.map(|(_, id)| WaveTarget::Minion(id)))
                     .or_else(|| {
                         towers
                             .iter()
@@ -523,15 +685,21 @@ impl Waves {
                         other.team == unit.team
                             && other.lane == unit.lane
                             && gap.length_squared() < MARCH_SPACING.powi(2)
-                            && forward.dot(gap) > 0.0
+                            && gap.dot(forward.normalize_or_zero()) > gap.length() * 0.8
                     })
                 });
 
+            let position = unit.position;
+            // Include a possible retreat followed by a sidestep in the same tick.
+            let blocker_reach = dt * MINION_SPEED * 2.0 + 2.0 * MINION_RADIUS;
             let (before, tail) = self.units.split_at_mut(i);
             let (unit, after) = tail.split_first_mut().expect("active minion");
             let blockers = before
                 .iter()
                 .chain(after.iter())
+                .filter(|other| {
+                    other.position.xz().distance_squared(position.xz()) <= blocker_reach.powi(2)
+                })
                 .filter_map(Minion::collision_footprint)
                 .chain(heroes.iter().filter_map(|hero| hero.collision_footprint()))
                 .chain(towers.iter().filter_map(Tower::collision_footprint))
@@ -540,6 +708,7 @@ impl Waves {
                         .iter()
                         .filter_map(HorizontalCollider::collision_footprint),
                 );
+            unit.march_destination = waypoint.map(|point| (unit.waypoint, point));
             unit.focus = focus.map(|(focus, _)| focus);
             unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
@@ -562,14 +731,34 @@ impl Waves {
                         tick_fraction,
                     });
                     if contact.is_some() {
-                        self.attacks.push((unit.combatant(), kind, tick_fraction));
+                        self.attacks.push((
+                            unit.combatant(),
+                            kind,
+                            tick_fraction,
+                            unit.kind.damage_multiplier(),
+                        ));
                     }
                 }
                 continue;
             }
+            if let Some((_, threat)) = closest_threat {
+                let away = (unit.position - threat).with_y(0.0).normalize_or_zero();
+                let start = unit.position;
+                unit.steer(
+                    map,
+                    threat.with_y(start.y) + away * RANGED_STANDOFF,
+                    dt,
+                    blockers.clone(),
+                );
+                if unit.position.distance_squared(start) > 0.001_f32.powi(2) {
+                    unit.turn(threat - unit.position);
+                    continue;
+                }
+            }
             if let Some((kind, aim)) = in_range {
                 unit.turn(aim - unit.position);
                 if unit.attack_cooldown <= 0.0 {
+                    unit.strike_count = unit.strike_count.wrapping_add(1);
                     unit.attack = Some((kind, ATTACK_WINDUP));
                     unit.attack_cooldown = ATTACK_CADENCE;
                 }
@@ -580,7 +769,7 @@ impl Waves {
                     unit.steer(map, position, dt, blockers);
                 }
             } else if let Some(position) = wave_chase {
-                unit.steer(map, position, dt, blockers);
+                unit.steer_around(map, position, dt, blockers);
             } else if let Some(rally) = unit.rally {
                 if unit.position.distance_squared(rally) <= 0.08 * 0.08 {
                     unit.rally = None;
@@ -591,7 +780,7 @@ impl Waves {
                 if unit.position.distance_squared(waypoint) <= 0.06 * 0.06 {
                     unit.waypoint += 1;
                 } else if !queued {
-                    unit.steer(map, waypoint, dt, blockers);
+                    unit.steer_around(map, waypoint, dt, blockers);
                 }
             } else if let Some((_, guard)) = nearest_guard {
                 unit.steer(map, guard.position, dt, blockers);
@@ -600,23 +789,28 @@ impl Waves {
             }
         }
         self.attacks.sort_by(|a, b| a.2.total_cmp(&b.2));
-        for (source, target, tick_fraction) in self.attacks.drain(..) {
+        for (source, target, tick_fraction, multiplier) in self.attacks.drain(..) {
             match target {
                 WaveTarget::Minion(id) => {
                     if let Ok(index) = self.units.binary_search_by_key(&id, |unit| unit.id) {
-                        self.units[index].receive_hit_at(source, 30.0, tick_fraction, events);
+                        self.units[index].receive_hit_at(
+                            source,
+                            30.0 * multiplier,
+                            tick_fraction,
+                            events,
+                        );
                     }
                 }
                 WaveTarget::Hero(id) => {
                     if let Some(target) = heroes.iter_mut().find(|hero| hero.instance == id) {
-                        target.receive_hit_at(source, 12.0, tick_fraction, events);
+                        target.receive_hit_at(source, 12.0 * multiplier, tick_fraction, events);
                     }
                 }
                 WaveTarget::Tower(index) => {
-                    towers[index].receive_hit_at(source, 30.0, tick_fraction, events)
+                    towers[index].receive_hit_at(source, 30.0 * multiplier, tick_fraction, events)
                 }
-                WaveTarget::Core(Team::Tide) => damage.tide_core += 45.0,
-                WaveTarget::Core(Team::Gale) => damage.gale_core += 45.0,
+                WaveTarget::Core(Team::Tide) => damage.tide_core += 45.0 * multiplier,
+                WaveTarget::Core(Team::Gale) => damage.gale_core += 45.0 * multiplier,
             }
         }
         damage
@@ -628,6 +822,161 @@ mod tests {
     use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 
     use super::*;
+
+    #[test]
+    fn full_waves_alternate_three_melee_and_two_ranged_layouts_per_lane() {
+        let map = Terrain::gale_reach();
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        let dt = 1.0 / 60.0;
+        for expected in [[3, 2, 1], [3, 1, 2]] {
+            let first_id = waves.next_id;
+            for _ in 0..780 {
+                waves.tick(dt, map, &mut [], &mut events, &mut [], &[]);
+                if waves.next_id == first_id + 36 {
+                    break;
+                }
+            }
+            for lane in 0..map.lanes.len() {
+                for team in [Team::Tide, Team::Gale] {
+                    let row = |kind| {
+                        waves
+                            .units
+                            .iter()
+                            .filter(|unit| {
+                                unit.id >= first_id
+                                    && unit.team == team
+                                    && unit.lane == lane
+                                    && unit.kind == kind
+                            })
+                            .count()
+                    };
+                    assert_eq!(
+                        [
+                            row(MinionKind::Melee),
+                            row(MinionKind::Mage),
+                            row(MinionKind::Archer)
+                        ],
+                        expected,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ranged_minions_fire_at_a_distance_and_back_away_from_close_targets() {
+        let map = test_arena();
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.units.retain(|unit| unit.lane == 1);
+        waves.units[0].kind = MinionKind::Mage;
+        waves.units[1].kind = MinionKind::Archer;
+        waves.units[0].position = Vec3::new(-2.0, MINION_RADIUS, 0.0);
+        waves.units[1].position = Vec3::new(2.0, MINION_RADIUS, 0.0);
+        let starting_positions = [waves.units[0].position, waves.units[1].position];
+        let dt = 1.0 / 60.0;
+        for _ in 0..16 {
+            waves.tick(dt, map, &mut [], &mut events, &mut [], &[]);
+        }
+        assert_eq!(waves.units[0].position, starting_positions[0]);
+        assert_eq!(waves.units[1].position, starting_positions[1]);
+        assert_eq!(waves.units[0].health, 64.5);
+        assert_eq!(waves.units[1].health, 60.0);
+
+        waves.units[0].position.x = -0.6;
+        waves.units[1].position.x = 0.6;
+        for _ in 0..20 {
+            waves.tick(dt, map, &mut [], &mut events, &mut [], &[]);
+        }
+        assert!(waves.units[0].position.x < -1.3);
+        assert!(waves.units[1].position.x > 1.3);
+    }
+
+    #[test]
+    fn opposing_waves_fight_in_separate_front_and_back_rows() {
+        let arena = include_str!("../testdata/combat_arena.ron")
+            .replace("minions_per_wave: 1", "minions_per_wave: 6")
+            .replace("minion_health: 90.0", "minion_health: 900.0");
+        let map = &Terrain::from_ron(&arena).unwrap();
+        let mut waves = Waves::default();
+        let mut events = Vec::new();
+        let dt = 1.0 / 60.0;
+        let mut saw_strikes = [[false; 2]; 2];
+        for tick in 0..560 {
+            waves.tick(dt, map, &mut [], &mut events, &mut [], &[]);
+            let mid: Vec<_> = waves.units.iter().filter(|unit| unit.lane == 1).collect();
+            for (i, unit) in mid.iter().enumerate() {
+                for other in &mid[i + 1..] {
+                    assert!(
+                        !unit
+                            .collision_footprint()
+                            .unwrap()
+                            .overlaps(other.collision_footprint().unwrap()),
+                        "overlap at {tick}: {unit:?} and {other:?}",
+                    );
+                }
+            }
+            for event in events.drain(..) {
+                if let SimEvent::MinionStrike {
+                    id,
+                    position,
+                    landed: true,
+                    ..
+                } = event
+                    && let Some(unit) = mid.iter().find(|unit| unit.id == id)
+                {
+                    let team = usize::from(unit.team == Team::Gale);
+                    let ranged = unit.kind != MinionKind::Melee;
+                    saw_strikes[team][usize::from(ranged)] = true;
+                    if ranged {
+                        assert!(unit.position.distance(position) >= RANGED_RETREAT_DISTANCE - 0.2);
+                    }
+                }
+            }
+        }
+        assert_eq!(saw_strikes, [[true; 2]; 2]);
+        for team in [Team::Tide, Team::Gale] {
+            let melee_front = waves
+                .units
+                .iter()
+                .filter(|unit| {
+                    unit.lane == 1 && unit.team == team && unit.kind == MinionKind::Melee
+                })
+                .map(|unit| unit.position.x.abs())
+                .fold(f32::INFINITY, f32::min);
+            for ranged in waves.units.iter().filter(|unit| {
+                unit.lane == 1 && unit.team == team && unit.kind != MinionKind::Melee
+            }) {
+                assert!(ranged.position.x.abs() > melee_front + 1.5, "{ranged:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn alternate_target_ranks_fall_off_and_can_converge_on_a_teammates_target() {
+        let mut counts = [0; 5];
+        for roll in 0..100 {
+            counts[target_rank(roll, 5)] += 1;
+        }
+        assert_eq!(counts, [72, 14, 8, 4, 2]);
+        assert_eq!(target_rank(99, 3), 0);
+
+        let mut used = [false; 5];
+        for strike in 0..128 {
+            used[target_rank(target_roll(17, strike), 5)] = true;
+        }
+        assert_eq!(used, [true; 5]);
+
+        // Adjacent columns can prefer different opponents and still pick a shared target.
+        let first = [11, 12, 13, 14, 15];
+        let second = [12, 11, 13, 14, 15];
+        assert!((0..128).any(|strike| {
+            first[target_rank(target_roll(17, strike), 5)]
+                == second[target_rank(target_roll(18, strike), 5)]
+        }));
+    }
 
     #[test]
     fn minion_steering_stops_at_a_hero_without_pushing() {
@@ -703,11 +1052,11 @@ mod tests {
     }
 
     #[test]
-    fn gale_reach_deploys_three_spaced_minions_per_lane_on_a_shared_cadence() {
+    fn gale_reach_deploys_spaced_rows_on_a_shared_cadence() {
         let map = Terrain::gale_reach();
         let mut game = MatchState::new(HeroId::Sable);
         let dt = 1.0 / 60.0;
-        for (ticks, count) in [(144, 6), (30, 12), (48, 18)] {
+        for (ticks, count) in [(144, 18), (60, 36), (630, 36), (24, 54)] {
             for _ in 0..ticks {
                 game.tick(dt);
             }
@@ -715,26 +1064,19 @@ mod tests {
         }
         for lane in 0..map.lanes.len() {
             for team in [Team::Tide, Team::Gale] {
-                let row: Vec<_> = game
+                let front: Vec<_> = game
                     .minions()
                     .iter()
-                    .filter(|unit| unit.team == team && unit.lane == lane)
-                    .map(|unit| unit.position)
+                    .filter(|unit| unit.id < 18 && unit.team == team && unit.lane == lane)
                     .collect();
-                assert_eq!(row.len(), 3);
-                for pair in row.windows(2) {
-                    assert!((1.9..2.2).contains(&pair[0].distance(pair[1])));
+                assert_eq!(front.len(), 3);
+                for (i, first) in front.iter().enumerate() {
+                    for second in &front[i + 1..] {
+                        assert!(first.position.distance(second.position) > 2.0 * MINION_RADIUS);
+                    }
                 }
             }
         }
-        for _ in 0..60 * 10 {
-            game.tick(dt);
-        }
-        assert_eq!(game.minions().len(), 18);
-        for _ in 0..24 {
-            game.tick(dt);
-        }
-        assert_eq!(game.minions().len(), 24);
     }
 
     #[test]
@@ -859,7 +1201,7 @@ mod tests {
             waves
                 .units
                 .iter()
-                .all(|unit| unit.health == 60.0 && unit.attack_pose(ATTACK_WINDUP) > 0.98)
+                .all(|unit| unit.health == 52.5 && unit.attack_pose(ATTACK_WINDUP) > 0.98)
         );
         for unit in &waves.units {
             assert!(events.iter().any(|event| matches!(event,

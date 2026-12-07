@@ -23,9 +23,6 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     for _ in 0..148 {
         game.tick(1.0 / 60.0);
     }
-    game.hero.position = Vec3::new(11.4, 1.0, 0.4);
-    game.enemy.position = Vec3::new(12.7, 1.0, 0.6);
-    let health = game.enemy.health;
     assert!(game.apply_command(MatchCommand::Aim {
         direction: Vec3::X.to_array(),
     }));
@@ -35,8 +32,22 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     }
     let before = game.hero.shield_amount();
     assert!(before > 0.0);
+    let minion = game
+        .minions()
+        .iter()
+        .filter(|unit| unit.team == Team::Gale)
+        .min_by(|a, b| a.position.z.abs().total_cmp(&b.position.z.abs()))
+        .unwrap();
+    let minion_id = minion.id();
+    game.hero.position = minion.position.with_y(1.0) - Vec3::X * 2.2;
+    game.enemy.position = game.hero.position + Vec3::new(2.1, 0.0, 0.9);
+    let health = game.enemy.health;
     common::release(&mut game, AbilityId::BrannAnchorSweep);
     assert!(game.enemy.health < health);
+    assert!(
+        game.minion(minion_id)
+            .is_some_and(|unit| unit.health < 90.0)
+    );
     let mut retaliation = false;
     for _ in 0..55 {
         game.tick(1.0 / 60.0);
@@ -48,11 +59,6 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
     }
     assert!(retaliation);
     assert!(game.hero.shield_amount() < before);
-    assert!(
-        game.minions()
-            .iter()
-            .any(|minion| minion.team == Team::Gale && minion.health < 90.0)
-    );
     game.tick(2.5);
     assert_eq!(game.hero.shield_amount(), 0.0);
 }

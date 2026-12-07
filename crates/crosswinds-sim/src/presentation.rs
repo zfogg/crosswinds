@@ -28,6 +28,7 @@ pub struct HeroView {
 }
 
 pub struct MinionView {
+    pub kind: crate::MinionKind,
     pub id: u32,
     pub team: Team,
     pub position: Vec3,
