@@ -781,7 +781,7 @@ fn play_script(
             if !on_tick {
                 script.fail(
                     session.game.0.time,
-                    "speed requires a local Bot Match during gameplay",
+                    "speed requires an offline match during gameplay",
                 );
                 return;
             }

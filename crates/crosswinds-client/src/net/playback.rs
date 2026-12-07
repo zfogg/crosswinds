@@ -712,6 +712,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn arena_reconnect_presents_live_objectives_and_finishes_on_tickets() {
+        use crosswinds_protocol::ArenaFrame;
+        use crosswinds_sim::modes::arena::ArenaTickets;
+
+        let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let mut baseline = world(120);
+        for hero in &mut baseline.heroes {
+            hero.position = game.terrain().hero_spawn(hero.team.into()).to_array();
+        }
+        baseline.anchor = AnchorFrame::Open { remaining: 5.0 };
+        let tickets = ArenaTickets {
+            tide: 82,
+            gale: 24,
+            sudden_death: false,
+        };
+        let barge = BargeStatus::UnderTow {
+            id: 2,
+            team: crosswinds_sim::Team::Tide,
+            position: [2.0, 1.0, 0.0],
+            facing: Vec3::X.to_array(),
+            health: 140.0,
+            max_health: 400.0,
+            escorted: true,
+            contested: false,
+        };
+        baseline.arena = Some(ArenaFrame {
+            tickets,
+            barge: Some(barge),
+            winner: None,
+        });
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 2.0);
+        playback.present(&mut game, 2.0);
+        assert_eq!(game.arena_tickets(), Some(tickets));
+        assert_eq!(game.arena_barge(), Some(barge));
+        assert!(game.shortcut_active());
+        assert!(!playback.has_finished(Team::Tide));
+
+        baseline.tick += 3;
+        baseline.arena = Some(ArenaFrame {
+            tickets: ArenaTickets { gale: 0, ..tickets },
+            barge: Some(BargeStatus::Waiting { remaining: 35.0 }),
+            winner: Some(Team::Tide),
+        });
+        playback.push(baseline, 2.05);
+        assert!(playback.has_finished(Team::Tide));
+        assert!(!playback.has_finished(Team::Gale));
+        playback.present(&mut game, 2.05);
+        assert_eq!(game.arena_tickets().unwrap().gale, 0);
+    }
+
+    #[test]
     fn accelerated_snapshots_keep_manual_input_for_uncontrolled_seats() {
         let mut snapshot = world(120);
         snapshot.simulation_rate = 8.0;

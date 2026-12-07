@@ -44,7 +44,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
     let (first_line, first) = &commands[0];
     if initial == Screen::Title && !matches!(first, Instruction::NewGame(_)) {
         return Err(format!(
-            "{first_line}: scripts launched at the title screen must begin with new game: bot-match"
+            "{first_line}: scripts launched at the title screen must begin with a new game command"
         ));
     }
     let mut screens = vec![initial];
@@ -92,7 +92,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
                 }
             }
             Instruction::Speed(_) if !screens.contains(&Screen::Playing) => {
-                return Err(invalid("speed requires a local Bot Match during gameplay"));
+                return Err(invalid("speed requires an offline match during gameplay"));
             }
             Instruction::Assert(_) | Instruction::Wait(_, _)
                 if !screens
