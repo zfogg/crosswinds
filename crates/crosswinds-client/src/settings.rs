@@ -172,7 +172,7 @@ impl ClientSettings {
 
     pub(crate) fn window(&self) -> Window {
         Window {
-            title: "Crosswinds - Gale Reach".into(),
+            title: "Crosswinds".into(),
             position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
             present_mode: if self.values.vsync {

@@ -695,7 +695,7 @@ fn play_script(
         return;
     }
     if *screen.get() == Screen::LoadFailed {
-        script.fail(session.game.0.time, "Gale Reach could not load");
+        script.fail(session.game.0.time, "A game map could not load");
         return;
     }
     if (script.objective.is_some() || script.navigation.is_some())

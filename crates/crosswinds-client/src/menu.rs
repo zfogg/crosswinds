@@ -250,10 +250,10 @@ fn show_menu(
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
-        Screen::Loading => ("Crosswinds", "Loading Gale Reach"),
+        Screen::Loading => ("Crosswinds", "Loading maps"),
         Screen::LoadFailed => (
             "Crosswinds",
-            "Gale Reach could not load. Restart to try again.",
+            "A game map could not load. Restart to try again.",
         ),
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
