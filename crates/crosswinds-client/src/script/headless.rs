@@ -133,7 +133,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "plays a full offline Arena match at production ticket totals"]
     fn offline_arena_reaches_results_at_zero_tickets() {
         use bevy::input::{
             ButtonState,
@@ -168,8 +167,33 @@ mod tests {
             }
             assert_eq!(*app.world().resource::<State<Screen>>().get(), expected);
         }
-        assert!(app.world().resource::<Game>().0.arena_barge().is_some());
-        for _ in 0..MAX_TICKS {
+        use crosswinds_sim::{Team, modes::arena::BargeStatus};
+
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let map = game.0.terrain();
+            let site = map.arena_site().expect("Arena picker loads The Bellring");
+            assert!(game.0.arena_barge().is_some());
+            let mut tuning = site.tickets;
+            tuning.starting_tickets = std::num::NonZeroU16::new(tuning.barge_cost).unwrap();
+            game.0 = MatchState::arena_on_map([HeroId::Sable; 5], [HeroId::Sable; 5], map, tuning);
+            game.0.hero.position = Vec3::from_array(site.tow_point) + Vec3::Y;
+        }
+        // The actual barge rules score one completed escort against the short ticket pool.
+        for _ in 0..MATCH_TICK_HZ * 180 {
+            {
+                let mut game = app.world_mut().resource_mut::<Game>();
+                game.0.hero.position = match game.0.arena_barge() {
+                    Some(BargeStatus::UnderTow {
+                        position,
+                        team: Team::Tide,
+                        ..
+                    }) => Vec3::from_array(position) + Vec3::Z,
+                    _ => {
+                        Vec3::from_array(game.0.terrain().arena_site().unwrap().tow_point) + Vec3::Y
+                    }
+                };
+            }
             app.update();
             let world = app.world();
             let input = world.resource::<ScriptInput>();
@@ -184,7 +208,14 @@ mod tests {
             assert_ne!(game.outcome, crosswinds_sim::MatchOutcome::InProgress);
             return;
         }
-        panic!("offline Arena did not reach Results");
+        let game = &app.world().resource::<Game>().0;
+        panic!(
+            "offline Arena did not reach Results at {:.1}s with {:?}; barge {:?}, hero {:?}",
+            game.time,
+            game.arena_tickets(),
+            game.arena_barge(),
+            game.hero.position
+        );
     }
 
     #[test]
