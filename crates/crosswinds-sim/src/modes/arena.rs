@@ -199,9 +199,8 @@ mod tests {
     #[test]
     fn a_live_wave_scores_at_the_gate_and_never_enters_tower_coverage() {
         let mut state = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
-        let site = state.terrain().arena_site().unwrap();
         let mut scored_id = None;
-        for _ in 0..1500 {
+        for _ in 0..(crate::MATCH_TICK_HZ * 50) {
             state.tick(MATCH_TICK_SECONDS);
             // Give Tide lane priority while keeping normal pathing and scoring.
             state.waves.units.retain(|unit| unit.team == Team::Tide);
@@ -212,6 +211,7 @@ mod tests {
         }
         assert_eq!(state.arena_tickets().unwrap().gale, 248);
         assert!(state.minion(scored_id.unwrap()).is_none());
+        let site = state.terrain().arena_site().unwrap();
         for tower in state
             .towers()
             .iter()

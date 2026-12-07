@@ -532,6 +532,7 @@ fn suspend_controls(
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
     look.captured = false;
+    look.cursor_mode = crate::hud_input::CursorMode::Menu;
     *input = PlayerInput::default();
     if let Ok(mut cursor) = cursor.single_mut() {
         shoulder::set_cursor_capture(&mut cursor, false);

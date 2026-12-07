@@ -28,6 +28,7 @@ mod fireball;
 mod frame_pacing;
 mod hero_picker;
 mod hud;
+mod hud_input;
 mod impacts;
 mod loading;
 mod menu;
@@ -353,13 +354,13 @@ fn sample_input(
         .filter(|device| device.fixed)
         .map_or((&*keys, &*mouse), |device| (&device.keys, &device.mouse));
     if !look.captured {
-        if look.hud_cursor {
-            input.movement = Vec3::ZERO;
-            input.held_ground_slots = [false; 4];
-            input.placement = None;
-        } else {
-            *input = PlayerInput::default();
-        }
+        input.movement = Vec3::ZERO;
+        input.held_ground_slots = [false; 4];
+        input.placement = None;
+        input.pending.retain(|command| {
+            look.cursor_mode == hud_input::CursorMode::CombatHud
+                && matches!(command, MatchCommand::RankUp { .. })
+        });
         return;
     }
     let bindings = settings.bindings();
@@ -825,6 +826,7 @@ fn present_camera(
         };
     }
     match screen.get() {
+        Screen::Playing if look.cursor_mode.is_hud() => {}
         Screen::Exiting => {}
         Screen::Loading
         | Screen::LoadFailed
@@ -1031,6 +1033,85 @@ mod input_tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_window_cursor_releases_for_alt_and_tab_and_recaptures_afterward() {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<ShoulderLook>()
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .add_systems(Update, shoulder::update_look);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), CursorOptions::default(), PrimaryWindow))
+            .id();
+        for (pressed, expected) in [
+            (&[][..], hud_input::CursorMode::Aim),
+            (&[KeyCode::AltLeft][..], hud_input::CursorMode::CombatHud),
+            (
+                &[KeyCode::AltLeft, KeyCode::Tab][..],
+                hud_input::CursorMode::Scoreboard,
+            ),
+            (&[][..], hud_input::CursorMode::Aim),
+        ] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            for &key in pressed {
+                keys.press(key);
+            }
+            app.update();
+            assert_eq!(app.world().resource::<ShoulderLook>().cursor_mode, expected);
+            let cursor = app.world().get::<CursorOptions>(window).unwrap();
+            assert_eq!(cursor.visible, expected.is_hud());
+            assert_eq!(cursor.grab_mode == CursorGrabMode::None, expected.is_hud());
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        let shop = app.world_mut().spawn(hud_input::MatchModal::ItemShop).id();
+        app.update();
+        assert_eq!(
+            app.world().resource::<ShoulderLook>().cursor_mode,
+            hud_input::CursorMode::Menu
+        );
+        assert!(app.world().get::<CursorOptions>(window).unwrap().visible);
+        app.world_mut().despawn(shop);
+        app.update();
+        assert_eq!(
+            app.world().resource::<ShoulderLook>().cursor_mode,
+            hud_input::CursorMode::CombatHud
+        );
+    }
+
+    #[test]
+    fn combat_cursor_freezes_the_full_camera_pose_and_resumes_following_on_release() {
+        let game = MatchState::new(HeroId::Sable);
+        let mut app = App::new();
+        app.insert_resource(State::new(Screen::Playing))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<ShoulderLook>()
+            .add_systems(Update, present_camera);
+        let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
+        app.update();
+        let before = *app.world().get::<Transform>(camera).unwrap();
+        app.world_mut().resource_mut::<ShoulderLook>().cursor_mode =
+            hud_input::CursorMode::CombatHud;
+        let game = &mut app.world_mut().resource_mut::<Game>().0;
+        game.hero.position += Vec3::Z * 24.0;
+        let arrived = positions(game);
+        app.insert_resource(arrived);
+        app.update();
+        assert_eq!(*app.world().get::<Transform>(camera).unwrap(), before);
+        app.world_mut().resource_mut::<ShoulderLook>().cursor_mode = hud_input::CursorMode::Aim;
+        app.update();
+        assert_ne!(*app.world().get::<Transform>(camera).unwrap(), before);
+    }
 
     #[test]
     fn a_stormway_wall_pulls_the_camera_in_without_blocking_the_view_with_the_hero() {

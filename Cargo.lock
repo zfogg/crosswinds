@@ -3146,6 +3146,7 @@ dependencies = [
  "dirs",
  "lightyear",
  "log",
+ "png",
  "ron",
  "serde",
  "serde_json",

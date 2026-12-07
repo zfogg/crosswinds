@@ -432,7 +432,8 @@ impl Plugin for Script {
                 (crate::shoulder::update_look, crate::sample_input)
                     .chain()
                     .run_if(tick_commands)
-                    .run_if(can_tick),
+                    .run_if(can_tick)
+                    .run_if(crate::view_transition::accepts_input),
             )
                 .chain()
                 .run_if(crate::loading::match_frame_ready),
@@ -477,6 +478,10 @@ impl Script {
 }
 
 impl ScriptInput {
+    pub(crate) fn pointer(&self) -> Option<Vec2> {
+        self.pointer
+    }
+
     fn with_commands(commands: Vec<Instruction>, source: Vec<Source>) -> Self {
         Self {
             active: !commands.is_empty(),
@@ -509,7 +514,7 @@ fn begin_script_tick(mut script: ResMut<ScriptInput>, mut device: ResMut<ScriptD
     device.scroll = 0.0;
 }
 
-fn tick_commands(
+pub(crate) fn tick_commands(
     script: Res<ScriptInput>,
     screen: Res<State<Screen>>,
     online: Option<Res<crate::net::Online>>,
@@ -747,7 +752,10 @@ fn play_script(
             }
         }
         Some(Instruction::MouseMove(point)) => {
-            if *screen.get() == Screen::Playing && !script.held.contains(&Button::Key(KeyCode::Tab))
+            if *screen.get() == Screen::Playing
+                && ![KeyCode::AltLeft, KeyCode::Tab]
+                    .into_iter()
+                    .any(|key| script.held.contains(&Button::Key(key)))
             {
                 let center = window.resolution.size() * 0.5;
                 input.motion(point - center);

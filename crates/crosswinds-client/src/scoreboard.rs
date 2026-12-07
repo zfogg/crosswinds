@@ -1,8 +1,10 @@
 use bevy::{prelude::*, text::FontSize};
+use crosswinds_protocol::PlayerId;
 use crosswinds_sim::{CombatBody, HeroStats, MatchState, Team, TeamRole};
 
 use crate::{
     Game,
+    hud_input::CursorMode,
     menu::Screen,
     net::{Online, Playback},
     shoulder::ShoulderLook,
@@ -19,6 +21,11 @@ impl Plugin for Scoreboard {
 
 #[derive(Component)]
 struct Board;
+
+#[derive(Clone, Copy, Component)]
+pub(crate) enum ScoreboardAction {
+    ToggleMute(PlayerId),
+}
 
 #[derive(Component)]
 enum ScoreText {
@@ -136,7 +143,7 @@ fn spawn(mut commands: Commands) {
                                                     for (column, (_, width)) in
                                                         COLUMNS.into_iter().enumerate()
                                                     {
-                                                        row.spawn((
+                                                        let mut cell = row.spawn((
                                                             ScoreText::Cell(team, role, column),
                                                             Text::default(),
                                                             font(12.0),
@@ -147,6 +154,13 @@ fn spawn(mut commands: Commands) {
                                                             }),
                                                             cell_width(width),
                                                         ));
+                                                        if column == 0 {
+                                                            cell.insert(
+                                                                ScoreboardAction::ToggleMute(
+                                                                    role.hero(team).into(),
+                                                                ),
+                                                            );
+                                                        }
                                                     }
                                                 });
                                         }
@@ -172,14 +186,10 @@ fn refresh(
     game: Res<Game>,
     online: Option<Res<Online>>,
     board: Single<(&mut Visibility, &mut PanelMotion), With<Board>>,
-    mut text: Query<(&ScoreText, &mut Text)>,
-    seats: Option<Res<crate::script::ScriptSeats>>,
+    mut text: Query<(&ScoreText, &mut Text, Option<&ScoreboardAction>)>,
 ) {
     let game = &game.0;
-    let hero = seats
-        .as_ref()
-        .map_or(&game.hero, |seats| seats.controlled(game));
-    let open = *screen.get() == Screen::Playing && look.hud_cursor && hero.is_alive();
+    let open = *screen.get() == Screen::Playing && look.cursor_mode == CursorMode::Scoreboard;
     let (mut visibility, mut motion) = board.into_inner();
     motion.set_open(open, &mut visibility);
     if !open {
@@ -187,18 +197,10 @@ fn refresh(
     }
     let server = online.as_ref().and_then(|online| online.round.as_ref());
     let roster = online.as_ref().and_then(|online| online.roster.as_ref());
-    let teams = [Team::Tide, Team::Gale].map(|team| {
-        TeamRole::ALL.map(|role| {
-            let mut values = row(game, team, role, server);
-            if let Some(profile) = roster.and_then(|roster| roster.profile(role.hero(team).into()))
-            {
-                values[0] = format!("{}\n{}", values[0], profile.handle());
-            }
-            values
-        })
-    });
-    for (readout, mut text) in &mut text {
-        let value = match *readout {
+    let teams = [Team::Tide, Team::Gale]
+        .map(|team| TeamRole::ALL.map(|role| row(game, team, role, server)));
+    for (readout, mut text, action) in &mut text {
+        let mut value = match *readout {
             ScoreText::Clock => {
                 let seconds = game.time as u32;
                 format!("Gale Reach   {:02}:{:02}", seconds / 60, seconds % 60)
@@ -208,6 +210,12 @@ fn refresh(
                 [usize::from(role.number() - 1)][column]
                 .clone(),
         };
+        if let Some(ScoreboardAction::ToggleMute(player)) = action
+            && let Some(profile) = roster.and_then(|roster| roster.profile(*player))
+        {
+            use std::fmt::Write;
+            let _ = write!(value, "\n{}", profile.handle());
+        }
         if text.0 != value {
             text.0 = value;
         }
@@ -287,13 +295,13 @@ mod tests {
     use crosswinds_sim::HeroId;
 
     #[test]
-    fn tab_has_both_teams_only_during_active_play() {
+    fn tab_shows_both_teams_including_during_respawn_and_closes_in_menus() {
         let mut app = App::new();
         app.insert_resource(State::new(Screen::Playing))
             .insert_resource(Game(MatchState::squad_practice(HeroId::Sable)))
             .init_resource::<ShoulderLook>()
             .add_plugins(Scoreboard);
-        app.world_mut().resource_mut::<ShoulderLook>().hud_cursor = true;
+        app.world_mut().resource_mut::<ShoulderLook>().cursor_mode = CursorMode::Scoreboard;
         app.update();
         let world = app.world_mut();
         let board = world
@@ -322,6 +330,12 @@ mod tests {
         }
         app.insert_resource(State::new(Screen::Playing));
         app.world_mut().resource_mut::<Game>().0.hero.health = 0.0;
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(board),
+            Some(&Visibility::Visible)
+        );
+        app.world_mut().resource_mut::<ShoulderLook>().cursor_mode = CursorMode::Aim;
         app.update();
         assert_eq!(
             app.world().get::<Visibility>(board),

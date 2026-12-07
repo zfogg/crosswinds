@@ -7,9 +7,13 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use crosswinds_sim::{Combatant, SimEvent, Terrain};
+use crosswinds_sim::{Combatant, MatchOutcome, SimEvent, Terrain};
 
-use crate::{CameraRig, Game, settings::ClientSettings};
+use crate::{
+    CameraRig, Game,
+    hud_input::{CursorMode, MatchModal},
+    settings::ClientSettings,
+};
 
 const SCROLL_PIXELS_PER_LINE: f32 = 40.0;
 
@@ -59,7 +63,11 @@ pub(crate) fn apply_shake(
     mut camera: Query<&mut Transform, With<CameraRig>>,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
-    if look.orbiting() || !settings.values().camera_shake || shake.strength == 0.0 {
+    if look.cursor_mode.is_hud()
+        || look.orbiting()
+        || !settings.values().camera_shake
+        || shake.strength == 0.0
+    {
         return;
     }
     if seats
@@ -91,7 +99,8 @@ pub(crate) struct ShoulderLook {
     #[serde(default)]
     zoom: f32,
     pub(crate) captured: bool,
-    pub(crate) hud_cursor: bool,
+    #[serde(default)]
+    pub(crate) cursor_mode: CursorMode,
 }
 
 impl Default for ShoulderLook {
@@ -101,7 +110,7 @@ impl Default for ShoulderLook {
             orbit: None,
             zoom: 0.0,
             captured: false,
-            hud_cursor: false,
+            cursor_mode: CursorMode::Menu,
         }
     }
 }
@@ -206,6 +215,11 @@ pub(crate) fn capture_cursor(
     if let Ok((mut window, mut cursor)) = window.single_mut() {
         let virtual_input = script.is_some_and(|script| script.active);
         look.captured = window.focused || virtual_input;
+        look.cursor_mode = if look.captured {
+            CursorMode::Aim
+        } else {
+            CursorMode::Menu
+        };
         let physical_capture = window.focused && !virtual_input;
         if physical_capture {
             center_cursor(&mut window);
@@ -242,10 +256,13 @@ pub(crate) fn update_look(
     time: Res<Time<Real>>,
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
+    game: Res<Game>,
+    modals: Query<(), With<MatchModal>>,
     (script, device): (
         Option<Res<crate::script::ScriptInput>>,
         Option<Res<crate::script::ScriptDevice>>,
     ),
+    seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     let scroll = wheel
         .read()
@@ -270,9 +287,16 @@ pub(crate) fn update_look(
     };
     let was_captured = look.captured;
     let virtual_input = script.is_some_and(|script| script.active);
-    let accepts_input = window.focused || virtual_input;
-    look.hud_cursor = accepts_input && keys.pressed(KeyCode::Tab);
-    look.captured = accepts_input && !look.hud_cursor && !keys.just_pressed(KeyCode::Escape);
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    look.cursor_mode = CursorMode::playing(
+        keys,
+        window.focused || virtual_input,
+        hero.health > 0.0 && game.0.outcome == MatchOutcome::InProgress,
+        !modals.is_empty(),
+    );
+    look.captured = look.cursor_mode == CursorMode::Aim;
     let physical_capture = window.focused && look.captured && !virtual_input;
     if physical_capture && (cursor.visible || window.physical_cursor_position().is_none()) {
         center_cursor(&mut window);
@@ -289,8 +313,7 @@ pub(crate) fn update_look(
         } else {
             Vec2::ZERO
         };
-        let orbit = keys.pressed(KeyCode::ShiftLeft)
-            && keys.any_pressed([KeyCode::AltLeft, KeyCode::ControlLeft]);
+        let orbit = keys.pressed(KeyCode::ShiftLeft) && keys.pressed(KeyCode::ControlLeft);
         look.turn(delta, orbit, seconds);
     }
 }

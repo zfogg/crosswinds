@@ -1,10 +1,17 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
-use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
-use crosswinds_sim::{AnchorState, MatchCommand, TargetKind, TowerLine};
+use bevy::{prelude::*, text::FontSize, ui::UiGlobalTransform, window::PrimaryWindow};
+use crosswinds_sim::{
+    AbilityDefinition, AbilityId, AbilityState, AnchorState, MatchCommand, TargetKind, TowerLine,
+};
 
 use crate::{
-    Game, MatchHud, PlayerInput, bindings::Control, menu::Screen, settings::ClientSettings,
+    Game, MatchHud, PlayerInput,
+    bindings::Control,
+    hud_input::{self, CursorMode, HudPointer},
+    menu::Screen,
+    settings::ClientSettings,
     shoulder::ShoulderLook,
+    ui_style as style,
 };
 
 pub(crate) struct CombatHud;
@@ -14,7 +21,8 @@ impl Plugin for CombatHud {
         app.add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (refresh, rank_buttons, target_health).run_if(in_state(Screen::Playing)),
+                (refresh, rank_buttons, target_health, ability_tooltip)
+                    .run_if(in_state(Screen::Playing)),
             )
             .add_systems(OnExit(Screen::Playing), hide_target);
     }
@@ -37,6 +45,12 @@ enum Meter {
 
 #[derive(Component)]
 struct RankButton(usize);
+
+#[derive(Component)]
+struct AbilityCard(usize);
+
+#[derive(Component)]
+struct AbilityTooltip;
 
 #[derive(Component)]
 struct TargetPanel;
@@ -123,6 +137,7 @@ fn spawn(mut commands: Commands) {
                 .with_children(|row| {
                     for index in 0..4 {
                         row.spawn((
+                            AbilityCard(index),
                             BackgroundColor(CARD),
                             Node {
                                 flex_basis: Val::Percent(22.5),
@@ -162,6 +177,37 @@ fn spawn(mut commands: Commands) {
                                 ));
                             });
                         });
+                    }
+                });
+            panel
+                .spawn((
+                    AbilityTooltip,
+                    Pickable::IGNORE,
+                    Visibility::Hidden,
+                    BackgroundColor(style::PANEL),
+                    BorderColor::all(style::RULE),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        bottom: Val::Percent(100.0),
+                        margin: UiRect::bottom(Val::Px(6.0)),
+                        left: Val::ZERO,
+                        width: Val::Px(284.0),
+                        max_width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(10.0)),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        row_gap: Val::Px(4.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|tooltip| {
+                    for (font, color) in [
+                        (style::heading(15.0), style::CREAM),
+                        (style::text(13.0), style::CREAM),
+                        (style::text(12.0), style::MUTED),
+                    ] {
+                        tooltip.spawn((Pickable::IGNORE, Text::default(), font, TextColor(color)));
                     }
                 });
         });
@@ -211,6 +257,102 @@ fn spawn(mut commands: Commands) {
                     });
             });
         });
+}
+
+fn ability_tooltip(
+    game: Res<Game>,
+    look: Res<ShoulderLook>,
+    pointer: HudPointer,
+    cards: Query<(&AbilityCard, &ComputedNode, &UiGlobalTransform)>,
+    mut tooltip: Single<(&mut Visibility, &Children), With<AbilityTooltip>>,
+    mut text: Query<&mut Text>,
+    seats: Option<Res<crate::script::ScriptSeats>>,
+) {
+    let hovered = if look.cursor_mode == CursorMode::CombatHud {
+        pointer.position().and_then(|point| {
+            cards
+                .iter()
+                .find(|(_, node, transform)| {
+                    hud_input::hit(point, node, transform).is_some_and(hud_input::inside)
+                })
+                .map(|(card, _, _)| card.0)
+        })
+    } else {
+        None
+    };
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    let Some((ability, state)) = hovered.and_then(|slot| hero.abilities().nth(slot)) else {
+        tooltip.0.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    tooltip.0.set_if_neq(Visibility::Inherited);
+    for (entity, line) in tooltip.1.iter().zip(tooltip_lines(ability, state)) {
+        if let Ok(mut text) = text.get_mut(entity) {
+            text.set_if_neq(Text::new(line));
+        }
+    }
+}
+
+fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 3] {
+    use AbilityId::*;
+    let description = match ability.id {
+        BrannShoulderCharge => "Charge forward, damaging enemies in your path.",
+        BrannGuardStance | IoneShield => "Gain a temporary shield that absorbs damage.",
+        BrannAnchorSweep => "Strike enemies in an arc in front of you.",
+        BrannShockwave => "Send a damaging shockwave outward from your position.",
+        SablePiercingShot => "Fire a bolt that pierces enemies in its path.",
+        SableSidestep => "Dash sideways to your right.",
+        SableSnaringLine => "Fire a bolt that damages and slows the enemy it hits.",
+        SableVolley => "Fire five bolts in a spread.",
+        IoneArcingOrb => "Lob a damaging orb at a ground target.",
+        IoneGroundSlow => "Place a zone that slows enemies on the ground.",
+        IoneStormZone => "Place a damaging storm at a ground target.",
+    };
+    let rank = ability.ranks.get(state.rank.saturating_sub(1));
+    let stats = rank.map_or_else(
+        || format!("{:.0} mana", ability.mana),
+        |rank| {
+            let status = if state.rank == 0 {
+                format!("Unlocks at level {}", rank.level)
+            } else if state.cooldown > 0.0 {
+                format!("{:.1}s remaining", state.cooldown)
+            } else {
+                format!("Rank {}", state.rank)
+            };
+            format!(
+                "{:.0} mana · {:.1}s cooldown\n{status}",
+                ability.mana, rank.cooldown
+            )
+        },
+    );
+    [ability.name.clone(), description.into(), stats]
+}
+
+#[cfg(test)]
+#[test]
+fn tooltip_uses_the_ability_definition_and_current_rank() {
+    let game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+    let (ability, _) = game.hero.abilities().nth(3).unwrap();
+    let locked = tooltip_lines(
+        ability,
+        &AbilityState {
+            rank: 0,
+            cooldown: 0.0,
+        },
+    );
+    assert_eq!(locked[0], "Volley");
+    assert_eq!(locked[1], "Fire five bolts in a spread.");
+    assert_eq!(locked[2], "100 mana · 20.0s cooldown\nUnlocks at level 6");
+    let casting = tooltip_lines(
+        ability,
+        &AbilityState {
+            rank: 2,
+            cooldown: 3.2,
+        },
+    );
+    assert_eq!(casting[2], "100 mana · 19.5s cooldown\n3.2s remaining");
 }
 
 fn refresh(
@@ -357,7 +499,10 @@ fn rank_buttons(
         if node.display != display {
             node.display = display;
         }
-        let tint = if look.hud_cursor && eligible && (hovered.get() || pressed.is_some()) {
+        let tint = if look.cursor_mode == CursorMode::CombatHud
+            && eligible
+            && (hovered.get() || pressed.is_some())
+        {
             Color::srgb(0.20, 0.43, 0.46)
         } else {
             PANEL
@@ -365,7 +510,10 @@ fn rank_buttons(
         if color.0 != tint {
             color.0 = tint;
         }
-        if look.hud_cursor && eligible && pressed.is_some_and(|state| state.is_added()) {
+        if look.cursor_mode == CursorMode::CombatHud
+            && eligible
+            && pressed.is_some_and(|state| state.is_added())
+        {
             input.pending.push(MatchCommand::RankUp {
                 ability: ability.id,
             });
@@ -507,7 +655,7 @@ mod tests {
         app.update();
         assert!(app.world().resource::<PlayerInput>().pending.is_empty());
 
-        app.world_mut().resource_mut::<ShoulderLook>().hud_cursor = true;
+        app.world_mut().resource_mut::<ShoulderLook>().cursor_mode = CursorMode::CombatHud;
         app.world_mut().entity_mut(button).remove::<Pressed>();
         app.world_mut().entity_mut(button).insert(Pressed);
         app.update();

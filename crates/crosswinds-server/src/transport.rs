@@ -5,8 +5,8 @@ use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID, PlayerId,
-    ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit, ServerRoomMessage,
-    ServerTick, Snapshot, SnapshotChannel,
+    ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles, ScriptExit,
+    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
@@ -319,11 +319,17 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     });
                     None
                 }
-                ClientRoomMessage::Ping { match_id, kind } => {
-                    if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                ClientRoomMessage::Ping { match_id, ping } => {
+                    let roster = room.lobby.roster();
+                    let terrain = match roster.rules.mode {
+                        RoomMode::Campaign => crosswinds_sim::Terrain::gale_reach(),
+                        RoomMode::Arena => crosswinds_sim::Terrain::the_bellring(),
+                    };
+                    if matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping.valid_for(terrain.bounds)
                         && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
                     {
-                        team_pings.push((player, match_id, kind));
+                        team_pings.push((player, match_id, ping));
                     }
                     None
                 }
@@ -348,7 +354,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
     }
     room.apply_transition(transition);
-    for (player, match_id, kind) in team_pings {
+    for (player, match_id, ping) in team_pings {
         if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
         {
             continue;
@@ -367,7 +373,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 sender.send::<RoomChannel>(ServerRoomMessage::Ping {
                     match_id,
                     player,
-                    kind,
+                    ping,
                 });
             }
         }

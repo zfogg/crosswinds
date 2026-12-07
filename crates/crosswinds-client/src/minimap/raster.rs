@@ -1,0 +1,181 @@
+use bevy::prelude::*;
+
+use super::{FRAME, Ink};
+
+pub(super) struct Raster<'a> {
+    pixels: &'a mut [u8],
+    size: UVec2,
+    scale: Vec2,
+}
+
+impl<'a> Raster<'a> {
+    pub(super) fn new(pixels: &'a mut [u8], size: UVec2) -> Self {
+        let scale = (size.as_vec2() - 1.0) / FRAME;
+        Self {
+            pixels,
+            size,
+            scale,
+        }
+    }
+
+    pub(super) fn clear(&mut self, color: Ink) {
+        for pixel in self.pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&color);
+        }
+    }
+
+    pub(super) fn line(&mut self, start: Vec2, end: Vec2, radius: f32, color: Ink) {
+        let start = start * self.scale;
+        let end = end * self.scale;
+        let radius = radius * self.scale.min_element();
+        let padding = Vec2::splat(radius + 0.5);
+        let segment = end - start;
+        let length = segment.length_squared().max(f32::EPSILON);
+        self.shade(
+            start.min(end) - padding,
+            start.max(end) + padding,
+            color,
+            |point| {
+                let offset = point - start;
+                let nearest = segment * (offset.dot(segment) / length).clamp(0.0, 1.0);
+                radius + 0.5 - (offset - nearest).length()
+            },
+        );
+    }
+
+    pub(super) fn dot(&mut self, center: Vec2, radius: f32, color: Ink) {
+        self.line(center, center, radius, color);
+    }
+
+    pub(super) fn ring(&mut self, center: Vec2, color: Ink) {
+        let center = center * self.scale;
+        let density = self.scale.min_element();
+        let radius = 7.0 * density;
+        let half_width = 0.85 * density;
+        let extent = Vec2::splat(radius + half_width + 0.5);
+        self.shade(center - extent, center + extent, color, |point| {
+            half_width + 0.5 - ((point - center).length() - radius).abs()
+        });
+    }
+
+    pub(super) fn glow(&mut self, center: Vec2, radius: f32, color: Ink) {
+        let center = center * self.scale;
+        let radius = radius * self.scale.min_element();
+        let extent = Vec2::splat(radius);
+        self.shade(center - extent, center + extent, color, |point| {
+            let fade = 1.0 - (point - center).length() / radius;
+            fade.max(0.0).powi(2) * 0.85
+        });
+    }
+
+    pub(super) fn cone(
+        &mut self,
+        center: Vec2,
+        heading: Vec2,
+        slope: f32,
+        length: f32,
+        color: Ink,
+    ) {
+        let center = center * self.scale;
+        let length = length * self.scale.min_element();
+        let side = heading.perp();
+        let left = length * (heading - side * slope);
+        let right = length * (heading + side * slope);
+        self.shade(
+            center + left.min(right).min(Vec2::ZERO) - 1.0,
+            center + left.max(right).max(Vec2::ZERO) + 1.0,
+            color,
+            |point| {
+                let offset = point - center;
+                let distance = offset.dot(heading);
+                if !(0.0..length).contains(&distance) {
+                    return 0.0;
+                }
+                let across = offset.dot(side).abs();
+                let coverage = (distance * slope - across + 0.5).clamp(0.0, 1.0);
+                coverage * (1.0 - distance / length) * 0.85
+            },
+        );
+    }
+
+    fn shade(&mut self, min: Vec2, max: Vec2, color: Ink, coverage: impl Fn(Vec2) -> f32) {
+        let min = min.floor().as_ivec2().max(IVec2::ZERO);
+        let max = max.ceil().as_ivec2().min(self.size.as_ivec2() - 1);
+        for y in min.y..=max.y {
+            for x in min.x..=max.x {
+                let opacity = coverage(Vec2::new(x as f32, y as f32));
+                if opacity <= 0.0 {
+                    continue;
+                }
+                let offset = (y as usize * self.size.x as usize + x as usize) * 4;
+                let pixel = &mut self.pixels[offset..offset + 4];
+                if opacity >= 1.0 {
+                    pixel.copy_from_slice(&color);
+                } else {
+                    for (channel, color) in pixel[..3].iter_mut().zip(color) {
+                        *channel = (*channel as f32).lerp(color as f32, opacity).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Each display pixel covers an area in the larger raster. Weight source pixels by coverage.
+pub(super) fn downsample(source: &[u8], source_size: UVec2, output: &mut [u8], size: UVec2) {
+    if source_size == size {
+        output.copy_from_slice(source);
+        return;
+    }
+    let span = source_size.as_vec2() / size.as_vec2();
+    for y in 0..size.y {
+        for x in 0..size.x {
+            let start = Vec2::new(x as f32, y as f32) * span;
+            let end = (start + span).min(source_size.as_vec2());
+            let lo = start.floor().as_uvec2();
+            let hi = end.ceil().as_uvec2();
+            let mut sum = Vec3::ZERO;
+            for sy in lo.y..hi.y {
+                let height = end.y.min((sy + 1) as f32) - start.y.max(sy as f32);
+                for sx in lo.x..hi.x {
+                    let width = end.x.min((sx + 1) as f32) - start.x.max(sx as f32);
+                    let offset = (sy * source_size.x + sx) as usize * 4;
+                    let [r, g, b, _]: [u8; 4] = source[offset..offset + 4].try_into().unwrap();
+                    sum += Vec3::new(r as f32, g as f32, b as f32) * (width * height);
+                }
+            }
+            let [r, g, b] = (sum / ((end.x - start.x) * (end.y - start.y)))
+                .round()
+                .to_array();
+            let offset = (y * size.x + x) as usize * 4;
+            output[offset..offset + 4].copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_resolution_downsampling_weights_the_shared_source_pixel() {
+        let source = [0, 0, 0, 255, 150, 150, 150, 255, 255, 255, 255, 255];
+        let mut display = [0; 8];
+        downsample(&source, UVec2::new(3, 1), &mut display, UVec2::new(2, 1));
+        assert_eq!(display, [50, 50, 50, 255, 220, 220, 220, 255]);
+    }
+
+    #[test]
+    fn diagonal_lines_have_partially_covered_edge_pixels_at_display_resolution() {
+        let size = UVec2::new(248, 225);
+        let mut pixels = vec![0; (size.x * size.y * 4) as usize];
+        let mut canvas = Raster::new(&mut pixels, size);
+        canvas.clear([0, 0, 0, 255]);
+        canvas.line(Vec2::new(10.0, 10.0), Vec2::new(30.0, 24.0), 1.0, [255; 4]);
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .any(|pixel| (1..255).contains(&pixel[0]))
+        );
+    }
+}

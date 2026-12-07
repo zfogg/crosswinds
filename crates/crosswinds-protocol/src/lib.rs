@@ -23,7 +23,7 @@ pub use replication::{
 pub use room::{
     ClientRoomMessage, HeroPick, PingKind, ROOM_PROFILES_FILE, RoomMap, RoomMode, RoomPhase,
     RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat, ServerRoomMessage,
-    TEAM_SIZE, Team,
+    TEAM_SIZE, Team, TeamPing,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{
