@@ -1,11 +1,11 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroU16};
 
 use crosswinds_protocol::{
     Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomMode, RoomRoster,
     ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
-    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
+    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Terrain,
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
@@ -25,7 +25,7 @@ pub(crate) struct LiveRound {
 }
 
 impl LiveRound {
-    pub fn new(id: MatchId, roster: &RoomRoster) -> Self {
+    pub fn new(id: MatchId, roster: &RoomRoster, arena_tickets: Option<NonZeroU16>) -> Self {
         let picks = |start: usize| {
             std::array::from_fn::<_, TEAM_SIZE, _>(|i| {
                 HeroId::from(roster.seats[start + i].hero.expect("all seats are ready"))
@@ -35,7 +35,15 @@ impl LiveRound {
         let sim = match roster.rules.mode {
             RoomMode::Campaign => MatchState::campaign(tide, gale),
             RoomMode::Arena => {
-                let mut sim = MatchState::arena(tide, gale);
+                let map = Terrain::the_bellring();
+                let mut tuning = map
+                    .arena_site()
+                    .expect("the Bellring defines Arena rules")
+                    .tickets;
+                if let Some(tickets) = arena_tickets {
+                    tuning.starting_tickets = tickets;
+                }
+                let mut sim = MatchState::arena_on_map(tide, gale, map, tuning);
                 if !roster.rules.barge {
                     sim.disable_arena_barge();
                 }
@@ -250,7 +258,7 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let mut round = LiveRound::new(id, lobby.roster());
+        let mut round = LiveRound::new(id, lobby.roster(), None);
         let input = InputFrame {
             match_id: id,
             sequence: 9,

@@ -131,6 +131,61 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "plays a full offline Arena match at production ticket totals"]
+    fn offline_arena_reaches_results_at_zero_tickets() {
+        use bevy::input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        };
+
+        let mut app = make_app(Script::empty());
+        let window = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<PrimaryWindow>>()
+                .single(world)
+                .unwrap()
+        };
+        for (key_code, label, expected) in [
+            (KeyCode::KeyA, "a", Screen::Heroes),
+            (KeyCode::Digit2, "2", Screen::Playing),
+        ] {
+            for _ in 0..45 {
+                app.update();
+            }
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(label.into()),
+                state: ButtonState::Pressed,
+                text: Some(label.into()),
+                repeat: false,
+                window,
+            });
+            for _ in 0..45 {
+                app.update();
+            }
+            assert_eq!(*app.world().resource::<State<Screen>>().get(), expected);
+        }
+        assert!(app.world().resource::<Game>().0.arena_barge().is_some());
+        for _ in 0..MAX_TICKS {
+            app.update();
+            let world = app.world();
+            let input = world.resource::<ScriptInput>();
+            assert!(input.failure.is_none(), "{:?}", input.failure);
+            if *world.resource::<State<Screen>>().get() != Screen::Results {
+                continue;
+            }
+            let game = &world.resource::<Game>().0;
+            let tickets = game.arena_tickets().expect("Arena scoreboard");
+            assert_eq!(game.heroes().count(), 10);
+            assert_eq!(tickets.tide.min(tickets.gale), 0);
+            assert_ne!(game.outcome, crosswinds_sim::MatchOutcome::InProgress);
+            return;
+        }
+        panic!("offline Arena did not reach Results");
+    }
+
+    #[test]
     fn scripted_wheel_zoom_keeps_moving_shots_on_the_reticle() {
         use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent};
 

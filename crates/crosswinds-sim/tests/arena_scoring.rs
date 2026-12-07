@@ -348,3 +348,45 @@ fn enemies_can_destroy_the_barge_with_standard_projectiles() {
     ));
     assert_eq!(game.arena_tickets().unwrap().gale, before);
 }
+
+#[test]
+#[ignore = "plays two complete five-on-five bot matches at production ticket totals"]
+fn bellring_bot_playtests_with_and_without_the_barge() {
+    for with_barge in [false, true] {
+        let mut game = MatchState::arena_practice(HeroId::Sable);
+        game.give_control_to_bot(game.hero.instance);
+        if !with_barge {
+            game.disable_arena_barge();
+        }
+        let mut crossed = [false; 2];
+        let mut engaged = [false; 2];
+        let mut saw_tow = false;
+        for _ in 0..crosswinds_sim::MATCH_TICK_HZ * 60 * 20 {
+            game.step_campaign([]);
+            for hero in game.heroes() {
+                let index = usize::from(hero.team == Team::Gale);
+                crossed[index] |= game.terrain().on_bridge(hero.position);
+                engaged[index] |= hero.stats.kills > 0 || hero.stats.minion_kills > 0;
+            }
+            saw_tow |= matches!(game.arena_barge(), Some(BargeStatus::UnderTow { .. }));
+            if game.outcome != MatchOutcome::InProgress {
+                break;
+            }
+        }
+        println!(
+            "barge={with_barge}: time={:.1}s {:?} {:?}, crossings {crossed:?}, combat {engaged:?}, tow {saw_tow}",
+            game.time,
+            game.outcome,
+            game.arena_tickets().unwrap()
+        );
+        assert_ne!(game.outcome, MatchOutcome::InProgress);
+        assert_eq!(engaged, [true, true]);
+        assert_eq!(crossed, [true, true]);
+        assert!(
+            (600.0..=900.0).contains(&game.time),
+            "Arena finished at {:.1}s",
+            game.time
+        );
+        assert_eq!(saw_tow, with_barge);
+    }
+}

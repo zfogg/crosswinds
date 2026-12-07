@@ -1,6 +1,6 @@
 use clap::{Args, Parser};
 use crosswinds_protocol::{RoomMap, RoomMode, RoomRules};
-use std::{io, net::SocketAddr, path::PathBuf};
+use std::{io, net::SocketAddr, num::NonZeroU16, path::PathBuf};
 
 #[derive(Debug, Parser)]
 #[command(about = "Host a private Crosswinds Campaign or Arena room")]
@@ -44,6 +44,9 @@ pub struct RoomOptions {
     /// Run Arena with the bridge and without the anchor barge.
     #[arg(long)]
     bridge_only: bool,
+    /// Starting tickets per team in a private Arena room.
+    #[arg(long)]
+    pub arena_tickets: Option<NonZeroU16>,
 }
 
 impl Config {
@@ -60,6 +63,12 @@ impl Config {
                 ));
             }
             rules.barge = false;
+        }
+        if self.room.arena_tickets.is_some() && rules.mode != RoomMode::Arena {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--arena-tickets requires Arena",
+            ));
         }
         if !rules.is_valid() {
             return Err(io::Error::new(
@@ -118,6 +127,7 @@ mod tests {
         assert!(rules(&["--mode", "arena", "--map", "gale-reach"]).is_err());
         assert!(rules(&["--map", "the-bellring"]).is_err());
         assert!(rules(&["--bridge-only"]).is_err());
+        assert!(rules(&["--arena-tickets", "18"]).is_err());
         assert!(rules(&["--mode", "arena", "--managed-room", "rated-room"]).is_err());
     }
 }

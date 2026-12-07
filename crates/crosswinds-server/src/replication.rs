@@ -270,7 +270,7 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         round.events.extend([
             MatchEvent {
                 tick: 1,
@@ -325,7 +325,7 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         let team = crosswinds_sim::Team::Tide;
         let ally = crosswinds_sim::TeamRole::Support.hero(team);
         let enemy = round.sim.enemy.instance.into();

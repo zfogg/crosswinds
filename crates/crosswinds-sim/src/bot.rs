@@ -244,6 +244,24 @@ impl Bot {
                     )
                     .is_none()
         };
+        let role = bot
+            .instance
+            .team_role()
+            .map_or(TeamRole::Mid, |(_, role)| role);
+        if defense.is_none() && anchor.is_open() && role == TeamRole::Jungler {
+            let [west, east] = map.shortcut_endpoints().map(|point| point + Vec3::Y);
+            let [near, far] = if forward.x > 0.0 {
+                [west, east]
+            } else {
+                [east, west]
+            };
+            if bot.position.dot(forward) < far.dot(forward) - 0.8 {
+                let approaching = bot.position.dot(forward) < near.dot(forward) + 0.8
+                    && bot.position.distance_squared(near) > 1.1_f32.powi(2);
+                let landing = if approaching { near } else { far };
+                return Order::Move(self.navigation.heading(map, bot.position, landing, true));
+            }
+        }
         let hostile_tow = match barge {
             Some(BargeStatus::UnderTow { team, position, .. }) if team != bot.team => {
                 Some(Vec3::from_array(position))
@@ -284,10 +302,6 @@ impl Bot {
             );
         }
 
-        let role = bot
-            .instance
-            .team_role()
-            .map_or(TeamRole::Mid, |(_, role)| role);
         let spread = (f32::from(role.number()) - 3.0) * 1.6;
         let escort = minions
             .iter()
@@ -310,10 +324,6 @@ impl Bot {
             && matches!(role, TeamRole::Mid | TeamRole::Support)
         {
             Vec3::from_array(map.anchor().position) + Vec3::Y + Vec3::Z * spread
-        } else if anchor.is_open() && role == TeamRole::Jungler && bot.position.dot(forward) < 8.0 {
-            let [west, east] = map.shortcut_endpoints();
-            let far = if forward.x > 0.0 { east } else { west };
-            far + Vec3::Y
         } else if let Some(lead) = escort {
             (lead.position - forward * 1.6).with_y(1.0) + Vec3::Z * spread
         } else {

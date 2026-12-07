@@ -21,6 +21,7 @@ use std::{
     fs,
     io::{self, Write},
     net::SocketAddr,
+    num::NonZeroU16,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -57,6 +58,7 @@ struct Room {
     snapshot_hz: u32,
     metrics: Option<super::metrics::CampaignMetrics>,
     managed: bool,
+    arena_tickets: Option<NonZeroU16>,
 }
 
 type Connections<'w, 's> = Query<
@@ -164,6 +166,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
         managed: config.managed_room.is_some(),
+        arena_tickets: config.room.arena_tickets,
         metrics: config
             .profile
             .then(super::metrics::CampaignMetrics::default),
@@ -581,7 +584,7 @@ impl Room {
     fn apply_transition(&mut self, transition: Option<Transition>) {
         match transition {
             Some(Transition::Load(id)) => {
-                self.round = Some(LiveRound::new(id, self.lobby.roster()));
+                self.round = Some(LiveRound::new(id, self.lobby.roster(), self.arena_tickets));
             }
             Some(Transition::CancelLoad(_) | Transition::Reset) => {
                 self.round = None;
