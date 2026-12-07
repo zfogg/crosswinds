@@ -4,6 +4,11 @@ Choose **Arena** from the title screen and pick a hero to practice against bots.
 The Bellring is a 114-meter circular platform. Rotate freely through either
 side of the arena, using the stone cover to approach the central fight.
 
+Ten of the twenty cover blocks start raised, with more cover on some sides
+than others. The remaining caps sit flush with the floor. Roughly once a minute,
+one block rises or sinks. If a block rises beneath you, it carries you briefly
+and slides you off its nearest edge.
+
 Each team starts with 250 tickets. A hero defeat costs their team five, an
 opposing hero's minion kill costs one, and a hostile minion at the scoring gate
 costs two. The escorted barge costs 18 when it reaches the gate. A tie at zero
@@ -38,3 +43,12 @@ Start a local script with `new game: arena`.
 cargo test -p crosswinds-sim --test arena_scoring
 cargo test -p crosswinds-server --test arena_5v5
 ```
+
+To capture a reproducible lift, run the fixture with the rendered client.
+
+```sh
+crosswinds-client --script-file tests/fixture/bellring-moving-cover.crosswinds-script --screenshot-dir ./captures
+```
+
+The fixture uses `new game: arena seed=24` so the same block rises at the same
+time on each run. Omit the seed for a new cover layout each match.
