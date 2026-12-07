@@ -50,8 +50,16 @@ pub(crate) enum MapLayer {
 }
 
 impl MapLayer {
+    pub(crate) fn for_game(game: &Game) -> Self {
+        if game.0.terrain().arena_site().is_some() {
+            Self::Arena
+        } else {
+            Self::Campaign
+        }
+    }
+
     pub(crate) fn current(game: &Game, screen: Screen) -> Self {
-        if game.0.arena_tickets().is_some()
+        if Self::for_game(game) == Self::Arena
             && (screen.match_is_live()
                 || matches!(
                     screen,

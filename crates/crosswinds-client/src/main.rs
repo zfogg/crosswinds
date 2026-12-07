@@ -946,8 +946,14 @@ fn present_towers(
     mut visuals: Query<(&TowerVisual, &mut Visibility)>,
     mut gizmos: Gizmos,
 ) {
+    let active = scenery::MapLayer::current(&game, *screen.get());
+    let simulated = scenery::MapLayer::for_game(&game);
     for (index, mut visibility) in &mut visuals {
-        if index.1 != scenery::MapLayer::current(&game, *screen.get()) {
+        if index.1 != active {
+            continue;
+        }
+        if active != simulated {
+            visibility.set_if_neq(Visibility::Inherited);
             continue;
         }
         let Some(tower) = game.0.towers().get(index.0) else {

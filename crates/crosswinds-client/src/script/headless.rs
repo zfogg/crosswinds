@@ -122,11 +122,14 @@ mod tests {
     #[test]
     fn arena_scripts_launch_both_bellring_variants_through_the_client_lifecycle() {
         for (mode, barge) in [("arena", true), ("arena-bridge-only", false)] {
-            let game = play(&format!("new game: {mode}|sleep: 0.5")).unwrap();
-            assert_eq!(game.heroes().count(), 10);
-            assert!(game.terrain().arena_site().is_some());
-            assert_eq!(game.arena_barge().is_some(), barge);
-            assert!(game.time >= 0.5);
+            for (separator, inline) in [("\n", false), ("|", true)] {
+                let source = format!("new game: {mode}{separator}sleep: 0.5");
+                let game = run(Script::parse(&source, inline).unwrap()).unwrap();
+                assert_eq!(game.heroes().count(), 10);
+                assert!(game.terrain().arena_site().is_some());
+                assert_eq!(game.arena_barge().is_some(), barge);
+                assert!(game.time >= 0.5);
+            }
         }
     }
 

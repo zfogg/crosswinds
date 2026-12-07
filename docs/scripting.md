@@ -1,6 +1,6 @@
 # Scripted play
 
-You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after Gale Reach loads. When launched from the title screen, it must begin with `new game: bot-match`, which starts an offline match as Sable.
+You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after the game loads. At the title screen, start with `new game: bot-match` for Gale Reach, `new game: arena` for The Bellring, or `new game: arena-bridge-only` to play The Bellring without the barge. All three start an offline match as Sable.
 
 The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
 
