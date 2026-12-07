@@ -83,6 +83,8 @@ fn ranking_charge_increases_travel_distance_on_open_ground() {
     let charge = AbilityId::BrannShoulderCharge;
     let mut baseline = MatchState::on_map(HeroId::Brann, common::arena());
     let mut ranked = MatchState::on_map(HeroId::Brann, common::arena());
+    baseline.hero.position.z = 4.3;
+    ranked.hero.position.z = 4.3;
     ranked.grant_xp(100.0);
     assert!(ranked.apply_command(MatchCommand::RankUp { ability: charge }));
     common::release(&mut baseline, charge);

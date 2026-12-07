@@ -6,8 +6,8 @@ use crosswinds_protocol::{
     MatchId, NetEntityId, PlayerId, RoomPhase, Snapshot, Team,
 };
 use crosswinds_sim::{
-    AbilityState, AttackOutcome, CastView, Combatant, Damage, Death, HeroId, MATCH_TICK_HZ,
-    MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
+    AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
+    MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
     ProjectileImpact, SimEvent, Terrain, ZoneKind,
     presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
@@ -269,6 +269,34 @@ impl Playback {
         let mut hero = hero_view(local);
         if hero.health > 0.0 {
             let map = Terrain::gale_reach();
+            let blockers = newest
+                .heroes
+                .iter()
+                .filter(|frame| frame.player != self.player && frame.alive)
+                .map(|frame| {
+                    CollisionFootprint::hero(
+                        frame.pick.into(),
+                        frame.position.into(),
+                        frame.facing.into(),
+                    )
+                })
+                .chain(
+                    newest
+                        .minions
+                        .iter()
+                        .filter(|frame| frame.health > 0.0)
+                        .map(|frame| CollisionFootprint::minion(frame.position.into())),
+                )
+                .chain(
+                    newest
+                        .towers
+                        .iter()
+                        .filter(|frame| frame.health > 0.0)
+                        .filter_map(|frame| {
+                            let tower = game.towers().iter().find(|tower| tower.id == frame.id)?;
+                            Some(CollisionFootprint::tower(tower.position))
+                        }),
+                );
             let current_bridge =
                 matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
             let stride = newest.simulation_rate.max(1.0).ceil() as u64;
@@ -294,12 +322,13 @@ impl Playback {
                     } else {
                         current_bridge
                     };
-                    hero.position = map.predict_hero_movement(
-                        hero.position,
+                    hero.position = map.predict_hero_movement_with_bodies(
+                        CollisionFootprint::hero(hero.kit, hero.position, hero.facing),
                         [frame.movement[0], 0.0, frame.movement[1]].into(),
                         MATCH_TICK_SECONDS,
                         local.speed_multiplier,
                         bridge,
+                        blockers.clone(),
                     );
                 }
             }
