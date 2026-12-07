@@ -212,10 +212,11 @@ fn refresh(
         return;
     };
     pixels.copy_from_slice(&map_image.courses[usize::from(arena.is_some())]);
-    if arena.is_none() {
-        let [a, b] = map
-            .shortcut_endpoints()
-            .map(|point| project(map, point.to_array()));
+    let landings = arena.is_none().then(|| {
+        map.shortcut_endpoints()
+            .map(|point| project(map, point.to_array()))
+    });
+    if let Some([a, b]) = landings {
         if game.0.shortcut_active() {
             line(pixels, a, b, 1, [92, 226, 232, 255]);
         }
@@ -290,10 +291,15 @@ fn refresh(
         dot(pixels, at, 3, PLAYER);
     }
     if let Some((_, kind)) = signals.visible(time.elapsed_secs_f64()) {
+        let retreat = arena.map(|site| project(map, site.gate(game.0.hero.team).to_array()));
+        let crossings = landings.as_slice().as_flattened();
         let (points, color): (&[IVec2], Ink) = match kind {
             PingKind::Contest => (std::slice::from_ref(&anchor), [255, 188, 212, 255]),
-            PingKind::Cross => (&[a, b], [172, 239, 222, 255]),
-            PingKind::Retreat => (&[a, b], [255, 198, 166, 255]),
+            PingKind::Cross => (crossings, [172, 239, 222, 255]),
+            PingKind::Retreat => (
+                retreat.as_ref().map_or(crossings, std::slice::from_ref),
+                [255, 198, 166, 255],
+            ),
         };
         for &point in points {
             ring(pixels, point, color);
