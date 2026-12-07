@@ -548,7 +548,7 @@ fn refresh(
     match game.0.arena_barge() {
         Some(BargeStatus::Available { .. }) => canvas.ring(anchor, [246, 177, 82, 255]),
         Some(BargeStatus::UnderTow { position, team, .. }) => {
-            canvas.dot(projection.point(position.to_array()), 5.0, team_ink(team));
+            canvas.dot(projection.point(position), 5.0, team_ink(team));
         }
         None if arena.is_none() => canvas.dot(
             anchor,
