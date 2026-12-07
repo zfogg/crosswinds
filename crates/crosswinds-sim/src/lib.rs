@@ -410,6 +410,16 @@ impl MatchState {
     ) -> Self {
         let mut state = Self::team_match_on_map(tide, gale, map);
         state.arena = Some(ArenaScore::new(tuning));
+        if let Some(site) = map.arena_site() {
+            state.anchor = site.bridge(0.0, map.anchor());
+            for hero in [&mut state.hero, &mut state.enemy]
+                .into_iter()
+                .chain(&mut state.other_heroes)
+            {
+                hero.level = site.starting_level;
+                hero.skill_points = site.starting_skill_points;
+            }
+        }
         state
     }
 
@@ -421,6 +431,21 @@ impl MatchState {
             map,
             map.arena_site().expect("Arena tuning").tickets,
         )
+    }
+
+    pub fn arena_practice(hero: HeroId) -> Self {
+        use HeroId::{Brann, Ione, Sable};
+        let mut game = Self::arena(
+            [hero, Ione, Sable, Brann, Ione],
+            [Brann, Sable, Ione, Sable, Brann],
+        );
+        for role in TeamRole::ALL {
+            game.give_control_to_bot(role.hero(Team::Gale));
+            if role != TeamRole::Top {
+                game.give_control_to_bot(role.hero(Team::Tide));
+            }
+        }
+        game
     }
 
     pub fn terrain(&self) -> &'static Terrain {
@@ -506,20 +531,35 @@ impl MatchState {
         }
         self.time += dt;
         let was_open = self.anchor.is_open();
+        let arena_site = self.arena.as_ref().and(self.map.arena_site());
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
         {
-            hero.tick_vitals(dt, self.map.core_position(hero.team) + Vec3::Y);
+            let home = if arena_site.is_some() {
+                hero.spawn
+            } else {
+                self.map.core_position(hero.team) + Vec3::Y
+            };
+            hero.tick_vitals(dt, home);
         }
-        self.anchor.update(
-            dt,
-            self.map,
-            [&self.hero, &self.enemy]
-                .into_iter()
-                .chain(&self.other_heroes),
-            &mut self.events,
-        );
+        if let Some(site) = arena_site {
+            self.anchor = site.bridge(self.time, self.map.anchor());
+            match (was_open, self.anchor.is_open()) {
+                (false, true) => self.events.push(SimEvent::AnchorOpened),
+                (true, false) => self.events.push(SimEvent::AnchorClosed),
+                _ => {}
+            }
+        } else {
+            self.anchor.update(
+                dt,
+                self.map,
+                [&self.hero, &self.enemy]
+                    .into_iter()
+                    .chain(&self.other_heroes),
+                &mut self.events,
+            );
+        }
         let wave = self.waves.tick(
             dt,
             self.map,
@@ -562,6 +602,9 @@ impl MatchState {
             self.advance_cast_for(id);
         }
         self.award_defeat_xp();
+        if let Some(site) = arena_site {
+            self.award_passive_xp(site.passive_xp_per_second * dt);
+        }
         self.record_hero_stats();
         self.defend_attacked_heroes(0);
         let mut gate_scores = Vec::new();
@@ -586,18 +629,27 @@ impl MatchState {
             true
         });
         let map = self.map;
-        if self.enemy.update_respawn(self.time, self.enemy.spawn) {
+        let respawn_at = arena_site.map_or(self.time + HERO_RESPAWN_SECONDS, |site| {
+            site.respawn_at(self.time)
+        });
+        if self
+            .enemy
+            .update_respawn(self.time, self.enemy.spawn, respawn_at)
+        {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.enemy.aim_direction = self.enemy.facing;
             self.enemy.aim_position = None;
             self.bot = bot::Bot::default();
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
-        if self.hero.update_respawn(self.time, self.hero.spawn) {
+        if self
+            .hero
+            .update_respawn(self.time, self.hero.spawn, respawn_at)
+        {
             self.events.push(SimEvent::HeroRespawned(self.hero.team));
         }
         for hero in &mut self.other_heroes {
-            if hero.update_respawn(self.time, hero.spawn) {
+            if hero.update_respawn(self.time, hero.spawn, respawn_at) {
                 hero.face(map.spawn_heading(hero.team));
                 hero.aim_direction = hero.facing;
                 hero.aim_position = None;
@@ -1013,8 +1065,9 @@ impl MatchState {
 
     pub fn shortcut_active(&self) -> bool {
         self.anchor.is_open()
-            || self.map.on_bridge(self.hero.position)
-            || self.map.on_bridge(self.enemy.position)
+            || self
+                .heroes()
+                .any(|hero| hero.is_alive() && self.map.on_bridge(hero.position))
     }
 
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
@@ -1106,6 +1159,17 @@ impl MatchState {
         }
         let mut bots = std::mem::take(&mut self.campaign_bots);
         for (id, bot) in &mut bots {
+            if self.arena.is_some() {
+                let hero = self.hero_instance(*id).expect("active bot");
+                let rank = hero
+                    .abilities()
+                    .filter(|(skill, _)| hero.can_rank_up(skill.id))
+                    .min_by_key(|(_, state)| state.rank)
+                    .map(|(skill, _)| skill.id);
+                if let Some(ability) = rank {
+                    self.rank_up_for(*id, ability);
+                }
+            }
             let hero = self.hero_instance(*id).expect("active bot");
             let target = self
                 .heroes()
@@ -1159,6 +1223,21 @@ impl MatchState {
                 self.apply_hero_command(id, MatchCommand::Face { direction }, 0.0, true);
                 if self.apply_hero_command(id, MatchCommand::Aim { direction }, 0.0, true) {
                     self.apply_hero_command(id, MatchCommand::BasicAttack, 0.0, true);
+                }
+            }
+            bot::Order::Cast(ability, point) => {
+                let hero = self.hero_instance(id).expect("active bot");
+                let direction = (point - hero.position).to_array();
+                self.apply_hero_command(id, MatchCommand::Face { direction }, 0.0, true);
+                if self.apply_hero_command(
+                    id,
+                    MatchCommand::AimAt {
+                        point: point.to_array(),
+                    },
+                    0.0,
+                    true,
+                ) {
+                    self.apply_hero_command(id, MatchCommand::Cast { ability }, 0.0, true);
                 }
             }
             bot::Order::Wait => {}
@@ -1484,11 +1563,11 @@ impl HeroState {
         }
     }
 
-    fn update_respawn(&mut self, now: f32, spawn: Vec3) -> bool {
+    fn update_respawn(&mut self, now: f32, spawn: Vec3, next_deadline: f32) -> bool {
         if self.is_alive() {
             return false;
         }
-        let deadline = *self.respawn_at.get_or_insert(now + HERO_RESPAWN_SECONDS);
+        let deadline = *self.respawn_at.get_or_insert(next_deadline);
         if now < deadline {
             return false;
         }

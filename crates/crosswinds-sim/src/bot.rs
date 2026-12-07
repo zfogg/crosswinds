@@ -1,8 +1,9 @@
 use glam::Vec3;
 
 use crate::{
-    AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, Minion, TOWER_RADIUS, Terrain, Tower,
-    TowerLine,
+    AbilityId, AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, MINION_MODEL_LIFT, Minion,
+    TOWER_RADIUS, TeamRole, Terrain, Tower, TowerLine,
+    modes::arena::ArenaSite,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -19,6 +20,7 @@ pub(crate) struct Bot {
 pub(crate) enum Order {
     Move(Vec3),
     Shoot(Vec3),
+    Cast(AbilityId, Vec3),
     Wait,
 }
 
@@ -50,12 +52,19 @@ impl Bot {
         } else if health >= 0.7 {
             self.retreating = false;
         }
-        let home = map.core_position(bot.team) + Vec3::Y;
+        let home = if map.arena_site().is_some() {
+            bot.spawn
+        } else {
+            map.core_position(bot.team) + Vec3::Y
+        };
         if self.retreating {
             return Order::Move(
                 self.navigation
                     .heading(map, bot.position, home, anchor.is_open()),
             );
+        }
+        if let Some(site) = map.arena_site() {
+            return self.arena_order(time, map, site, anchor, [bot, player], minions);
         }
         let shrine = Vec3::from_array(map.anchor().position) + Vec3::Y;
         self.opening_finished |= matches!(
@@ -186,6 +195,99 @@ impl Bot {
             shrine
         } else {
             siege + Vec3::Y * (1.0 - ground_height)
+        };
+        Order::Move(
+            self.navigation
+                .heading(map, bot.position, destination, anchor.is_open()),
+        )
+    }
+
+    fn arena_order(
+        &mut self,
+        time: f32,
+        map: &Terrain,
+        site: &ArenaSite,
+        anchor: AnchorState,
+        [bot, opponent]: [&HeroState; 2],
+        minions: &[Minion],
+    ) -> Order {
+        let home_gate = site.gate(bot.team);
+        let away_gate = site.gate(bot.team.opponent());
+        let forward = (away_gate - home_gate).normalize();
+        let defense = minions
+            .iter()
+            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.position.distance_squared(home_gate) < 10.0_f32.powi(2))
+            .min_by(|a, b| {
+                a.position
+                    .distance_squared(home_gate)
+                    .total_cmp(&b.position.distance_squared(home_gate))
+            });
+        let visible = |point: Vec3| {
+            (point - bot.position).length_squared() <= (bot.definition.attack_range - 0.25).powi(2)
+                && map
+                    .sphere_cast_in_match(
+                        bot.position.to_array(),
+                        point.to_array(),
+                        BOLT_RADIUS,
+                        anchor.is_open(),
+                    )
+                    .is_none()
+        };
+        let wave_target = minions
+            .iter()
+            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| visible(unit.position + Vec3::Y * MINION_MODEL_LIFT))
+            .min_by(|a, b| a.health.total_cmp(&b.health));
+        let target = defense
+            .map(|unit| unit.position + Vec3::Y * MINION_MODEL_LIFT)
+            .filter(|point| visible(*point))
+            .or_else(|| {
+                (opponent.health > 0.0 && visible(opponent.position)).then_some(opponent.position)
+            })
+            .or_else(|| wave_target.map(|unit| unit.position + Vec3::Y * MINION_MODEL_LIFT));
+        if let Some(point) = target {
+            if time < self.next_decision || bot.attack_cooldown > 0.0 {
+                return Order::Wait;
+            }
+            self.next_decision = time + 0.8;
+            let offensive = bot.abilities().find(|(ability, state)| {
+                matches!(
+                    ability.id,
+                    AbilityId::BrannAnchorSweep
+                        | AbilityId::SablePiercingShot
+                        | AbilityId::IoneArcingOrb
+                ) && state.rank > 0
+                    && state.cooldown <= 0.0
+                    && bot.mana >= ability.mana
+            });
+            return offensive.map_or_else(
+                || Order::Shoot(point - bot.position),
+                |(ability, _)| Order::Cast(ability.id, point),
+            );
+        }
+
+        let role = bot
+            .instance
+            .team_role()
+            .map_or(TeamRole::Mid, |(_, role)| role);
+        let spread = (f32::from(role.number()) - 3.0) * 1.6;
+        let escort = minions
+            .iter()
+            .filter(|unit| {
+                unit.health > 0.0 && unit.team == bot.team && unit.position.dot(forward) > -2.0
+            })
+            .max_by(|a, b| a.position.dot(forward).total_cmp(&b.position.dot(forward)));
+        let destination = if let Some(threat) = defense {
+            threat.position.with_y(1.0)
+        } else if anchor.is_open() && role == TeamRole::Jungler && bot.position.dot(forward) < 8.0 {
+            let [west, east] = map.shortcut_endpoints();
+            let far = if forward.x > 0.0 { east } else { west };
+            far + Vec3::Y
+        } else if let Some(lead) = escort {
+            (lead.position - forward * 1.6).with_y(1.0) + Vec3::Z * spread
+        } else {
+            Vec3::new(0.0, 1.0, spread)
         };
         Order::Move(
             self.navigation

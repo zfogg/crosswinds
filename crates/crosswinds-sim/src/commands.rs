@@ -101,7 +101,11 @@ impl MatchState {
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         if command == MatchCommand::Rematch {
-            *self = Self::on_map(self.hero.definition.id, self.map);
+            *self = if self.arena.is_some() && self.map.arena_site().is_some() {
+                Self::arena_practice(self.hero.definition.id)
+            } else {
+                Self::on_map(self.hero.definition.id, self.map)
+            };
             return true;
         }
         self.apply_hero_command(

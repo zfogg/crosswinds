@@ -3,7 +3,7 @@ use std::{collections::HashSet, num::NonZeroU16};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{Combatant, Death, MatchOutcome, Team};
+use crate::{AnchorSite, AnchorState, Combatant, Death, MatchOutcome, Team};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +11,13 @@ pub struct ArenaSite {
     gates: [[f32; 3]; 2],
     pub gate_radius: f32,
     pub wave_interval: f32,
+    pub respawn_interval: f32,
+    pub minimum_respawn_wait: f32,
+    pub starting_level: u32,
+    pub starting_skill_points: u32,
+    pub passive_xp_per_second: f32,
+    first_bridge_open: f32,
+    pub bridge_warning: f32,
     pub tickets: ArenaTuning,
 }
 
@@ -22,6 +29,29 @@ impl ArenaSite {
     pub fn at_gate(&self, team: Team, feet: Vec3) -> bool {
         let offset = feet - self.gate(team);
         offset.y.abs() < 0.5 && offset.with_y(0.0).length_squared() <= self.gate_radius.powi(2)
+    }
+
+    pub(crate) fn respawn_at(&self, now: f32) -> f32 {
+        ((now + self.minimum_respawn_wait) / self.respawn_interval).ceil() * self.respawn_interval
+    }
+
+    pub(crate) fn bridge(&self, now: f32, site: &AnchorSite) -> AnchorState {
+        if now < self.first_bridge_open {
+            return AnchorState::Cooling {
+                remaining: self.first_bridge_open - now,
+            };
+        }
+        let period = site.open_seconds + site.cooldown_seconds;
+        let phase = (now - self.first_bridge_open) % period;
+        if phase < site.open_seconds {
+            AnchorState::Open {
+                remaining: site.open_seconds - phase,
+            }
+        } else {
+            AnchorState::Cooling {
+                remaining: period - phase,
+            }
+        }
     }
 }
 

@@ -27,7 +27,12 @@
     lanes: [
         (id: "bell_way", name: "Bell Way", waypoints: [(-10.0, 0.0, 0.0), (0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]),
     ],
-    connections: [],
+    connections: [
+        [(-20.5, 0.0, 0.0), (-17.0, 0.0, -8.6), (-15.0, 0.0, -16.0), (-10.0, 0.0, -16.0)],
+        [(20.5, 0.0, 0.0), (17.0, 0.0, -8.6), (15.0, 0.0, -16.0), (10.0, 0.0, -16.0)],
+        [(-20.5, 0.0, 0.0), (-17.0, 0.0, 8.6), (-11.0, 0.0, 10.5), (-7.0, 0.0, 5.1)],
+        [(20.5, 0.0, 0.0), (17.0, 0.0, 8.6), (11.0, 0.0, 10.5), (7.0, 0.0, 5.1)],
+    ],
     anchor: (
         position: (0.0, 0.0, 0.0),
         radius: 3.3,
@@ -50,6 +55,13 @@
         gates: ((-20.5, 0.0, 0.0), (20.5, 0.0, 0.0)),
         gate_radius: 1.65,
         wave_interval: 12.0,
+        respawn_interval: 8.0,
+        minimum_respawn_wait: 2.0,
+        starting_level: 5,
+        starting_skill_points: 3,
+        passive_xp_per_second: 8.0,
+        first_bridge_open: 32.0,
+        bridge_warning: 6.0,
         tickets: (starting_tickets: 250, hero_cost: 5, minion_cost: 1, gate_cost: 2),
     )),
 )

@@ -3,8 +3,8 @@ mod common;
 use std::num::NonZeroU16;
 
 use crosswinds_sim::{
-    Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome, MatchState,
-    SimEvent, Team,
+    AnchorState, Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome,
+    MatchState, SimEvent, Team,
     modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning},
 };
 use glam::Vec3;
@@ -211,4 +211,50 @@ fn bellring_spawn_guards_hurt_intruders_and_survive_return_fire() {
     });
     assert!(hits_hero);
     assert_eq!(game.towers()[guard_id as usize].health, original_health);
+}
+
+#[test]
+fn heroes_start_with_points_gain_passive_xp_and_respawn_on_the_same_wave() {
+    let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Ione; 5]);
+    assert!(
+        game.heroes()
+            .all(|hero| hero.skill_points == 3 && hero.level == 5)
+    );
+    game.hero.health = 0.0;
+    game.tick(1.0);
+    game.enemy.health = 0.0;
+    game.tick(3.0);
+    assert_eq!(game.hero.respawn_time_remaining(game.time), 4.0);
+    assert_eq!(game.enemy.respawn_time_remaining(game.time), 4.0);
+    assert!(game.heroes().all(|hero| hero.xp == 32.0));
+    game.tick(3.9);
+    assert_eq!((game.hero.health, game.enemy.health), (0.0, 0.0));
+    game.tick(0.11);
+    assert!(game.hero.health > 0.0 && game.enemy.health > 0.0);
+    assert!(game.events.contains(&SimEvent::HeroRespawned(Team::Tide)));
+    assert!(game.events.contains(&SimEvent::HeroRespawned(Team::Gale)));
+}
+
+#[test]
+fn a_closed_bellring_bridge_keeps_its_crossing_support_for_heroes_already_on_it() {
+    let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+    let map = game.terrain();
+    let start = Vec3::new(-10.0, 1.0, -16.0);
+    game.tick(30.0);
+    assert_eq!(game.anchor, AnchorState::Cooling { remaining: 2.0 });
+    assert!(map.predict_hero_movement(start, Vec3::X, 1.5, 1.0, false).x < -9.0);
+    game.tick(2.0);
+    assert!(game.events.contains(&SimEvent::AnchorOpened));
+    let middle = map.predict_hero_movement(start, Vec3::X, 1.5, 1.0, game.anchor.is_open());
+    assert!(map.on_bridge(middle));
+    game.hero.position = middle;
+    game.tick(18.0);
+    assert!(game.events.contains(&SimEvent::AnchorClosed));
+    assert!(!game.anchor.is_open());
+    assert!(game.shortcut_active());
+    let landing = map.predict_hero_movement(middle, Vec3::X, 1.7, 1.0, false);
+    assert!(
+        landing.x >= 10.0 && !map.on_bridge(landing),
+        "landing={landing:?}"
+    );
 }
