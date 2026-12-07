@@ -32,15 +32,14 @@ so loading a historical capture does not fire a current alert.
 
 The shared runtime, context propagation and windowed metrics live in `gotel`.
 Each executable supplies its service identity and uses the same OTLP environment.
-Release builds send OTLP/HTTP to `https://telemtry.crosswinds.game` by default.
+Development builds send OTLP/HTTP to local Spaniel at `http://127.0.0.1:28087`
+by default. Release builds use `https://telemtry.crosswinds.game`.
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` to use a different collector for all signals,
 or set a signal-specific endpoint to reroute that signal. Set `OTEL_SDK_DISABLED=true`
 to turn off all telemetry, or set `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`,
 or `OTEL_LOGS_EXPORTER` to `none` to disable one signal.
 
-Development builds enable export through a shared or signal-specific endpoint,
-or through an explicit `otlp` exporter selection. The runtime waits up to three
-seconds for a final flush.
+The runtime waits up to three seconds for a final flush.
 The matchmaker handles Ctrl+C and Unix termination. Managed rooms flush on normal
 exit after writing a result. Safe operational errors export correlated structured
 records without copying console messages or driver errors.
@@ -62,13 +61,12 @@ shared Crosswinds configuration. The deployment environment defaults to
 Override it with `CROSSWINDS_TELEMETRY_ENVIRONMENT`. Preserve existing console
 logging and `--profile`.
 
-For a local host run, set
-`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:28087`,
-`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` and `OTEL_METRIC_EXPORT_INTERVAL=10000`
-in the environment of the client, matchmaker and any standalone room. Managed rooms
-inherit the endpoint and export interval from the matchmaker. Give them their own service
-name and instance identity. Keep exporters and query analysis off the ECS and network
-hot paths. Use graceful shutdown and a bounded final flush on normal exit.
+To test a release build with local Spaniel, set
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:28087`. Set
+`OTEL_METRIC_EXPORT_INTERVAL=10000` for a 10-second periodic metrics export.
+Managed rooms inherit OTLP environment settings from the matchmaker and have
+their own service and instance identity. Exporters and query analysis stay off
+the ECS and network hot paths.
 
 | Question                                                       | Instrumentation and code boundary                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
