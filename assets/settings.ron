@@ -9,6 +9,7 @@
     mouse_sensitivity: 1.0,
     invert_y: false,
     camera_shake: true,
+    minimap_opacity: 1.0,
     master_volume: 0.8,
     window_width: 1280,
     window_height: 720,

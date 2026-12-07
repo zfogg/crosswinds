@@ -289,7 +289,8 @@ pub(crate) fn update_look(
         } else {
             Vec2::ZERO
         };
-        let orbit = keys.pressed(KeyCode::AltLeft) && keys.pressed(KeyCode::ShiftLeft);
+        let orbit = keys.pressed(KeyCode::ShiftLeft)
+            && keys.any_pressed([KeyCode::AltLeft, KeyCode::ControlLeft]);
         look.turn(delta, orbit, seconds);
     }
 }

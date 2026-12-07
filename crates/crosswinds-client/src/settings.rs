@@ -37,6 +37,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) camera_shake: bool,
     pub(crate) debug_script_ui: bool,
     pub(crate) ui_scale: f32,
+    pub(crate) minimap_opacity: f32,
     pub(crate) reduced_motion: bool,
     pub(crate) master_volume: f32,
     pub(crate) window_width: u32,
@@ -61,6 +62,7 @@ impl Default for PlayerSettings {
             camera_shake: true,
             debug_script_ui: cfg!(debug_assertions),
             ui_scale: 1.0,
+            minimap_opacity: 1.0,
             reduced_motion: false,
             master_volume: 0.8,
             window_width: 1280,
@@ -230,6 +232,7 @@ fn valid(settings: &PlayerSettings) -> bool {
         && settings.master_volume.is_finite()
         && (0.0..=1.0).contains(&settings.master_volume)
         && (0.75..=1.5).contains(&settings.ui_scale)
+        && (0.0..=1.0).contains(&settings.minimap_opacity)
         && Bindings::parse(settings).is_some()
 }
 
@@ -412,6 +415,7 @@ mod tests {
             values.invert_y = true;
             values.camera_shake = false;
             values.master_volume = 0.43;
+            values.minimap_opacity = 0.8;
             values.mouse_sensitivity = 1.3;
             values.vsync = true;
             values.window_mode = DisplayMode::FullscreenWindowed;
