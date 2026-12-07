@@ -21,6 +21,11 @@ use uuid::Uuid;
 
 use crate::{accounts, storage};
 
+const _: () = assert!(
+    (log::STATIC_MAX_LEVEL as usize) <= (log::LevelFilter::Debug as usize),
+    "raw HTTP wire logging must stay disabled for Campaign credentials",
+);
+
 pub enum VerificationError {
     InvalidTicket,
     Unavailable,

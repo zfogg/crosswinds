@@ -12,6 +12,11 @@ use serde_json::{Value, json};
 
 use crate::campaign_api;
 
+const _: () = assert!(
+    (log::STATIC_MAX_LEVEL as usize) <= (log::LevelFilter::Debug as usize),
+    "raw HTTP wire logging must stay disabled for Campaign credentials",
+);
+
 #[cfg(feature = "steam")]
 mod steam;
 
