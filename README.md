@@ -10,6 +10,9 @@ See the [Campaign matchmaking guide](docs/campaign-matchmaking.md) to set up the
 
 ## Development
 
+- Install the development tools with `scripts/install.ps1` on Windows or `scripts/install.sh` on Linux, macOS, and WSL.
+- Run `make setup` to initialize and install the shared dprint hook.
+
 ```text
 cargo run -p crosswinds-client
 cargo test --workspace

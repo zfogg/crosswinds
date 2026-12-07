@@ -87,6 +87,7 @@ try {
     }
 
     if ($InstallHook) {
+        Invoke-Native 'git' @('submodule', 'update', '--init', '--', 'deps/dprint-pre-commit')
         $ExistingHooks = & git config --get core.hooksPath
         if ($LASTEXITCODE -gt 1) { throw 'Could not read core.hooksPath.' }
         if ($ExistingHooks -and $ExistingHooks -ne 'git-hooks') {

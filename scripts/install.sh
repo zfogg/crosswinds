@@ -89,6 +89,7 @@ if [ -n "${GITHUB_PATH:-}" ]; then
 	printf '%s\n' "$bin" >>"$GITHUB_PATH"
 fi
 if "$install_hook"; then
+	git submodule update --init -- deps/dprint-pre-commit
 	custom_hooks=$(git config --get core.hooksPath || true)
 	case "$custom_hooks" in
 	git-hooks) ;;

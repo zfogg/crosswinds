@@ -1,40 +1,11 @@
 #!/bin/sh
 set -eu
 
-if ! command -v dprint >/dev/null 2>&1; then
-	printf '%s\n' 'dprint is missing. Run scripts/install.sh or scripts/install.ps1 first.' >&2
-	exit 1
-fi
-
-if git diff --cached --quiet --diff-filter=ACMR; then
-	exit 0
-fi
-
-# Format the index snapshot so partially staged files never commit working-tree edits.
-git_dir=$(git rev-parse --absolute-git-dir)
-index=$(git rev-parse --path-format=absolute --git-path index)
-scratch=
-trap '[ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/crosswinds-pre-commit.XXXXXXXXXX")
-mkdir "$scratch/tree"
-git checkout-index --all --prefix="$scratch/tree/"
-patch="$scratch/format.patch"
-(
-	cd "$scratch/tree"
-	GIT_DIR=$git_dir GIT_INDEX_FILE=$index GIT_WORK_TREE=$PWD
-	export GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
-	# Each snapshot has a unique path, so its incremental cache cannot be reused.
-	dprint fmt --staged --allow-no-files --incremental=false
-	git diff --binary --no-ext-diff --no-textconv >"$patch"
-)
-if [ -s "$patch" ]; then
-	git apply --cached "$patch"
-	if git apply --check "$patch" 2>/dev/null; then
-		git apply "$patch"
-	else
-		printf '%s\n' 'Formatted the staged snapshot. The working tree has overlapping edits.' >&2
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+for helper in deps/dprint-pre-commit/dprint-pre-commit.sh "$hook_dir/dprint-pre-commit.sh" "$hook_dir/../dprint-pre-commit.sh"; do
+	if [ -f "$helper" ]; then
+		exec sh "$helper"
 	fi
-fi
+done
+printf '%s\n' 'dprint pre-commit helper is missing. If using a submodule, run git submodule update --init -- deps/dprint-pre-commit.' >&2
+exit 1
