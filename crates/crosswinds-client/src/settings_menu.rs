@@ -63,6 +63,7 @@ enum Label {
 #[derive(Clone, Copy)]
 enum Preference {
     Vsync,
+    FrameRate,
     Volume,
     Sensitivity,
     Invert,
@@ -77,6 +78,12 @@ impl Preference {
     fn show(self, parent: &mut ChildSpawnerCommands) {
         let label = Label::Preference(self);
         match self {
+            Self::FrameRate => adjustment(
+                parent,
+                label,
+                Action::Change(self, -5.0),
+                Action::Change(self, 5.0),
+            ),
             Self::Volume | Self::Sensitivity | Self::UiScale => adjustment(
                 parent,
                 label,
@@ -96,6 +103,7 @@ impl Preference {
     fn change(self, values: &mut PlayerSettings, step: f32) {
         match self {
             Self::Vsync => values.vsync = !values.vsync,
+            Self::FrameRate => values.max_fps = values.max_fps.saturating_add_signed(step as i32),
             Self::Volume => values.master_volume = (values.master_volume + step).clamp(0.0, 1.0),
             Self::Sensitivity => {
                 values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0);
@@ -113,6 +121,8 @@ impl Preference {
         let enabled = |state| if state { "On" } else { "Off" };
         match self {
             Self::Vsync => format!("VSync   {}", enabled(values.vsync)),
+            Self::FrameRate if values.max_fps == 0 => "Frame limit   Unlimited".into(),
+            Self::FrameRate => format!("Frame limit   {} FPS", values.max_fps),
             Self::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
@@ -240,6 +250,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                     Action::Resolution(1),
                 );
                 Preference::Vsync.show(form);
+                Preference::FrameRate.show(form);
                 Preference::UiScale.show(form);
                 Preference::ReducedMotion.show(form);
             });

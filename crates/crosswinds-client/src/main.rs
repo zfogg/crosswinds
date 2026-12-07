@@ -25,6 +25,7 @@ mod debrief;
 mod debug_menu;
 mod debug_view;
 mod fireball;
+mod frame_pacing;
 mod hero_picker;
 mod hud;
 mod impacts;
@@ -185,6 +186,7 @@ fn main() -> AppExit {
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(ui::arena_hud::ArenaHud)
+    .add_plugins(frame_pacing::FramePacing)
     .add_plugins(screenshots)
     .add_plugins(script)
     .add_plugins(script::batch::LocalScriptPlugin(local_scripts))

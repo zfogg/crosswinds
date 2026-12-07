@@ -43,6 +43,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) window_height: u32,
     pub(crate) window_mode: DisplayMode,
     pub(crate) vsync: bool,
+    pub(crate) max_fps: u32,
 }
 
 impl Default for PlayerSettings {
@@ -66,6 +67,7 @@ impl Default for PlayerSettings {
             window_height: 720,
             window_mode: DisplayMode::Windowed,
             vsync: false,
+            max_fps: 60,
         }
     }
 }
