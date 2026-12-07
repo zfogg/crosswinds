@@ -3145,8 +3145,11 @@ dependencies = [
  "crosswinds-sim",
  "dirs",
  "lightyear",
+ "log",
  "ron",
  "serde",
+ "serde_json",
+ "steamworks",
  "ureq",
  "uuid",
  "wgpu",
@@ -3159,14 +3162,18 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
+ "chrono",
  "clap",
  "crosswinds-protocol",
  "dotenvy",
+ "log",
  "serde",
  "serde_json",
  "skillratings",
  "sqlx",
  "tokio",
+ "tower",
+ "ureq",
  "uuid",
 ]
 
@@ -3194,6 +3201,7 @@ dependencies = [
  "crosswinds-sim",
  "glam",
  "lightyear",
+ "serde_json",
  "subtle",
 ]
 

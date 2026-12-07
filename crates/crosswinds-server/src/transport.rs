@@ -5,8 +5,8 @@ use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, RoomChannel, RoomPhase, ScriptExit, ServerRoomMessage, ServerTick, Snapshot,
-    SnapshotChannel,
+    PlayerId, ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit,
+    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
@@ -115,6 +115,14 @@ pub fn serve(config: Config) -> io::Result<()> {
     Ok(())
 }
 
+fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
+    match directory {
+        Some(path) => serde_json::from_slice(&fs::read(path.join(ROOM_PROFILES_FILE))?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        None => Ok(RoomProfiles::default()),
+    }
+}
+
 fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let seed = u64::from_le_bytes(fresh_key()?[..8].try_into().expect("slice length"));
     let public = config.public_address.unwrap_or(config.bind);
@@ -125,6 +133,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         ));
     }
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
+    let profiles = read_profiles(config.managed_room.as_deref())?;
     let mut app = App::new();
     app.add_plugins(bevy_log::LogPlugin::default());
     app.add_plugins((
@@ -136,7 +145,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     .insert_resource(Room {
         public,
         key,
-        lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ)),
+        lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
+            .with_profiles(profiles),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,

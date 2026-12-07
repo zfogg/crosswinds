@@ -30,8 +30,8 @@ enum ScoreText {
 const TEXT: Color = Color::srgb(0.91, 0.95, 0.95);
 const MUTED: Color = Color::srgb(0.67, 0.79, 0.81);
 const COLUMNS: [(&str, f32); 6] = [
-    ("Role", 19.0),
-    ("Hero", 23.0),
+    ("Role / Player", 25.0),
+    ("Hero", 17.0),
     ("K / D / A", 15.0),
     ("Minions", 16.0),
     ("HP", 13.5),
@@ -186,8 +186,17 @@ fn refresh(
         return;
     }
     let server = online.as_ref().and_then(|online| online.round.as_ref());
-    let teams = [Team::Tide, Team::Gale]
-        .map(|team| TeamRole::ALL.map(|role| row(game, team, role, server)));
+    let roster = online.as_ref().and_then(|online| online.roster.as_ref());
+    let teams = [Team::Tide, Team::Gale].map(|team| {
+        TeamRole::ALL.map(|role| {
+            let mut values = row(game, team, role, server);
+            if let Some(profile) = roster.and_then(|roster| roster.profile(role.hero(team).into()))
+            {
+                values[0] = format!("{}\n{}", values[0], profile.handle());
+            }
+            values
+        })
+    });
     for (readout, mut text) in &mut text {
         let value = match *readout {
             ScoreText::Clock => {

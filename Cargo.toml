@@ -24,6 +24,8 @@ pathfinding = "4.16"
 crosswinds-sim = { path = "crates/crosswinds-sim" }
 crosswinds-protocol = { path = "crates/crosswinds-protocol" }
 lightyear = { version = "0.31.0", default-features = false, features = ["std", "netcode", "udp"] }
+# Disable ureq-proto's raw HTTP wire dumps in development and release builds.
+log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
 serde = { version = "1.0", features = ["derive"] }
 ron = "0.12.3"
 glam = "0.33.12"

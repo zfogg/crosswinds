@@ -505,6 +505,7 @@ mod tests {
         let mut online = Online::new(None);
         let roster = |phase| RoomRoster {
             phase,
+            profiles: Default::default(),
             seats: std::array::from_fn(|i| Seat {
                 player: PlayerId(i as u8),
                 team: Team::Tide,

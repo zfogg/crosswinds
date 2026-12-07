@@ -8,17 +8,22 @@ use std::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use crosswinds_matchmaker::{pairing, storage};
+use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod queue_auth_tests;
 mod room_process;
+#[cfg(test)]
+#[path = "../tests/support/postgres.rs"]
+mod test_database;
 
 #[derive(Parser)]
 #[command(about = "Crosswinds Campaign matchmaking")]
@@ -40,6 +45,11 @@ enum Command {
         server: PathBuf,
         #[arg(long)]
         room_dir: PathBuf,
+        #[arg(long, env = "CROSSWINDS_PLAYFAB_TITLE_ID")]
+        playfab_title_id: Option<String>,
+        /// Temporary compatibility for legacy installation bearers during rollout.
+        #[arg(long, env = "CROSSWINDS_ALLOW_LEGACY_CREDENTIALS")]
+        allow_legacy_credentials: bool,
     },
     /// Replay timestamped tickets from a JSON array and print one JSON record per match.
     Replay { input: PathBuf },
@@ -60,6 +70,7 @@ struct Service {
     regions: Vec<Region>,
     server: PathBuf,
     room_dir: PathBuf,
+    allow_legacy_credentials: bool,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
@@ -74,7 +85,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             regions,
             server,
             room_dir,
+            playfab_title_id,
+            allow_legacy_credentials,
         } => {
+            let playfab_secret_key = match std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY") {
+                Ok(secret) => Some(secret),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    return Err("CROSSWINDS_PLAYFAB_SECRET_KEY must be valid Unicode".into());
+                }
+            };
+            if playfab_title_id.is_none() && playfab_secret_key.is_none() {
+                if !cfg!(debug_assertions) {
+                    return Err("Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_PLAYFAB_SECRET_KEY. Running without PlayFab requires a debug build.".into());
+                }
+                if !allow_legacy_credentials {
+                    return Err("Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_PLAYFAB_SECRET_KEY, or pass --allow-legacy-credentials for local development".into());
+                }
+            }
+            let playfab = auth_api::PlayFabVerifier::new(playfab_title_id, playfab_secret_key)?;
             let regions: Vec<Region> = serde_json::from_slice(&std::fs::read(regions)?)?;
             validate_regions(&regions)?;
             let pool = PgPoolOptions::new()
@@ -96,14 +125,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 regions,
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
+                allow_legacy_credentials,
             });
-            let app = Router::new()
-                .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
-                .route("/v1/regions", get(regions_list))
-                .route("/v1/queue", get(status).post(join).delete(cancel))
-                .route("/v1/ready", post(ready))
-                .route("/v1/queue/{match_id}/leave", post(leave_assignment))
-                .with_state(state.clone());
+            let app = campaign_router(state.clone(), playfab);
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
             tokio::select! {
@@ -113,6 +137,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
     Ok(())
+}
+
+fn campaign_router(
+    state: Arc<Service>,
+    verifier: impl auth_api::TicketVerifier + 'static,
+) -> Router {
+    let accounts = auth_api::router(state.pool.clone(), verifier);
+    Router::new()
+        .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/regions", get(regions_list))
+        .route("/v1/queue", get(status).post(join).delete(cancel))
+        .route("/v1/ready", post(ready))
+        .route("/v1/queue/{match_id}/leave", post(leave_assignment))
+        .with_state(state)
+        .merge(accounts)
 }
 
 fn validate_regions(regions: &[Region]) -> Result<(), &'static str> {
@@ -185,19 +224,26 @@ async fn identify(
     service: &Service,
     headers: &HeaderMap,
 ) -> Result<Uuid, (StatusCode, &'static str)> {
-    let credential = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .filter(|id| id.get_version_num() == 4)
-        .ok_or((
-            StatusCode::UNAUTHORIZED,
-            "Campaign player credential is missing or invalid",
-        ))?;
-    storage::identify(&service.pool, credential)
+    let unauthorized = (
+        StatusCode::UNAUTHORIZED,
+        "Campaign sign-in is missing or expired",
+    );
+    let token = auth_api::bearer(headers).ok_or(unauthorized)?;
+    if let Some(account) = accounts::authenticate(&service.pool, token, storage::now())
         .await
-        .map_err(database_error)
+        .map_err(database_error)?
+    {
+        return Ok(account.id);
+    }
+    if service.allow_legacy_credentials
+        && let Ok(credential) = Uuid::parse_str(token)
+        && credential.get_version_num() == 4
+    {
+        return storage::identify(&service.pool, credential)
+            .await
+            .map_err(database_error);
+    }
+    Err(unauthorized)
 }
 
 async fn join(
@@ -311,9 +357,16 @@ async fn worker(
     let mut rooms = room_process::Rooms::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_session_cleanup = tokio::time::Instant::now();
     loop {
-        interval.tick().await;
+        let tick = interval.tick().await;
         sqlx::query("SELECT 1").execute(&mut *lock).await?;
+        if tick >= next_session_cleanup {
+            next_session_cleanup = tick + Duration::from_secs(60);
+            if let Err(error) = accounts::expire_sessions(&service.pool, storage::now()).await {
+                eprintln!("Campaign session cleanup failed: {error}");
+            }
+        }
         if let Err(error) = match_waiting(&service).await {
             eprintln!("Campaign queue update failed: {error}");
         }

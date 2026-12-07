@@ -113,15 +113,13 @@ impl TestClient {
                     });
                 sent = true;
             }
-            if let Some(reply) = self
-                .app
-                .world_mut()
-                .resource_mut::<Inbox>()
+            let mut inbox = self.app.world_mut().resource_mut::<Inbox>();
+            if let Some(index) = inbox
                 .0
-                .drain(..)
-                .find(|msg| !matches!(msg, ServerRoomMessage::Roster(_)))
+                .iter()
+                .position(|msg| !matches!(msg, ServerRoomMessage::Roster(_)))
             {
-                return reply;
+                return inbox.0.remove(index);
             }
             thread::sleep(Duration::from_millis(2));
         }
@@ -205,6 +203,77 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
     };
     assert_eq!(rejoined, player);
     assert_ne!(reconnect, rotated);
+}
+
+#[test]
+fn managed_profiles_reach_room_clients_and_survive_udp_reconnect() {
+    use crosswinds_protocol::RoomProfile;
+
+    let key = fresh_key().unwrap();
+    let nonce = u64::from_le_bytes(key[..8].try_into().unwrap());
+    let directory = std::env::temp_dir().join(format!("crosswinds-room-profiles-{nonce:016x}"));
+    fs::create_dir(&directory).unwrap();
+    let mut profiles = RoomProfiles::default();
+    for (seat, tag) in [(2, "004821"), (8, "004822")] {
+        profiles[seat] = Some(RoomProfile {
+            display_name: "Stormcrow".into(),
+            public_tag: tag.into(),
+        });
+    }
+    let file = directory.join(ROOM_PROFILES_FILE);
+    fs::write(&file, serde_json::to_vec(&profiles).unwrap()).unwrap();
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+        managed_room: Some(directory.clone()),
+    };
+    let room = build_room(&config, key);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(directory).unwrap();
+    let (mut server, address) = room.unwrap();
+    let seat = PlayerId(8);
+    let initial = ticket(address, key, seat, false).unwrap();
+    let check_roster = |client: &mut TestClient, server: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            client.app.update();
+            server.update();
+            for message in &client.app.world().resource::<Inbox>().0 {
+                if let ServerRoomMessage::Roster(roster) = message {
+                    assert_eq!(roster.profiles, profiles);
+                    assert_eq!(roster.profile(seat).unwrap().handle(), "Stormcrow#004822");
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("no managed roster arrived over UDP");
+    };
+    let mut client = TestClient::connect(address, &initial);
+    let ServerRoomMessage::Welcome {
+        player,
+        reconnect,
+        reconnect_ticket,
+    } = client.exchange(&mut server, Compatibility::current(), None)
+    else {
+        panic!("initial room admission failed");
+    };
+    assert_eq!(player, seat);
+    check_roster(&mut client, &mut server);
+    client.disconnect(&mut server, seat);
+    let mut client = TestClient::connect(address, &reconnect_ticket);
+    let ServerRoomMessage::Welcome { player, .. } =
+        client.exchange(&mut server, Compatibility::current(), Some(reconnect))
+    else {
+        panic!("room reconnect failed");
+    };
+    assert_eq!(player, seat);
+    check_roster(&mut client, &mut server);
 }
 
 #[test]
@@ -372,6 +441,11 @@ fn desktop_smoke_peers() {
         .unwrap();
     let seats =
         std::env::var("CROSSWINDS_SMOKE_SEATS").unwrap_or_else(|_| "2,3,4,5,6,7,8,9,10".into());
+    let expected_profiles: Option<RoomProfiles> = std::env::var_os("CROSSWINDS_SMOKE_PROFILES")
+        .map(|path| {
+            serde_json::from_slice(&fs::read(path).expect("managed room profile file"))
+                .expect("valid managed room profile file")
+        });
     let mut clients: Vec<_> = seats
         .split(',')
         .map(|seat| {
@@ -408,7 +482,12 @@ fn desktop_smoke_peers() {
                             ClientRoomMessage::Ready(true),
                         ]);
                     }
-                    ServerRoomMessage::Roster(roster) => smoke.phase = Some(roster.phase),
+                    ServerRoomMessage::Roster(roster) => {
+                        if let Some(expected) = &expected_profiles {
+                            assert_eq!(&roster.profiles, expected);
+                        }
+                        smoke.phase = Some(roster.phase);
+                    }
                     ServerRoomMessage::JoinDenied | ServerRoomMessage::Incompatible(_) => {
                         panic!("desktop smoke peer could not join")
                     }
