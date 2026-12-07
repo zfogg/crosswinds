@@ -16,13 +16,14 @@ pub use handshake::{Compatibility, Incompatible, PROTOCOL_VERSION};
 pub use ids::{MatchId, NetEntityId, PlayerId, ServerTick};
 pub use input::{AbilitySlot, Action, Aim, InputFrame};
 pub use replication::{
-    AbilityFrame, AnchorFrame, Baseline, CastFrame, CoreFrame, GameplayEvent, HeroFrame,
-    HeroVitals, MatchEvent, MinionFrame, ProjectileFrame, ShockwaveFrame, Snapshot, TowerFrame,
-    ZoneFrame,
+    AbilityFrame, AnchorFrame, ArenaFrame, Baseline, CastFrame, CoreFrame, GameplayEvent,
+    HeroFrame, HeroVitals, MatchEvent, MinionFrame, ProjectileFrame, ShockwaveFrame, Snapshot,
+    TowerFrame, ZoneFrame,
 };
 pub use room::{
-    CampaignMap, ClientRoomMessage, HeroPick, PingKind, ROOM_PROFILES_FILE, RoomPhase, RoomProfile,
-    RoomProfiles, RoomRoster, ScriptExit, Seat, ServerRoomMessage, TEAM_SIZE, Team,
+    ClientRoomMessage, HeroPick, PingKind, ROOM_PROFILES_FILE, RoomMap, RoomMode, RoomPhase,
+    RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat, ServerRoomMessage,
+    TEAM_SIZE, Team,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{

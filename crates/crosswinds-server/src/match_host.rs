@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use crosswinds_protocol::{
-    Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomRoster, ServerTick,
-    TEAM_SIZE, Team,
+    Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomMode, RoomRoster,
+    ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
     HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent,
@@ -31,9 +31,20 @@ impl LiveRound {
                 HeroId::from(roster.seats[start + i].hero.expect("all seats are ready"))
             })
         };
+        let [tide, gale] = [picks(0), picks(TEAM_SIZE)];
+        let sim = match roster.rules.mode {
+            RoomMode::Campaign => MatchState::campaign(tide, gale),
+            RoomMode::Arena => {
+                let mut sim = MatchState::arena(tide, gale);
+                if !roster.rules.barge {
+                    sim.disable_arena_barge();
+                }
+                sim
+            }
+        };
         Self {
             id,
-            sim: MatchState::campaign(picks(0), picks(TEAM_SIZE)),
+            sim,
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],

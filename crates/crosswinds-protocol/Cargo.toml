@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = ["simulation"]
 client = ["dep:bevy_app", "lightyear/client"]
 server = ["dep:bevy_app", "lightyear/server"]
 simulation = ["dep:crosswinds-sim"]

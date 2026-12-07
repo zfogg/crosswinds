@@ -277,6 +277,7 @@ pub struct MatchState {
     pub outcome: MatchOutcome,
     arena: Option<ArenaScore>,
     barge: Option<BargeObjective>,
+    replica_arena: Option<(ArenaTickets, Option<BargeStatus>)>,
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
@@ -380,6 +381,7 @@ impl MatchState {
             outcome: MatchOutcome::InProgress,
             arena: None,
             barge: None,
+            replica_arena: None,
             zones: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
@@ -460,16 +462,25 @@ impl MatchState {
     }
 
     pub fn arena_tickets(&self) -> Option<ArenaTickets> {
-        self.arena.as_ref().map(ArenaScore::tickets)
+        self.replica_arena
+            .map(|(tickets, _)| tickets)
+            .or_else(|| self.arena.as_ref().map(ArenaScore::tickets))
     }
 
     pub fn arena_barge(&self) -> Option<BargeStatus> {
+        if let Some((_, barge)) = self.replica_arena {
+            return barge;
+        }
         let rules = self.map.arena_site()?.barge?;
         Some(self.barge.as_ref()?.view(self.time, rules))
     }
 
     pub fn disable_arena_barge(&mut self) {
         self.barge = None;
+    }
+
+    pub fn set_replica_arena(&mut self, frame: Option<(ArenaTickets, Option<BargeStatus>)>) {
+        self.replica_arena = frame;
     }
 
     fn team_match_on_map(
@@ -1188,9 +1199,9 @@ impl MatchState {
                 },
             );
         }
-        if let Some(body) = self.barge.as_ref().and_then(|barge| barge.body.as_ref()) {
+        if let Some(body) = self.arena_barge().and_then(modes::arena::Barge::from_view) {
             consider(
-                contact(body),
+                contact(&body),
                 TargetVitals {
                     kind: TargetKind::Barge,
                     health: body.health(),

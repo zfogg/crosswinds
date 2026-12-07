@@ -8,7 +8,8 @@ use crosswinds_protocol::{
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, Combatant, Damage, Death, HeroId, MATCH_TICK_HZ,
     MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
-    ProjectileImpact, SimEvent, Terrain, ZoneKind,
+    ProjectileImpact, SimEvent, ZoneKind,
+    modes::arena::BargeStatus,
     presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
 use lightyear::prelude::{Connected, MessageSender};
@@ -77,8 +78,11 @@ impl Playback {
             .find(|hero| hero.player == player)
     }
 
-    pub(super) fn has_defeated_core(&self, winner: Team) -> bool {
+    pub(super) fn has_finished(&self, winner: Team) -> bool {
         self.snapshots.back().is_some_and(|snapshot| {
+            if let Some(arena) = snapshot.arena {
+                return arena.winner == Some(winner);
+            }
             snapshot
                 .cores
                 .iter()
@@ -268,7 +272,7 @@ impl Playback {
         };
         let mut hero = hero_view(local);
         if hero.health > 0.0 {
-            let map = Terrain::gale_reach();
+            let map = game.terrain();
             let current_bridge =
                 matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
             let stride = newest.simulation_rate.max(1.0).ceil() as u64;
@@ -439,6 +443,30 @@ impl Playback {
                 radius: wave.radius + (next.radius - wave.radius) * blend,
                 max_radius: wave.max_radius,
             })
+        }));
+        game.set_replica_arena(newest.arena.map(|arena| {
+            let barge = arena.barge.map(|mut status| {
+                if let BargeStatus::UnderTow { id, position, .. } = &mut status
+                    && let Some(BargeStatus::UnderTow {
+                        id: from_id,
+                        position: from,
+                        ..
+                    }) = before.arena.and_then(|frame| frame.barge)
+                    && let Some(BargeStatus::UnderTow {
+                        id: to_id,
+                        position: to,
+                        ..
+                    }) = after.arena.and_then(|frame| frame.barge)
+                    && *id == from_id
+                    && *id == to_id
+                {
+                    *position = Vec3::from_array(from)
+                        .lerp(Vec3::from_array(to), blend)
+                        .to_array();
+                }
+                status
+            });
+            (arena.tickets, barge)
         }));
         game.events.clear();
         while self
@@ -679,6 +707,7 @@ mod tests {
     use crosswinds_protocol::{
         AbilityFrame, AnchorFrame, CoreFrame, HeroPick, HeroVitals, MinionFrame,
     };
+    use crosswinds_sim::Terrain;
 
     use super::*;
 
@@ -733,6 +762,7 @@ mod tests {
         };
         Snapshot {
             objectives: Vec::new(),
+            arena: None,
             match_id: MatchId(1),
             tick,
             simulation_rate: 1.0,

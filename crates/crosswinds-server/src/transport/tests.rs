@@ -160,6 +160,7 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -231,6 +232,7 @@ fn managed_profiles_reach_room_clients_and_survive_udp_reconnect() {
         snapshot_hz: 20,
         profile: false,
         managed_room: Some(directory.clone()),
+        room: Default::default(),
     };
     let room = build_room(&config, key);
     fs::remove_file(file).unwrap();
@@ -290,6 +292,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -374,6 +377,7 @@ fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -613,6 +617,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         snapshot_hz: 20,
         profile: true,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -1164,6 +1169,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();

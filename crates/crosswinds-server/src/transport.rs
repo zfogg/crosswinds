@@ -4,9 +4,9 @@ use bevy_app::{
 use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
-    Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit,
-    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
+    Baseline, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID, PlayerId,
+    ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit, ServerRoomMessage,
+    ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use lightyear::{
@@ -97,7 +97,14 @@ pub fn serve(config: Config) -> io::Result<()> {
             .write_all(&ticket(public, key, PlayerId(i as u8), false)?)?;
     }
     println!(
-        "Campaign room listening on {bound}. Seat invitations saved in {}.",
+        "{} room listening on {bound}. Seat invitations saved in {}.",
+        app.world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .rules
+            .mode
+            .name(),
         config.invites.display()
     );
     if let Some(path) = config.managed_room {
@@ -124,6 +131,7 @@ fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
 }
 
 fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
+    let rules = config.room_rules()?;
     let seed = u64::from_le_bytes(fresh_key()?[..8].try_into().expect("slice length"));
     let public = config.public_address.unwrap_or(config.bind);
     if public.ip().is_unspecified() {
@@ -146,6 +154,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         public,
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
+            .with_rules(rules)
             .with_profiles(profiles),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
@@ -614,7 +623,7 @@ fn broadcast(
         {
             sender.send::<RoomChannel>(ServerRoomMessage::Load {
                 match_id: snapshot.match_id,
-                map: CampaignMap::GaleReach,
+                rules: room.lobby.roster().rules,
                 seed: room.seed ^ snapshot.match_id.0,
             });
             baselines.send::<RoomChannel>(Baseline(snapshot));

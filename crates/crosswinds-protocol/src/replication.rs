@@ -17,6 +17,7 @@ pub struct Snapshot {
     pub minions: Vec<MinionFrame>,
     pub towers: Vec<TowerFrame>,
     pub cores: [CoreFrame; 2],
+    pub arena: Option<ArenaFrame>,
     pub anchor: AnchorFrame,
     pub bridge_effective_tick: ServerTick,
     pub projectiles: Vec<ProjectileFrame>,
@@ -24,6 +25,13 @@ pub struct Snapshot {
     pub shockwaves: Vec<ShockwaveFrame>,
     pub events: Vec<MatchEvent>,
     pub objectives: Vec<crosswinds_sim::ObjectiveEvent>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ArenaFrame {
+    pub tickets: crosswinds_sim::modes::arena::ArenaTickets,
+    pub barge: Option<crosswinds_sim::modes::arena::BargeStatus>,
+    pub winner: Option<Team>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]

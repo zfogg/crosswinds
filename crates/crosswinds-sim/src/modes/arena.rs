@@ -82,7 +82,7 @@ impl Default for ArenaTuning {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ArenaTickets {
     pub tide: u16,
     pub gale: u16,

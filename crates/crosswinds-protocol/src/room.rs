@@ -17,8 +17,72 @@ pub enum HeroPick {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum CampaignMap {
+pub enum RoomMap {
     GaleReach,
+    TheBellring,
+}
+
+impl RoomMap {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GaleReach => "Gale Reach",
+            Self::TheBellring => "The Bellring",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RoomMode {
+    #[default]
+    Campaign,
+    Arena,
+}
+
+impl RoomMode {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Campaign => "Campaign",
+            Self::Arena => "Arena",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RoomRules {
+    pub mode: RoomMode,
+    pub map: RoomMap,
+    pub barge: bool,
+}
+
+impl Default for RoomRules {
+    fn default() -> Self {
+        Self::for_mode(RoomMode::Campaign)
+    }
+}
+
+impl RoomRules {
+    pub const fn for_mode(mode: RoomMode) -> Self {
+        match mode {
+            RoomMode::Campaign => Self {
+                mode,
+                map: RoomMap::GaleReach,
+                barge: false,
+            },
+            RoomMode::Arena => Self {
+                mode,
+                map: RoomMap::TheBellring,
+                barge: true,
+            },
+        }
+    }
+
+    pub const fn is_valid(self) -> bool {
+        matches!(
+            (self.mode, self.map, self.barge),
+            (RoomMode::Campaign, RoomMap::GaleReach, false)
+                | (RoomMode::Arena, RoomMap::TheBellring, _)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,6 +118,7 @@ pub struct Seat {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RoomRoster {
     pub phase: RoomPhase,
+    pub rules: RoomRules,
     pub seats: [Seat; TEAM_SIZE * 2],
     pub profiles: RoomProfiles,
 }
@@ -133,7 +198,7 @@ pub enum ServerRoomMessage {
     Roster(RoomRoster),
     Load {
         match_id: MatchId,
-        map: CampaignMap,
+        rules: RoomRules,
         seed: u64,
     },
     Ping {

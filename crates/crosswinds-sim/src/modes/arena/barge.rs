@@ -50,6 +50,31 @@ pub(crate) struct Barge {
     health: f32,
 }
 
+impl Barge {
+    pub(crate) fn from_view(view: BargeStatus) -> Option<Self> {
+        let BargeStatus::UnderTow {
+            id,
+            team,
+            position,
+            facing,
+            health,
+            max_health,
+            ..
+        } = view
+        else {
+            return None;
+        };
+        Some(Self {
+            id,
+            team,
+            position: position.into(),
+            facing: facing.into(),
+            health,
+            max_health,
+        })
+    }
+}
+
 impl CombatBody for Barge {
     fn combatant(&self) -> Combatant {
         Combatant::Barge {
