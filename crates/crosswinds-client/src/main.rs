@@ -48,6 +48,7 @@ mod sound;
 mod status_visual;
 mod storm_bridge;
 mod team_hud;
+mod ui;
 mod ui_style;
 mod view_transition;
 mod water;
@@ -183,6 +184,7 @@ fn main() -> AppExit {
         practice::Practice,
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
+    .add_plugins(ui::arena_hud::ArenaHud)
     .add_plugins(screenshots)
     .add_plugins(script)
     .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
