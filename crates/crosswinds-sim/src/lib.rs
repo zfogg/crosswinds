@@ -552,6 +552,7 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        let was_open = self.anchor.is_open();
         let arena_site = self.arena.as_ref().and(self.map.arena_site());
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
