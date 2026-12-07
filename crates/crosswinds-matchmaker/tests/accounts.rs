@@ -91,6 +91,53 @@ async fn response_json<T: DeserializeOwned>(response: Response) -> T {
 }
 
 #[tokio::test]
+async fn postgres_session_cleanup_removes_expired_rows_and_keeps_current_sessions() {
+    test_database::run(|pool| async move {
+        let expired = accounts::issue_session(&pool, "same-account", None, 100)
+            .await?
+            .unwrap();
+        let boundary = accounts::issue_session(&pool, "other-account", None, 160)
+            .await?
+            .unwrap();
+        let current = accounts::issue_session(&pool, "same-account", None, 165)
+            .await?
+            .unwrap();
+        assert_eq!(
+            accounts::expire_sessions(&pool, boundary.expires_at).await?,
+            2
+        );
+        assert_eq!(
+            accounts::expire_sessions(&pool, boundary.expires_at).await?,
+            0
+        );
+        assert!(
+            accounts::authenticate(&pool, &expired.token, 100)
+                .await?
+                .is_none()
+        );
+        assert!(
+            accounts::authenticate(&pool, &boundary.token, 160)
+                .await?
+                .is_none()
+        );
+        assert_eq!(
+            accounts::authenticate(&pool, &current.token, boundary.expires_at)
+                .await?
+                .unwrap()
+                .id,
+            expired.account.id
+        );
+        let players: i64 = sqlx::query_scalar("SELECT count(*) FROM players")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(players, 2);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires a PlayFab title key and two live tickets for the same disposable player"]
 async fn postgres_live_playfab_tickets_issue_sessions_for_one_profile() {
     let get = |name| std::env::var(name).unwrap_or_else(|_| panic!("Set {name} for the live test"));

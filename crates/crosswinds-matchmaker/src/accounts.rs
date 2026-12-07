@@ -153,6 +153,14 @@ pub async fn revoke(pool: &PgPool, token: &str, now: i64) -> sqlx::Result<bool> 
     Ok(result.rows_affected() != 0)
 }
 
+pub async fn expire_sessions(pool: &PgPool, now: i64) -> sqlx::Result<u64> {
+    let result = sqlx::query("DELETE FROM account_sessions WHERE expires_at <= $1")
+        .bind(now)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 pub fn valid_display_name(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()

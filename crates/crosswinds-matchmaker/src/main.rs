@@ -345,9 +345,16 @@ async fn worker(
     let mut rooms = room_process::Rooms::default();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_session_cleanup = tokio::time::Instant::now();
     loop {
-        interval.tick().await;
+        let tick = interval.tick().await;
         sqlx::query("SELECT 1").execute(&mut *lock).await?;
+        if tick >= next_session_cleanup {
+            next_session_cleanup = tick + Duration::from_secs(60);
+            if let Err(error) = accounts::expire_sessions(&service.pool, storage::now()).await {
+                eprintln!("Campaign session cleanup failed: {error}");
+            }
+        }
         if let Err(error) = match_waiting(&service).await {
             eprintln!("Campaign queue update failed: {error}");
         }
