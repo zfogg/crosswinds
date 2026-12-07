@@ -60,6 +60,19 @@ Players can still claim their original profile after cutover while its
 installation credential is retained. Private room invitations and offline Bot
 Match work without a Campaign account.
 
+Ship the default client build for standalone PlayFab sign-in. Steam support is
+opt-in through the `steam` Cargo feature and needs a Crosswinds Steam App ID
+and the PlayFab Steam add-on before distribution. See [the Steam follow-up][steam].
+
+The matchmaker uses the same Crosswinds player UUID for both sign-in methods.
+Campaign invite codes, ready checks, room seats, and ratings use that identity
+regardless of the client build. [Friends & Party][social] will use the same UUID
+for mutual friendships and private party membership so those relationships
+survive a rename or a switch to a linked sign-in method.
+
+[steam]: https://github.com/zfogg/crosswinds/issues/15
+[social]: https://github.com/zfogg/crosswinds/issues/9
+
 For local Campaign development without PlayFab or Steam, build the matchmaker
 without `--release` and pass `--allow-legacy-credentials` to `serve`. Leave
 both PlayFab variables unset in the matchmaker process and leave
