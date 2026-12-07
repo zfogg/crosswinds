@@ -1076,11 +1076,13 @@ pub(crate) fn can_tick(
     script: Option<Res<ScriptInput>>,
     online: Option<Res<crate::net::Online>>,
     history: Option<Res<crate::action_recording::History>>,
-    captures: Option<Res<screenshots::CapturePlan>>,
+    (captures, recorder): (
+        Option<Res<screenshots::CapturePlan>>,
+        Option<Res<crate::recording::Recorder>>,
+    ),
     screen: Option<Res<State<Screen>>>,
     batch: Option<Res<batch::LocalScripts>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
-    recorder: Option<Res<crate::recording::Recorder>>,
 ) -> bool {
     if recorder.is_some_and(|recorder| recorder.waiting_for_frame()) {
         return false;

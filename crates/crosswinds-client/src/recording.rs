@@ -163,6 +163,11 @@ struct Clip {
 }
 
 impl Clip {
+    fn cancel(self) {
+        drop(self.input);
+        let _ = self.worker.join();
+    }
+
     fn finish(self) -> Result<(), String> {
         if let Some(Pending::Ready(frame)) = self.pending {
             let _ = self.input.send(encode::Input::Frame(frame));
@@ -349,7 +354,9 @@ pub(crate) fn finish(
 ) {
     let exiting = exits.p0().read().map(AppExit::is_error).max();
     if exiting == Some(true) {
-        recorder.active.take();
+        if let Some(clip) = recorder.active.take() {
+            clip.cancel();
+        }
         return;
     }
     let online = online.is_some_and(|online| online.round.is_some());
@@ -374,8 +381,70 @@ pub(crate) fn finish(
         recorder.scripted_match = false;
     }
     if let Some(error) = recorder.failure.take() {
-        recorder.active.take();
+        if let Some(clip) = recorder.active.take() {
+            clip.cancel();
+        }
         error!("Recording failed: {error}");
         exits.p1().write(AppExit::error());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(values: &[&str]) -> Result<Option<Scheduled>, clap::Error> {
+        let args = crate::screenshots::cli().try_get_matches_from(
+            ["crosswinds", "--record"]
+                .into_iter()
+                .chain(values.iter().copied()),
+        )?;
+        Recordings::from_args(&args).map(|recordings| recordings.0)
+    }
+
+    #[test]
+    fn record_cli_defaults_and_tick_boundaries() {
+        let plan = parse(&["match.MP4"]).unwrap().unwrap();
+        assert_eq!(plan.spec.fps, 30);
+        assert_eq!((plan.start, plan.stop), (0, None));
+
+        let plan = parse(&["opening.gif", "8.05", "13.05", "--screenshot"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.spec.fps, 20);
+        assert_eq!((plan.start, plan.stop), (483, Some(783)));
+
+        let plan = parse(&["opening.gif", "0.001"]).unwrap().unwrap();
+        assert_eq!(plan.start, 1);
+        for arguments in [
+            &[][..],
+            &["opening.png"],
+            &["opening.gif", "-1"],
+            &["opening.gif", "1", "NaN"],
+            &["opening.gif", "1", "1"],
+            &["opening.gif", "0.001", "0.002"],
+            &["opening.gif", "--headless"],
+        ] {
+            assert!(parse(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn record_script_options_and_command_order() {
+        let spec = RecordingSpec::parse_script(r#""fight clip.gif" fps=15"#).unwrap();
+        assert_eq!(spec.path, PathBuf::from("fight clip.gif"));
+        assert_eq!(spec.fps, 15);
+        for value in [
+            "fight.gif fps=60",
+            "fight.mp4 fps=24",
+            "fight.gif fps=0",
+            "fight.gif fps=invalid",
+        ] {
+            assert!(RecordingSpec::parse_script(value).is_err(), "{value}");
+        }
+        let parse = |body| script::Script::parse_at(body, true, Screen::Title);
+        assert!(parse("new game: bot-match|record start: duel.mp4|sleep: 1|record stop").is_ok());
+        assert!(parse("new game: bot-match|record stop").is_err());
+        assert!(parse("new game: bot-match|record start: a.gif|record start: b.mp4").is_err());
     }
 }

@@ -189,3 +189,89 @@ fn each_frame(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{io::BufReader, sync::mpsc};
+
+    use super::*;
+
+    fn frame(width: u16, tone: u8) -> Input {
+        Input::Frame(Frame {
+            width,
+            height: 49,
+            rgb: vec![tone; usize::from(width) * 49 * 3],
+        })
+    }
+
+    fn write(
+        spec: &RecordingSpec,
+        frames: impl IntoIterator<Item = Input>,
+    ) -> Result<(), EncodeError> {
+        let (sender, receiver) = mpsc::channel();
+        for frame in frames {
+            sender.send(frame).unwrap();
+        }
+        sender.send(Input::Finish).unwrap();
+        write_recording(spec, receiver)
+    }
+
+    #[test]
+    fn writes_looping_gif_with_fractional_frame_delays() {
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("animation.gif");
+        let spec = RecordingSpec::new(path.clone(), Some(30)).unwrap();
+        write(&spec, [frame(65, 10), frame(65, 80), frame(65, 160)]).unwrap();
+
+        let mut gif = gif::DecodeOptions::new()
+            .read_info(File::open(path).unwrap())
+            .unwrap();
+        assert_eq!((gif.width(), gif.height()), (65, 49));
+        assert_eq!(gif.repeat(), gif::Repeat::Infinite);
+        for delay in [3, 3, 4] {
+            assert_eq!(gif.read_next_frame().unwrap().unwrap().delay, delay);
+        }
+        assert!(gif.read_next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn writes_three_timed_h264_samples_with_even_dimensions() {
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("clip.mp4");
+        let spec = RecordingSpec::new(path.clone(), None).unwrap();
+        write(&spec, [frame(65, 10), frame(65, 80), frame(65, 160)]).unwrap();
+
+        let file = File::open(path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut reader = mp4::Mp4Reader::read_header(BufReader::new(file), size).unwrap();
+        let track = reader.tracks().get(&1).unwrap();
+        assert_eq!(track.media_type().unwrap(), mp4::MediaType::H264);
+        assert_eq!(
+            (track.width(), track.height(), track.sample_count()),
+            (64, 48, 3)
+        );
+        assert_eq!(track.timescale(), 30);
+        for index in 1..=3 {
+            let sample = reader.read_sample(1, index).unwrap().unwrap();
+            assert_eq!(
+                (sample.start_time, sample.duration),
+                (u64::from(index - 1), 1)
+            );
+            assert!(index != 1 || sample.is_sync);
+        }
+    }
+
+    #[test]
+    fn failed_recordings_do_not_publish_or_overwrite_output() {
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("clip.gif");
+        let spec = RecordingSpec::new(path.clone(), None).unwrap();
+        assert!(write(&spec, [frame(65, 10), frame(64, 80)]).is_err());
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
+
+        fs::write(&path, b"existing").unwrap();
+        assert!(write(&spec, [frame(65, 10)]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 1);
+    }
+}

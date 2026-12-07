@@ -228,7 +228,7 @@ impl CapturePlan {
 }
 
 #[derive(Resource, Clone, Default)]
-pub(crate) struct FirstMatchFrame(Arc<OnceLock<Instant>>);
+struct FirstMatchFrame(Arc<OnceLock<Instant>>);
 
 impl Plugin for Screenshots {
     fn build(&self, app: &mut App) {
@@ -239,7 +239,14 @@ impl Plugin for Screenshots {
             .insert_resource(start.clone())
             .init_resource::<ScreenshotClipboard>()
             .add_systems(Update, (poll_print_screen, expire_toast))
-            .add_systems(Last, request_screenshot);
+            .add_systems(
+                Last,
+                (
+                    request_screenshot,
+                    crate::recording::finish.run_if(resource_exists::<crate::recording::Recorder>),
+                )
+                    .chain(),
+            );
         if !self.0.pending.is_empty() {
             app.sub_app_mut(RenderApp)
                 .insert_resource(start)
@@ -263,7 +270,7 @@ fn poll_print_screen(keys: Res<ButtonInput<KeyCode>>, mut plan: ResMut<CapturePl
 struct ScreenshotClipboard(Option<arboard::Clipboard>);
 
 #[derive(Component)]
-pub(crate) struct ScreenshotToast(Timer);
+struct ScreenshotToast(Timer);
 
 fn expire_toast(
     mut commands: Commands,
@@ -388,7 +395,7 @@ fn confirm_match_frame(
     }
 }
 
-pub(crate) fn request_screenshot(
+fn request_screenshot(
     mut commands: Commands,
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,

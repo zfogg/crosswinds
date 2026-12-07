@@ -251,13 +251,7 @@ fn main() -> AppExit {
         Update,
         (settings::select_display_mode, settings::apply_display_mode).chain(),
     )
-    .add_systems(
-        Last,
-        (
-            settings::flush,
-            recording::finish.after(screenshots::request_screenshot),
-        ),
-    )
+    .add_systems(Last, settings::flush)
     .add_systems(
         OnEnter(Screen::Playing),
         (
