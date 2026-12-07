@@ -28,8 +28,8 @@ impl ObjectiveView for ShoulderLook {
     fn heading(&self) -> Quat {
         self.heading()
     }
-    fn aim_pose(&self, position: Vec3, bridge: bool) -> AimPose {
-        let camera = self.aim_camera(position, bridge);
+    fn aim_pose(&self, map: &crosswinds_sim::Terrain, position: Vec3, bridge: bool) -> AimPose {
+        let camera = self.aim_camera(map, position, bridge);
         AimPose {
             translation: camera.translation,
             rotation: camera.rotation,

@@ -120,8 +120,19 @@ mod tests {
     }
 
     #[test]
+    fn arena_scripts_launch_both_bellring_variants_through_the_client_lifecycle() {
+        for (mode, barge) in [("arena", true), ("arena-bridge-only", false)] {
+            let game = play(&format!("new game: {mode}|sleep: 0.5")).unwrap();
+            assert_eq!(game.heroes().count(), 10);
+            assert!(game.terrain().arena_site().is_some());
+            assert_eq!(game.arena_barge().is_some(), barge);
+            assert!(game.time >= 0.5);
+        }
+    }
+
+    #[test]
     fn scripted_wheel_zoom_keeps_moving_shots_on_the_reticle() {
-        use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent, Terrain};
+        use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent};
 
         let mut distances = Vec::new();
         for steps in [0, 3, 99] {
@@ -144,7 +155,8 @@ mod tests {
                             if source == game.hero.combatant() =>
                         {
                             let origin = game.hero.position;
-                            let camera = look.camera(origin, game.shortcut_active());
+                            let camera =
+                                look.camera(game.terrain(), origin, game.shortcut_active());
                             let focus = origin + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
                             distances.push(camera.forward().dot(focus - camera.translation));
                             let contact = crate::aim_at_position(game, origin, look);
@@ -172,7 +184,8 @@ mod tests {
                             let direction = Vec3::from_array(bolt.direction);
                             assert!((point - position).cross(direction).length() < 0.002);
                             assert!((point - position).dot(direction) > 0.0);
-                            let fraction = Terrain::gale_reach()
+                            let fraction = game
+                                .terrain()
                                 .sphere_cast_in_match(
                                     position.to_array(),
                                     point.to_array(),

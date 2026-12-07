@@ -28,7 +28,7 @@ pub(crate) fn present(
             Vec3::from_array(game.enemy.position.to_array()),
             fixed.overstep_fraction(),
         );
-        draw_enemy_windup(&mut gizmos, origin, windup, bridge);
+        draw_enemy_windup(&mut gizmos, game.terrain(), origin, windup, bridge);
     }
     let hero = seats
         .as_ref()
@@ -61,7 +61,14 @@ pub(crate) fn present(
                 color,
             );
         }
-        draw_charge(&mut gizmos, position, hero.definition.id, cast, bridge);
+        draw_charge(
+            &mut gizmos,
+            game.terrain(),
+            position,
+            hero.definition.id,
+            cast,
+            bridge,
+        );
     } else if let Some(ability) = input.placement.filter(|_| look.captured)
         && seats
             .as_ref()
@@ -81,10 +88,16 @@ pub(crate) fn present(
     }
 }
 
-fn draw_enemy_windup(gizmos: &mut Gizmos, origin: Vec3, windup: BasicWindupView, bridge: bool) {
+fn draw_enemy_windup(
+    gizmos: &mut Gizmos,
+    terrain: &Terrain,
+    origin: Vec3,
+    windup: BasicWindupView,
+    bridge: bool,
+) {
     let aim = Vec3::from_array(windup.direction.to_array());
     let end = origin + aim * (1.0 + 1.3 * windup.progress);
-    let clear = Terrain::gale_reach()
+    let clear = terrain
         .sphere_cast_in_match(origin.to_array(), end.to_array(), PROJECTILE_RADIUS, bridge)
         .unwrap_or(1.0);
     let tip = origin.lerp(end, clear);
@@ -137,7 +150,14 @@ fn placement_ring(
     ) {
         zone_ring(gizmos, game, center, radius, color);
     } else {
-        ground_ring(gizmos, center, radius, color, game.shortcut_active());
+        ground_ring(
+            gizmos,
+            game.terrain(),
+            center,
+            radius,
+            color,
+            game.shortcut_active(),
+        );
     }
 }
 
@@ -156,7 +176,14 @@ fn zone_marker(game: &MatchState, center: Vec3, edge: Vec3) -> Vec3 {
     Vec3::from_array(game.zone_reach(center.to_array(), edge.to_array())) + Vec3::Y * 0.07
 }
 
-fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, bridge: bool) {
+fn draw_charge(
+    gizmos: &mut Gizmos,
+    terrain: &Terrain,
+    hero: Vec3,
+    id: HeroId,
+    cast: CastView,
+    bridge: bool,
+) {
     let [red, green, blue] = match id {
         HeroId::Brann => [1.0, 0.62, 0.30],
         HeroId::Sable => [0.58, 1.0, 0.67],
@@ -172,6 +199,7 @@ fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, brid
         AbilityId::BrannShockwave => {
             ground_ring(
                 gizmos,
+                terrain,
                 hero - Vec3::Y,
                 0.75 + 1.35 * cast.pose,
                 color,
@@ -188,7 +216,7 @@ fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, brid
             };
             for &yaw in spread {
                 let end = muzzle + Quat::from_rotation_y(yaw) * aim * (1.0 + cast.pose);
-                let fraction = Terrain::gale_reach()
+                let fraction = terrain
                     .sphere_cast_in_match(muzzle.to_array(), end.to_array(), 0.03, bridge)
                     .unwrap_or(1.0);
                 gizmos.line(muzzle, muzzle.lerp(end, fraction), color);
@@ -200,12 +228,12 @@ fn draw_charge(gizmos: &mut Gizmos, hero: Vec3, id: HeroId, cast: CastView, brid
 
 pub(crate) fn ground_ring(
     gizmos: &mut Gizmos,
+    terrain: &Terrain,
     center: Vec3,
     radius: f32,
     color: Color,
     bridge: bool,
 ) {
-    let terrain = Terrain::gale_reach();
     let mut last = None;
     for index in 0..=48 {
         let angle = index as f32 * std::f32::consts::TAU / 48.0;

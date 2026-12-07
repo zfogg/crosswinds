@@ -24,7 +24,7 @@ use crosswinds_sim::{MatchState, TeamRole};
 
 use crate::{
     Game, PlayerInput, PreviousPositions,
-    menu::{Screen, reset_bot_match},
+    menu::{Screen, reset_arena_match, reset_bot_match},
     screenshots,
     shoulder::ShoulderLook,
 };
@@ -914,25 +914,37 @@ fn play_script(
                 return;
             };
             release_inputs(&mut script, &mut input, entity);
-            reset_bot_match(
-                hero,
-                &mut session.game,
-                &mut session.look,
-                &mut session.previous,
-            );
-            if script
-                .commands
-                .iter()
-                .take_while(|command| !matches!(command, Instruction::QuitGame))
-                .any(|command| match command {
-                    Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) => {
-                        *role != TeamRole::Top
-                    }
-                    Instruction::Assert(condition) | Instruction::Wait(condition, _) => {
-                        condition.needs_squad()
-                    }
-                    _ => false,
-                })
+            let arena = mode.arena_barge();
+            if let Some(barge) = arena {
+                reset_arena_match(
+                    hero,
+                    barge,
+                    &mut session.game,
+                    &mut session.look,
+                    &mut session.previous,
+                );
+            } else {
+                reset_bot_match(
+                    hero,
+                    &mut session.game,
+                    &mut session.look,
+                    &mut session.previous,
+                );
+            }
+            if arena.is_none()
+                && script
+                    .commands
+                    .iter()
+                    .take_while(|command| !matches!(command, Instruction::QuitGame))
+                    .any(|command| match command {
+                        Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) => {
+                            *role != TeamRole::Top
+                        }
+                        Instruction::Assert(condition) | Instruction::Wait(condition, _) => {
+                            condition.needs_squad()
+                        }
+                        _ => false,
+                    })
             {
                 session.game.0 = MatchState::squad_practice(hero);
                 *session.previous = crate::positions(&session.game.0);
@@ -1153,8 +1165,11 @@ mod tests {
 
         let game = MatchState::new(HeroId::Sable);
         let primary_spawn = game.hero.position;
-        let home_camera = ShoulderLook::for_spawn(game.hero.facing.to_array())
-            .camera(Vec3::from_array(primary_spawn.to_array()), false);
+        let home_camera = ShoulderLook::for_spawn(game.hero.facing.to_array()).camera(
+            game.terrain(),
+            Vec3::from_array(primary_spawn.to_array()),
+            false,
+        );
         let mid = TeamRole::Mid.hero(game.hero.team);
         let script = "new game: bot-match|player select: 3|key down: w|sleep: 1.4|key up: w|mouse move: x=160 y=290|sleep: 0.8|screenshot|camera select: 3|sleep: 0.5|camera reset: view|sleep: 0.2|camera reset: player|camera reset: view|sleep: 0.2";
         let mut app = App::new();
@@ -1206,8 +1221,11 @@ mod tests {
                 viewed_mid = true;
                 assert_eq!(seats.controlled(game).instance, mid);
                 assert!(view.translation.distance(home_camera.translation) > 1.0);
-                let neutral = ShoulderLook::for_spawn(hero.facing.to_array())
-                    .camera(Vec3::from_array(hero.position.to_array()), false);
+                let neutral = ShoulderLook::for_spawn(hero.facing.to_array()).camera(
+                    game.terrain(),
+                    Vec3::from_array(hero.position.to_array()),
+                    false,
+                );
                 reset_while_viewing_mid |= view.rotation.dot(neutral.rotation).abs() > 0.99999;
             } else if *world.resource::<State<Screen>>().get() == Screen::Playing {
                 assert!(view.translation.abs_diff_eq(home_camera.translation, 0.001));
@@ -1290,7 +1308,6 @@ mod tests {
             ("Enter|2", "1: scripts launched"),
             ("start game: bot-match", "1: unknown command"),
             ("new game: campaign", "1: campaign is not available"),
-            ("new game: arena", "1: arena is not available"),
             (
                 "new game: bot-match|quit: crosswinds|screenshot",
                 "2: quit: crosswinds must be the final command",

@@ -6,7 +6,7 @@ use bevy::{
     text::FontSize,
 };
 use crosswinds_protocol::PingKind;
-use crosswinds_sim::{AnchorState, Team, Terrain};
+use crosswinds_sim::{AnchorState, Team, Terrain, modes::arena::BargeStatus};
 
 use crate::{Game, MatchHud, menu::LiveMatch, team_hud::TeamSignals, ui_style as style};
 
@@ -34,31 +34,21 @@ impl Plugin for Minimap {
 #[derive(Resource)]
 struct MapImage {
     texture: Handle<Image>,
-    lanes: Vec<u8>,
+    courses: [Vec<u8>; 2],
 }
 
 #[derive(Component)]
 struct BridgeReadout;
 
-fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let map = Terrain::gale_reach();
-    let mut image = Image::new_fill(
-        Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        &[13, 28, 39, 237],
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    image.sampler = ImageSampler::nearest();
-    let pixels = image.data.as_mut().expect("minimap pixels are allocated");
+#[derive(Component)]
+struct CampaignLegend;
+
+fn course(map: &Terrain) -> Vec<u8> {
+    let mut pixels = [13, 28, 39, 237].repeat((WIDTH * HEIGHT) as usize);
     for connection in &map.connections {
         for edge in connection.windows(2) {
             line(
-                pixels,
+                &mut pixels,
                 project(map, edge[0]),
                 project(map, edge[1]),
                 1,
@@ -66,17 +56,38 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             );
         }
     }
-    for (index, ink) in LANES.into_iter().enumerate() {
+    let arena = map.arena_site().is_some();
+    for (index, ink) in LANES.into_iter().take(map.lanes.len()).enumerate() {
+        let ink = if arena { LANES[1] } else { ink };
         let mut previous = None;
         for point in map.lane_route(index, Team::Tide) {
             let point = project(map, point.to_array());
             if let Some(start) = previous {
-                line(pixels, start, point, 2, ink);
+                line(&mut pixels, start, point, 2, ink);
             }
             previous = Some(point);
         }
     }
-    let lanes = pixels.clone();
+    pixels
+}
+
+fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let courses = [
+        course(Terrain::gale_reach()),
+        course(Terrain::the_bellring()),
+    ];
+    let mut image = Image::new(
+        Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        courses[0].clone(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::nearest();
     let texture = images.add(image);
     commands
         .spawn((
@@ -111,10 +122,13 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     ..default()
                 },
             ));
-            hud.spawn(Node {
-                justify_content: JustifyContent::SpaceEvenly,
-                ..default()
-            })
+            hud.spawn((
+                CampaignLegend,
+                Node {
+                    justify_content: JustifyContent::SpaceEvenly,
+                    ..default()
+                },
+            ))
             .with_children(|legend| {
                 for (name, [r, g, b, _]) in ["High", "Storm", "Docks"].into_iter().zip(LANES) {
                     legend.spawn((
@@ -128,12 +142,12 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 }
             });
             hud.spawn((
-                Text::new("Alt+Z Anchor · Alt+X Cross · Alt+V Fall back"),
+                Text::new("Alt+Z Contest · Alt+X Cross · Alt+V Fall back"),
                 style::text(11.0),
                 TextColor(style::MUTED),
             ));
         });
-    commands.insert_resource(MapImage { texture, lanes });
+    commands.insert_resource(MapImage { texture, courses });
 }
 
 fn refresh(
@@ -142,10 +156,25 @@ fn refresh(
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<f32>>,
     mut label: Single<&mut Text, With<BridgeReadout>>,
+    mut legend: Single<&mut Node, With<CampaignLegend>>,
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
 ) {
+    let map = game.0.terrain();
+    let arena = map.arena_site();
+    let warning = crate::storm_bridge::arena_warning(&game.0);
+    let display = if arena.is_some() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if legend.display != display {
+        legend.display = display;
+    }
     label.set_if_neq(Text::new(match game.0.anchor {
+        AnchorState::Open { .. } if arena.is_some() => "North bridge open".into(),
+        _ if warning => "North flank opening".into(),
+        _ if arena.is_some() => "Bell Way".into(),
         AnchorState::Ready => "Storm anchor ready".into(),
         AnchorState::Capturing { remaining, .. } => {
             format!("Anchor capture · {:.0}s", remaining.ceil())
@@ -165,25 +194,37 @@ fn refresh(
     let Some(pixels) = image.data.as_mut() else {
         return;
     };
-    pixels.copy_from_slice(&map_image.lanes);
-    let map = Terrain::gale_reach();
+    pixels.copy_from_slice(&map_image.courses[usize::from(arena.is_some())]);
     let [a, b] = map
         .shortcut_endpoints()
         .map(|point| project(map, point.to_array()));
     if game.0.shortcut_active() {
         line(pixels, a, b, 1, [92, 226, 232, 255]);
+    } else if warning {
+        let (a, b) = (a.as_vec2(), b.as_vec2());
+        for i in (0..10).step_by(2) {
+            line(
+                pixels,
+                a.lerp(b, i as f32 / 10.0).as_ivec2(),
+                a.lerp(b, (i + 1) as f32 / 10.0).as_ivec2(),
+                1,
+                [246, 177, 82, 255],
+            );
+        }
     }
     let landing = match game.0.anchor {
         AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
         AnchorState::Open { .. } => [172, 239, 222, 255],
+        _ if warning => [246, 177, 82, 255],
         _ => [129, 100, 145, 255],
     };
     for endpoint in [a, b] {
         dot(pixels, endpoint, 4, landing);
         dot(pixels, endpoint, 2, [24, 21, 40, 255]);
     }
-    for site in &map.cores {
-        dot(pixels, project(map, site.position), 5, team_ink(site.team));
+    for team in [Team::Tide, Team::Gale] {
+        let site = arena.map_or_else(|| map.core_position(team), |site| site.gate(team));
+        dot(pixels, project(map, site.to_array()), 5, team_ink(team));
     }
     for tower in game.0.towers().iter().filter(|tower| tower.health > 0.0) {
         dot(
@@ -202,16 +243,25 @@ fn refresh(
         );
     }
     let anchor = project(map, map.anchor().position);
-    dot(
-        pixels,
-        anchor,
-        3,
-        if game.0.anchor.is_open() {
-            [109, 233, 217, 255]
-        } else {
-            [246, 177, 82, 255]
-        },
-    );
+    match game.0.arena_barge() {
+        Some(BargeStatus::Available { .. }) => ring(pixels, anchor, [246, 177, 82, 255]),
+        Some(BargeStatus::UnderTow { position, team, .. }) => {
+            let site = project(map, position);
+            dot(pixels, site, 5, [255, 235, 212, 255]);
+            dot(pixels, site, 3, team_ink(team));
+        }
+        _ if arena.is_none() => dot(
+            pixels,
+            anchor,
+            3,
+            if game.0.anchor.is_open() {
+                [109, 233, 217, 255]
+            } else {
+                [246, 177, 82, 255]
+            },
+        ),
+        _ => {}
+    }
     for hero in game
         .0
         .heroes()

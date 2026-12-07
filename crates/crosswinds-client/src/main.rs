@@ -86,7 +86,7 @@ struct CameraRig;
 #[derive(Component)]
 struct MatchHud;
 #[derive(Component)]
-struct TowerVisual(usize);
+struct TowerVisual(usize, scenery::MapLayer);
 
 fn main() -> AppExit {
     let args = screenshots::cli().get_matches();
@@ -159,7 +159,7 @@ fn main() -> AppExit {
                 ..default()
             })
             .set(renderer::plugin()),
-        scenery::GaleReachArt,
+        scenery::MapArt,
         storm_bridge::StormBridge,
         water::GaleWater,
         avatar::HeroArt,
@@ -306,12 +306,21 @@ fn setup(
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    let campaign_props = scenery::map_props(&mut commands, scenery::MapLayer::Campaign);
+    let arena_props = scenery::map_props(&mut commands, scenery::MapLayer::Arena);
     spawn_towers(
         &mut commands,
         &mut meshes,
         &mut materials,
         &textures,
-        terrain,
+        [
+            (terrain, campaign_props, scenery::MapLayer::Campaign),
+            (
+                Terrain::the_bellring(),
+                arena_props,
+                scenery::MapLayer::Arena,
+            ),
+        ],
     );
     scenery::build_coast(
         &mut commands,
@@ -319,6 +328,7 @@ fn setup(
         &mut materials,
         &textures,
         terrain,
+        campaign_props,
     );
 }
 
@@ -428,7 +438,7 @@ fn aim_at_position(
     origin: Vec3,
     look: &ShoulderLook,
 ) -> crosswinds_sim::AimContact {
-    let camera = look.aim_camera(origin, game.shortcut_active());
+    let camera = look.aim_camera(game.terrain(), origin, game.shortcut_active());
     game.aim_contact(
         camera.translation.to_array(),
         (camera.translation + *camera.forward() * 55.0).to_array(),
@@ -838,10 +848,11 @@ fn present_camera(
             let viewed_look = seats
                 .as_ref()
                 .map(|seats| seats.look_for(&game.0, viewed, &look));
-            *transform = viewed_look
-                .as_ref()
-                .unwrap_or(&look)
-                .camera(position, game.0.shortcut_active());
+            *transform = viewed_look.as_ref().unwrap_or(&look).camera(
+                game.0.terrain(),
+                position,
+                game.0.shortcut_active(),
+            );
         }
     }
 }
@@ -851,7 +862,7 @@ fn spawn_towers(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     textures: &art_textures::PropTextures,
-    terrain: &Terrain,
+    maps: [(&Terrain, Entity, scenery::MapLayer); 2],
 ) {
     let stone = materials.add(StandardMaterial {
         base_color_texture: Some(textures.stone.clone()),
@@ -881,7 +892,13 @@ fn spawn_towers(
     let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
     let rim = meshes.add(Cylinder::new(0.58, 0.12));
     let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
-    for (index, site) in terrain.towers.iter().enumerate() {
+    for (index, (site, parent, layer)) in maps.into_iter().flat_map(|(terrain, parent, layer)| {
+        terrain
+            .towers
+            .iter()
+            .enumerate()
+            .map(move |(index, site)| (index, (site, parent, layer)))
+    }) {
         let color = if site.team == Team::Tide {
             &tide
         } else {
@@ -889,7 +906,8 @@ fn spawn_towers(
         };
         commands
             .spawn((
-                TowerVisual(index),
+                TowerVisual(index, layer),
+                ChildOf(parent),
                 Transform::from_translation(Vec3::from_array(site.position)),
                 Visibility::Inherited,
             ))
@@ -927,7 +945,12 @@ fn present_towers(
     mut gizmos: Gizmos,
 ) {
     for (index, mut visibility) in &mut visuals {
-        let tower = &game.0.towers()[index.0];
+        if index.1 != scenery::MapLayer::current(&game, *screen.get()) {
+            continue;
+        }
+        let Some(tower) = game.0.towers().get(index.0) else {
+            continue;
+        };
         let alive = tower.health > 0.0;
         visibility.set_if_neq(if alive {
             Visibility::Inherited
@@ -952,6 +975,7 @@ fn present_towers(
             let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
             cast_visual::ground_ring(
                 &mut gizmos,
+                game.0.terrain(),
                 center,
                 range,
                 Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
@@ -971,6 +995,7 @@ fn present_shockwaves(game: Res<Game>, mut gizmos: Gizmos) {
             if radius > 0.0 {
                 cast_visual::ground_ring(
                     &mut gizmos,
+                    game.0.terrain(),
                     center,
                     radius,
                     color,

@@ -15,6 +15,7 @@ use crate::{
     Game,
     art_textures::{PropTextures, build_mips},
     loading::{InitialScene, scene_ready},
+    menu::{DebugOrigin, Screen},
 };
 
 pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
@@ -42,31 +43,101 @@ pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
     }
 }
 
-pub(crate) struct GaleReachArt;
+#[derive(Clone, Copy, Component, Eq, PartialEq)]
+pub(crate) enum MapLayer {
+    Campaign,
+    Arena,
+}
 
-impl Plugin for GaleReachArt {
+impl MapLayer {
+    pub(crate) fn current(game: &Game, screen: Screen) -> Self {
+        if game.0.arena_tickets().is_some()
+            && (screen.match_is_live()
+                || matches!(
+                    screen,
+                    Screen::Results | Screen::Debug(DebugOrigin::Results, _)
+                ))
+        {
+            Self::Arena
+        } else {
+            Self::Campaign
+        }
+    }
+
+    fn visibility(self) -> Visibility {
+        match self {
+            Self::Campaign => Visibility::Inherited,
+            Self::Arena => Visibility::Hidden,
+        }
+    }
+}
+
+pub(crate) struct MapArt;
+
+impl Plugin for MapArt {
     fn build(&self, app: &mut App) {
-        app.world()
-            .resource::<EmbeddedAssetRegistry>()
-            .insert_asset(
-                PathBuf::new(),
-                Path::new("maps/gale_reach.glb"),
+        let registry = app.world().resource::<EmbeddedAssetRegistry>();
+        for (path, bytes) in [
+            (
+                "maps/gale_reach.glb",
                 include_bytes!("../../../assets/maps/gale_reach.glb").as_slice(),
-            );
-        app.add_systems(Startup, spawn_environment);
+            ),
+            (
+                "maps/the_bellring.glb",
+                include_bytes!("../../../assets/maps/the_bellring.glb").as_slice(),
+            ),
+        ] {
+            registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
+        }
+        app.add_systems(Startup, spawn_environment)
+            .add_systems(Update, show_active_map);
     }
 }
 
 fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
+    for (layer, name, path) in [
+        (
+            MapLayer::Campaign,
+            "Gale Reach environment",
+            "embedded://maps/gale_reach.glb",
+        ),
+        (
+            MapLayer::Arena,
+            "The Bellring environment",
+            "embedded://maps/the_bellring.glb",
+        ),
+    ] {
+        commands
+            .spawn((
+                layer,
+                layer.visibility(),
+                Name::new(name),
+                WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
+                InitialScene::default(),
+            ))
+            .observe(scene_ready);
+    }
+}
+
+fn show_active_map(
+    game: Res<Game>,
+    screen: Res<State<Screen>>,
+    mut maps: Query<(&MapLayer, &mut Visibility)>,
+) {
+    let active = MapLayer::current(&game, *screen.get());
+    for (layer, mut visibility) in &mut maps {
+        visibility.set_if_neq(if *layer == active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+pub(crate) fn map_props(commands: &mut Commands, layer: MapLayer) -> Entity {
     commands
-        .spawn((
-            Name::new("Gale Reach environment"),
-            WorldAssetRoot(
-                assets.load(GltfAssetLabel::Scene(0).from_asset("embedded://maps/gale_reach.glb")),
-            ),
-            InitialScene::default(),
-        ))
-        .observe(scene_ready);
+        .spawn((layer, layer.visibility(), Transform::IDENTITY))
+        .id()
 }
 
 #[derive(Component)]
@@ -84,6 +155,7 @@ pub(crate) fn build_coast(
     materials: &mut Assets<StandardMaterial>,
     textures: &PropTextures,
     map: &Terrain,
+    parent: Entity,
 ) {
     let slab = meshes.add(Cuboid::from_size(Vec3::ONE));
     let mut rock = Sphere::new(0.5).mesh().ico(0).expect("valid icosphere");
@@ -107,6 +179,7 @@ pub(crate) fn build_coast(
         let height = 5.0 + 14.0 * noise(i * 139);
         shape(
             commands,
+            parent,
             &shard,
             &shale[i % shale.len()],
             Vec3::new(
@@ -119,7 +192,7 @@ pub(crate) fn build_coast(
         );
     }
 
-    dress_routes(commands, meshes, map, &shard, &shale[0]);
+    dress_routes(commands, parent, meshes, map, &shard, &shale[0]);
     if let Some(&court) = map
         .lanes
         .iter()
@@ -127,6 +200,7 @@ pub(crate) fn build_coast(
         .and_then(|lane| lane.waypoints.get(lane.waypoints.len() / 2))
     {
         commands.spawn((
+            ChildOf(parent),
             Name::new("Bell court reflected light"),
             PointLight {
                 color: Color::srgb(0.70, 0.82, 1.0),
@@ -162,6 +236,7 @@ pub(crate) fn build_coast(
         });
         commands
             .spawn((
+                ChildOf(parent),
                 CoreModel(site.team),
                 Transform::from_translation(Vec3::from_array(site.position)),
                 Visibility::Inherited,
@@ -203,6 +278,7 @@ pub(crate) fn build_coast(
 
 fn dress_routes(
     commands: &mut Commands,
+    parent: Entity,
     meshes: &mut Assets<Mesh>,
     map: &Terrain,
     stone: &Handle<Mesh>,
@@ -219,6 +295,7 @@ fn dress_routes(
             let a = Vec3::from_array(edge[0]);
             let b = Vec3::from_array(edge[1]);
             commands.spawn((
+                ChildOf(parent),
                 Mesh3d(meshes.add(cliff_face(a, b, width, lane * 13 + from_end))),
                 MeshMaterial3d(cliff.clone()),
                 Transform::IDENTITY,
@@ -233,6 +310,7 @@ fn dress_routes(
             let rock = site - Vec3::Y * (height * 0.52 + 0.6);
             shape(
                 commands,
+                parent,
                 stone,
                 cliff,
                 rock,
@@ -245,6 +323,7 @@ fn dress_routes(
 
 fn shape(
     commands: &mut Commands,
+    parent: Entity,
     mesh: &Handle<Mesh>,
     material: &Handle<StandardMaterial>,
     position: Vec3,
@@ -252,6 +331,7 @@ fn shape(
     rotation: Quat,
 ) {
     commands.spawn((
+        ChildOf(parent),
         Mesh3d(mesh.clone()),
         MeshMaterial3d(material.clone()),
         Transform::from_translation(position)

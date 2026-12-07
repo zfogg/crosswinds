@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{
-    CombatBody, Combatant, HeroState, MatchState, SimEvent, Team, TeamRole, Terrain, TowerLine,
-};
+use crate::{CombatBody, Combatant, HeroState, MatchState, SimEvent, Team, TeamRole, TowerLine};
 #[cfg(test)]
 use glam::Vec3;
 use glam::{Vec2, Vec3Swizzles};
@@ -241,7 +239,7 @@ impl Condition {
                 bodies.get(rank - 1).copied()
             }
             Selection::LaneTower(lane, line) => bodies.into_iter().find(|body| {
-                Terrain::gale_reach()
+                game.terrain()
                     .towers
                     .get(body.id as usize)
                     .is_some_and(|site| site.lane.as_deref() == Some(lane) && site.line == line)
@@ -250,7 +248,7 @@ impl Condition {
                 let mut guards: Vec<_> = bodies
                     .into_iter()
                     .filter(|body| {
-                        Terrain::gale_reach()
+                        game.terrain()
                             .towers
                             .get(body.id as usize)
                             .is_some_and(|site| site.line == TowerLine::CoreGuard)

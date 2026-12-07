@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use crosswinds_sim::{
-    CORE_RADIUS, CombatBody, HitShape, MatchState, PROJECTILE_RADIUS, Team, Terrain,
-    hit_shape_rotation, visit_hit_shapes,
+    CORE_RADIUS, CombatBody, HitShape, MatchState, PROJECTILE_RADIUS, Team, hit_shape_rotation,
+    visit_hit_shapes,
 };
 
 use crate::{Game, ShoulderLook, menu::Screen};
@@ -44,7 +44,7 @@ fn present(
             draw_body(&mut gizmos, unit);
         }
         for team in [Team::Tide, Team::Gale] {
-            let center = Terrain::gale_reach().core_position(team) + Vec3::Y * CORE_RADIUS;
+            let center = game.terrain().core_position(team) + Vec3::Y * CORE_RADIUS;
             gizmos.sphere(
                 Isometry3d::from_translation(center),
                 CORE_RADIUS,
@@ -116,7 +116,7 @@ fn draw_body(gizmos: &mut Gizmos, body: &impl CombatBody) {
 fn draw_aim(gizmos: &mut Gizmos, game: &MatchState, look: &ShoulderLook) {
     let origin = game.hero.position;
     let bridge = game.shortcut_active();
-    let camera = look.camera(origin, bridge);
+    let camera = look.camera(game.terrain(), origin, bridge);
     let contact = crate::aim_at_reticle(game, look);
     gizmos.line(
         camera.translation,
@@ -124,7 +124,7 @@ fn draw_aim(gizmos: &mut Gizmos, game: &MatchState, look: &ShoulderLook) {
         Color::srgb(0.3, 0.81, 1.0),
     );
     let end = origin + (contact.point - origin).clamp_length_max(game.hero.definition.attack_range);
-    let wall = Terrain::gale_reach().sphere_cast_in_match(
+    let wall = game.terrain().sphere_cast_in_match(
         origin.to_array(),
         end.to_array(),
         PROJECTILE_RADIUS,
@@ -145,7 +145,7 @@ fn draw_aim(gizmos: &mut Gizmos, game: &MatchState, look: &ShoulderLook) {
 }
 
 fn draw_paths(gizmos: &mut Gizmos, game: &MatchState) {
-    let map = Terrain::gale_reach();
+    let map = game.terrain();
     let lift = Vec3::Y * 0.15;
     for (lane, color) in [
         Color::srgb(0.62, 0.72, 1.0),
@@ -153,6 +153,7 @@ fn draw_paths(gizmos: &mut Gizmos, game: &MatchState) {
         Color::srgb(0.94, 0.47, 0.28),
     ]
     .into_iter()
+    .take(map.lanes.len())
     .enumerate()
     {
         gizmos.linestrip(

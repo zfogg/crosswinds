@@ -98,6 +98,9 @@ impl ComputedStates for LiveMatch {
 #[derive(Clone, Copy, Component)]
 enum Action {
     Heroes,
+    ArenaHeroes(bool),
+    ToggleBarge,
+    JoinPrivate,
     Online,
     Title,
     Play(HeroId),
@@ -116,7 +119,8 @@ enum Action {
 impl Action {
     fn destination(self, screen: Screen) -> Screen {
         match self {
-            Self::Heroes => Screen::Heroes,
+            Self::Heroes | Self::ArenaHeroes(_) | Self::ToggleBarge => Screen::Heroes,
+            Self::JoinPrivate => Screen::OnlineRoom,
             Self::Online => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
             Self::Title => Screen::Title,
@@ -150,6 +154,21 @@ pub(crate) fn reset_bot_match(
     *previous = positions(&game.0);
 }
 
+pub(crate) fn reset_arena_match(
+    hero: HeroId,
+    barge: bool,
+    game: &mut Game,
+    look: &mut ShoulderLook,
+    previous: &mut PreviousPositions,
+) {
+    game.0 = MatchState::arena_practice(hero);
+    if !barge {
+        game.0.disable_arena_barge();
+    }
+    *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+    *previous = positions(&game.0);
+}
+
 const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
     (KeyCode::Digit1, "1"),
     (KeyCode::Digit2, "2"),
@@ -171,8 +190,12 @@ struct LeaveRequest(Option<Action>);
 #[derive(Default, Resource)]
 struct LocalMatchRequest(Option<LocalMatch>);
 
+#[derive(Default, Resource)]
+struct ArenaSelection(Option<bool>);
+
 enum LocalMatch {
     Play(HeroId),
+    Arena(HeroId, bool),
     Practice(HeroId),
     Rematch,
 }
@@ -186,6 +209,7 @@ impl Plugin for MatchMenu {
             .add_plugins(ViewTransitions)
             .init_resource::<LeaveRequest>()
             .init_resource::<LocalMatchRequest>()
+            .init_resource::<ArenaSelection>()
             .add_systems(
                 StateTransition,
                 start_local_match
@@ -222,6 +246,7 @@ fn show_menu(
     online: Option<Res<crate::net::Online>>,
     assets: Option<Res<AssetServer>>,
     leave: Res<LeaveRequest>,
+    arena: Res<ArenaSelection>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -233,6 +258,8 @@ fn show_menu(
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
             actions.push((Action::Online, "C", "Campaign".into()));
+            actions.push((Action::ArenaHeroes(true), "A", "Arena".into()));
+            actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             ("Crosswinds", "Select game mode")
         }
@@ -244,10 +271,30 @@ fn show_menu(
                     .name
                     .split_once(',')
                     .map_or(hero.name.as_str(), |(name, _)| name);
-                actions.push((Action::Try(hero.id), "", format!("Try {name}")));
+                if arena.0.is_none() {
+                    actions.push((Action::Try(hero.id), "", format!("Try {name}")));
+                }
+            }
+            if let Some(barge) = arena.0 {
+                actions.push((
+                    Action::ToggleBarge,
+                    "B",
+                    if barge {
+                        "Play with the bridge only".into()
+                    } else {
+                        "Enable the anchor barge".into()
+                    },
+                ));
             }
             actions.push((Action::Title, "Esc", "Back".into()));
-            ("Choose a hero", "Lead Tide on Gale Reach.")
+            (
+                "Choose a hero",
+                match arena.0 {
+                    Some(true) => "The Bellring · Arena practice",
+                    Some(false) => "The Bellring · Bridge only",
+                    None => "Lead Tide on Gale Reach.",
+                },
+            )
         }
         Screen::EscMenu => {
             actions.push((Action::Resume, "Esc", "Resume".into()));
@@ -289,10 +336,12 @@ fn show_menu(
                 actions.push((Action::Rematch, "R", "Play again".into()));
                 actions.push((Action::Heroes, "H", "Hero select".into()));
             }
-            match game.0.outcome {
-                MatchOutcome::TideVictory => ("Tide wins", "Gale's core has fallen."),
-                MatchOutcome::GaleVictory => ("Gale wins", "Tide's core has fallen."),
-                MatchOutcome::InProgress => return,
+            match (game.0.outcome, game.0.arena_tickets()) {
+                (MatchOutcome::TideVictory, Some(_)) => ("Tide wins", "Arena at The Bellring"),
+                (MatchOutcome::GaleVictory, Some(_)) => ("Gale wins", "Arena at The Bellring"),
+                (MatchOutcome::TideVictory, None) => ("Tide wins", "Gale's core has fallen."),
+                (MatchOutcome::GaleVictory, None) => ("Gale wins", "Tide's core has fallen."),
+                (MatchOutcome::InProgress, _) => return,
             }
         }
         Screen::Playing
@@ -393,6 +442,13 @@ fn draw_menu(
         ));
     }
     if let Some((game, round)) = result {
+        if let Some(tickets) = game.arena_tickets() {
+            panel.spawn((
+                Text::new(format!("Tide {}   ·   {} Gale", tickets.tide, tickets.gale)),
+                style::heading(23.0),
+                TextColor(style::MINT),
+            ));
+        }
         crate::debrief::draw(panel, game, round);
     }
     if actions
@@ -515,7 +571,7 @@ fn menu_input(
         Res<ViewTransition>,
         ResMut<LeaveRequest>,
     ),
-    mut local_match: ResMut<LocalMatchRequest>,
+    (mut local_match, mut arena): (ResMut<LocalMatchRequest>, ResMut<ArenaSelection>),
     mut buttons: MenuButtons,
     (mut online, mut queue): (
         Option<ResMut<crate::net::Online>>,
@@ -582,7 +638,25 @@ fn menu_input(
         leave.0 = None;
     }
     match action {
-        Action::Play(hero) => local_match.0 = Some(LocalMatch::Play(hero)),
+        Action::Heroes if *screen.get() == Screen::Title => arena.0 = None,
+        Action::ArenaHeroes(barge) => {
+            arena.0 = Some(barge);
+            next.set(Screen::Heroes);
+            return;
+        }
+        Action::ToggleBarge => {
+            let Some(barge) = arena.0 else {
+                return;
+            };
+            arena.0 = Some(!barge);
+            next.set(Screen::Heroes);
+            return;
+        }
+        Action::Play(hero) => {
+            local_match.0 = Some(arena.0.map_or(LocalMatch::Play(hero), |barge| {
+                LocalMatch::Arena(hero, barge)
+            }))
+        }
         Action::Try(hero) => local_match.0 = Some(LocalMatch::Practice(hero)),
         Action::Title | Action::QueueAgain => {
             if let Some(session) = &mut online
@@ -634,6 +708,10 @@ fn start_local_match(
     match request {
         LocalMatch::Play(hero) => {
             reset_bot_match(hero, &mut game, &mut look, &mut previous);
+            return;
+        }
+        LocalMatch::Arena(hero, barge) => {
+            reset_arena_match(hero, barge, &mut game, &mut look, &mut previous);
             return;
         }
         LocalMatch::Practice(hero) => {
@@ -689,6 +767,8 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         }
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
+        Screen::Title if pressed(KeyCode::KeyA) => Some(Action::ArenaHeroes(true)),
+        Screen::Title if pressed(KeyCode::KeyJ) => Some(Action::JoinPrivate),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
         | Screen::LoadFailed
@@ -700,6 +780,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::OnlineLoading
         | Screen::Exiting => None,
         Screen::Heroes if pressed(KeyCode::Escape) => Some(Action::Title),
+        Screen::Heroes if pressed(KeyCode::KeyB) => Some(Action::ToggleBarge),
         Screen::Heroes => HERO_SHORTCUTS
             .into_iter()
             .zip(HeroDefinition::roster())

@@ -238,6 +238,7 @@ fn refresh(
     }
     for (readout, mut text) in &mut labels {
         let updated = match *readout {
+            Readout::Summary if game.arena_tickets().is_some() => format!("LV {}", hero.level),
             Readout::Summary => {
                 let anchor = match game.anchor {
                     AnchorState::Ready => "Anchor ready".into(),
