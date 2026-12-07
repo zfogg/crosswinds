@@ -609,15 +609,18 @@ fn measure_receive(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
     if room.metrics.is_none() || !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
-    let mut packets = Vec::new();
     let mut received = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
             && let Ok(mut link) = links.get_mut(entity)
         {
-            packets.extend(link.recv.drain());
-            received[i] = packets.iter().map(|packet| packet.len()).sum();
-            for packet in packets.drain(..) {
+            // Rotate the available FIFO exactly once without reconditioning packets.
+            for _ in 0..link.recv.len() {
+                let packet = link
+                    .recv
+                    .pop()
+                    .expect("the receive buffer keeps its length");
+                received[i] += packet.len();
                 link.recv.push_raw(packet);
             }
         }
@@ -632,15 +635,15 @@ fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
     if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
-    let mut packets = Vec::new();
     let mut sent = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
             && let Ok(mut link) = links.get_mut(entity)
         {
-            packets.extend(link.send.drain());
-            sent[i] = packets.iter().map(|packet| packet.len()).sum();
-            for packet in packets.drain(..) {
+            // Rotate the FIFO exactly once to preserve send order and capacity.
+            for _ in 0..link.send.len() {
+                let packet = link.send.pop().expect("the send buffer keeps its length");
+                sent[i] += packet.len();
                 link.send.push(packet);
             }
         }

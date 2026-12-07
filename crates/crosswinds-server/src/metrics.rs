@@ -186,6 +186,9 @@ impl RoomMetrics {
         if let Some(bytes) = max_wire_p95 {
             self.wire_bytes.record(bytes, &self.tags);
         }
+        if samples >= 300 || max_wire_p95.is_some() {
+            crosswinds_telemetry::export_completed_windows();
+        }
         self.overruns = 0;
         self.active_since = Some(start);
     }

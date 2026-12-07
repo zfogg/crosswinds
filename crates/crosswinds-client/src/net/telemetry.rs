@@ -99,6 +99,7 @@ impl ClientMetrics {
                 gauge.record(p95, &[]);
             }
         }
+        crosswinds_telemetry::export_completed_windows();
         self.since = Some(time);
     }
 }

@@ -19,6 +19,7 @@ use opentelemetry::{
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 
 static APPLICATION: OnceLock<gotel::Application> = OnceLock::new();
+static WINDOW_EXPORT: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
 
 /// Starts a process-specific provider only when an OTLP endpoint is configured.
 /// Own this guard at the synchronous process entry point, outside a Tokio runtime.
@@ -46,7 +47,13 @@ impl Runtime {
             ),
         ]);
         match gotel::Application::otlp(config) {
-            Ok(app) => Self(APPLICATION.set(app).is_ok()),
+            Ok(app) => {
+                let installed = APPLICATION.set(app).is_ok();
+                if installed && let Some(app) = application() {
+                    start_window_exporter(app);
+                }
+                Self(installed)
+            }
             Err(_) => {
                 eprintln!(
                     "Crosswinds telemetry could not initialize. Check the OTLP configuration."
@@ -81,6 +88,29 @@ pub fn application() -> Option<&'static gotel::Application> {
 
 pub fn meter() -> Option<Meter> {
     Some(application()?.meter_provider().meter("crosswinds"))
+}
+
+fn start_window_exporter(app: &'static gotel::Application) {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let worker = std::thread::Builder::new()
+        .name("otel-windows".into())
+        .spawn(move || {
+            while receiver.recv().is_ok() {
+                let _ = app.meter_provider().force_flush();
+            }
+        });
+    if worker.is_ok() {
+        let _ = WINDOW_EXPORT.set(sender);
+    }
+}
+
+/// Request collection after all gauges for a completed gameplay window have
+/// been recorded. Export stays off the simulation and rendering threads.
+/// One pending notification coalesces requests while the collector is busy.
+pub fn export_completed_windows() {
+    if let Some(sender) = WINDOW_EXPORT.get() {
+        let _ = sender.try_send(());
+    }
 }
 
 /// A source-named operation with explicit parentage. Dropping an unfinished

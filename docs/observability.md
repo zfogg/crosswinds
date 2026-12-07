@@ -87,6 +87,11 @@ charts use standard HTTP attributes independent of span naming.
 | `crosswinds.server.link.tx_bytes.p95`                                                                     | Largest per-connected-seat p95 of outbound bytes in a nonempty Lightyear send batch. This includes traffic beyond snapshots.                                                                                                                                                                                                                                                                 |
 | `crosswinds.client.snapshot_gap.p95`, `crosswinds.client.snapshot_age.p95`, `crosswinds.client.frame.p95` | During network play, use monotonic time for gaps between accepted snapshots, time since the latest accepted snapshot and frame duration. Publish p95 by process window in ms. Snapshot age here measures local staleness, not one-way network latency.                                                                                                                                       |
 
+Completed gameplay windows request a metrics export from a background worker. This
+keeps the tick alert useful even when the SDK's periodic interval is longer than the
+gameplay window. If an exporter stalls, publication coalesces pending updates and
+retains the latest window so gameplay can continue with bounded memory.
+
 Also record histograms for individual tick and frame durations with boundaries around
 their budgets, plus counters for misses, input rejection by reason, reconnect outcome
 and snapshot acceptance. The dashboards display the worst reported window per chart
