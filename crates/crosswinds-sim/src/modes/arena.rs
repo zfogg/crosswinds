@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use crate::{Combatant, Death, MatchOutcome, Team};
 
 mod barge;
+pub(crate) mod cover;
 pub use barge::{BARGE_RADIUS, BargeRules, BargeStatus};
 pub(crate) use barge::{Barge, BargeObjective};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArenaSite {
     gates: [[f32; 3]; 2],
@@ -20,6 +21,8 @@ pub struct ArenaSite {
     pub starting_level: u32,
     pub starting_skill_points: u32,
     pub passive_xp_per_second: f32,
+    #[serde(default)]
+    pub moving_cover: bool,
     pub floor_radius: f32,
     pub floor_depth: f32,
     pub tow_point: [f32; 3],

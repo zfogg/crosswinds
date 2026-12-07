@@ -171,13 +171,24 @@ mod tests {
 
         {
             let mut game = app.world_mut().resource_mut::<Game>();
-            let map = game.0.terrain();
-            let site = map.arena_site().expect("Arena picker loads The Bellring");
+            let map = crosswinds_sim::Terrain::the_bellring();
+            let site = game
+                .0
+                .terrain()
+                .arena_site()
+                .expect("Arena picker loads The Bellring");
             assert!(game.0.arena_barge().is_some());
             let mut tuning = site.tickets;
             tuning.starting_tickets = std::num::NonZeroU16::new(tuning.barge_cost).unwrap();
-            game.0 = MatchState::arena_on_map([HeroId::Sable; 5], [HeroId::Sable; 5], map, tuning);
-            game.0.hero.position = Vec3::from_array(site.tow_point) + Vec3::Y;
+            let tow_point = site.tow_point;
+            game.0 = MatchState::arena_on_map_with_seed(
+                [HeroId::Sable; 5],
+                [HeroId::Sable; 5],
+                map,
+                tuning,
+                1,
+            );
+            game.0.hero.position = Vec3::from_array(tow_point) + Vec3::Y;
         }
         // The actual barge rules score one completed escort against the short ticket pool.
         for _ in 0..MATCH_TICK_HZ * 180 {

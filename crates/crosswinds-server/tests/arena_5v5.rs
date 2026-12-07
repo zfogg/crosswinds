@@ -230,6 +230,12 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
             .iter()
             .all(|peer| peer.snapshot().unwrap().arena.unwrap().tickets == starting)
     );
+    let cover_seed = peers[0].snapshot().unwrap().arena.unwrap().cover_seed;
+    assert!(
+        peers
+            .iter()
+            .all(|peer| peer.snapshot().unwrap().arena.unwrap().cover_seed == cover_seed)
+    );
     let escort = (3..=35)
         .step_by(2)
         .map(|x| format!("navigate: x={x} y=2|sleep: 1.25"))
@@ -279,6 +285,7 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
     assert_eq!(rejoined.match_id, MatchId(1));
     assert!(matches!(rejoined.anchor, AnchorFrame::Ready));
     assert_eq!(rejoined.arena.unwrap().tickets, starting);
+    assert_eq!(rejoined.arena.unwrap().cover_seed, cover_seed);
     assert!(matches!(
         rejoined.arena.unwrap().barge,
         Some(BargeStatus::Waiting { .. })

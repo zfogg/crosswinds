@@ -267,6 +267,10 @@ impl Playback {
         } else {
             ((target - before.tick as f64) / (after.tick - before.tick) as f64) as f32
         };
+        let display_time = before.time + (after.time - before.time) * blend;
+        if let Some(arena) = newest.arena {
+            game.set_replica_cover(arena.cover_seed, display_time);
+        }
         let Some(local) = newest.heroes.iter().find(|hero| hero.player == self.player) else {
             return;
         };
@@ -314,7 +318,7 @@ impl Playback {
         {
             hero.cast = cast_preview(game, slot);
         }
-        game.time = before.time + (after.time - before.time) * blend;
+        game.time = display_time;
         let remotes = before
             .heroes
             .iter()
@@ -738,6 +742,7 @@ mod tests {
             contested: false,
         };
         baseline.arena = Some(ArenaFrame {
+            cover_seed: 17,
             tickets,
             barge: Some(barge),
             winner: None,
@@ -745,12 +750,14 @@ mod tests {
         let mut playback = Playback::new(baseline.clone(), PlayerId(0), 2.0);
         playback.present(&mut game, 2.0);
         assert_eq!(game.arena_tickets(), Some(tickets));
+        assert_eq!(game.arena_cover_seed(), Some(17));
         assert_eq!(game.arena_barge(), Some(barge));
         assert!(!game.shortcut_active());
         assert!(!playback.has_finished(Team::Tide));
 
         baseline.tick += 3;
         baseline.arena = Some(ArenaFrame {
+            cover_seed: 17,
             tickets: ArenaTickets { gale: 0, ..tickets },
             barge: Some(BargeStatus::Waiting { remaining: 35.0 }),
             winner: Some(Team::Tide),

@@ -914,10 +914,11 @@ fn play_script(
                 return;
             };
             release_inputs(&mut script, &mut input, entity);
-            let arena = mode == MatchMode::Arena;
-            if arena {
+            let arena = matches!(mode, MatchMode::Arena(_));
+            if let MatchMode::Arena(seed) = mode {
                 reset_arena_match(
                     hero,
+                    seed,
                     &mut session.game,
                     &mut session.look,
                     &mut session.previous,

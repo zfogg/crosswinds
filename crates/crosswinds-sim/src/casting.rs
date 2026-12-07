@@ -125,7 +125,7 @@ impl MatchState {
         let in_range = center.distance_squared(origin) <= 16.5 * 16.5;
         let clear = in_range
             && if ability == AbilityId::IoneArcingOrb {
-                OrbArc::new(origin, center).terrain_clear(self.map, bridge)
+                OrbArc::new(origin, center).terrain_clear(&self.map, bridge)
             } else {
                 self.map
                     .sphere_cast_in_match(
@@ -308,7 +308,8 @@ impl MatchState {
                 } else {
                     forward
                 };
-                let map = self.map;
+                let terrain = self.map.clone();
+                let map = &*terrain;
                 let start = origin;
                 let end =
                     map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
@@ -321,7 +322,8 @@ impl MatchState {
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::BrannAnchorSweep => {
-                let map = self.map;
+                let terrain = self.map.clone();
+                let map = &*terrain;
                 let aim = planar();
                 self.strike_hostile_units(killer, 76.0 * power, |target| {
                     brann::sweep_hits(map, origin, aim, target)

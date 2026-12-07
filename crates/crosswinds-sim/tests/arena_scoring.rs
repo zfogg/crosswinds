@@ -356,7 +356,7 @@ fn enemies_can_destroy_the_barge_with_standard_projectiles() {
 #[test]
 #[ignore = "plays a complete five-on-five bot match at production ticket totals"]
 fn bellring_bots_finish_a_ticket_match_on_the_circular_map() {
-    let mut game = MatchState::arena_practice(HeroId::Sable);
+    let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 24);
     game.give_control_to_bot(game.hero.instance);
     let mut engaged = [false; 2];
     let mut deployed = [false; 2];

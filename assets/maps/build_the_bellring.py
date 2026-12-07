@@ -1,6 +1,5 @@
 """Build the circular Bellring platform and its stonework from the shared layout."""
 
-import ast
 import json
 import math
 import re
@@ -153,25 +152,6 @@ def build_geometry():
         for name, value in re.findall(r"(floor_radius|floor_depth): ([\d.]+)", LAYOUT)
     }
     circular_deck(tuning["floor_radius"], tuning["floor_depth"])
-    cover_source = LAYOUT.split("cover: [", 1)[1].split("lanes:", 1)[0]
-    for center, size in re.findall(r"center: (\([^)]+\)), size: (\([^)]+\))", cover_source):
-        x, y, z = center = ast.literal_eval(center)
-        width, height, depth = size = ast.literal_eval(size)
-        box(center, size, "Blue stone")
-        box((x, height - 0.15, z), (width + 0.06, 0.14, depth + 0.06), "Brushed bronze")
-        box((x, 0.19, z), (width + 0.06, 0.38, depth + 0.06), "Black iron")
-        for fraction in [-0.31, 0.0, 0.31]:
-            box(
-                (x + width * fraction, height * 0.51, z),
-                (0.18, height * 0.69, depth + 0.11),
-                "Pearl slate",
-            )
-            box(
-                (x, height * 0.51, z + depth * fraction),
-                (width + 0.11, height * 0.69, 0.18),
-                "Pearl slate",
-            )
-        box((x, height + 0.12, z), (width * 0.68, 0.24, depth * 0.68), "Storm slate")
     rosette()
     for team, material in [(-1, "Tide glass"), (1, "Gale glass")]:
         gate = team * 34

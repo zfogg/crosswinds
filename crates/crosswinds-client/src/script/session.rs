@@ -9,22 +9,32 @@ use super::{Button, Gesture, Instruction};
 pub(super) enum MatchMode {
     BotMatch,
     Campaign,
-    Arena,
+    Arena(Option<u64>),
 }
 
 impl MatchMode {
     pub(super) fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "bot-match" => Ok(Self::BotMatch),
-            "campaign" => Ok(Self::Campaign),
-            "arena" => Ok(Self::Arena),
-            _ => Err("expected bot-match, campaign, or arena".into()),
+        let mut words = value.split_whitespace();
+        match (
+            words.next().map(str::to_ascii_lowercase).as_deref(),
+            words.next(),
+            words.next(),
+        ) {
+            (Some("bot-match"), None, None) => Ok(Self::BotMatch),
+            (Some("campaign"), None, None) => Ok(Self::Campaign),
+            (Some("arena"), None, None) => Ok(Self::Arena(None)),
+            (Some("arena"), Some(option), None) => option
+                .strip_prefix("seed=")
+                .and_then(|seed| seed.parse().ok())
+                .map(|seed| Self::Arena(Some(seed)))
+                .ok_or_else(|| "Arena seed must be an unsigned integer".into()),
+            _ => Err("expected bot-match, campaign, or arena with an optional seed".into()),
         }
     }
 
     pub(super) fn starting_hero(self) -> Result<HeroId, &'static str> {
         match self {
-            Self::BotMatch | Self::Arena => Ok(HeroId::Sable),
+            Self::BotMatch | Self::Arena(_) => Ok(HeroId::Sable),
             Self::Campaign => Err("campaign is not available yet"),
         }
     }

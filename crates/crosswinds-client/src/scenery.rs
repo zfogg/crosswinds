@@ -97,8 +97,8 @@ impl Plugin for MapArt {
         ] {
             registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
         }
-        app.add_systems(Startup, spawn_environment)
-            .add_systems(Update, show_active_map);
+        app.add_systems(Startup, (spawn_environment, spawn_arena_cover))
+            .add_systems(Update, (show_active_map, present_arena_cover));
     }
 }
 
@@ -124,6 +124,91 @@ fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
                 InitialScene::default(),
             ))
             .observe(scene_ready);
+    }
+}
+
+#[derive(Component)]
+struct ArenaCoverModel {
+    index: usize,
+    height: f32,
+}
+
+fn spawn_arena_cover(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let block = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let face = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.24, 0.32, 0.43),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
+    let brass = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.62, 0.46, 0.20),
+        metallic: 0.55,
+        perceptual_roughness: 0.57,
+        ..default()
+    });
+    let cap = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.19, 0.30, 0.35),
+        perceptual_roughness: 0.76,
+        ..default()
+    });
+    for (index, slot) in Terrain::the_bellring().cover().iter().enumerate() {
+        let [width, height, depth] = slot.size;
+        let [x, _, z] = slot.center;
+        commands
+            .spawn((
+                Name::new("Bellring rising cover"),
+                MapLayer::Arena,
+                ArenaCoverModel { index, height },
+                Visibility::Hidden,
+                Transform::from_xyz(x, -height, z),
+            ))
+            .with_children(|cover| {
+                for (material, center, size) in [
+                    (&face, height * 0.5, Vec3::new(width, height, depth)),
+                    (&brass, height - 0.035, Vec3::new(width, 0.075, depth)),
+                    (
+                        &cap,
+                        height + 0.008,
+                        Vec3::new(width - 0.15, 0.015, depth - 0.15),
+                    ),
+                ] {
+                    cover.spawn((
+                        Mesh3d(block.clone()),
+                        MeshMaterial3d(material.clone()),
+                        Transform::from_xyz(0.0, center, 0.0).with_scale(size),
+                    ));
+                }
+            });
+    }
+}
+
+fn present_arena_cover(
+    game: Res<Game>,
+    screen: Res<State<Screen>>,
+    fixed: Res<Time<Fixed>>,
+    online: Option<Res<crate::net::Online>>,
+    mut models: Query<(&ArenaCoverModel, &mut Transform)>,
+) {
+    if MapLayer::current(&game, *screen.get()) != MapLayer::Arena {
+        return;
+    }
+    let time = if online.is_some_and(|online| online.round.is_some()) {
+        game.0.time
+    } else {
+        (game.0.time - fixed.timestep().as_secs_f32() + fixed.overstep().as_secs_f32()).max(0.0)
+    };
+    let Some(tops) = game.0.terrain().cover_heights_at(time) else {
+        return;
+    };
+    for (model, mut transform) in &mut models {
+        let height = tops[model.index] - model.height;
+        if transform.translation.y != height {
+            transform.translation.y = height;
+        }
     }
 }
 

@@ -155,11 +155,15 @@ pub(crate) fn reset_bot_match(
 
 pub(crate) fn reset_arena_match(
     hero: HeroId,
+    seed: Option<u64>,
     game: &mut Game,
     look: &mut ShoulderLook,
     previous: &mut PreviousPositions,
 ) {
-    game.0 = MatchState::arena_practice(hero);
+    game.0 = seed.map_or_else(
+        || MatchState::arena_practice(hero),
+        |seed| MatchState::arena_practice_with_seed(hero, seed),
+    );
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
     *previous = positions(&game.0);
 }
@@ -684,7 +688,7 @@ fn start_local_match(
             return;
         }
         LocalMatch::Arena(hero) => {
-            reset_arena_match(hero, &mut game, &mut look, &mut previous);
+            reset_arena_match(hero, None, &mut game, &mut look, &mut previous);
             return;
         }
         LocalMatch::Practice(hero) => {

@@ -2,7 +2,10 @@
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::{
+    ops::Deref,
+    sync::{Arc, LazyLock},
+};
 
 mod aim;
 mod anchor;
@@ -206,6 +209,7 @@ pub struct HeroState {
     pending_attack: Option<AttackWindup>,
     ability_action: Option<AbilityAction>,
     replica_cast: Option<CastView>,
+    cover_ride: Option<modes::arena::cover::CoverRide>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,9 +264,26 @@ pub struct BasicWindupView {
     pub progress: f32,
 }
 
+#[derive(Clone, Debug)]
+enum MatchTerrain {
+    Static(&'static Terrain),
+    Arena(Arc<Terrain>),
+}
+
+impl Deref for MatchTerrain {
+    type Target = Terrain;
+
+    fn deref(&self) -> &Terrain {
+        match self {
+            Self::Static(map) => map,
+            Self::Arena(map) => map,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MatchState {
-    map: &'static Terrain,
+    map: MatchTerrain,
     pub time: f32,
     pub hero: HeroState,
     pub enemy: HeroState,
@@ -360,8 +381,13 @@ impl MatchState {
     }
 
     pub fn on_map(hero: HeroId, map: &'static Terrain) -> Self {
+        Self::on_match_terrain(hero, MatchTerrain::Static(map))
+    }
+
+    fn on_match_terrain(hero: HeroId, terrain: MatchTerrain) -> Self {
+        let map = &*terrain;
         Self {
-            map,
+            map: terrain.clone(),
             time: 0.0,
             hero: HeroState::at_spawn(TeamRole::Top.hero(Team::Tide), hero, Team::Tide, map),
             enemy: HeroState::at_spawn(
@@ -407,7 +433,7 @@ impl MatchState {
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
     ) -> Self {
-        Self::team_match_on_map(tide, gale, Terrain::gale_reach())
+        Self::team_match_on_map(tide, gale, MatchTerrain::Static(Terrain::gale_reach()))
     }
 
     pub fn arena_on_map(
@@ -416,7 +442,22 @@ impl MatchState {
         map: &'static Terrain,
         tuning: ArenaTuning,
     ) -> Self {
-        let mut state = Self::team_match_on_map(tide, gale, map);
+        Self::arena_on_map_with_seed(tide, gale, map, tuning, modes::arena::cover::round_seed())
+    }
+
+    pub fn arena_on_map_with_seed(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        map: &'static Terrain,
+        tuning: ArenaTuning,
+        seed: u64,
+    ) -> Self {
+        let terrain = if map.arena_site().is_some_and(|site| site.moving_cover) {
+            MatchTerrain::Arena(Arc::new(map.with_moving_cover(seed)))
+        } else {
+            MatchTerrain::Static(map)
+        };
+        let mut state = Self::team_match_on_map(tide, gale, terrain);
         state.arena = Some(ArenaScore::new(tuning));
         if let Some(site) = map.arena_site() {
             state.barge = site.barge.map(BargeObjective::new);
@@ -442,10 +483,18 @@ impl MatchState {
     }
 
     pub fn arena_practice(hero: HeroId) -> Self {
+        Self::arena_practice_with_seed(hero, modes::arena::cover::round_seed())
+    }
+
+    pub fn arena_practice_with_seed(hero: HeroId, seed: u64) -> Self {
         use HeroId::{Brann, Ione, Sable};
-        let mut game = Self::arena(
+        let map = Terrain::the_bellring();
+        let mut game = Self::arena_on_map_with_seed(
             [hero, Ione, Sable, Brann, Ione],
             [Brann, Sable, Ione, Sable, Brann],
+            map,
+            map.arena_site().expect("Arena tuning").tickets,
+            seed,
         );
         for role in TeamRole::ALL {
             game.give_control_to_bot(role.hero(Team::Gale));
@@ -456,8 +505,16 @@ impl MatchState {
         game
     }
 
-    pub fn terrain(&self) -> &'static Terrain {
-        self.map
+    pub fn terrain(&self) -> &Terrain {
+        &self.map
+    }
+
+    pub fn arena_cover_seed(&self) -> Option<u64> {
+        self.map.cover_seed()
+    }
+
+    pub fn set_replica_cover(&self, seed: u64, now: f32) {
+        self.map.update_cover(now, Some(seed));
     }
 
     pub fn arena_tickets(&self) -> Option<ArenaTickets> {
@@ -481,9 +538,10 @@ impl MatchState {
     fn team_match_on_map(
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
-        map: &'static Terrain,
+        terrain: MatchTerrain,
     ) -> Self {
-        let mut state = Self::on_map(tide[0], map);
+        let map = &*terrain;
+        let mut state = Self::on_match_terrain(tide[0], terrain.clone());
         state.enemy = HeroState::at_spawn(TeamRole::Top.hero(Team::Gale), gale[0], Team::Gale, map);
         for (team, picks) in [(Team::Tide, tide), (Team::Gale, gale)] {
             for (slot, (role, pick)) in TeamRole::ALL.into_iter().zip(picks).enumerate().skip(1) {
@@ -552,8 +610,21 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        if let Some(before) = self.map.cover_heights() {
+            self.map.update_cover(self.time, None);
+            let after = self.map.cover_heights().expect("moving Arena cover");
+            for hero in [&mut self.hero, &mut self.enemy]
+                .into_iter()
+                .chain(&mut self.other_heroes)
+            {
+                if before != after || hero.cover_ride.is_some() {
+                    modes::arena::cover::move_rider(hero, self.map.cover(), &before, &after, dt);
+                }
+            }
+        }
         let was_open = self.anchor.is_open();
-        let arena_site = self.arena.as_ref().and(self.map.arena_site());
+        let terrain = self.map.clone();
+        let arena_site = self.arena.as_ref().and(terrain.arena_site());
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
@@ -568,7 +639,7 @@ impl MatchState {
         if self.map.anchor_site().is_some() {
             self.anchor.update(
                 dt,
-                self.map,
+                &self.map,
                 [&self.hero, &self.enemy]
                     .into_iter()
                     .chain(&self.other_heroes),
@@ -577,7 +648,7 @@ impl MatchState {
         }
         let wave = self.waves.tick(
             dt,
-            self.map,
+            &self.map,
             &mut [&mut self.hero, &mut self.enemy]
                 .into_iter()
                 .chain(&mut self.other_heroes)
@@ -600,7 +671,7 @@ impl MatchState {
         for tower in &mut self.towers {
             if let Some(bolt) = tower.shoot(
                 dt,
-                self.map,
+                &self.map,
                 [&self.hero, &self.enemy]
                     .into_iter()
                     .chain(&self.other_heroes),
@@ -643,7 +714,8 @@ impl MatchState {
             }
             true
         });
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
         let respawn_at = arena_site.map_or(self.time + HERO_RESPAWN_SECONDS, |site| {
             site.respawn_at(self.time)
         });
@@ -998,7 +1070,7 @@ impl MatchState {
         self.shockwaves.retain_mut(|wave| {
             wave.step(
                 dt,
-                self.map,
+                &self.map,
                 self.anchor.is_open(),
                 &mut heroes,
                 &mut self.waves.units,
@@ -1055,7 +1127,8 @@ impl MatchState {
 
     fn advance_zones(&mut self, dt: f32) {
         let bridge = self.shortcut_active();
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
             if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
@@ -1224,7 +1297,7 @@ impl MatchState {
         if self.other_heroes.is_empty() {
             let order = self.bot.decide(
                 self.time,
-                self.map,
+                &self.map,
                 self.anchor,
                 [&self.enemy, &self.hero],
                 bot::Field {
@@ -1263,7 +1336,7 @@ impl MatchState {
                 .expect("opposing team");
             let order = bot.decide(
                 self.time,
-                self.map,
+                &self.map,
                 self.anchor,
                 [hero, target],
                 bot::Field {
@@ -1327,7 +1400,8 @@ impl MatchState {
     }
 
     fn advance_bolts(&mut self, dt: f32) {
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
         let arena = self.arena.is_some();
         let shortcut_active = self.shortcut_active();
         let mut heroes = [&mut self.hero, &mut self.enemy]
@@ -1502,7 +1576,7 @@ impl MatchState {
                     .filter(|hero| hero.is_alive())
                     .map(|hero| hero.position)
             {
-                self.waves.defend_hero(self.map, damage, position);
+                self.waves.defend_hero(&self.map, damage, position);
             }
         }
     }
@@ -1536,6 +1610,7 @@ impl HeroState {
             pending_attack: None,
             ability_action: None,
             replica_cast: None,
+            cover_ride: None,
         }
     }
 

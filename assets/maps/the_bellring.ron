@@ -49,6 +49,7 @@
         (team: Gale, line: CoreGuard, lane: None, position: (43.0, 0.0, 4.5), range: 6.1),
     ],
     arena: Some((
+        moving_cover: true,
         floor_radius: 57.0,
         floor_depth: 3.2,
         tow_point: (0.0, 0.0, 0.0),

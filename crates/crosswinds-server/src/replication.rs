@@ -40,6 +40,7 @@ impl Visibility {
             last_input,
             time: sim.time,
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
+                cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
                 tickets,
                 barge: sim.arena_barge(),
                 winner: match sim.outcome {

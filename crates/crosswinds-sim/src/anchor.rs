@@ -2,7 +2,7 @@ use serde::Deserialize;
 
 use crate::{CombatBody, HeroState, SimEvent, Team, Terrain, decks::DeckSpec};
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct AnchorSite {
     pub position: [f32; 3],
     pub radius: f32,

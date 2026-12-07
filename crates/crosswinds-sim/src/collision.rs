@@ -80,7 +80,7 @@ impl TerrainQueries {
                 layer,
             );
         }
-        for cover in map.cover() {
+        for cover in map.cover().iter().filter(|_| !map.has_moving_cover()) {
             let [width, height, length] = cover.size;
             insert(
                 Vec3::from_array(cover.center),

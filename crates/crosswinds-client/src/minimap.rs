@@ -80,14 +80,6 @@ fn course(map: &Terrain) -> MapCourse {
         dot(&mut pixels, center, rim, [104, 150, 159, 255]);
         dot(&mut pixels, center, rim - 2, [48, 75, 88, 255]);
         dot(&mut pixels, center, rim * 3 / 4, [53, 84, 93, 255]);
-        for cover in map.cover() {
-            dot(
-                &mut pixels,
-                projection.point(cover.center),
-                2,
-                [93, 113, 122, 255],
-            );
-        }
     } else {
         for connection in &map.connections {
             for edge in connection.windows(2) {
@@ -311,6 +303,18 @@ fn refresh(
     let course = &map_image.courses[usize::from(arena.is_some())];
     let projection = &course.projection;
     pixels.copy_from_slice(&course.pixels);
+    if let Some(tops) = map.cover_heights() {
+        for (cover, top) in map.cover().iter().zip(tops) {
+            if top > 0.20 {
+                dot(
+                    pixels,
+                    projection.point(cover.center),
+                    2,
+                    [93, 113, 122, 255],
+                );
+            }
+        }
+    }
     let landings = arena.is_none().then(|| {
         map.shortcut_endpoints()
             .map(|point| projection.point(point.to_array()))

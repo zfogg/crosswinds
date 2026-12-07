@@ -1,20 +1,23 @@
 use std::{
     collections::HashMap,
     num::NonZeroU8,
-    sync::{LazyLock, OnceLock},
+    sync::{LazyLock, OnceLock, RwLock},
 };
 
 use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
-    collision::{GroundedBody, TerrainQueries},
+    collision::{GroundedBody, SweepHit, TerrainQueries},
     decks::DeckSpec,
-    modes::arena::ArenaSite,
+    modes::arena::{
+        ArenaSite,
+        cover::{COVER_COUNT, CoverClock},
+    },
 };
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
-    shape::Shape,
+    shape::{Ball, Capsule, Cuboid, Shape},
 };
 use serde::Deserialize;
 
@@ -26,16 +29,22 @@ const MAX_STEP_DOWN: f32 = 0.42;
 const SUPPORT_SAMPLE: f32 = 0.24;
 const DECK_CELL_SIZE: f32 = 16.0;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct TerrainBox {
     pub center: [f32; 3],
     pub size: [f32; 3],
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct RockOutcrops {
     pub profile: Vec<[f32; 3]>,
     pub placements: Vec<TerrainBox>,
+}
+
+#[derive(Debug)]
+struct MovingCover {
+    center_clearance: f32,
+    clock: RwLock<CoverClock>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +62,8 @@ pub struct Terrain {
     #[serde(skip)]
     queries: OnceLock<TerrainQueries>,
     cover: Vec<TerrainBox>,
+    #[serde(skip)]
+    moving_cover: Option<MovingCover>,
     #[serde(default)]
     pub(crate) outcrops: RockOutcrops,
     pub lanes: Vec<Lane>,
@@ -65,21 +76,21 @@ pub struct Terrain {
     arena: Option<ArenaSite>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Lane {
     pub id: String,
     pub name: String,
     pub waypoints: Vec<[f32; 3]>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CoreSite {
     pub team: Team,
     pub position: [f32; 3],
     pub hero_spawn: [f32; 3],
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct TowerSite {
     pub team: Team,
     pub line: TowerLine,
@@ -137,6 +148,120 @@ impl Terrain {
     pub fn shortcut(&self) -> &Deck {
         self.shortcut
             .get_or_init(|| Deck::from_spec(&self.anchor().shortcut))
+    }
+
+    pub(crate) fn with_moving_cover(&self, seed: u64) -> Self {
+        Self {
+            bounds: self.bounds,
+            minions_per_wave: self.minions_per_wave,
+            minion_health: self.minion_health,
+            surfaces: self.surfaces.clone(),
+            decks: OnceLock::new(),
+            deck_cells: OnceLock::new(),
+            shortcut: OnceLock::new(),
+            queries: OnceLock::new(),
+            cover: self.cover.clone(),
+            moving_cover: Some(MovingCover {
+                center_clearance: self
+                    .cover
+                    .iter()
+                    .map(|slot| (slot.center[2].abs() - slot.size[2] * 0.5).max(0.0))
+                    .min_by(f32::total_cmp)
+                    .unwrap_or(0.0),
+                clock: RwLock::new(CoverClock::new(seed, &self.cover)),
+            }),
+            outcrops: self.outcrops.clone(),
+            lanes: self.lanes.clone(),
+            connections: self.connections.clone(),
+            cores: self.cores.clone(),
+            towers: self.towers.clone(),
+            anchor: self.anchor.clone(),
+            arena: self.arena.clone(),
+        }
+    }
+
+    pub(crate) fn cover_seed(&self) -> Option<u64> {
+        Some(
+            self.moving_cover
+                .as_ref()?
+                .clock
+                .read()
+                .expect("Arena cover lock")
+                .seed,
+        )
+    }
+
+    pub(crate) fn update_cover(&self, now: f32, seed: Option<u64>) {
+        if let Some(clock) = &self.moving_cover {
+            let mut clock = clock.clock.write().expect("Arena cover lock");
+            if let Some(seed) = seed.filter(|&seed| seed != clock.seed) {
+                *clock = CoverClock::new(seed, &self.cover);
+            }
+            clock.advance(now, &self.cover);
+        }
+    }
+
+    pub fn cover_heights(&self) -> Option<[f32; COVER_COUNT]> {
+        Some(
+            self.moving_cover
+                .as_ref()?
+                .clock
+                .read()
+                .expect("Arena cover lock")
+                .tops,
+        )
+    }
+
+    pub fn cover_heights_at(&self, seconds: f32) -> Option<[f32; COVER_COUNT]> {
+        Some(
+            self.moving_cover
+                .as_ref()?
+                .clock
+                .read()
+                .expect("Arena cover lock")
+                .heights_at(&self.cover, seconds),
+        )
+    }
+
+    pub(crate) fn has_moving_cover(&self) -> bool {
+        self.moving_cover.is_some()
+    }
+
+    fn sweep_cover(
+        &self,
+        from: Vec3,
+        delta: Vec3,
+        bounds: Vec3,
+        shape: &dyn Shape,
+    ) -> Option<SweepHit> {
+        let moving = self.moving_cover.as_ref()?;
+        let end = from + delta;
+        if from.z.abs().max(end.z.abs()) + bounds.z < moving.center_clearance {
+            return None;
+        }
+        let tops = moving.clock.read().expect("Arena cover lock").tops;
+        let min = from.min(end) - bounds;
+        let max = from.max(end) + bounds;
+        self.cover
+            .iter()
+            .zip(tops)
+            .filter_map(|(slot, top)| {
+                if top <= 0.003 {
+                    return None;
+                }
+                let center = Vec3::from_array(slot.center).with_y(top * 0.5);
+                let half = Vec3::from_array(slot.size).with_y(top) * 0.5;
+                if (center + half).cmplt(min).any() || (center - half).cmpgt(max).any() {
+                    return None;
+                }
+                let box_shape = Cuboid::new(Vector::from_array(half.to_array()));
+                let hit = cast(from, delta, shape, center, &box_shape)?;
+                Some(SweepHit {
+                    fraction: hit.time_of_impact,
+                    normal: Vec3::from_array(hit.normal2.to_array()),
+                })
+            })
+            .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
     }
 
     pub fn cover(&self) -> &[TerrainBox] {
@@ -245,8 +370,13 @@ impl Terrain {
     ) -> Option<f32> {
         let from = Vec3::from_array(start);
         let delta = Vec3::from_array(end) - from;
-        self.queries()
-            .sweep_sphere(from, delta, radius, bridge_open)
+        let fixed = self
+            .queries()
+            .sweep_sphere(from, delta, radius, bridge_open);
+        let moving = self
+            .sweep_cover(from, delta, Vec3::splat(radius), &Ball::new(radius))
+            .map(|hit| hit.fraction);
+        fixed.into_iter().chain(moving).min_by(f32::total_cmp)
     }
 
     pub fn on_bridge(&self, position: Vec3) -> bool {
@@ -271,6 +401,9 @@ impl Terrain {
         speed_multiplier: f32,
         bridge_open: bool,
     ) -> Vec3 {
+        if self.has_moving_cover() && position.y > 1.001 {
+            return position;
+        }
         let Some(heading) = direction.with_y(0.0).try_normalize() else {
             return position;
         };
@@ -334,7 +467,26 @@ impl Terrain {
             if distance <= f32::EPSILON {
                 break;
             }
-            let hit = self.queries().sweep_motion(body, position, delta);
+            let mut hit = self.queries().sweep_motion(body, position, delta);
+            if self.has_moving_cover() {
+                let moving = match body {
+                    GroundedBody::Hero => self.sweep_cover(
+                        position,
+                        delta,
+                        Vec3::new(radius, radius + HERO_CAPSULE_SEGMENT * 0.5, radius),
+                        &Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, radius),
+                    ),
+                    GroundedBody::Minion => {
+                        self.sweep_cover(position, delta, Vec3::splat(radius), &Ball::new(radius))
+                    }
+                };
+                if let Some(moving) = moving.filter(|candidate| {
+                    hit.as_ref()
+                        .is_none_or(|fixed| candidate.fraction < fixed.fraction)
+                }) {
+                    hit = Some(moving);
+                }
+            }
             let Some(hit) = hit else {
                 return supported;
             };

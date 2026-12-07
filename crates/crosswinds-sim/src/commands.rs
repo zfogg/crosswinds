@@ -104,7 +104,7 @@ impl MatchState {
             *self = if self.arena.is_some() && self.map.arena_site().is_some() {
                 Self::arena_practice(self.hero.definition.id)
             } else {
-                Self::on_map(self.hero.definition.id, self.map)
+                Self::on_match_terrain(self.hero.definition.id, self.map.clone())
             };
             return true;
         }
@@ -148,14 +148,15 @@ impl MatchState {
         if self.outcome != MatchOutcome::InProgress {
             return false;
         }
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
         let bridge_open = self.anchor.is_open();
         let Some(hero) = self.hero_instance_mut(id) else {
             return false;
         };
         match command {
             MatchCommand::Move { direction } => {
-                if !hero.is_alive() {
+                if !hero.is_alive() || hero.cover_ride.is_some() {
                     return false;
                 }
                 let offset = Vec3::from_array(direction);
