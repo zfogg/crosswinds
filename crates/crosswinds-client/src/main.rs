@@ -36,6 +36,7 @@ mod minion_visual;
 mod modal;
 mod net;
 mod practice;
+mod recording;
 mod renderer;
 mod reticle;
 mod scenery;
@@ -129,7 +130,16 @@ fn main() -> AppExit {
     } else {
         Vec::new()
     };
+    let recordings = recording::Recordings::from_args(&args).unwrap_or_else(|error| error.exit());
     if args.get_flag("headless") {
+        if script.has_recording() {
+            screenshots::cli()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "recording commands require a rendered match",
+                )
+                .exit();
+        }
         let result = if local_scripts.is_empty() {
             script::run_headless(script)
         } else {
@@ -184,7 +194,7 @@ fn main() -> AppExit {
         practice::Practice,
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
-    .add_plugins(screenshots)
+    .add_plugins((screenshots, recordings))
     .add_plugins(script)
     .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
     .add_plugins(action_recording::ActionRecording);
@@ -241,7 +251,13 @@ fn main() -> AppExit {
         Update,
         (settings::select_display_mode, settings::apply_display_mode).chain(),
     )
-    .add_systems(Last, settings::flush)
+    .add_systems(
+        Last,
+        (
+            settings::flush,
+            recording::finish.after(screenshots::request_screenshot),
+        ),
+    )
     .add_systems(
         OnEnter(Screen::Playing),
         (
@@ -464,6 +480,7 @@ type TickReplay<'w> = (
 type TickAutomation<'w> = (
     Option<ResMut<'w, script::batch::LocalScripts>>,
     Option<ResMut<'w, screenshots::CapturePlan>>,
+    Option<ResMut<'w, recording::Recorder>>,
     Option<ResMut<'w, Time<Fixed>>>,
     MessageWriter<'w, AppExit>,
 );
@@ -478,7 +495,7 @@ fn tick(
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
     (mut history, mut look, mut script): TickReplay,
-    (mut batch, mut captures, mut fixed, mut exit): TickAutomation,
+    (mut batch, mut captures, mut recorder, mut fixed, mut exit): TickAutomation,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
@@ -486,6 +503,7 @@ fn tick(
     if let Some(script) = &mut script {
         script.consume_step();
     }
+    let time_before = game.0.time;
     *previous = positions(&game.0);
     let replay = history.as_mut().and_then(|history| history.next_frame());
     let replaying = history.as_ref().is_some_and(|history| history.replaying);
@@ -593,6 +611,19 @@ fn tick(
             );
         }
         game.0.step([]);
+    }
+    if game.0.time > time_before
+        && let Some(recorder) = &mut recorder
+        && recorder.after_tick(
+            time_before == 0.0,
+            replaying
+                || script.as_ref().is_some_and(|script| script.active)
+                || batch.as_ref().is_some_and(|batch| batch.pending()),
+        )
+        && let Some(fixed) = &mut fixed
+    {
+        let overstep = fixed.overstep();
+        fixed.discard_overstep(overstep);
     }
     if !replaying && let Some(history) = &mut history {
         history.observe(&game.0);

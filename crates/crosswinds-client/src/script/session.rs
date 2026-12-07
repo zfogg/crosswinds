@@ -41,6 +41,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
     let mut screens = vec![initial];
     let mut held = Vec::new();
     let mut rebind_possible = false;
+    let mut recording = false;
     for (index, (line, instruction)) in commands.iter().cloned().enumerate() {
         let invalid = |reason| format!("{line}: {reason}");
         match instruction {
@@ -55,6 +56,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
             }
             Instruction::QuitGame => {
                 screens = vec![Screen::Title];
+                recording = false;
                 held.clear();
                 rebind_possible = false;
             }
@@ -81,6 +83,21 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
                 } else if gesture == Gesture::Tap {
                     held.retain(|&key| key != button);
                 }
+            }
+            Instruction::RecordStart(_) => {
+                if recording {
+                    return Err(invalid("a recording is already running"));
+                }
+                if !screens.iter().any(|screen| screen.match_is_live()) {
+                    return Err(invalid("recording requires an active match"));
+                }
+                recording = true;
+            }
+            Instruction::RecordStop => {
+                if !recording {
+                    return Err(invalid("record stop requires an earlier record start"));
+                }
+                recording = false;
             }
             Instruction::Speed(_) if !screens.contains(&Screen::Playing) => {
                 return Err(invalid("speed requires a local Bot Match during gameplay"));

@@ -1,0 +1,191 @@
+use std::{
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::Path,
+    sync::mpsc::Receiver,
+};
+
+use mp4::{AvcConfig, MediaConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
+use openh264::{
+    OpenH264API,
+    encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod},
+    formats::{RgbSliceU8, YUVBuffer},
+};
+
+use super::{Format, RecordingSpec};
+
+pub(super) type EncodeError = Box<dyn std::error::Error>;
+
+pub(super) struct Frame {
+    pub width: u16,
+    pub height: u16,
+    pub rgb: Vec<u8>,
+}
+
+pub(super) enum Input {
+    Frame(Frame),
+    Finish,
+}
+
+pub(super) fn write_recording(
+    spec: &RecordingSpec,
+    input: Receiver<Input>,
+) -> Result<(), EncodeError> {
+    let Ok(Input::Frame(first)) = input.recv() else {
+        return Err("recording ended before the first frame".into());
+    };
+    let parent = spec
+        .path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty());
+    let parent = parent.unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut file = BufWriter::new(output.as_file_mut());
+        match spec.format {
+            Format::Gif => write_gif(&mut file, spec.fps, first, input)?,
+            Format::Mp4 => write_mp4(&mut file, spec.fps, first, input)?,
+        }
+        file.flush()?;
+    }
+    output.persist_noclobber(&spec.path)?;
+    Ok(())
+}
+
+fn write_gif(
+    file: &mut BufWriter<&mut File>,
+    fps: u32,
+    first: Frame,
+    input: Receiver<Input>,
+) -> Result<(), EncodeError> {
+    let size = (first.width, first.height);
+    let mut encoder = gif::Encoder::new(file, first.width, first.height, &[])?;
+    encoder.set_repeat(gif::Repeat::Infinite)?;
+    let fps = u64::from(fps);
+    each_frame(first, input, size, |frame, index| {
+        let mut frame = gif::Frame::from_rgb_speed(size.0, size.1, &frame.rgb, 10);
+        frame.delay = (((index + 1) * 100 / fps) - (index * 100 / fps)) as u16;
+        encoder.write_frame(&frame)?;
+        Ok(())
+    })?;
+    encoder.into_inner()?;
+    Ok(())
+}
+
+fn write_mp4(
+    file: &mut BufWriter<&mut File>,
+    fps: u32,
+    first: Frame,
+    input: Receiver<Input>,
+) -> Result<(), EncodeError> {
+    let size = (first.width, first.height);
+    // I420 uses 2x2 chroma blocks. Crop at most one pixel at each trailing edge.
+    let width = size.0 & !1;
+    let height = size.1 & !1;
+    if width < 16 || height < 16 || width > 3840 || height > 2160 {
+        return Err("MP4 frames must be between 16x16 and 3840x2160".into());
+    }
+    let config = EncoderConfig::new()
+        .skip_frames(false)
+        .max_frame_rate(FrameRate::from_hz(fps as f32))
+        .bitrate(BitRate::from_bps(8_000_000))
+        .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 2));
+    let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config)?;
+    let mut yuv = YUVBuffer::new(width.into(), height.into());
+    let mut cropped = Vec::new();
+    let mut mp4 = Mp4Writer::write_start(
+        file,
+        &Mp4Config {
+            major_brand: "isom".parse()?,
+            minor_version: 512,
+            compatible_brands: vec!["isom".parse()?, "avc1".parse()?, "mp41".parse()?],
+            timescale: fps,
+        },
+    )?;
+    each_frame(first, input, size, |frame, index| {
+        let rgb = if size == (width, height) {
+            &frame.rgb
+        } else {
+            cropped.clear();
+            for row in frame
+                .rgb
+                .chunks_exact(usize::from(size.0) * 3)
+                .take(height.into())
+            {
+                cropped.extend_from_slice(&row[..usize::from(width) * 3]);
+            }
+            &cropped
+        };
+        yuv.read_rgb8(RgbSliceU8::new(rgb, (width.into(), height.into())));
+        let encoded = encoder.encode(&yuv)?;
+        let mut sample = Vec::new();
+        let mut sps = None;
+        let mut pps = None;
+        for layer in (0..encoded.num_layers()).filter_map(|index| encoded.layer(index)) {
+            for unit_index in 0..layer.nal_count() {
+                let unit = layer.nal_unit(unit_index).ok_or("invalid H.264 NAL unit")?;
+                let nal = unit
+                    .strip_prefix(&[0, 0, 0, 1])
+                    .or_else(|| unit.strip_prefix(&[0, 0, 1]))
+                    .filter(|nal| !nal.is_empty())
+                    .ok_or("invalid H.264 start code")?;
+                match nal[0] & 0x1f {
+                    7 if index == 0 => sps = Some(nal.to_vec()),
+                    8 if index == 0 => pps = Some(nal.to_vec()),
+                    7 | 8 => {}
+                    _ => {
+                        sample.extend_from_slice(&u32::try_from(nal.len())?.to_be_bytes());
+                        sample.extend_from_slice(nal);
+                    }
+                }
+            }
+        }
+        if sample.is_empty() {
+            return Err("H.264 encoder returned an empty frame".into());
+        }
+        if index == 0 {
+            let mut track = TrackConfig::from(MediaConfig::AvcConfig(AvcConfig {
+                width,
+                height,
+                seq_param_set: sps.ok_or("missing H.264 SPS")?,
+                pic_param_set: pps.ok_or("missing H.264 PPS")?,
+            }));
+            track.timescale = fps;
+            mp4.add_track(&track)?;
+        }
+        mp4.write_sample(
+            1,
+            &Mp4Sample {
+                start_time: index,
+                duration: 1,
+                rendering_offset: 0,
+                is_sync: encoded.frame_type() == FrameType::IDR,
+                bytes: sample.into(),
+            },
+        )?;
+        Ok(())
+    })?;
+    mp4.write_end()?;
+    Ok(())
+}
+
+fn each_frame(
+    mut frame: Frame,
+    input: Receiver<Input>,
+    size: (u16, u16),
+    mut encode: impl FnMut(Frame, u64) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    let mut index = 0;
+    loop {
+        if (frame.width, frame.height) != size {
+            return Err("the window resolution changed during recording".into());
+        }
+        encode(frame, index)?;
+        index += 1;
+        match input.recv()? {
+            Input::Frame(next) => frame = next,
+            Input::Finish => return Ok(()),
+        }
+    }
+}

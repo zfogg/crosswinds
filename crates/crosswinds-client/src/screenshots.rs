@@ -60,6 +60,7 @@ impl Screenshots {
 pub(crate) fn cli() -> Command {
     let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
+        .arg(crate::recording::arg())
         .arg(
             Arg::new("invite")
                 .long("invite")
@@ -209,6 +210,10 @@ pub(crate) struct CapturePlan {
 }
 
 impl CapturePlan {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     fn path_for(&self, label: &str) -> PathBuf {
         self.directory.join(crate::capture_file::name(label, "png"))
     }
@@ -223,7 +228,7 @@ impl CapturePlan {
 }
 
 #[derive(Resource, Clone, Default)]
-struct FirstMatchFrame(Arc<OnceLock<Instant>>);
+pub(crate) struct FirstMatchFrame(Arc<OnceLock<Instant>>);
 
 impl Plugin for Screenshots {
     fn build(&self, app: &mut App) {
@@ -258,7 +263,7 @@ fn poll_print_screen(keys: Res<ButtonInput<KeyCode>>, mut plan: ResMut<CapturePl
 struct ScreenshotClipboard(Option<arboard::Clipboard>);
 
 #[derive(Component)]
-struct ScreenshotToast(Timer);
+pub(crate) struct ScreenshotToast(Timer);
 
 fn expire_toast(
     mut commands: Commands,
@@ -383,10 +388,11 @@ fn confirm_match_frame(
     }
 }
 
-fn request_screenshot(
+pub(crate) fn request_screenshot(
     mut commands: Commands,
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
+    mut recorder: Option<ResMut<crate::recording::Recorder>>,
     toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
     if let Some((deadline, entity)) = plan.script_deadline
@@ -397,6 +403,12 @@ fn request_screenshot(
         plan.script_completed = plan.script_submitted;
         plan.script_deadline = None;
         show_toast(&mut commands, &toasts, "Screenshot timed out".into());
+    }
+    if recorder
+        .as_mut()
+        .is_some_and(|recorder| recorder.submit(&mut commands))
+    {
+        return;
     }
     if plan.hotkey_requests > 0 {
         plan.hotkey_requests -= 1;
