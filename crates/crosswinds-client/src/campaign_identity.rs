@@ -331,17 +331,8 @@ impl AccountClient {
             }
             Action::SignOut => {
                 let token = token.ok_or_else(|| "Sign in to Campaign again.".to_owned())?;
-                let response = self
-                    .agent
-                    .delete(format!("{}/v1/auth/session", self.endpoint))
-                    .header("Authorization", format!("Bearer {token}"))
-                    .call()
-                    .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
-                if response.status().is_success() || response.status() == 401 {
-                    Ok(Update::SignedOut)
-                } else {
-                    Err(account_failure(response))
-                }
+                self.revoke_session(&token)?;
+                Ok(Update::SignedOut)
             }
             #[cfg(feature = "steam")]
             Action::SteamSignIn { create, claim } => self.steam_sign_in(create, claim),
@@ -368,7 +359,8 @@ impl AccountClient {
         register: bool,
     ) -> Result<Update, String> {
         let ticket = self.email_ticket(&email, &password, register)?;
-        self.exchange(ticket, claim).map(Update::SignedIn)
+        self.exchange(ticket, requested_claim(claim)?)
+            .map(Update::SignedIn)
     }
 
     fn email_ticket(&self, email: &str, password: &str, register: bool) -> Result<String, String> {
@@ -382,19 +374,11 @@ impl AccountClient {
         self.playfab(operation, data)?.ticket()
     }
 
-    fn exchange(&self, ticket: String, claim: bool) -> Result<AccountSession, String> {
-        let legacy_credential = if claim {
-            Some(
-                campaign_api::existing_credential()
-                    .map_err(|_| "Could not read the existing Campaign installation.".to_owned())?
-                    .ok_or_else(|| {
-                        "This installation has no existing Campaign credential.".to_owned()
-                    })?
-                    .to_string(),
-            )
-        } else {
-            None
-        };
+    fn exchange(
+        &self,
+        ticket: String,
+        legacy_credential: Option<String>,
+    ) -> Result<AccountSession, String> {
         let response = self
             .agent
             .post(format!("{}/v1/auth/session", self.endpoint))
@@ -405,6 +389,30 @@ impl AccountClient {
             .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
         decode(response)
     }
+
+    fn revoke_session(&self, token: &str) -> Result<(), String> {
+        let response = self
+            .agent
+            .delete(format!("{}/v1/auth/session", self.endpoint))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
+        if response.status().is_success() || response.status() == 401 {
+            Ok(())
+        } else {
+            Err(account_failure(response))
+        }
+    }
+}
+
+fn requested_claim(claim: bool) -> Result<Option<String>, String> {
+    if !claim {
+        return Ok(None);
+    }
+    let credential = campaign_api::existing_credential()
+        .map_err(|_| "Could not read the existing Campaign installation.".to_owned())?
+        .ok_or_else(|| "This installation has no existing Campaign credential.".to_owned())?;
+    Ok(Some(credential.to_string()))
 }
 
 impl PlayFabData {

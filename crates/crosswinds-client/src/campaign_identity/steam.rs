@@ -6,7 +6,7 @@ use std::{
 use serde_json::{Value, json};
 use steamworks::{AuthTicket, Client, TicketForWebApiResponse};
 
-use super::{AccountClient, ProviderFailure, Update};
+use super::{AccountClient, ProviderFailure, Update, requested_claim};
 
 const SERVICE: &str = "AzurePlayFab";
 static STEAM: Mutex<Option<Client>> = Mutex::new(None);
@@ -26,7 +26,7 @@ impl AccountClient {
             other => other.map_err(steam_failure)?,
         };
         let ticket = data.ticket()?;
-        let session = self.exchange(ticket.clone(), claim)?;
+        let session = self.exchange(ticket.clone(), requested_claim(claim)?)?;
         Ok(Update::SteamSignedIn(session, ticket))
     }
 
@@ -37,10 +37,26 @@ impl AccountClient {
         claim: bool,
     ) -> Result<Update, String> {
         let ticket = self.email_ticket(email, password, false)?;
-        let steam = WebTicket::request()?;
-        self.provider_request("LinkSteamAccount", link_body(&steam.encoded), Some(&ticket))
-            .map_err(steam_failure)?;
-        self.exchange(ticket, claim).map(Update::SignedIn)
+        self.link_verified_steam_account(ticket, requested_claim(claim)?, |ticket| {
+            let steam = WebTicket::request()?;
+            self.provider_request("LinkSteamAccount", link_body(&steam.encoded), Some(ticket))
+                .map(|_| ())
+                .map_err(steam_failure)
+        })
+    }
+
+    fn link_verified_steam_account(
+        &self,
+        ticket: String,
+        legacy_credential: Option<String>,
+        link: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<Update, String> {
+        let session = self.exchange(ticket.clone(), legacy_credential)?;
+        if let Err(error) = link(&ticket) {
+            let _ = self.revoke_session(&session.access_token);
+            return Err(error);
+        }
+        Ok(Update::SignedIn(session))
     }
 
     pub(super) fn add_standalone(
@@ -172,6 +188,152 @@ fn encode_ticket(bytes: &[u8], length: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn matchmaker(
+        replies: Vec<(&'static str, Value)>,
+    ) -> (AccountClient, thread::JoinHandle<Vec<(String, Value)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in replies {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let (mut socket, _) = loop {
+                    match listener.accept() {
+                        Ok(connection) => break connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(Instant::now() < deadline, "expected a matchmaker request");
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(error) => panic!("matchmaker test socket: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line);
+                }
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                requests.push((
+                    headers,
+                    serde_json::from_slice(&request).unwrap_or(Value::Null),
+                ));
+                let body = if status == "204 No Content" {
+                    String::new()
+                } else {
+                    body.to_string()
+                };
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            requests
+        });
+        (
+            AccountClient {
+                title: "TEST".into(),
+                endpoint,
+                agent: ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(2)))
+                    .http_status_as_error(false)
+                    .build()
+                    .into(),
+            },
+            server,
+        )
+    }
+
+    fn session_response() -> Value {
+        json!({
+            "access_token": "fixture-session", "expires_at": "2026-12-06T12:00:00Z",
+            "player": {
+                "player_id": "fixture-player", "display_name": "Gale",
+                "public_tag": "000042", "handle": "Gale#000042",
+            },
+        })
+    }
+
+    #[test]
+    fn rejected_crosswinds_claim_does_not_link_the_steam_account() {
+        let (client, server) = matchmaker(vec![(
+            "409 Conflict",
+            json!({
+                "code": "claim_conflict", "message": "This installation cannot be linked.",
+            }),
+        )]);
+        let result = client.link_verified_steam_account(
+            "provider-session".into(),
+            Some("fixture-installation".into()),
+            |_| panic!("linking must follow a successful Crosswinds exchange"),
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some("This installation cannot be linked.")
+        );
+        let requests = server.join().unwrap();
+        assert!(requests[0].0.starts_with("POST /v1/auth/session "));
+        assert_eq!(
+            requests[0].1,
+            json!({
+                "playfab_session_ticket": "provider-session",
+                "legacy_credential": "fixture-installation",
+            })
+        );
+    }
+
+    #[test]
+    fn linking_returns_the_verified_session_or_revokes_it_on_failure() {
+        let (client, server) = matchmaker(vec![("200 OK", session_response())]);
+        let result = client
+            .link_verified_steam_account("provider-session".into(), None, |ticket| {
+                assert_eq!(ticket, "provider-session");
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            matches!(result, Update::SignedIn(session) if session.player.handle == "Gale#000042")
+        );
+        server.join().unwrap();
+
+        let (client, server) = matchmaker(vec![
+            ("200 OK", session_response()),
+            ("204 No Content", Value::Null),
+        ]);
+        let result = client.link_verified_steam_account("provider-session".into(), None, |_| {
+            Err("Steam link failed".into())
+        });
+        assert_eq!(result.err().as_deref(), Some("Steam link failed"));
+        let requests = server.join().unwrap();
+        assert!(requests[1].0.starts_with("DELETE /v1/auth/session "));
+        assert!(
+            requests[1]
+                .0
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-session")
+        );
+    }
 
     #[test]
     fn steam_ticket_hex_preserves_leading_zeroes_and_ignores_the_unused_buffer() {
