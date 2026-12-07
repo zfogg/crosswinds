@@ -618,6 +618,8 @@ struct GameSession<'w> {
     player_input: ResMut<'w, PlayerInput>,
     shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
     online: Option<Res<'w, crate::net::Online>>,
+    captures: Option<ResMut<'w, screenshots::CapturePlan>>,
+    recorder: Option<ResMut<'w, crate::recording::Recorder>>,
 }
 
 fn play_script(
@@ -626,8 +628,6 @@ fn play_script(
     mut session: GameSession,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
-    mut captures: Option<ResMut<screenshots::CapturePlan>>,
-    mut recorder: Option<ResMut<crate::recording::Recorder>>,
     mut fixed: ResMut<Time<Fixed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
@@ -670,7 +670,8 @@ fn play_script(
         script.end_batch(&mut fixed, on_tick);
         return;
     }
-    if captures
+    if session
+        .captures
         .as_deref()
         .is_some_and(screenshots::CapturePlan::script_captures_pending)
     {
@@ -682,7 +683,8 @@ fn play_script(
         return;
     }
     script.exit_capture_deadline = None;
-    if recorder
+    if session
+        .recorder
         .as_ref()
         .is_some_and(|recorder| recorder.waiting_for_frame())
     {
@@ -854,13 +856,13 @@ fn play_script(
             }
         }
         Some(Instruction::Screenshot) => {
-            if let Some(captures) = captures.as_deref_mut() {
+            if let Some(captures) = session.captures.as_deref_mut() {
                 captures.request_from_script();
             }
             script.end_batch(&mut fixed, on_tick);
         }
         Some(Instruction::RecordStart(spec)) => {
-            let result = match (recorder.as_deref_mut(), captures.as_deref()) {
+            let result = match (session.recorder.as_deref_mut(), session.captures.as_deref()) {
                 (Some(recorder), Some(captures)) if screen.get().match_is_live() => {
                     recorder.start_script(spec, captures.directory())
                 }
@@ -872,7 +874,7 @@ fn play_script(
             script.end_batch(&mut fixed, on_tick);
         }
         Some(Instruction::RecordStop) => {
-            if let Some(recorder) = &mut recorder
+            if let Some(recorder) = &mut session.recorder
                 && let Err(error) = recorder.stop()
             {
                 script.fail(session.game.0.time, error);

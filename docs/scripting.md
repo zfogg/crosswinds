@@ -244,7 +244,7 @@ quit: crosswinds
 
 Script filenames are relative to the screenshot directory unless they are absolute. Use `--screenshot-dir` to choose that directory and double quotes around script filenames with spaces. Only one clip can be active at a time. Script commands work in single-player local scripts. The timed flag also works alongside a local seat batch. Recording needs a renderer and is available in local matches.
 
-GIFs loop at 20 FPS by default. MP4s use silent H.264 at 30 FPS by default. A script can override the FPS with a divisor of 60, up to 30 for GIF or 60 for MP4. A clip's duration is rounded to whole output frames. Keep the window resolution fixed during capture. MP4 crops the right or bottom edge by one pixel when needed for even dimensions. The client encodes both formats directly and publishes the file once it has finished writing it. Choose a fresh filename for each clip.
+GIFs loop at 20 FPS by default. MP4s use silent H.264 at 30 FPS by default. A script can override the FPS with a divisor of 60, up to 30 for GIF or 60 for MP4. A clip's duration is rounded to whole output frames. Keep the window resolution fixed during capture. MP4 supports up to 3840 × 2160 and crops the right or bottom edge by one pixel when needed for even dimensions. Game time waits when the renderer or encoder falls behind. The client encodes both formats directly and publishes the file once it has finished writing it. Choose a fresh filename for each clip.
 
 ## Troubleshooting
 
