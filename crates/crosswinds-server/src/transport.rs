@@ -94,8 +94,16 @@ pub fn serve(config: Config) -> io::Result<()> {
                 let _context = startup.context().attach();
                 bevy_log::info!(target: "crosswinds.telemetry", outcome = "ready", "Campaign room ready");
             }
+            let running = startup.context();
             startup.finish("ready", None);
             app.run();
+            Operation::at(
+                "room.stop",
+                SpanKind::Internal,
+                &running,
+                std::time::SystemTime::now(),
+            )
+            .finish("stopped", None);
             Ok(())
         }
         Err(error) => {
