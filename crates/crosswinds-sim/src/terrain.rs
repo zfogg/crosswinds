@@ -317,7 +317,14 @@ impl Terrain {
             0.0,
             self.bounds[1] * 0.5 - radius,
         );
-        let clip = |point: Vec3| point.with_y(0.0).clamp(-limit, limit);
+        let clip = |point: Vec3| {
+            let point = point.with_y(0.0);
+            if self.arena.is_some() {
+                point
+            } else {
+                point.clamp(-limit, limit)
+            }
+        };
         let mut position = start;
         let mut target = clip(start + step);
         for _ in 0..if slide { 3 } else { 1 } {
