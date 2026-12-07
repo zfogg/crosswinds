@@ -53,12 +53,19 @@ to save both settings to the checkout's ignored `.env`. The updater defaults to
 item, vault, secret reference, or output file. Load the key into the matchmaker
 process environment when you start it.
 
-The matchmaker expects account sessions by default. During a staged deployment,
-run it with `--allow-legacy-credentials` to let older clients into the queue while
-players move to accounts. Turn that flag off at cutover. Players can still claim
-their original profile after cutover while its installation credential is
-retained. Private room invitations and offline Bot Match work without a Campaign
-account.
+The matchmaker requires both PlayFab settings at startup by default. During a
+staged deployment, run it with `--allow-legacy-credentials` to let older clients
+into the queue while players move to accounts. Turn the flag off at cutover.
+Players can still claim their original profile after cutover while its
+installation credential is retained. Private room invitations and offline Bot
+Match work without a Campaign account.
+
+For local Campaign development without PlayFab or Steam, build the matchmaker
+without `--release` and pass `--allow-legacy-credentials` to `serve`. Leave
+both PlayFab variables unset in the matchmaker process and leave
+`CROSSWINDS_PLAYFAB_TITLE_ID` unset in the desktop client. The client queues
+with its installation credential. A release matchmaker always requires the
+PlayFab settings, even with the flag.
 
 ### Standalone sign-in smoke test
 

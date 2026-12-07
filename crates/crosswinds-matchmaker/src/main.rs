@@ -88,12 +88,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             playfab_title_id,
             allow_legacy_credentials,
         } => {
+            let playfab_secret_key = match std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY") {
+                Ok(secret) => Some(secret),
+                Err(std::env::VarError::NotPresent) => None,
+                Err(std::env::VarError::NotUnicode(_)) => {
+                    return Err("CROSSWINDS_PLAYFAB_SECRET_KEY must be valid Unicode".into());
+                }
+            };
+            if playfab_title_id.is_none() && playfab_secret_key.is_none() {
+                if !cfg!(debug_assertions) {
+                    return Err("Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_PLAYFAB_SECRET_KEY. Running without PlayFab requires a debug build.".into());
+                }
+                if !allow_legacy_credentials {
+                    return Err("Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_PLAYFAB_SECRET_KEY, or pass --allow-legacy-credentials for local development".into());
+                }
+            }
+            let playfab = auth_api::PlayFabVerifier::new(playfab_title_id, playfab_secret_key)?;
             let regions: Vec<Region> = serde_json::from_slice(&std::fs::read(regions)?)?;
             validate_regions(&regions)?;
-            let playfab = auth_api::PlayFabVerifier::new(
-                playfab_title_id,
-                std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY").ok(),
-            )?;
             let pool = PgPoolOptions::new()
                 .max_connections(12)
                 .connect(&database_url)
