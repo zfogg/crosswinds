@@ -3,10 +3,17 @@ use crate::{
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
     settings::{ClientSettings, DisplayMode, PlayerSettings},
+    ui_style as style,
 };
-use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
+    a11y::AccessibilityNode,
+    picking::{Pickable, hover::Hovered},
     prelude::*,
+    ui::Pressed,
+    ui_widgets::{
+        Button, Slider, SliderPrecision, SliderStep, SliderThumb, SliderValue, TrackClick,
+        ValueChange,
+    },
     window::{Monitor, PrimaryMonitor},
 };
 
@@ -57,6 +64,7 @@ enum Label {
     Binding(Control),
     Resolution,
     Preference(Preference),
+    MinimapOpacity,
     SaveStatus,
 }
 
@@ -192,7 +200,98 @@ fn adjustment(parent: &mut ChildSpawnerCommands, label: Label, down: Action, up:
         });
 }
 
-fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
+fn opacity_slider(parent: &mut ChildSpawnerCommands, value: f32) {
+    const THUMB: f32 = 14.0;
+    parent
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(12.0),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                Label::MinimapOpacity,
+                Text::default(),
+                font(14.0),
+                Node {
+                    width: Val::Px(158.0),
+                    ..default()
+                },
+            ));
+            let mut slider = row.spawn((
+                Slider {
+                    track_click: TrackClick::Snap,
+                    ..default()
+                },
+                SliderValue(value),
+                SliderStep(0.05),
+                SliderPrecision(2),
+                Node {
+                    height: Val::Px(30.0),
+                    flex_grow: 1.0,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+            ));
+            slider.observe(update_opacity).with_children(|slider| {
+                slider.spawn((
+                    Pickable::IGNORE,
+                    BackgroundColor(style::RULE),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(4.0),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                ));
+                slider
+                    .spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: Val::Px(THUMB),
+                            left: Val::ZERO,
+                            height: Val::Px(THUMB),
+                            ..default()
+                        },
+                    ))
+                    .with_child((
+                        SliderThumb,
+                        BackgroundColor(style::PINK),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Percent(value * 100.0),
+                            width: Val::Px(THUMB),
+                            height: Val::Px(THUMB),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                    ));
+            });
+            slider.queue(|mut entity: EntityWorldMut| {
+                if let Some(mut node) = entity.get_mut::<AccessibilityNode>() {
+                    node.set_label("Minimap opacity");
+                }
+            });
+        });
+}
+
+fn update_opacity(
+    event: On<ValueChange<f32>>,
+    mut settings: ResMut<ClientSettings>,
+    mut commands: Commands,
+    mut thumb: Single<&mut Node, With<SliderThumb>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
+) {
+    if crate::view_transition::accepts_input(transition) {
+        settings.change(|values| values.minimap_opacity = event.value);
+        let opacity = settings.values().minimap_opacity;
+        commands.entity(event.source).insert(SliderValue(opacity));
+        thumb.left = Val::Percent(opacity * 100.0);
+    }
+}
+
+fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<ClientSettings>) {
     *page = SettingsPage::default();
     modal::spawn(&mut commands, SettingsOverlay, 576.0, |panel| {
         panel.spawn((Text::new("Settings"), font(25.0)));
@@ -241,6 +340,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>) {
                 );
                 Preference::Vsync.show(form);
                 Preference::UiScale.show(form);
+                opacity_slider(form, settings.values().minimap_opacity);
                 Preference::ReducedMotion.show(form);
             });
         panel
@@ -452,6 +552,9 @@ fn refresh(
                 values.window_height
             ),
             Label::Preference(preference) => preference.text(values),
+            Label::MinimapOpacity => {
+                format!("Minimap opacity   {:.0}%", values.minimap_opacity * 100.0)
+            }
             Label::SaveStatus => {
                 let display = if settings.save_failed() {
                     Display::Flex
