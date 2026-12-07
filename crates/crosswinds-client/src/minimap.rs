@@ -9,7 +9,7 @@ use crosswinds_protocol::PingKind;
 use crosswinds_sim::{AnchorState, Team, Terrain};
 
 use crate::{
-    CameraRig, Game, MatchHud, menu::LiveMatch, present_camera, script::ScriptSeats,
+    CameraRig, Game, MatchHud, menu::LiveMatch, present_camera, role_camera::CameraView,
     settings::ClientSettings, team_hud::TeamSignals, ui_style as style,
 };
 
@@ -217,7 +217,7 @@ fn refresh(
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
     camera: Single<(&Transform, &Projection), With<CameraRig>>,
-    seats: Option<Res<ScriptSeats>>,
+    view: CameraView,
     mut prior_cone: Local<Option<(Vec2, f32)>>,
 ) {
     label.set_if_neq(Text::new(match game.0.anchor {
@@ -231,9 +231,7 @@ fn refresh(
     }));
     let (transform, lens) = *camera;
     let cone = if game.0.hero.health > 0.0
-        && seats
-            .as_ref()
-            .is_none_or(|seats| seats.viewed(&game.0).instance == game.0.hero.instance)
+        && view.subject(&game.0).instance == game.0.hero.instance
         && let Projection::Perspective(lens) = lens
     {
         let forward = transform.forward().xz();
