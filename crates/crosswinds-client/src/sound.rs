@@ -113,7 +113,7 @@ pub(crate) fn play(
                     let distance = (death.position - game.0.hero.position).length();
                     (8, 0.32 * (1.0 - distance / 16.0).max(0.0))
                 }
-                Combatant::Tower { .. } => continue,
+                Combatant::Tower { .. } | Combatant::Barge { .. } => continue,
             },
             SimEvent::MinionStrike {
                 position, landed, ..

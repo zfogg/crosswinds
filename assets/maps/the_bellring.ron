@@ -62,6 +62,14 @@
         passive_xp_per_second: 8.0,
         first_bridge_open: 32.0,
         bridge_warning: 6.0,
-        tickets: (starting_tickets: 250, hero_cost: 5, minion_cost: 1, gate_cost: 2),
+        tickets: (starting_tickets: 250, hero_cost: 5, minion_cost: 1, gate_cost: 2, barge_cost: 18),
+        barge: Some((
+            first_offer: 110.0,
+            interval: 105.0,
+            tow_seconds: 4.0,
+            escort_radius: 4.5,
+            speed: 1.35,
+            health: 430.0,
+        )),
     )),
 )

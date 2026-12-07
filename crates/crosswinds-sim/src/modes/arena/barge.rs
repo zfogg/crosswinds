@@ -1,0 +1,228 @@
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::{CombatBody, Combatant, HeroState, Hurtbox, Team, Terrain};
+
+use super::{ArenaScoreEvent, ArenaSite};
+
+pub const BARGE_RADIUS: f32 = 1.0;
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BargeRules {
+    pub first_offer: f32,
+    pub interval: f32,
+    pub tow_seconds: f32,
+    pub escort_radius: f32,
+    pub speed: f32,
+    pub health: f32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum BargeStatus {
+    Waiting {
+        remaining: f32,
+    },
+    Available {
+        claiming: Option<Team>,
+        progress: f32,
+        contested: bool,
+    },
+    UnderTow {
+        id: u32,
+        team: Team,
+        position: [f32; 3],
+        facing: [f32; 3],
+        health: f32,
+        max_health: f32,
+        escorted: bool,
+        contested: bool,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct Barge {
+    pub(crate) id: u32,
+    pub(crate) team: Team,
+    pub(crate) position: Vec3,
+    pub(crate) max_health: f32,
+    facing: Vec3,
+    health: f32,
+}
+
+impl CombatBody for Barge {
+    fn combatant(&self) -> Combatant {
+        Combatant::Barge {
+            id: self.id,
+            team: self.team,
+        }
+    }
+
+    fn facing(&self) -> Vec3 {
+        self.facing
+    }
+
+    fn hurtbox(&self) -> Hurtbox {
+        Hurtbox {
+            position: self.position,
+            radius: BARGE_RADIUS,
+            team: self.team,
+        }
+    }
+
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn is_alive(&self) -> bool {
+        self.health > 0.0
+    }
+
+    fn take_damage(&mut self, amount: f32) -> f32 {
+        let dealt = self.health.min(amount);
+        self.health -= dealt;
+        dealt
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BargeObjective {
+    pub(crate) body: Option<Barge>,
+    next_offer: f32,
+    available_since: Option<f32>,
+    underway_since: Option<f32>,
+    claiming: Option<Team>,
+    tow_progress: f32,
+    contested: bool,
+    escorted: bool,
+    next_id: u32,
+}
+
+impl BargeObjective {
+    pub(crate) fn new(rules: BargeRules) -> Self {
+        Self {
+            body: None,
+            next_offer: rules.first_offer,
+            available_since: None,
+            underway_since: None,
+            claiming: None,
+            tow_progress: 0.0,
+            contested: false,
+            escorted: false,
+            next_id: 0,
+        }
+    }
+
+    pub(crate) fn view(&self, now: f32, rules: BargeRules) -> BargeStatus {
+        if let Some(body) = &self.body {
+            return BargeStatus::UnderTow {
+                id: body.id,
+                team: body.team,
+                position: body.position.to_array(),
+                facing: body.facing.to_array(),
+                health: body.health,
+                max_health: body.max_health,
+                escorted: self.escorted,
+                contested: self.contested,
+            };
+        }
+        if self.available_since.is_some() {
+            return BargeStatus::Available {
+                claiming: self.claiming,
+                progress: self.tow_progress / rules.tow_seconds,
+                contested: self.contested,
+            };
+        }
+        BargeStatus::Waiting {
+            remaining: (self.next_offer - now).max(0.0),
+        }
+    }
+
+    pub(crate) fn tick<'a>(
+        &mut self,
+        now: f32,
+        dt: f32,
+        map: &Terrain,
+        site: &ArenaSite,
+        heroes: impl IntoIterator<Item = &'a HeroState>,
+    ) -> Option<ArenaScoreEvent> {
+        let rules = site.barge?;
+        let center = Vec3::from_array(map.anchor().position) + Vec3::Y * BARGE_RADIUS;
+        let position = self.body.as_ref().map_or(center, |body| body.position);
+        let mut occupants = [false; 2];
+        for hero in heroes.into_iter().filter(|hero| {
+            hero.is_alive()
+                && hero.position.distance_squared(position) <= rules.escort_radius.powi(2)
+        }) {
+            occupants[usize::from(hero.team == Team::Gale)] = true;
+        }
+        self.contested = occupants == [true, true];
+        if let Some(body) = &mut self.body {
+            let expired = self
+                .underway_since
+                .is_some_and(|started| now - started >= rules.interval);
+            if !body.is_alive() || expired {
+                self.body = None;
+                self.underway_since = None;
+                return None;
+            }
+            self.escorted = occupants[usize::from(body.team == Team::Gale)];
+            if self.escorted && !self.contested {
+                let gate = site.gate(body.team.opponent()) + Vec3::Y * BARGE_RADIUS;
+                body.position += (gate - body.position).clamp_length_max(rules.speed * dt);
+                if site.at_gate(body.team.opponent(), body.position - Vec3::Y * BARGE_RADIUS) {
+                    let event = ArenaScoreEvent::BargeAtGate {
+                        id: body.id,
+                        team: body.team,
+                    };
+                    self.body = None;
+                    self.underway_since = None;
+                    return Some(event);
+                }
+            }
+            return None;
+        }
+
+        if self.available_since.is_none() && now >= self.next_offer {
+            self.available_since = Some(now);
+            self.next_offer += rules.interval;
+        }
+        let offered = self.available_since?;
+        if now - offered >= rules.interval {
+            self.available_since = None;
+            self.claiming = None;
+            self.tow_progress = 0.0;
+            return None;
+        }
+        let team = match occupants {
+            [true, false] => Some(Team::Tide),
+            [false, true] => Some(Team::Gale),
+            _ => None,
+        };
+        if team != self.claiming {
+            self.claiming = team;
+            self.tow_progress = 0.0;
+        }
+        let team = team?;
+        self.tow_progress += dt.min((now - offered).max(0.0));
+        if self.tow_progress >= rules.tow_seconds {
+            self.body = Some(Barge {
+                id: self.next_id,
+                team,
+                position: center,
+                max_health: rules.health,
+                facing: (site.gate(team.opponent()) - center)
+                    .with_y(0.0)
+                    .normalize(),
+                health: rules.health,
+            });
+            self.escorted = true;
+            self.next_id += 1;
+            self.underway_since = Some(now);
+            self.available_since = None;
+            self.claiming = None;
+            self.tow_progress = 0.0;
+        }
+        None
+    }
+}

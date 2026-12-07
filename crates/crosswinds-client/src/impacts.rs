@@ -52,6 +52,7 @@ fn spawn(mut commands: Commands, game: Res<Game>, fixed: Res<Time<Fixed>>) {
             Combatant::Minion { .. } => 0.48,
             Combatant::Hero { .. } => 1.16,
             Combatant::Tower { .. } => 0.9,
+            Combatant::Barge { .. } => 0.2,
         };
         let value = if hit.amount > 0.0 {
             format!("{:.0}", hit.amount.max(1.0))

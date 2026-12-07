@@ -46,7 +46,7 @@ impl HeroState {
             .map(|victim| match victim {
                 Combatant::Hero { .. } => 75.0,
                 Combatant::Minion { .. } => 24.0,
-                Combatant::Tower { .. } => 0.0,
+                Combatant::Tower { .. } | Combatant::Barge { .. } => 0.0,
             })
             .sum()
     }

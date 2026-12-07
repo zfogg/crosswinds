@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AnchorSite, AnchorState, Combatant, Death, MatchOutcome, Team};
 
+mod barge;
+pub use barge::{BARGE_RADIUS, BargeRules, BargeStatus};
+pub(crate) use barge::{Barge, BargeObjective};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArenaSite {
@@ -19,6 +23,7 @@ pub struct ArenaSite {
     first_bridge_open: f32,
     pub bridge_warning: f32,
     pub tickets: ArenaTuning,
+    pub barge: Option<BargeRules>,
 }
 
 impl ArenaSite {
@@ -62,6 +67,7 @@ pub struct ArenaTuning {
     pub hero_cost: u16,
     pub minion_cost: u16,
     pub gate_cost: u16,
+    pub barge_cost: u16,
 }
 
 impl Default for ArenaTuning {
@@ -71,6 +77,7 @@ impl Default for ArenaTuning {
             hero_cost: 5,
             minion_cost: 1,
             gate_cost: 2,
+            barge_cost: 18,
         }
     }
 }
@@ -86,6 +93,7 @@ pub struct ArenaTickets {
 pub enum ArenaScoreEvent {
     Defeat(Death),
     MinionAtGate { id: u32, team: Team },
+    BargeAtGate { id: u32, team: Team },
 }
 
 #[derive(Debug)]
@@ -94,6 +102,7 @@ pub struct ArenaScore {
     tickets: ArenaTickets,
     outcome: MatchOutcome,
     retired_minions: HashSet<u32>,
+    retired_barges: HashSet<u32>,
 }
 
 impl ArenaScore {
@@ -108,6 +117,7 @@ impl ArenaScore {
             },
             outcome: MatchOutcome::InProgress,
             retired_minions: HashSet::new(),
+            retired_barges: HashSet::new(),
         }
     }
 
@@ -140,10 +150,18 @@ impl ArenaScore {
                         }
                         (team, self.tuning.minion_cost, false)
                     }
+                    Combatant::Barge { id, .. } => {
+                        self.retired_barges.insert(id);
+                        continue;
+                    }
                     _ => continue,
                 },
                 ArenaScoreEvent::MinionAtGate { id, team } => {
-                    arrivals.push((id, team));
+                    arrivals.push((id, team, false));
+                    continue;
+                }
+                ArenaScoreEvent::BargeAtGate { id, team } => {
+                    arrivals.push((id, team, true));
                     continue;
                 }
             };
@@ -151,10 +169,15 @@ impl ArenaScore {
             losses[index] = losses[index].saturating_add(loss);
             decisive[index] |= ends_sudden_death;
         }
-        for (id, team) in arrivals {
-            if self.retired_minions.insert(id) {
+        for (id, team, barge) in arrivals {
+            let (retired, cost) = if barge {
+                (&mut self.retired_barges, self.tuning.barge_cost)
+            } else {
+                (&mut self.retired_minions, self.tuning.gate_cost)
+            };
+            if retired.insert(id) {
                 let opponent = usize::from(team.opponent() == Team::Gale);
-                losses[opponent] = losses[opponent].saturating_add(self.tuning.gate_cost);
+                losses[opponent] = losses[opponent].saturating_add(cost);
                 decisive[opponent] = true;
             }
         }

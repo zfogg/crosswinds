@@ -3,9 +3,9 @@ mod common;
 use std::num::NonZeroU16;
 
 use crosswinds_sim::{
-    AnchorState, Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome,
-    MatchState, SimEvent, Team,
-    modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning},
+    AnchorState, Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchCommand,
+    MatchOutcome, MatchState, SimEvent, Team,
+    modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning, BargeStatus},
 };
 use glam::Vec3;
 
@@ -257,4 +257,94 @@ fn a_closed_bellring_bridge_keeps_its_crossing_support_for_heroes_already_on_it(
         landing.x >= 10.0 && !map.on_bridge(landing),
         "landing={landing:?}"
     );
+}
+
+#[test]
+fn barge_contests_and_escort_changes_are_independent_of_bridge_openings() {
+    let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+    game.hero.position = Vec3::Y;
+    game.enemy.position = Vec3::Y + Vec3::Z * 2.0;
+    game.tick(110.0);
+    assert_eq!(
+        game.arena_barge(),
+        Some(BargeStatus::Available {
+            claiming: None,
+            progress: 0.0,
+            contested: true
+        })
+    );
+    game.enemy.position = game.terrain().hero_spawn(Team::Gale);
+    game.tick(4.0);
+    let Some(BargeStatus::UnderTow {
+        position,
+        team: Team::Tide,
+        ..
+    }) = game.arena_barge()
+    else {
+        panic!("Tide failed to take the barge");
+    };
+    game.hero.position = game.terrain().hero_spawn(Team::Tide);
+    game.tick(1.0);
+    assert!(matches!(game.arena_barge(), Some(BargeStatus::UnderTow {
+        position: current, escorted: false, ..
+    }) if current == position));
+    game.hero.position = Vec3::Y;
+    game.enemy.position = Vec3::Y + Vec3::Z * 2.0;
+    game.tick(1.0);
+    assert!(matches!(game.arena_barge(), Some(BargeStatus::UnderTow {
+        position: current, escorted: true, contested: true, ..
+    }) if current == position));
+    game.enemy.position = game.terrain().hero_spawn(Team::Gale);
+    let before = game.arena_tickets().unwrap().gale;
+    for _ in 0..32 {
+        let Some(BargeStatus::UnderTow { position, .. }) = game.arena_barge() else {
+            break;
+        };
+        game.hero.position = Vec3::from_array(position) + Vec3::Z;
+        game.tick(0.5);
+    }
+    assert!(matches!(
+        game.arena_barge(),
+        Some(BargeStatus::Waiting { .. })
+    ));
+    assert_eq!(game.arena_tickets().unwrap().gale, before - 18);
+    game.tick(0.1);
+    assert_eq!(game.arena_tickets().unwrap().gale, before - 18);
+}
+
+#[test]
+fn enemies_can_destroy_the_barge_with_standard_projectiles() {
+    let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+    game.hero.position = Vec3::Y;
+    game.tick(110.0);
+    game.tick(4.0);
+    let Some(BargeStatus::UnderTow { id, position, .. }) = game.arena_barge() else {
+        panic!("missing barge");
+    };
+    game.hero.position = game.terrain().hero_spawn(Team::Tide);
+    game.enemy.position = Vec3::new(0.0, 1.0, 3.0);
+    let attacker = game.enemy.instance;
+    let before = game.arena_tickets().unwrap().gale;
+    let destroyed = (0..900).any(|_| {
+        game.step_campaign([
+            (attacker, MatchCommand::AimAt { point: position }),
+            (attacker, MatchCommand::BasicAttack),
+        ]);
+        game.events.iter().any(|event| match event {
+            SimEvent::Death(death) => {
+                death.victim
+                    == (Combatant::Barge {
+                        team: Team::Tide,
+                        id,
+                    })
+            }
+            _ => false,
+        })
+    });
+    assert!(destroyed);
+    assert!(!matches!(
+        game.arena_barge(),
+        Some(BargeStatus::UnderTow { .. })
+    ));
+    assert_eq!(game.arena_tickets().unwrap().gale, before);
 }

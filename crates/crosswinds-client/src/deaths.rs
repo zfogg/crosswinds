@@ -129,6 +129,7 @@ fn name(combatant: Combatant) -> String {
         }
         Combatant::Minion { id, .. } => format!("{team} minion {}", id + 1),
         Combatant::Tower { .. } => format!("{team} tower"),
+        Combatant::Barge { .. } => format!("{team} barge"),
     }
 }
 

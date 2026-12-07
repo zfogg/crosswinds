@@ -437,6 +437,7 @@ fn target_health(
         TargetKind::Tower(TowerLine::Middle) => "Middle tower",
         TargetKind::Tower(TowerLine::Inner) => "Inner tower",
         TargetKind::Tower(TowerLine::CoreGuard) => "Core guard",
+        TargetKind::Barge => "Anchor barge",
         TargetKind::Core { protected: true } => "Core / Shielded",
         TargetKind::Core { protected: false } => "Core",
     };

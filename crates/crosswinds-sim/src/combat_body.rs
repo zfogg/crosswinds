@@ -17,6 +17,10 @@ pub enum Combatant {
         team: Team,
         id: u32,
     },
+    Barge {
+        team: Team,
+        id: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +50,10 @@ impl AttackResolution {
 impl Combatant {
     pub fn team(self) -> Team {
         match self {
-            Self::Hero { team, .. } | Self::Minion { team, .. } | Self::Tower { team, .. } => team,
+            Self::Hero { team, .. }
+            | Self::Minion { team, .. }
+            | Self::Tower { team, .. }
+            | Self::Barge { team, .. } => team,
         }
     }
 }

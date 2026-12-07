@@ -3,7 +3,7 @@ use glam::Vec3;
 use crate::{
     AbilityId, AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, MINION_MODEL_LIFT, Minion,
     TOWER_RADIUS, TeamRole, Terrain, Tower, TowerLine,
-    modes::arena::ArenaSite,
+    modes::arena::BargeStatus,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -24,6 +24,12 @@ pub(crate) enum Order {
     Wait,
 }
 
+pub(crate) struct Field<'a> {
+    pub minions: &'a [Minion],
+    pub towers: &'a [Tower],
+    pub barge: Option<BargeStatus>,
+}
+
 impl Bot {
     pub(crate) fn planned_points(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.navigation.planned_points()
@@ -35,8 +41,11 @@ impl Bot {
         map: &Terrain,
         anchor: AnchorState,
         [bot, player]: [&HeroState; 2],
-        minions: &[Minion],
-        towers: &[Tower],
+        Field {
+            minions,
+            towers,
+            barge,
+        }: Field<'_>,
     ) -> Order {
         let previous = self
             .player_sample
@@ -63,8 +72,8 @@ impl Bot {
                     .heading(map, bot.position, home, anchor.is_open()),
             );
         }
-        if let Some(site) = map.arena_site() {
-            return self.arena_order(time, map, site, anchor, [bot, player], minions);
+        if map.arena_site().is_some() {
+            return self.arena_order(time, map, anchor, [bot, player], minions, barge);
         }
         let shrine = Vec3::from_array(map.anchor().position) + Vec3::Y;
         self.opening_finished |= matches!(
@@ -206,11 +215,12 @@ impl Bot {
         &mut self,
         time: f32,
         map: &Terrain,
-        site: &ArenaSite,
         anchor: AnchorState,
         [bot, opponent]: [&HeroState; 2],
         minions: &[Minion],
+        barge: Option<BargeStatus>,
     ) -> Order {
+        let site = map.arena_site().expect("Arena bot terrain");
         let home_gate = site.gate(bot.team);
         let away_gate = site.gate(bot.team.opponent());
         let forward = (away_gate - home_gate).normalize();
@@ -234,6 +244,12 @@ impl Bot {
                     )
                     .is_none()
         };
+        let hostile_tow = match barge {
+            Some(BargeStatus::UnderTow { team, position, .. }) if team != bot.team => {
+                Some(Vec3::from_array(position))
+            }
+            _ => None,
+        };
         let wave_target = minions
             .iter()
             .filter(|unit| unit.team != bot.team && unit.health > 0.0)
@@ -242,6 +258,7 @@ impl Bot {
         let target = defense
             .map(|unit| unit.position + Vec3::Y * MINION_MODEL_LIFT)
             .filter(|point| visible(*point))
+            .or_else(|| hostile_tow.filter(|point| visible(*point)))
             .or_else(|| {
                 (opponent.health > 0.0 && visible(opponent.position)).then_some(opponent.position)
             })
@@ -280,6 +297,19 @@ impl Bot {
             .max_by(|a, b| a.position.dot(forward).total_cmp(&b.position.dot(forward)));
         let destination = if let Some(threat) = defense {
             threat.position.with_y(1.0)
+        } else if let Some(BargeStatus::UnderTow { position, team, .. }) = barge
+            && matches!(role, TeamRole::Mid | TeamRole::Support)
+        {
+            let position = Vec3::from_array(position);
+            if team == bot.team {
+                position + Vec3::Z * spread
+            } else {
+                position
+            }
+        } else if matches!(barge, Some(BargeStatus::Available { .. }))
+            && matches!(role, TeamRole::Mid | TeamRole::Support)
+        {
+            Vec3::from_array(map.anchor().position) + Vec3::Y + Vec3::Z * spread
         } else if anchor.is_open() && role == TeamRole::Jungler && bot.position.dot(forward) < 8.0 {
             let [west, east] = map.shortcut_endpoints();
             let far = if forward.x > 0.0 { east } else { west };

@@ -449,7 +449,9 @@ impl Observed {
     fn from_body(body: &impl CombatBody) -> Self {
         let id = match body.combatant() {
             Combatant::Hero { id, .. } => u32::from(id.0),
-            Combatant::Minion { id, .. } | Combatant::Tower { id, .. } => id,
+            Combatant::Minion { id, .. }
+            | Combatant::Tower { id, .. }
+            | Combatant::Barge { id, .. } => id,
         };
         let hurtbox = body.hurtbox();
         Self {

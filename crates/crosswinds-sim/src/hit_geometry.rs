@@ -125,6 +125,11 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
                 });
             }
         }
+        Combatant::Barge { .. } => visit(Box {
+            center: Vec3::ZERO,
+            size: v(1.6, 1.0, 2.8),
+            rotation: Quat::IDENTITY,
+        }),
         Combatant::Tower { .. } => {
             let y = crate::TOWER_RADIUS;
             for (height_at, radius, height) in

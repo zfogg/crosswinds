@@ -531,6 +531,10 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             team: team.into(),
             id,
         }),
+        NetEntityId::Barge(id) => Some(Combatant::Barge {
+            team: team.into(),
+            id,
+        }),
         _ => None,
     };
     match *event {
