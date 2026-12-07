@@ -352,6 +352,13 @@ impl Terrain {
         if travel.length_squared() <= f32::EPSILON {
             return start;
         }
+        // On the circular floor, two supported endpoints put the entire segment
+        // on flat ground. Cover is tested separately by the movement query.
+        if self.on_arena_floor(start, radius)
+            && let Some(height) = self.support_at(end, start.y - offset, radius, shortcut)
+        {
+            return end.with_y(height + offset);
+        }
         let samples = (travel.length() / SUPPORT_SAMPLE).ceil() as u32;
         let mut last = start;
         for sample in 1..=samples {
