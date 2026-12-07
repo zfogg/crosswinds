@@ -17,9 +17,7 @@ use lightyear::{
     },
 };
 
-use crate::{
-    Game, PreviousPositions, ShoulderLook, menu::Screen, positions, view_transition::ViewTransition,
-};
+use crate::{Game, PreviousPositions, ShoulderLook, menu::Screen, positions};
 
 use super::playback::Playback;
 
@@ -280,18 +278,14 @@ pub(super) fn exchange(
     mut commands: Commands,
     mut online: ResMut<Online>,
     (time, frames): (Res<Time<Real>>, Option<Res<crate::loading::MatchFrames>>),
-    (screen, mut next, transition): (
-        Res<State<Screen>>,
-        ResMut<NextState<Screen>>,
-        Option<ResMut<ViewTransition>>,
-    ),
+    (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
     mut view: (
         ResMut<Game>,
         ResMut<ShoulderLook>,
         ResMut<PreviousPositions>,
     ),
     mut links: LinkMessages,
-    (window, mut exit): (Query<&Window, With<PrimaryWindow>>, MessageWriter<AppExit>),
+    window: Query<&Window, With<PrimaryWindow>>,
 ) {
     let Some(entity) = online.link else { return };
     let Ok((connected, disconnected, mut send, mut messages, mut baselines, mut snapshots)) =
@@ -393,7 +387,8 @@ pub(super) fn exchange(
                             next.set(Screen::Title);
                         }
                         ScriptExit::Crosswinds => {
-                            exit.write(AppExit::Success);
+                            next.set_if_different(Screen::Exiting);
+                            return;
                         }
                     }
                 }
@@ -461,7 +456,10 @@ pub(super) fn exchange(
         return;
     };
     if let RoomPhase::Results { match_id, winner } = phase
-        && *screen.get() != Screen::Results
+        && !matches!(
+            screen.get(),
+            Screen::Results | Screen::Debug(crate::menu::DebugOrigin::Results, _)
+        )
         && let Some(round) = &mut online.round
         && round.id == match_id
         && round.has_defeated_core(winner)
@@ -485,11 +483,7 @@ pub(super) fn exchange(
         }
         RoomPhase::Scheduled { .. } => online.status = "Starting Campaign...".into(),
         RoomPhase::Playing { .. } if connected => {
-            if let Some(mut transition) = transition {
-                transition.go(Screen::Playing);
-            } else {
-                next.set(Screen::Playing);
-            }
+            next.set(Screen::Playing);
         }
         _ => {}
     }

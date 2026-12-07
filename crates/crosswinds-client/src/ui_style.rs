@@ -91,6 +91,7 @@ fn navigate_menu(
     >,
     (scopes, parents): (Query<(), With<FocusScope>>, Query<&ChildOf>),
     (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
     if let Some(pressed) = keyboard.pressed.take()
         && let Ok(mut button) = commands.get_entity(pressed)
@@ -98,8 +99,15 @@ fn navigate_menu(
         button.remove::<Pressed>();
     }
     if screen.is_changed() {
+        if let Some(old) = keyboard.selected.take()
+            && let Ok(mut button) = commands.get_entity(old)
+        {
+            button.remove::<Outline>();
+        }
         focus.clear();
-        keyboard.selected = None;
+    }
+    if transition.is_some_and(|transition| transition.blocks_input()) {
+        return;
     }
     let eligible = |entity| {
         buttons

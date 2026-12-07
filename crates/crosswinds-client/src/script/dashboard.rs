@@ -6,6 +6,7 @@ use bevy::{
     window::{CursorOptions, PrimaryWindow, WindowEvent},
 };
 
+use crate::view_transition::{PanelMotion, ViewTransition};
 use crate::{action_recording::History, modal, net::Online, settings::ClientSettings, shoulder};
 
 use super::ScriptInput;
@@ -73,6 +74,7 @@ fn control(
     mut window_events: MessageReader<WindowEvent>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut buttons: DashboardButtons,
+    transition: Option<Res<ViewTransition>>,
 ) {
     let online = online.round.is_some();
     let enabled = settings.values().debug_script_ui;
@@ -80,7 +82,9 @@ fn control(
         script.paused = false;
         script.step_tick = false;
     }
-    let interactive = enabled && (script.active || history.replaying);
+    let interactive = enabled
+        && (script.active || history.replaying)
+        && !transition.is_some_and(|transition| transition.blocks_input());
     let mut selected = None;
     for event in window_events.read() {
         if interactive
@@ -126,15 +130,15 @@ fn show(
     settings: Res<ClientSettings>,
     input: Res<ScriptInput>,
     history: Res<History>,
-    roots: Query<Entity, With<Panel>>,
+    mut roots: Query<(&mut PanelMotion, &mut Visibility), With<Panel>>,
     mut labels: Query<(&Label, &mut Text, &mut TextColor)>,
 ) {
     let visible = settings.values().debug_script_ui
         && (input.active || history.replaying || input.failure.is_some());
+    for (mut motion, mut visibility) in &mut roots {
+        motion.set_open(visible, &mut visibility);
+    }
     if !visible {
-        for root in &roots {
-            commands.entity(root).despawn();
-        }
         return;
     }
     let (action, current, total, detail) = if history.replaying {
@@ -222,9 +226,14 @@ fn spawn(
     pause: &str,
     color: Color,
 ) {
+    let mut motion = PanelMotion::overlay(0.);
+    let mut visibility = Visibility::Hidden;
+    motion.set_open(true, &mut visibility);
     commands
         .spawn((
             Panel,
+            motion,
+            visibility,
             GlobalZIndex(18),
             BackgroundColor(modal::PANEL),
             Node {

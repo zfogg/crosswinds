@@ -8,10 +8,25 @@ use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
 use crosswinds_sim::{HeroDefinition, TeamRole};
 
 use super::Online;
-use crate::{hero_picker, menu::Screen, ui_style as style, view_transition::ViewTransition};
+use crate::{
+    hero_picker,
+    menu::Screen,
+    ui_style as style,
+    view_transition::{PanelMotion, ViewTransition},
+};
 
 #[derive(Component)]
 pub(super) struct RoomOverlay;
+
+#[derive(Component)]
+pub(super) struct RoomContents;
+
+enum RoomStage {
+    Connecting,
+    HeroSelect,
+    Loading,
+    Starting,
+}
 
 #[derive(Component)]
 pub(super) enum RoomLabel {
@@ -51,13 +66,15 @@ type RoomButtons<'w, 's> = Query<
 pub(super) fn update(
     mut commands: Commands,
     mut online: ResMut<Online>,
-    (screen, mut fade, mut queue): (
+    (screen, transition, mut next, mut queue): (
         Res<State<Screen>>,
-        ResMut<ViewTransition>,
+        Res<ViewTransition>,
+        ResMut<NextState<Screen>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
     ),
     (keys, mut drop_files): (Res<ButtonInput<KeyCode>>, MessageReader<FileDragAndDrop>),
     (roots, assets): (Query<Entity, With<RoomOverlay>>, Option<Res<AssetServer>>),
+    mut contents: Query<&mut PanelMotion, With<RoomContents>>,
     mut text: Query<(&RoomLabel, &mut Text, &mut TextColor)>,
     mut controls: RoomButtons,
 ) {
@@ -81,10 +98,24 @@ pub(super) fn update(
         .roster
         .as_ref()
         .is_some_and(|room| room.phase == RoomPhase::ReadyUp);
+    let stage = match online.roster.as_ref().map(|room| room.phase) {
+        Some(RoomPhase::ReadyUp) if local.is_some() => RoomStage::HeroSelect,
+        Some(RoomPhase::Loading { .. }) => RoomStage::Loading,
+        Some(
+            RoomPhase::Scheduled { .. } | RoomPhase::Playing { .. } | RoomPhase::Results { .. },
+        ) => RoomStage::Starting,
+        _ => RoomStage::Connecting,
+    } as u8;
+    for mut motion in &mut contents {
+        motion.set_stage(stage);
+    }
     let can_join =
         !online.managed && online.link.is_none() && online.round.is_none() && local.is_none();
     for drop_file in drop_files.read() {
-        if can_join && let FileDragAndDrop::DroppedFile { path_buf, .. } = drop_file {
+        if can_join
+            && !transition.blocks_input()
+            && let FileDragAndDrop::DroppedFile { path_buf, .. } = drop_file
+        {
             online.invite = Some(path_buf.clone());
         }
     }
@@ -112,7 +143,7 @@ pub(super) fn update(
         }));
         text.set_if_neq(Text::new(value));
     }
-    let allow_input = !fade.blocks_input();
+    let allow_input = !transition.blocks_input();
     let mut leave = allow_input && keys.just_pressed(KeyCode::Escape);
     let hero_key = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
         .into_iter()
@@ -175,7 +206,7 @@ pub(super) fn update(
             Screen::Title
         };
         online.leave();
-        fade.go(target);
+        next.set(target);
     }
 }
 
@@ -250,6 +281,8 @@ fn spawn(commands: &mut Commands, managed: bool, assets: Option<&AssetServer>) {
         ))
         .with_children(|root| {
             root.spawn((
+                RoomContents,
+                PanelMotion::staged(0.25),
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(960.0),

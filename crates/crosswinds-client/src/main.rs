@@ -214,6 +214,7 @@ fn main() -> AppExit {
             .after(InputSystems)
             .run_if(script::can_tick)
             .run_if(script::frame_controls)
+            .run_if(view_transition::accepts_input)
             .run_if(action_recording::accepting_live_input)
             .run_if(loading::match_frame_ready)
             .run_if(in_state(Screen::Playing)),
@@ -513,11 +514,12 @@ fn tick(
                 next.set(Screen::Title);
             }
             Some(crosswinds_sim::script::ScriptExit::Crosswinds) => {
-                exit.write(if batch.failure.is_some() {
-                    AppExit::error()
+                if batch.failure.is_some() {
+                    exit.write(AppExit::error());
                 } else {
-                    AppExit::Success
-                });
+                    next.set_if_different(Screen::Exiting);
+                }
+                leaving_match = true;
             }
             _ => {}
         }
@@ -800,20 +802,21 @@ fn present_camera(
             Screen::Playing
             | Screen::EscMenu
             | Screen::LeaveConfirm
-            | Screen::MatchSettings
-            | Screen::DebugMatch
-            | Screen::DebugResults
+            | Screen::MatchSettings(_)
+            | Screen::Debug(menu::DebugOrigin::Match, _)
+            | Screen::Debug(menu::DebugOrigin::Results, _)
             | Screen::Results
             | Screen::OnlineLoading => MATCH_FOG,
             _ => COAST_FOG,
         };
     }
     match screen.get() {
+        Screen::Exiting => {}
         Screen::Loading
         | Screen::LoadFailed
         | Screen::Title
-        | Screen::TitleSettings
-        | Screen::DebugTitle
+        | Screen::TitleSettings(_)
+        | Screen::Debug(menu::DebugOrigin::Title, _)
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
@@ -822,9 +825,9 @@ fn present_camera(
         Screen::Playing
         | Screen::EscMenu
         | Screen::LeaveConfirm
-        | Screen::MatchSettings
-        | Screen::DebugMatch
-        | Screen::DebugResults
+        | Screen::MatchSettings(_)
+        | Screen::Debug(menu::DebugOrigin::Match, _)
+        | Screen::Debug(menu::DebugOrigin::Results, _)
         | Screen::Results
         | Screen::OnlineLoading => {
             let viewed = seats

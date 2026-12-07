@@ -104,7 +104,7 @@ pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Re
 }
 
 fn settings(screen: Screen) -> bool {
-    matches!(screen, Screen::TitleSettings | Screen::MatchSettings)
+    matches!(screen, Screen::TitleSettings(_) | Screen::MatchSettings(_))
 }
 
 fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bool) {
@@ -122,7 +122,7 @@ fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bo
                     if rebind_possible {
                         include(screen);
                     }
-                    include(if screen == Screen::TitleSettings {
+                    include(if matches!(screen, Screen::TitleSettings(_)) {
                         Screen::Title
                     } else {
                         Screen::EscMenu
@@ -132,7 +132,7 @@ fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bo
                 }
             }
             Button::Mouse(MouseButton::Left) => {
-                for &destination in mouse_destinations(screen) {
+                for destination in mouse_destinations(screen) {
                     include(destination);
                 }
             }
@@ -142,40 +142,63 @@ fn update_screens(screens: &mut Vec<Screen>, button: Button, rebind_possible: bo
     *screens = next;
 }
 
-fn mouse_destinations(screen: Screen) -> &'static [Screen] {
+fn mouse_destinations(screen: Screen) -> Vec<Screen> {
     match screen {
-        Screen::Title => &[
+        Screen::Title => vec![
             Screen::Title,
-            Screen::TitleSettings,
+            Screen::TITLE_SETTINGS,
             Screen::Heroes,
             Screen::CampaignQueue,
         ],
-        Screen::TitleSettings => &[Screen::Title, Screen::TitleSettings],
-        Screen::Heroes => &[Screen::Heroes, Screen::Title, Screen::Playing],
-        Screen::EscMenu => &[
+        Screen::TitleSettings(_) => vec![
+            Screen::Title,
+            Screen::TITLE_SETTINGS,
+            Screen::TitleSettings(crate::menu::SettingsTab::Controls),
+            Screen::TitleSettings(crate::menu::SettingsTab::AimAudio),
+        ],
+        Screen::Heroes => vec![Screen::Heroes, Screen::Title, Screen::Playing],
+        Screen::EscMenu => vec![
             Screen::EscMenu,
-            Screen::MatchSettings,
+            Screen::MATCH_SETTINGS,
             Screen::Playing,
             Screen::Title,
+            Screen::Exiting,
         ],
-        Screen::MatchSettings => &[Screen::MatchSettings, Screen::EscMenu],
-        Screen::LeaveConfirm => &[Screen::LeaveConfirm, Screen::EscMenu, Screen::Title],
-        Screen::Results => &[
+        Screen::MatchSettings(_) => vec![
+            Screen::EscMenu,
+            Screen::MATCH_SETTINGS,
+            Screen::MatchSettings(crate::menu::SettingsTab::Controls),
+            Screen::MatchSettings(crate::menu::SettingsTab::AimAudio),
+        ],
+        Screen::LeaveConfirm => vec![
+            Screen::LeaveConfirm,
+            Screen::EscMenu,
+            Screen::Title,
+            Screen::Exiting,
+        ],
+        Screen::Results => vec![
             Screen::Results,
             Screen::Heroes,
             Screen::Playing,
             Screen::CampaignQueue,
             Screen::Title,
         ],
-        Screen::Playing => &[Screen::Playing],
-        Screen::DebugTitle => &[Screen::DebugTitle, Screen::Title],
-        Screen::DebugMatch => &[Screen::DebugMatch, Screen::Playing],
-        Screen::DebugResults => &[Screen::DebugResults, Screen::Results],
-        Screen::Loading => &[Screen::Loading],
-        Screen::LoadFailed => &[Screen::LoadFailed],
-        Screen::CampaignQueue => &[Screen::CampaignQueue, Screen::Title, Screen::OnlineRoom],
-        Screen::OnlineRoom => &[Screen::OnlineRoom, Screen::Title],
-        Screen::OnlineLoading => &[Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],
+        Screen::Playing => vec![Screen::Playing],
+        Screen::Debug(origin, _) => {
+            use crate::menu::DebugPage;
+            vec![
+                origin.resume(),
+                Screen::Debug(origin, DebugPage::Home),
+                Screen::Debug(origin, DebugPage::History),
+                Screen::Debug(origin, DebugPage::Scripts),
+            ]
+        }
+        Screen::Loading => vec![Screen::Loading],
+        Screen::LoadFailed => vec![Screen::LoadFailed],
+        Screen::Exiting => vec![Screen::Exiting],
+        Screen::CampaignQueue => vec![Screen::CampaignQueue, Screen::Title, Screen::OnlineRoom],
+        Screen::OnlineRoom => vec![Screen::OnlineRoom, Screen::Title],
+        Screen::OnlineLoading => vec![Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],
     }
 }
 

@@ -278,7 +278,8 @@ type AccountButtons<'w, 's> = Query<'w, 's, (Entity, &'static Control, Ref<'stat
 pub(super) fn input(
     mut identity: ResMut<Identity>,
     mut form: ResMut<Form>,
-    mut transition: ResMut<ViewTransition>,
+    transition: Res<ViewTransition>,
+    mut next: ResMut<NextState<Screen>>,
     buttons: AccountButtons,
     fields: Query<&Control>,
     (mut focus, keys, mut events): (
@@ -353,7 +354,7 @@ pub(super) fn input(
     match action {
         Control::PrivateRoom => {
             form.password.clear();
-            transition.go(Screen::OnlineRoom);
+            next.set(Screen::OnlineRoom);
         }
         Control::Back => {
             form.password.clear();
@@ -364,7 +365,7 @@ pub(super) fn input(
             if identity.profile().is_some() {
                 identity.opened = false;
             } else {
-                transition.go(Screen::Title);
+                next.set(Screen::Title);
             }
         }
         Control::Claim if !identity.busy() => form.claim = !form.claim,
