@@ -55,7 +55,7 @@ impl ScriptSeats {
         if previous != target.instance {
             let mut look = self.look_for(game, target, active);
             look.captured = active.captured;
-            look.hud_cursor = active.hud_cursor;
+            look.cursor_mode = active.cursor_mode;
             self.looks.insert(previous, std::mem::replace(active, look));
             self.controlled = Some(target.instance);
         }

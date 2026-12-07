@@ -1,15 +1,22 @@
 use bevy::prelude::*;
-use crosswinds_protocol::{ClientRoomMessage, PingKind, PlayerId};
+use crosswinds_protocol::{ClientRoomMessage, PingKind, PlayerId, TeamPing};
 use crosswinds_sim::{CombatBody, TeamRole};
 
-use crate::{Game, MatchHud, menu::Screen, net::Online, ui_style as style};
+use crate::{Game, MatchHud, ShoulderLook, menu::Screen, net::Online, ui_style as style};
 
 const DISPLAY_SECONDS: f64 = 4.0;
-const PING_KEYS: [(KeyCode, PingKind, &str); 3] = [
-    (KeyCode::KeyZ, PingKind::Contest, "Contest anchor"),
-    (KeyCode::KeyX, PingKind::Cross, "Cross now"),
-    (KeyCode::KeyV, PingKind::Retreat, "Retreat"),
+const PING_KEYS: [(KeyCode, PingKind); 3] = [
+    (KeyCode::KeyZ, PingKind::Contest),
+    (KeyCode::KeyX, PingKind::Cross),
+    (KeyCode::KeyV, PingKind::Retreat),
 ];
+
+pub(crate) fn map_ping_kind(keys: &ButtonInput<KeyCode>) -> PingKind {
+    PING_KEYS
+        .iter()
+        .find(|(key, _)| keys.pressed(*key))
+        .map_or(PingKind::Attention, |(_, kind)| *kind)
+}
 
 pub(crate) struct TeamHud;
 
@@ -35,14 +42,28 @@ impl Plugin for TeamHud {
 #[derive(Default, Resource)]
 pub(crate) struct TeamSignals {
     sent_at: Option<f64>,
-    received: Option<(PlayerId, PingKind, f64)>,
+    received: Option<(PlayerId, TeamPing, f64)>,
 }
 
 impl TeamSignals {
-    pub(crate) fn visible(&self, now: f64) -> Option<(PlayerId, PingKind)> {
+    pub(crate) fn visible(&self, now: f64) -> Option<(PlayerId, TeamPing)> {
         self.received
             .filter(|(_, _, at)| now - at < DISPLAY_SECONDS)
-            .map(|(player, kind, _)| (player, kind))
+            .map(|(player, ping, _)| (player, ping))
+    }
+
+    pub(crate) fn send(&mut self, online: &mut Online, player: PlayerId, ping: TeamPing, now: f64) {
+        if self.sent_at.is_some_and(|last| now - last < 1.0) {
+            return;
+        }
+        self.sent_at = Some(now);
+        if let Some(match_id) = online.round.as_ref().map(|round| round.id) {
+            online
+                .outgoing
+                .push(ClientRoomMessage::Ping { match_id, ping });
+        } else {
+            self.received = Some((player, ping, now));
+        }
     }
 }
 
@@ -116,31 +137,34 @@ fn update_signals(
     mut online: ResMut<Online>,
     mut signals: ResMut<TeamSignals>,
     transition: Res<crate::view_transition::ViewTransition>,
+    look: Res<ShoulderLook>,
 ) {
     let now = time.elapsed_secs_f64();
-    for (player, kind) in online.team_pings.drain(..) {
-        signals.received = Some((player, kind, now));
+    for (player, ping) in online.team_pings.drain(..) {
+        signals.received = Some((player, ping, now));
     }
     if transition.blocks_input()
-        || (!keys.pressed(KeyCode::AltLeft) && !keys.pressed(KeyCode::AltRight))
-        || signals.sent_at.is_some_and(|last| now - last < 1.0)
+        || !look.captured
+        || game.0.hero.health <= 0.0
+        || !keys.pressed(KeyCode::AltRight)
     {
         return;
     }
-    let Some((_, kind, _)) = PING_KEYS
+    let Some((_, kind)) = PING_KEYS
         .into_iter()
-        .find(|(key, _, _)| keys.just_pressed(*key))
+        .find(|(key, _)| keys.just_pressed(*key))
     else {
         return;
     };
-    signals.sent_at = Some(now);
-    if let Some(match_id) = online.round.as_ref().map(|round| round.id) {
-        online
-            .outgoing
-            .push(ClientRoomMessage::Ping { match_id, kind });
-    } else {
-        signals.received = Some((PlayerId(game.0.hero.instance.0), kind, now));
-    }
+    signals.send(
+        &mut online,
+        PlayerId(game.0.hero.instance.0),
+        TeamPing {
+            kind,
+            position: None,
+        },
+        now,
+    );
 }
 
 fn refresh(
@@ -180,10 +204,14 @@ fn refresh(
         let role = crosswinds_sim::HeroInstanceId::from(player)
             .team_role()
             .map_or("Crew", |(_, role)| role.label());
-        let label = PING_KEYS
-            .iter()
-            .find(|(_, kind, _)| *kind == ping)
-            .map_or("", |(_, _, label)| *label);
+        let label = match ping.kind {
+            PingKind::Contest if ping.position.is_none() => "Contest anchor",
+            PingKind::Contest => "Contest here",
+            PingKind::Cross if ping.position.is_none() => "Cross now",
+            PingKind::Cross => "Cross here",
+            PingKind::Retreat => "Retreat",
+            PingKind::Attention => "Look here",
+        };
         notice.0.set_if_neq(Text::new(format!("{role} · {label}")));
         notice.1.display = Display::Flex;
     } else {
@@ -197,11 +225,30 @@ mod tests {
 
     #[test]
     fn signals_expire_on_real_time() {
+        let ping = TeamPing {
+            kind: PingKind::Cross,
+            position: Some([10, -20]),
+        };
         let signals = TeamSignals {
             sent_at: None,
-            received: Some((PlayerId(2), PingKind::Cross, 8.0)),
+            received: Some((PlayerId(2), ping, 8.0)),
         };
-        assert_eq!(signals.visible(11.9), Some((PlayerId(2), PingKind::Cross)));
+        assert_eq!(signals.visible(11.9), Some((PlayerId(2), ping)));
         assert_eq!(signals.visible(12.0), None);
+    }
+
+    #[test]
+    fn held_modifier_selects_map_ping_kind() {
+        let mut keys = ButtonInput::default();
+        assert_eq!(map_ping_kind(&keys), PingKind::Attention);
+        keys.press(KeyCode::KeyZ);
+        keys.clear();
+        assert_eq!(map_ping_kind(&keys), PingKind::Contest);
+        keys.release(KeyCode::KeyZ);
+        keys.press(KeyCode::KeyX);
+        assert_eq!(map_ping_kind(&keys), PingKind::Cross);
+        keys.release(KeyCode::KeyX);
+        keys.press(KeyCode::KeyV);
+        assert_eq!(map_ping_kind(&keys), PingKind::Retreat);
     }
 }

@@ -307,11 +307,12 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     });
                     None
                 }
-                ClientRoomMessage::Ping { match_id, kind } => {
+                ClientRoomMessage::Ping { match_id, ping } => {
                     if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping.valid_for(crosswinds_sim::Terrain::gale_reach().bounds)
                         && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
                     {
-                        team_pings.push((player, match_id, kind));
+                        team_pings.push((player, match_id, ping));
                     }
                     None
                 }
@@ -336,7 +337,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
     }
     room.apply_transition(transition);
-    for (player, match_id, kind) in team_pings {
+    for (player, match_id, ping) in team_pings {
         if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
         {
             continue;
@@ -355,7 +356,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 sender.send::<RoomChannel>(ServerRoomMessage::Ping {
                     match_id,
                     player,
-                    kind,
+                    ping,
                 });
             }
         }

@@ -146,7 +146,17 @@ Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you
 
 ### Look at your hero
 
-Hold Left Shift with Left Alt or Left Ctrl to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
+Hold Left Shift with Left Ctrl to orbit the hero with the mouse. The camera stays pointed at the character and returns smoothly behind them when you release the keys. Mouse input and scripted turns share the same limits, so give a large camera move time to finish before taking a picture.
+
+Hold Left Alt during combat to free the cursor and freeze the camera. Hover an ability to see its effect, mana cost, and cooldown. Over the minimap, click to ping a location, scroll to zoom around the pointer, or middle-drag to pan. Zoom in over your marker to center it in the closest view, which reaches roughly eight seconds of walking from center to corner. Hold Z, X, or V while clicking for Contest, Cross, or Retreat. Right Alt with those keys sends the corresponding anchor or bridge preset. Tab gives the scoreboard cursor priority even during respawn. Match menus keep their normal pointer behavior.
+
+With Left Alt or Tab held, `mouse move` uses logical window coordinates during a rendered local script. Run the combat HUD screenshot regression manually with a graphical desktop:
+
+```sh
+cargo test -p crosswinds-client --test combat_hud -- --ignored --nocapture
+```
+
+The test runs `share/scripts/features/combat-hud.crosswinds-script` with a temporary 1280 × 720 settings file, checks the PNGs, and prints the capture directory. Set `CROSSWINDS_HUD_TEST_OUTPUT` to place the captures under a different directory.
 
 Scroll up to zoom in and down to zoom out, including while orbiting. Each match starts at the widest view. Six wheel lines reach the closest view, where the hero appears about 2.5 times larger.
 

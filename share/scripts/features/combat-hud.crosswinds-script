@@ -1,0 +1,78 @@
+# Render at 1280 × 720 with the default interface size.
+new game: bot-match
+sleep: 0.4
+screenshot
+
+# Hover the first ability. Raw motion and wheel input must leave the camera still.
+key: AltLeft down
+mouse move: x=82 y=684
+mouse delta: x=640 y=-270
+scroll: x=0 y=4
+2
+mouse click: left
+sleep: 0.3
+assert: player=self: mana: == 340
+screenshot
+
+# Default and modified pings mark the clicked locations.
+mouse move: x=1150 y=525
+mouse click: left
+sleep: 0.2
+screenshot
+sleep: 1.1
+mouse move: x=1170 y=555
+key: KeyZ down
+mouse click: left
+key: KeyZ up
+sleep: 0.2
+screenshot
+
+scroll: x=0 y=30
+sleep: 0.2
+screenshot
+mouse click: middle down
+mouse move: x=1205 y=577
+mouse click: middle up
+sleep: 0.2
+screenshot
+
+# At the closest zoom, scrolling over the local marker centers the nearby view.
+scroll: x=0 y=-30
+mouse move: x=1061 y=511
+scroll: x=0 y=30
+sleep: 0.2
+screenshot
+scroll: x=0 y=-30
+sleep: 0.2
+screenshot
+
+# Tab owns the cursor while held, even if Alt is already held.
+key: Tab down
+mouse move: x=82 y=684
+sleep: 0.35
+screenshot
+key: Tab up
+
+# Match menus keep their normal cursor and suspend combat HUD interaction.
+Escape
+mouse move: x=82 y=684
+sleep: 0.35
+screenshot
+s
+sleep: 0.35
+screenshot
+Escape
+Escape
+Backquote
+sleep: 0.35
+screenshot
+Backquote
+
+# Releasing Alt restores look and casting.
+key: AltLeft up
+mouse delta: x=300 y=0
+sleep: 0.5
+screenshot
+2
+wait: player=self: mana: < 335 timeout=2
+quit: crosswinds

@@ -1,26 +1,45 @@
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
+    input::{
+        InputSystems,
+        mouse::{MouseScrollUnit, MouseWheel},
+    },
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
     text::FontSize,
+    ui::UiGlobalTransform,
 };
-use crosswinds_protocol::PingKind;
+use crosswinds_protocol::{PingKind, PlayerId, TeamPing};
 use crosswinds_sim::{AnchorState, Team, Terrain};
 
+mod raster;
+use raster::{Raster, downsample};
+
 use crate::{
-    CameraRig, Game, MatchHud, menu::LiveMatch, present_camera, script::ScriptSeats,
-    settings::ClientSettings, team_hud::TeamSignals, ui_style as style,
+    CameraRig, Game, MatchHud, ShoulderLook,
+    hud_input::{self, CursorMode, HudPointer},
+    menu::{LiveMatch, Screen},
+    net::Online,
+    present_camera, sample_input,
+    script::{self, ScriptDevice, ScriptSeats},
+    settings::ClientSettings,
+    team_hud::{TeamSignals, map_ping_kind},
+    ui_style as style,
 };
 
-const WIDTH: u32 = 240;
-const HEIGHT: u32 = 218;
+const WIDTH: u32 = 248;
+const HEIGHT: u32 = 225;
+const SOURCE_SIZE: UVec2 = UVec2::new(WIDTH * 3, HEIGHT * 3);
 const INSET: f32 = 8.0;
-const PLAYER_RADIUS: i32 = 4;
-const GLOW_RADIUS: i32 = 10;
+const NEARBY_RADIUS_METERS: f32 = 58.0; // About eight seconds at the normal 7.2 m/s walk speed.
+const PLAYER_RADIUS: f32 = 4.0;
+const GLOW_RADIUS: f32 = 10.0;
 const CONE_LENGTH: f32 = 20.0;
+const FRAME: Vec2 = Vec2::new((WIDTH - 1) as f32, (HEIGHT - 1) as f32);
 
 type Ink = [u8; 4];
+const WATER: Ink = [19, 26, 33, 255];
 const LANES: [Ink; 3] = [
     [148, 179, 221, 255],
     [212, 193, 138, 255],
@@ -33,8 +52,36 @@ pub(crate) struct Minimap;
 
 impl Plugin for Minimap {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn)
+        app.init_resource::<MapView>()
+            .add_systems(Startup, spawn)
             .add_systems(Update, fade)
+            .add_systems(OnExit(LiveMatch), |mut view: ResMut<MapView>| {
+                *view = MapView::default()
+            })
+            .add_systems(OnExit(Screen::Playing), |mut view: ResMut<MapView>| {
+                view.drag = None
+            })
+            .add_systems(
+                PreUpdate,
+                interact
+                    .after(InputSystems)
+                    .after(sample_input)
+                    .run_if(script::frame_controls)
+                    .run_if(script::can_tick)
+                    .run_if(crate::action_recording::accepting_live_input)
+                    .run_if(crate::loading::match_frame_ready)
+                    .run_if(in_state(Screen::Playing))
+                    .run_if(crate::view_transition::accepts_input),
+            )
+            .add_systems(
+                FixedPreUpdate,
+                interact
+                    .after(sample_input)
+                    .run_if(script::tick_commands)
+                    .run_if(script::can_tick)
+                    .run_if(crate::loading::match_frame_ready)
+                    .run_if(crate::view_transition::accepts_input),
+            )
             .add_systems(
                 Update,
                 refresh
@@ -48,8 +95,10 @@ impl Plugin for Minimap {
 #[derive(Resource)]
 struct MapImage {
     texture: Handle<Image>,
-    lanes: Vec<u8>,
     projection: MapProjection,
+    source: Vec<u8>,
+    sampled: Vec<u8>,
+    sampling: Option<(Vec2, f32, UVec2)>,
 }
 
 #[derive(Component)]
@@ -61,44 +110,76 @@ struct MapOpacity;
 #[derive(Component)]
 struct MapPanel;
 
+#[derive(Component)]
+struct MapSurface;
+
+#[derive(Resource)]
+struct MapView {
+    zoom: f32,
+    center: Vec2,
+    drag: Option<Vec2>,
+}
+
+impl Default for MapView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            center: Vec2::splat(0.5),
+            drag: None,
+        }
+    }
+}
+
+impl MapView {
+    fn map_point(&self, pointer: Vec2) -> Vec2 {
+        self.center + (pointer - 0.5) / self.zoom
+    }
+
+    fn zoom_at(&mut self, pointer: Vec2, scroll: f32, limit: f32) {
+        let anchor = self.map_point(pointer);
+        self.zoom = (self.zoom * 1.25_f32.powf(scroll)).clamp(1.0, limit);
+        self.center = anchor - (pointer - 0.5) / self.zoom;
+        self.clamp(limit);
+    }
+
+    fn pan(&mut self, delta: Vec2, limit: f32) {
+        self.center -= delta / self.zoom;
+        self.clamp(limit);
+    }
+
+    fn clamp(&mut self, limit: f32) {
+        // At close range the player can center on the shoreline, even where the full map ends.
+        let progress = (self.zoom - 1.0) / (limit - 1.0).max(f32::EPSILON);
+        let margin = Vec2::splat((1.0 - progress) * 0.5 / self.zoom);
+        self.center = self.center.clamp(margin, Vec2::ONE - margin);
+    }
+
+    fn projection(&self, base: &MapProjection) -> MapProjection {
+        MapProjection {
+            center: base.center + (self.center - 0.5) * FRAME / base.scale,
+            scale: base.scale * self.zoom,
+        }
+    }
+}
+
+fn extent(size: UVec2) -> Extent3d {
+    Extent3d {
+        width: size.x,
+        height: size.y,
+        depth_or_array_layers: 1,
+    }
+}
+
 fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let map = Terrain::gale_reach();
-    let projection = MapProjection::for_terrain(map);
+    let projection = MapProjection::for_terrain(Terrain::gale_reach());
     let mut image = Image::new_fill(
-        Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        },
+        extent(UVec2::new(WIDTH, HEIGHT)),
         TextureDimension::D2,
-        &[19, 26, 33, 255],
+        &WATER,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    image.sampler = ImageSampler::nearest();
-    let pixels = image.data.as_mut().expect("minimap pixels are allocated");
-    for connection in &map.connections {
-        for edge in connection.windows(2) {
-            line(
-                pixels,
-                projection.point(edge[0]),
-                projection.point(edge[1]),
-                1,
-                LINKS,
-            );
-        }
-    }
-    for (index, ink) in LANES.into_iter().enumerate() {
-        let mut previous = None;
-        for point in map.lane_route(index, Team::Tide) {
-            let point = projection.point(point.to_array());
-            if let Some(start) = previous {
-                line(pixels, start, point, 2, muted(ink, 0.62));
-            }
-            previous = Some(point);
-        }
-    }
-    let lanes = pixels.clone();
+    image.sampler = ImageSampler::linear();
     let texture = images.add(image);
     commands
         .spawn((
@@ -108,7 +189,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 position_type: PositionType::Absolute,
                 right: Val::ZERO,
                 bottom: Val::ZERO,
-                width: Val::Px(248.0),
+                width: Val::Px(WIDTH as f32),
                 max_width: Val::Percent(30.0),
                 flex_direction: FlexDirection::Column,
                 ..default()
@@ -130,6 +211,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             ));
             hud.spawn((
                 MapOpacity,
+                MapSurface,
                 ImageNode::new(texture.clone()),
                 Node {
                     width: Val::Percent(100.0),
@@ -167,7 +249,9 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     });
                 footer.spawn((
                     MapOpacity,
-                    Text::new("Alt+Z Anchor · Alt+X Cross · Alt+V Fall back"),
+                    Text::new(
+                        "Alt + click to ping · Z / X / V\nScroll to zoom · Middle drag to pan",
+                    ),
                     style::text(11.0),
                     TextColor(style::MUTED),
                 ));
@@ -175,9 +259,98 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         });
     commands.insert_resource(MapImage {
         texture,
-        lanes,
         projection,
+        source: vec![0; (SOURCE_SIZE.x * SOURCE_SIZE.y * 4) as usize],
+        sampled: Vec::new(),
+        sampling: None,
     });
+}
+
+fn interact(
+    look: Res<ShoulderLook>,
+    settings: Res<ClientSettings>,
+    pointer: HudPointer,
+    surface: Single<(&ComputedNode, &UiGlobalTransform), With<MapSurface>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    mut wheel: MessageReader<MouseWheel>,
+    device: Option<Res<ScriptDevice>>,
+    map_image: Res<MapImage>,
+    mut view: ResMut<MapView>,
+    mut signals: ResMut<TeamSignals>,
+    mut online: ResMut<Online>,
+    game: Res<Game>,
+    time: Res<Time<Real>>,
+    seats: Option<Res<ScriptSeats>>,
+) {
+    let scroll = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y,
+            MouseScrollUnit::Pixel => event.y / 40.0,
+        })
+        .sum::<f32>();
+    let (keys, mouse, scroll) = device
+        .as_deref()
+        .filter(|device| device.fixed)
+        .map_or((&*keys, &*mouse, scroll), |device| {
+            (&device.keys, &device.mouse, device.scroll)
+        });
+    let at = pointer
+        .position()
+        .and_then(|point| hud_input::hit(point, surface.0, surface.1));
+    let Some(at) = at.filter(|_| {
+        look.cursor_mode == CursorMode::CombatHud && settings.values().minimap_opacity > 0.0
+    }) else {
+        if view.drag.is_some() {
+            view.drag = None;
+        }
+        return;
+    };
+    let over = hud_input::inside(at);
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    let base = &map_image.projection;
+    let limit = base.zoom_limit();
+    if over && scroll.is_finite() && scroll != 0.0 {
+        let player = view
+            .projection(base)
+            .hero(hero.position, PLAYER_RADIUS, view.zoom);
+        let over_player = (at * FRAME).distance(player) <= PLAYER_RADIUS + GLOW_RADIUS;
+        view.zoom_at(at, scroll, limit);
+        if scroll > 0.0 && view.zoom == limit && over_player {
+            view.center = base.point(hero.position.to_array()) / FRAME;
+            view.clamp(limit);
+        }
+    }
+    if mouse.pressed(MouseButton::Middle) {
+        if let Some(previous) = view.drag {
+            if previous != at {
+                view.pan(at - previous, limit);
+                view.drag = Some(at);
+            }
+        } else if over && mouse.just_pressed(MouseButton::Middle) {
+            view.drag = Some(at);
+        }
+    } else if view.drag.is_some() {
+        view.drag = None;
+    }
+    if over && !mouse.pressed(MouseButton::Middle) && mouse.just_pressed(MouseButton::Left) {
+        let projection = view.projection(&map_image.projection);
+        let world = projection.center + (at - 0.5) * FRAME / projection.scale;
+        let ping = TeamPing {
+            position: Some(world.round().to_array().map(|axis| axis as i16)),
+            kind: map_ping_kind(keys),
+        };
+        if ping.valid_for(Terrain::gale_reach().bounds) {
+            signals.send(
+                &mut online,
+                PlayerId(hero.instance.0),
+                ping,
+                time.elapsed_secs_f64(),
+            );
+        }
+    }
 }
 
 fn fade(
@@ -210,7 +383,7 @@ fn fade(
 
 fn refresh(
     game: Res<Game>,
-    map_image: Res<MapImage>,
+    mut map_image: ResMut<MapImage>,
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<f32>>,
     mut label: Single<&mut Text, With<BridgeReadout>>,
@@ -219,6 +392,8 @@ fn refresh(
     camera: Single<(&Transform, &Projection), With<CameraRig>>,
     seats: Option<Res<ScriptSeats>>,
     mut prior_cone: Local<Option<(Vec2, f32)>>,
+    view: Res<MapView>,
+    surface: Single<&ComputedNode, With<MapSurface>>,
 ) {
     label.set_if_neq(Text::new(match game.0.anchor {
         AnchorState::Ready => "Storm anchor ready".into(),
@@ -246,26 +421,49 @@ fn refresh(
         None
     };
     let now = game.0.time;
-    if *prior_cone == cone && last.is_some_and(|previous| now >= previous && now - previous < 0.085)
+    let size = surface.size().round().as_uvec2().min(SOURCE_SIZE);
+    if !size.cmpgt(UVec2::ONE).all() {
+        return;
+    }
+    let sampling = (view.center, view.zoom, size);
+    if map_image.sampling == Some(sampling)
+        && !signals.is_changed()
+        && *prior_cone == cone
+        && last.is_some_and(|previous| now >= previous && now - previous < 0.085)
     {
         return;
     }
     *prior_cone = cone;
     *last = Some(now);
+    let map = Terrain::gale_reach();
+    let projection = view.projection(&map_image.projection);
+    if map_image.sampling != Some(sampling) {
+        let MapImage {
+            source, sampled, ..
+        } = &mut *map_image;
+        let mut source_raster = Raster::new(source, SOURCE_SIZE);
+        source_raster.clear(WATER);
+        draw_terrain(&mut source_raster, map, &projection);
+        sampled.resize((size.x * size.y * 4) as usize, 0);
+        downsample(source, SOURCE_SIZE, sampled, size);
+        map_image.sampling = Some(sampling);
+    }
     let Some(mut image) = images.get_mut(&map_image.texture) else {
         return;
     };
+    if image.texture_descriptor.size != extent(size) {
+        image.resize(extent(size));
+    }
     let Some(pixels) = image.data.as_mut() else {
         return;
     };
-    pixels.copy_from_slice(&map_image.lanes);
-    let map = Terrain::gale_reach();
-    let projection = &map_image.projection;
+    pixels.copy_from_slice(&map_image.sampled);
+    let mut canvas = Raster::new(pixels, size);
     let [a, b] = map
         .shortcut_endpoints()
         .map(|point| projection.point(point.to_array()));
     if game.0.shortcut_active() {
-        line(pixels, a, b, 1, [92, 226, 232, 255]);
+        canvas.line(a, b, 1.0, [92, 226, 232, 255]);
     }
     let landing = match game.0.anchor {
         AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
@@ -273,38 +471,34 @@ fn refresh(
         _ => [129, 100, 145, 255],
     };
     for endpoint in [a, b] {
-        dot(pixels, endpoint, 4, landing);
-        dot(pixels, endpoint, 2, [24, 21, 40, 255]);
+        canvas.dot(endpoint, 4.0, landing);
+        canvas.dot(endpoint, 2.0, [24, 21, 40, 255]);
     }
     for site in &map.cores {
-        dot(
-            pixels,
+        canvas.dot(
             projection.point(site.position),
-            5,
+            5.0,
             muted(team_ink(site.team), 0.38),
         );
     }
     for tower in game.0.towers().iter().filter(|tower| tower.health > 0.0) {
-        dot(
-            pixels,
+        canvas.dot(
             projection.point(tower.position.to_array()),
-            2,
+            2.0,
             muted(team_ink(tower.team), 0.65),
         );
     }
     for unit in game.0.minions() {
-        dot(
-            pixels,
+        canvas.dot(
             projection.point(unit.position.to_array()),
-            1,
+            1.0,
             muted(team_ink(unit.team), 0.70),
         );
     }
     let anchor = projection.point(map.anchor().position);
-    dot(
-        pixels,
+    canvas.dot(
         anchor,
-        3,
+        3.0,
         if game.0.anchor.is_open() {
             [109, 233, 217, 255]
         } else {
@@ -316,86 +510,62 @@ fn refresh(
         .heroes()
         .filter(|hero| hero.instance != game.0.hero.instance && hero.health > 0.0)
     {
-        let marker = projection.hero(hero.position, 4);
-        dot(pixels, marker, 4, [12, 19, 26, 255]);
-        dot(pixels, marker, 3, team_ink(hero.team));
+        let marker = projection.hero(hero.position, 4.0, view.zoom);
+        canvas.dot(marker, 4.0, [12, 19, 26, 255]);
+        canvas.dot(marker, 3.0, team_ink(hero.team));
     }
     if game.0.hero.health > 0.0 {
-        let at = projection.hero(game.0.hero.position, PLAYER_RADIUS);
+        let at = projection.hero(game.0.hero.position, PLAYER_RADIUS, view.zoom);
         if let Some((heading, slope)) = cone {
-            view_cone(pixels, at, heading, slope);
+            canvas.cone(at, heading, slope, CONE_LENGTH, PLAYER);
         }
-        for y in -GLOW_RADIUS..=GLOW_RADIUS {
-            for x in -GLOW_RADIUS..=GLOW_RADIUS {
-                let offset = IVec2::new(x, y);
-                let distance = offset.as_vec2().length();
-                let fade = 1.0 - distance / GLOW_RADIUS as f32;
-                blend(pixels, at + offset, PLAYER, fade.max(0.0).powi(2) * 0.85);
-            }
-        }
-        dot(pixels, at, PLAYER_RADIUS + 1, [12, 19, 26, 255]);
-        dot(pixels, at, PLAYER_RADIUS, PLAYER);
+        canvas.glow(at, GLOW_RADIUS, PLAYER);
+        canvas.dot(at, PLAYER_RADIUS + 1.0, [12, 19, 26, 255]);
+        canvas.dot(at, PLAYER_RADIUS, PLAYER);
     }
-    if let Some((_, kind)) = signals.visible(time.elapsed_secs_f64()) {
-        let (points, color): (&[IVec2], Ink) = match kind {
-            PingKind::Contest => (std::slice::from_ref(&anchor), [255, 188, 212, 255]),
-            PingKind::Cross => (&[a, b], [172, 239, 222, 255]),
-            PingKind::Retreat => (&[a, b], [255, 198, 166, 255]),
+    if let Some((_, ping)) = signals.visible(time.elapsed_secs_f64()) {
+        let color = match ping.kind {
+            PingKind::Contest => [255, 188, 212, 255],
+            PingKind::Cross => [172, 239, 222, 255],
+            PingKind::Retreat => [255, 155, 132, 255],
+            PingKind::Attention => [250, 234, 126, 255],
+        };
+        let location = ping
+            .position
+            .map(|[x, z]| projection.point([x.into(), 0.0, z.into()]));
+        let points: &[_] = if let Some(location) = &location {
+            std::slice::from_ref(location)
+        } else if ping.kind == PingKind::Contest {
+            std::slice::from_ref(&anchor)
+        } else {
+            &[a, b]
         };
         for &point in points {
-            ring(pixels, point, color);
+            canvas.ring(point, color);
         }
     }
 }
 
-fn view_cone(pixels: &mut [u8], center: IVec2, heading: Vec2, slope: f32) {
-    let side = heading.perp();
-    let left = CONE_LENGTH * (heading - side * slope);
-    let right = CONE_LENGTH * (heading + side * slope);
-    let min = left
-        .min(right)
-        .min(Vec2::ZERO)
-        .floor()
-        .as_ivec2()
-        .max(-center);
-    let max = left
-        .max(right)
-        .max(Vec2::ZERO)
-        .ceil()
-        .as_ivec2()
-        .min(IVec2::new(WIDTH as i32 - 1, HEIGHT as i32 - 1) - center);
-    for y in min.y..=max.y {
-        for x in min.x..=max.x {
-            let offset = IVec2::new(x, y);
-            let distance = offset.as_vec2().dot(heading);
-            if !(0.0..CONE_LENGTH).contains(&distance) {
-                continue;
-            }
-            let across = offset.as_vec2().dot(side).abs();
-            let coverage = (distance * slope - across + 0.5).clamp(0.0, 1.0);
-            let fade = 1.0 - distance / CONE_LENGTH;
-            blend(pixels, center + offset, PLAYER, coverage * fade * 0.85);
+fn draw_terrain(canvas: &mut Raster, map: &Terrain, projection: &MapProjection) {
+    for connection in &map.connections {
+        for edge in connection.windows(2) {
+            canvas.line(
+                projection.point(edge[0]),
+                projection.point(edge[1]),
+                1.0,
+                LINKS,
+            );
         }
     }
-}
-
-fn blend(pixels: &mut [u8], point: IVec2, color: Ink, opacity: f32) {
-    if opacity > 0.0
-        && point.cmpge(IVec2::ZERO).all()
-        && point.cmplt(IVec2::new(WIDTH as i32, HEIGHT as i32)).all()
-    {
-        let offset = (point.y as usize * WIDTH as usize + point.x as usize) * 4;
-        for (channel, color) in pixels[offset..offset + 3].iter_mut().zip(color) {
-            *channel = (*channel as f32).lerp(color as f32, opacity).round() as u8;
-        }
-    }
-}
-
-fn ring(pixels: &mut [u8], center: IVec2, color: Ink) {
-    for x in -8..=8 {
-        for y in -8..=8 {
-            if (39..=64).contains(&(x * x + y * y)) {
-                dot(pixels, center + IVec2::new(x, y), 0, color);
+    for (index, ink) in LANES.into_iter().enumerate() {
+        let color = muted(ink, 0.62);
+        let mut route = map
+            .lane_route(index, Team::Tide)
+            .map(|point| projection.point(point.to_array()));
+        if let Some(mut start) = route.next() {
+            for end in route {
+                canvas.line(start, end, 2.0, color);
+                start = end;
             }
         }
     }
@@ -437,44 +607,77 @@ impl MapProjection {
                 (min.min(point), max.max(point))
             },
         );
-        let frame = Vec2::new((WIDTH - 1) as f32, (HEIGHT - 1) as f32);
         Self {
             center: (min + max) * 0.5,
-            scale: ((frame - 2.0 * INSET) / (max - min)).min_element(),
+            scale: ((FRAME - 2.0 * INSET) / (max - min)).min_element(),
         }
     }
 
-    fn point(&self, [x, _, z]: [f32; 3]) -> IVec2 {
-        let frame = Vec2::new((WIDTH - 1) as f32, (HEIGHT - 1) as f32);
-        ((Vec2::new(x, z) - self.center) * self.scale + frame * 0.5)
-            .round()
-            .as_ivec2()
+    fn zoom_limit(&self) -> f32 {
+        (FRAME.length() / (2.0 * self.scale * NEARBY_RADIUS_METERS)).max(1.0)
     }
 
-    fn hero(&self, position: Vec3, radius: i32) -> IVec2 {
-        let margin = IVec2::splat(radius + 1);
-        self.point(position.to_array()).clamp(
-            margin,
-            IVec2::new(WIDTH as i32 - 1, HEIGHT as i32 - 1) - margin,
-        )
+    fn point(&self, [x, _, z]: [f32; 3]) -> Vec2 {
+        (Vec2::new(x, z) - self.center) * self.scale + FRAME * 0.5
     }
-}
 
-fn line(pixels: &mut [u8], start: IVec2, end: IVec2, radius: i32, color: Ink) {
-    let delta = end - start;
-    let steps = delta.x.abs().max(delta.y.abs()).max(1);
-    for step in 0..=steps {
-        dot(pixels, start + delta * step / steps, radius, color);
-    }
-}
-
-fn dot(pixels: &mut [u8], point: IVec2, radius: i32, color: Ink) {
-    for y in (point.y - radius).max(0)..=(point.y + radius).min(HEIGHT as i32 - 1) {
-        for x in (point.x - radius).max(0)..=(point.x + radius).min(WIDTH as i32 - 1) {
-            if point.distance_squared(IVec2::new(x, y)) <= radius * radius {
-                let offset = (y as usize * WIDTH as usize + x as usize) * 4;
-                pixels[offset..offset + 4].copy_from_slice(&color);
-            }
+    fn hero(&self, position: Vec3, radius: f32, zoom: f32) -> Vec2 {
+        let point = self.point(position.to_array());
+        if zoom > 1.0 {
+            return point;
         }
+        let margin = Vec2::splat(radius + 1.0);
+        point.clamp(margin, FRAME - margin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_preserves_the_point_under_the_cursor_and_pan_moves_content_with_the_drag() {
+        let mut view = MapView::default();
+        let limit = MapProjection::for_terrain(Terrain::gale_reach()).zoom_limit();
+        let cursor = Vec2::new(0.32, 0.68);
+        let before = view.map_point(cursor);
+        view.zoom_at(cursor, 4.0, limit);
+        assert!(view.zoom > 2.0);
+        assert!(view.map_point(cursor).abs_diff_eq(before, 0.00001));
+        let delta = Vec2::new(0.10, -0.05);
+        view.pan(delta, limit);
+        assert!(view.map_point(cursor + delta).abs_diff_eq(before, 0.00001));
+    }
+
+    #[test]
+    fn panning_is_bounded_and_zooming_out_restores_the_full_map() {
+        let mut view = MapView::default();
+        let base = MapProjection::for_terrain(Terrain::gale_reach());
+        let limit = base.zoom_limit();
+        view.zoom_at(Vec2::ZERO, 100.0, limit);
+        assert_eq!(view.zoom, limit);
+        let half_diagonal = FRAME.length() * 0.5 / view.projection(&base).scale;
+        assert!((half_diagonal - NEARBY_RADIUS_METERS).abs() < 0.01);
+        view.pan(Vec2::splat(-100.0), limit);
+        assert_eq!(view.center, Vec2::ONE);
+        view.zoom_at(Vec2::ONE, -100.0, limit);
+        assert_eq!(view.zoom, 1.0);
+        assert_eq!(view.center, Vec2::splat(0.5));
+    }
+
+    #[test]
+    fn the_click_projection_inverts_the_render_projection_after_pan_and_zoom() {
+        let base = MapProjection::for_terrain(Terrain::gale_reach());
+        let mut view = MapView::default();
+        view.zoom_at(Vec2::splat(0.5), 3.0, base.zoom_limit());
+        view.pan(Vec2::new(0.12, -0.05), base.zoom_limit());
+        let projection = view.projection(&base);
+        let at = Vec2::new(0.71, 0.25);
+        let world = projection.center + (at - 0.5) * FRAME / projection.scale;
+        assert!(
+            projection
+                .point([world.x, 0.0, world.y])
+                .abs_diff_eq(at * FRAME, 0.0001)
+        );
     }
 }

@@ -97,7 +97,7 @@ pub enum ClientRoomMessage {
     },
     Ping {
         match_id: MatchId,
-        kind: PingKind,
+        ping: TeamPing,
     },
 }
 
@@ -106,6 +106,60 @@ pub enum PingKind {
     Contest,
     Cross,
     Retreat,
+    Attention,
+}
+
+/// An optional Gale Reach ground position in whole world meters (X, Z).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TeamPing {
+    pub kind: PingKind,
+    pub position: Option<[i16; 2]>,
+}
+
+impl TeamPing {
+    pub fn valid_for(self, bounds: [f32; 2]) -> bool {
+        match self.position {
+            Some(position) => position
+                .into_iter()
+                .zip(bounds)
+                .all(|(coordinate, span)| f32::from(coordinate).abs() <= span * 0.5),
+            None => self.kind != PingKind::Attention,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn location_pings_require_in_bounds_coordinates() {
+    let bounds = [635.0, 576.0];
+    assert!(
+        TeamPing {
+            kind: PingKind::Attention,
+            position: Some([-317, 288])
+        }
+        .valid_for(bounds)
+    );
+    assert!(
+        !TeamPing {
+            kind: PingKind::Retreat,
+            position: Some([318, 0])
+        }
+        .valid_for(bounds)
+    );
+    assert!(
+        !TeamPing {
+            kind: PingKind::Attention,
+            position: None
+        }
+        .valid_for(bounds)
+    );
+    assert!(
+        TeamPing {
+            kind: PingKind::Contest,
+            position: None
+        }
+        .valid_for(bounds)
+    );
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -139,6 +193,6 @@ pub enum ServerRoomMessage {
     Ping {
         match_id: MatchId,
         player: PlayerId,
-        kind: PingKind,
+        ping: TeamPing,
     },
 }
