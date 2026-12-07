@@ -1,0 +1,18 @@
+version: 1
+id: 67827715-ffbd-457a-8bc2-74f8c588723a
+name: Crosswinds queue worker repeatedly fails
+query: |
+  SELECT count(*) AS value
+  FROM telemetry_spans
+  WHERE service_name = 'crosswinds-matchmaker'
+    AND name IN ('crosswinds.queue.cycle_failure')
+    AND status_code = 2
+    AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 2
+pending_for: 30s
+cooldown: 5m
+severity: warning
+pushover_enabled: false

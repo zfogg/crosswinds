@@ -1,0 +1,166 @@
+version: 1
+id: b2856457-6867-4e32-913b-eb1f87cfeb82
+name: Crosswinds matchmaking and PostgreSQL
+description: Queue depth, pairing, API and database diagnosis for the selected session over the last 30 minutes.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Waiting players
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        arg_max(value, timestamp_ns) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'crosswinds.queue.players'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: players
+    layout:
+      x: 1
+      y: 1
+      w: 6
+      h: 1
+    position: 0
+  - title: Oldest waiting ticket
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'crosswinds.queue.oldest_wait'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: s
+    layout:
+      x: 7
+      y: 1
+      w: 6
+      h: 1
+    position: 1
+  - title: API p95 by route and method
+    display_type: bar
+    query: |
+      SELECT
+        concat(
+          json_extract_string(attributes, '$."http.request.method"'),
+          ' ',
+          json_extract_string(attributes, '$."http.route"')
+        ) AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND kind = 2
+        AND json_extract_string(attributes, '$."http.route"') IS NOT NULL
+        AND json_extract_string(attributes, '$."http.route"') <> '/v1/ping'
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 20
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 2
+      w: 6
+      h: 1
+    position: 2
+  - title: Database p95 by operation
+    display_type: bar
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."db.operation.name"') AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND kind = 3
+        AND json_extract_string(attributes, '$."db.operation.name"') IS NOT NULL
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 20
+    settings:
+      unit: ms
+    layout:
+      x: 7
+      y: 2
+      w: 6
+      h: 1
+    position: 3
+  - title: Completed queue wait p95
+    display_type: bar
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."crosswinds.outcome"') AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'crosswinds.queue.wait'
+        AND json_extract_string(attributes, '$."crosswinds.outcome"') IS NOT NULL
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 20
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 3
+      w: 6
+      h: 1
+    position: 4
+  - title: Recent queue and database errors
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        name,
+        json_extract_string(attributes, '$."error.type"') AS error_type,
+        trace_id,
+        span_id
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND status_code = 2
+      ORDER BY
+        start_ns DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 7
+      y: 3
+      w: 6
+      h: 1
+    position: 5

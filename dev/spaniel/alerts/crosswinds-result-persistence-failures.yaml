@@ -1,0 +1,18 @@
+version: 1
+id: 23fe8ef9-f8c9-4387-a044-a6da784d95d8
+name: Crosswinds result persistence repeatedly fails
+query: |
+  SELECT count(*) AS value
+  FROM telemetry_spans
+  WHERE service_name = 'crosswinds-matchmaker'
+    AND name IN ('crosswinds.result.persist')
+    AND status_code = 2
+    AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 2
+pending_for: 30s
+cooldown: 5m
+severity: warning
+pushover_enabled: false

@@ -1,0 +1,199 @@
+version: 1
+id: e55cbd75-4605-44d2-ba37-409e82fb31d2
+name: Crosswinds live match health
+description: Worst observed process windows per time bucket for the selected session over the last 30 minutes.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Authoritative tick p95 by region
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value,
+        coalesce(
+          json_extract_string(attributes, '$."crosswinds.region"'),
+          'local'
+        ) AS group_value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name = 'crosswinds.server.tick.p95'
+      GROUP BY
+        1,
+        3
+      ORDER BY
+        1,
+        3
+      LIMIT 480
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 1
+      w: 6
+      h: 1
+    position: 0
+  - title: Authoritative tick overruns by region
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        100.0 * max(value) AS value,
+        coalesce(
+          json_extract_string(attributes, '$."crosswinds.region"'),
+          'local'
+        ) AS group_value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name = 'crosswinds.server.tick.overrun_ratio'
+      GROUP BY
+        1,
+        3
+      ORDER BY
+        1,
+        3
+      LIMIT 480
+    settings:
+      unit: "%"
+    layout:
+      x: 7
+      y: 1
+      w: 6
+      h: 1
+    position: 1
+  - title: Snapshot gaps observed by client p95
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name = 'crosswinds.client.snapshot_gap.p95'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 2
+      w: 6
+      h: 1
+    position: 2
+  - title: Client frame p95
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name = 'crosswinds.client.frame.p95'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: ms
+    layout:
+      x: 7
+      y: 2
+      w: 6
+      h: 1
+    position: 3
+  - title: Worst snapshot bytes per connected seat
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name = 'crosswinds.server.snapshot.bytes.p95'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: By
+    layout:
+      x: 1
+      y: 3
+      w: 6
+      h: 1
+    position: 4
+  - title: Worst client snapshot age
+    display_type: time_series
+    query: |
+      SELECT
+        (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
+        max(value) AS value
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name = 'crosswinds.client.snapshot_age.p95'
+      GROUP BY
+        1
+      ORDER BY
+        1
+      LIMIT 480
+    settings:
+      unit: ms
+    layout:
+      x: 7
+      y: 3
+      w: 6
+      h: 1
+    position: 5
+  - title: Recent budget or network anomalies
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        service_name,
+        name,
+        json_extract_string(attributes, '$."crosswinds.reason"') AS reason,
+        trace_id,
+        span_id
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND name IN (
+          'crosswinds.client.network_anomaly',
+          'crosswinds.server.tick_anomaly'
+        )
+      ORDER BY
+        start_ns DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 1
+      y: 4
+      w: 6
+      h: 1
+    position: 6

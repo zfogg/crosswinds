@@ -1,0 +1,33 @@
+version: 1
+id: b7640231-b003-4f04-8584-1bd223870acd
+name: Crosswinds managed room exceeds its tick budget
+query: |
+  WITH recent AS (
+    SELECT json_extract_string(resource, '$."service.instance.id"') AS instance_id,
+      timestamp_ns, value
+    FROM telemetry_metrics
+    WHERE service_name = 'crosswinds-server'
+      AND name = 'crosswinds.server.tick.overrun_ratio'
+      AND json_extract_string(attributes, '$."crosswinds.room_mode"') = 'managed'
+      AND json_extract_string(attributes, '$."crosswinds.rate_mode"') = 'normal'
+      AND timestamp_ns > epoch_ns(current_timestamp) - 60000000000
+      AND timestamp_ns <= epoch_ns(current_timestamp)
+  )
+  SELECT max(worst_sustained_ratio) AS value
+  FROM (
+    SELECT min(value) AS worst_sustained_ratio
+    FROM recent
+    WHERE instance_id IS NOT NULL
+    GROUP BY instance_id
+    HAVING count(DISTINCT timestamp_ns) >= 3
+      AND max(timestamp_ns) > epoch_ns(current_timestamp) - 25000000000
+  ) AS rooms
+  HAVING count(*) > 0
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 0.05
+pending_for: 20s
+cooldown: 5m
+severity: warning
+pushover_enabled: false
