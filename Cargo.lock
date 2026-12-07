@@ -4188,7 +4188,7 @@ dependencies = [
 [[package]]
 name = "gotel"
 version = "0.14.4"
-source = "git+https://github.com/zfogg/gotel?rev=050ec3c29235fe3aaebf69f21ec3999202537eb2#050ec3c29235fe3aaebf69f21ec3999202537eb2"
+source = "git+https://github.com/zfogg/gotel?rev=d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e#d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e"
 dependencies = [
  "axum",
  "http-body",

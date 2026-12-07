@@ -21,7 +21,7 @@ bevy_app = "0.20.1"
 bevy_math = "0.20.1"
 parry3d = "0.31.1"
 pathfinding = "4.16"
-gotel = { git = "https://github.com/zfogg/gotel", rev = "050ec3c29235fe3aaebf69f21ec3999202537eb2", features = [
+gotel = { git = "https://github.com/zfogg/gotel", rev = "d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e", features = [
   "process",
 ] }
 crosswinds-sim = { path = "crates/crosswinds-sim" }

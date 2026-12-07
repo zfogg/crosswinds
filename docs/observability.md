@@ -32,10 +32,15 @@ so loading a historical capture does not fire a current alert.
 
 The shared runtime, context propagation and windowed metrics live in `gotel`.
 Each executable supplies its service identity and uses the same OTLP environment.
-Set a shared endpoint, a signal-specific endpoint, or an explicit
-`OTEL_TRACES_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=otlp`, or `OTEL_LOGS_EXPORTER=otlp`
-to enable export. Signal-specific OTLP settings override the shared settings.
-The runtime honors `OTEL_SDK_DISABLED` and waits up to three seconds for a final flush.
+Release builds send OTLP/HTTP to `https://telemtry.crosswinds.game` by default.
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to use a different collector for all signals,
+or set a signal-specific endpoint to reroute that signal. Set `OTEL_SDK_DISABLED=true`
+to turn off all telemetry, or set `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`,
+or `OTEL_LOGS_EXPORTER` to `none` to disable one signal.
+
+Development builds enable export through a shared or signal-specific endpoint,
+or through an explicit `otlp` exporter selection. The runtime waits up to three
+seconds for a final flush.
 The matchmaker handles Ctrl+C and Unix termination. Managed rooms flush on normal
 exit after writing a result. Safe operational errors export correlated structured
 records without copying console messages or driver errors.
@@ -52,8 +57,10 @@ Set `service.name` in each executable to `crosswinds-client`,
 `crosswinds-matchmaker` or `crosswinds-server`. Add the build revision as
 `service.version`, a deployment environment, a unique `service.instance.id` per process
 start, and a bounded region where known. Each executable starts gotel with the
-shared Crosswinds configuration. Telemetry is opt-in, including in the client.
-Preserve existing console logging and `--profile`.
+shared Crosswinds configuration. The deployment environment defaults to
+`production` in release builds and `development` in development builds.
+Override it with `CROSSWINDS_TELEMETRY_ENVIRONMENT`. Preserve existing console
+logging and `--profile`.
 
 For a local host run, set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:28087`,
