@@ -386,7 +386,11 @@ impl MatchState {
                 .towers
                 .iter()
                 .enumerate()
-                .map(|(id, site)| Tower::new(site, id as u32))
+                .map(|(id, site)| {
+                    let mut tower = Tower::new(site, id as u32);
+                    tower.spawn_guard = map.arena_site().is_some();
+                    tower
+                })
                 .collect(),
         }
     }
@@ -407,6 +411,20 @@ impl MatchState {
         let mut state = Self::team_match_on_map(tide, gale, map);
         state.arena = Some(ArenaScore::new(tuning));
         state
+    }
+
+    pub fn arena(tide: [HeroId; CAMPAIGN_TEAM_SIZE], gale: [HeroId; CAMPAIGN_TEAM_SIZE]) -> Self {
+        let map = Terrain::the_bellring();
+        Self::arena_on_map(
+            tide,
+            gale,
+            map,
+            map.arena_site().expect("Arena tuning").tickets,
+        )
+    }
+
+    pub fn terrain(&self) -> &'static Terrain {
+        self.map
     }
 
     pub fn arena_tickets(&self) -> Option<ArenaTickets> {
@@ -546,7 +564,27 @@ impl MatchState {
         self.award_defeat_xp();
         self.record_hero_stats();
         self.defend_attacked_heroes(0);
-        self.waves.units.retain(|unit| unit.health > 0.0);
+        let mut gate_scores = Vec::new();
+        self.waves.units.retain(|unit| {
+            if !unit.is_alive() {
+                return false;
+            }
+            if self.arena.is_some()
+                && self.map.arena_site().is_some_and(|arena| {
+                    arena.at_gate(
+                        unit.team.opponent(),
+                        unit.position - Vec3::Y * MINION_RADIUS,
+                    )
+                })
+            {
+                gate_scores.push(ArenaScoreEvent::MinionAtGate {
+                    id: unit.id(),
+                    team: unit.team,
+                });
+                return false;
+            }
+            true
+        });
         let map = self.map;
         if self.enemy.update_respawn(self.time, self.enemy.spawn) {
             self.enemy.face(map.spawn_heading(self.enemy.team));
@@ -578,10 +616,15 @@ impl MatchState {
             self.next_effect_id += 1;
         }
         if let Some(arena) = &mut self.arena {
-            self.outcome = arena.resolve_tick(self.events.iter().filter_map(|event| match event {
-                SimEvent::Death(death) => Some(ArenaScoreEvent::Defeat(*death)),
-                _ => None,
-            }));
+            self.outcome = arena.resolve_tick(
+                self.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        SimEvent::Death(death) => Some(ArenaScoreEvent::Defeat(*death)),
+                        _ => None,
+                    })
+                    .chain(gate_scores),
+            );
         } else {
             self.outcome = modes::campaign::victory(self.tide_core, self.gale_core);
             self.record_objectives(was_open);
@@ -747,7 +790,7 @@ impl MatchState {
         let target = heroes
             .chain(minions)
             .chain(towers)
-            .chain([core])
+            .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
                 let distance = offset.length();
@@ -1030,7 +1073,7 @@ impl MatchState {
             Team::Tide => self.gale_core,
             Team::Gale => self.tide_core,
         };
-        if opposing_health > 0.0 {
+        if self.arena.is_none() && opposing_health > 0.0 {
             consider(
                 unit_hit_fraction(start, end, core, core, CORE_RADIUS),
                 TargetVitals {
@@ -1124,6 +1167,7 @@ impl MatchState {
 
     fn advance_bolts(&mut self, dt: f32) {
         let map = self.map;
+        let arena = self.arena.is_some();
         let shortcut_active = self.shortcut_active();
         let mut heroes = [&mut self.hero, &mut self.enemy]
             .into_iter()
@@ -1157,7 +1201,10 @@ impl MatchState {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| bolt.effect.can_hit_minion(unit.id))
+                .filter(|(_, unit)| {
+                    !(arena && matches!(bolt.source, Combatant::Tower { .. }))
+                        && bolt.effect.can_hit_minion(unit.id)
+                })
                 .filter_map(|(i, unit)| {
                     unit.swept_hit(
                         bolt.team,
@@ -1169,7 +1216,9 @@ impl MatchState {
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
-            let core_hit = unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS);
+            let core_hit = (!arena)
+                .then(|| unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS))
+                .flatten();
             let towers = self
                 .towers
                 .iter()

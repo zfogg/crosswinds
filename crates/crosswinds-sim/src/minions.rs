@@ -254,18 +254,20 @@ impl Waves {
     ) -> WaveDamage {
         self.until_next -= dt;
         let count = map.minions_per_wave.get();
-        let spacing = MINION_SPAWN_SPACING.min(WAVE_INTERVAL * 0.5 / f32::from(count));
+        let arena = map.arena_site();
+        let interval = arena.map_or(WAVE_INTERVAL, |arena| arena.wave_interval);
+        let spacing = MINION_SPAWN_SPACING.min(interval * 0.5 / f32::from(count));
         if self.until_next <= 0.0 {
             self.spawned_in_wave += 1;
             if self.spawned_in_wave == count {
-                self.until_next += WAVE_INTERVAL - spacing * f32::from(count - 1);
+                self.until_next += interval - spacing * f32::from(count - 1);
                 self.spawned_in_wave = 0;
             } else {
                 self.until_next += spacing;
             }
             for lane in 0..map.lanes.len() {
                 for team in [Team::Tide, Team::Gale] {
-                    let position = map.core_position(team) + Vec3::Y * MINION_RADIUS;
+                    let position = map.wave_endpoint(team) + Vec3::Y * MINION_RADIUS;
                     let entry = map.lane_route(lane, team).nth(1).unwrap_or(position);
                     let facing = (entry - position).with_y(0.0).normalize_or_zero();
                     self.units.push(Minion {
@@ -376,8 +378,7 @@ impl Waves {
             let waypoint = route
                 .nth(unit.waypoint)
                 .map(|point| point + Vec3::Y * MINION_RADIUS);
-            let nearest_guard = waypoint
-                .is_none()
+            let nearest_guard = (arena.is_none() && waypoint.is_none())
                 .then(|| {
                     towers
                         .iter()
@@ -420,13 +421,14 @@ impl Waves {
                     .or_else(|| {
                         towers
                             .iter()
-                            .position(|tower| tower.is_alive() && in_reach(tower.hurtbox()))
+                            .position(|tower| {
+                                !tower.spawn_guard && tower.is_alive() && in_reach(tower.hurtbox())
+                            })
                             .map(WaveTarget::Tower)
                     })
                     .or_else(|| nearest_guard.map(|(index, _)| WaveTarget::Tower(index)))
                     .or_else(|| {
-                        waypoint
-                            .is_none()
+                        (arena.is_none() && waypoint.is_none())
                             .then_some(WaveTarget::Core(unit.team.opponent()))
                     })
             };

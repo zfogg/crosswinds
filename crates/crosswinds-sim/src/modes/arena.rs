@@ -1,8 +1,29 @@
 use std::{collections::HashSet, num::NonZeroU16};
 
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{Combatant, Death, MatchOutcome, Team};
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArenaSite {
+    gates: [[f32; 3]; 2],
+    pub gate_radius: f32,
+    pub wave_interval: f32,
+    pub tickets: ArenaTuning,
+}
+
+impl ArenaSite {
+    pub fn gate(&self, team: Team) -> Vec3 {
+        Vec3::from_array(self.gates[usize::from(team == Team::Gale)])
+    }
+
+    pub fn at_gate(&self, team: Team, feet: Vec3) -> bool {
+        let offset = feet - self.gate(team);
+        offset.y.abs() < 0.5 && offset.with_y(0.0).length_squared() <= self.gate_radius.powi(2)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -128,5 +149,43 @@ impl ArenaScore {
             _ => MatchOutcome::InProgress,
         };
         self.outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{HeroId, MATCH_TICK_SECONDS, MatchState};
+
+    use super::*;
+
+    #[test]
+    fn a_live_wave_scores_at_the_gate_and_never_enters_tower_coverage() {
+        let mut state = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let site = state.terrain().arena_site().unwrap();
+        let mut scored_id = None;
+        for _ in 0..1500 {
+            state.tick(MATCH_TICK_SECONDS);
+            // Give Tide lane priority while keeping normal pathing and scoring.
+            state.waves.units.retain(|unit| unit.team == Team::Tide);
+            scored_id = scored_id.or_else(|| state.minions().first().map(|unit| unit.id()));
+            if state.arena_tickets().unwrap().gale < 250 {
+                break;
+            }
+        }
+        assert_eq!(state.arena_tickets().unwrap().gale, 248);
+        assert!(state.minion(scored_id.unwrap()).is_none());
+        for tower in state
+            .towers()
+            .iter()
+            .filter(|tower| tower.team == Team::Gale)
+        {
+            assert!(
+                tower.position.distance(site.gate(Team::Gale) + Vec3::Y)
+                    > tower.attack_range() + site.gate_radius
+            );
+            assert!(tower.attack_telegraph().is_none());
+        }
+        state.tick(MATCH_TICK_SECONDS);
+        assert_eq!(state.arena_tickets().unwrap().gale, 248);
     }
 }

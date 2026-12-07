@@ -3,7 +3,8 @@ mod common;
 use std::num::NonZeroU16;
 
 use crosswinds_sim::{
-    Combatant, Death, HeroId, HeroInstanceId, MatchOutcome, MatchState, Team,
+    Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome, MatchState,
+    SimEvent, Team,
     modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning},
 };
 use glam::Vec3;
@@ -186,4 +187,28 @@ fn an_arena_match_uses_its_combat_events_and_ignores_core_health_for_victory() {
     game.tick(game.hero.definition.attack_windup);
     assert_eq!(game.outcome, MatchOutcome::TideVictory);
     assert_eq!(game.arena_tickets().unwrap().gale, 0);
+}
+
+#[test]
+fn bellring_spawn_guards_hurt_intruders_and_survive_return_fire() {
+    let mut game = MatchState::arena([HeroId::Brann; 5], [HeroId::Sable; 5]);
+    let guard = game
+        .towers()
+        .iter()
+        .find(|tower| tower.team == Team::Gale)
+        .unwrap();
+    let original_health = guard.health;
+    let guard_id = guard.id;
+    game.hero.position = guard.position + Vec3::NEG_X * 1.8 + Vec3::Y * 0.1;
+    assert!(game.attack());
+    let hits_hero = (0..70).any(|_| {
+        game.tick(MATCH_TICK_SECONDS);
+        game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit)
+                if hit.source == (Combatant::Tower { id: guard_id, team: Team::Gale })
+                && matches!(hit.target, Combatant::Hero { id, .. } if id == game.hero.instance))
+        })
+    });
+    assert!(hits_hero);
+    assert_eq!(game.towers()[guard_id as usize].health, original_health);
 }

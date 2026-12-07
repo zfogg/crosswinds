@@ -8,6 +8,7 @@ use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
     collision::{GroundedBody, TerrainQueries},
     decks::DeckSpec,
+    modes::arena::ArenaSite,
 };
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use parry3d::{
@@ -59,6 +60,8 @@ pub struct Terrain {
     pub cores: Vec<CoreSite>,
     pub towers: Vec<TowerSite>,
     anchor: AnchorSite,
+    #[serde(default)]
+    arena: Option<ArenaSite>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +132,15 @@ impl Terrain {
         &self.anchor
     }
 
+    pub fn arena_site(&self) -> Option<&ArenaSite> {
+        self.arena.as_ref()
+    }
+
+    pub(crate) fn wave_endpoint(&self, team: Team) -> Vec3 {
+        self.arena_site()
+            .map_or_else(|| self.core_position(team), |arena| arena.gate(team))
+    }
+
     fn queries(&self) -> &TerrainQueries {
         self.queries.get_or_init(|| TerrainQueries::new(self))
     }
@@ -173,14 +185,22 @@ impl Terrain {
                 points.len() - 1 - i
             }
         });
-        std::iter::once(self.core_position(team))
+        std::iter::once(self.wave_endpoint(team))
             .chain(team_order.map(|i| Vec3::from_array(points[i])))
-            .chain(std::iter::once(self.core_position(team.opponent())))
+            .chain(std::iter::once(self.wave_endpoint(team.opponent())))
     }
     pub fn gale_reach() -> &'static Self {
         static MAP: LazyLock<Terrain> = LazyLock::new(|| {
             Terrain::from_ron(include_str!("../../../assets/maps/gale_reach.ron"))
                 .expect("Gale Reach must define ground and cover")
+        });
+        &MAP
+    }
+
+    pub fn the_bellring() -> &'static Self {
+        static MAP: LazyLock<Terrain> = LazyLock::new(|| {
+            Terrain::from_ron(include_str!("../../../assets/maps/the_bellring.ron"))
+                .expect("The Bellring must define valid Arena terrain")
         });
         &MAP
     }
