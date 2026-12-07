@@ -64,7 +64,13 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 // A transaction holds this lock only while it updates queue membership, never
 // while Rust scores matches or while a room process starts.
 async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
-    let mut tx = pool.begin().await?;
+    let acquire = crosswinds_telemetry::Operation::start("db.begin");
+    let begun = pool.begin().await;
+    acquire.finish(
+        if begun.is_ok() { "begun" } else { "failed" },
+        begun.as_ref().err().map(|_| "db.begin"),
+    );
+    let mut tx = begun?;
     sqlx::query("SELECT pg_advisory_xact_lock(43524401760411)")
         .execute(&mut *tx)
         .await?;
@@ -72,22 +78,48 @@ async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
 }
 
 pub async fn identify(pool: &PgPool, bearer: Uuid) -> sqlx::Result<Uuid> {
+    use crosswinds_telemetry::{Context, sequel::Dialect, sqlx09::Tracer};
+    use sqlx::{SqlSafeStr, SqlStr};
+    use std::sync::OnceLock;
+
+    const FIND: &str = "SELECT id FROM players WHERE credential = $1";
+    const UPSERT: &str = "INSERT INTO players (id, credential) VALUES ($1, $2)
+         ON CONFLICT (credential) DO UPDATE SET credential = excluded.credential RETURNING id";
+    static TRACER: OnceLock<Tracer> = OnceLock::new();
+
     let digest = blake3::hash(bearer.as_bytes());
-    if let Some(id) = sqlx::query_scalar("SELECT id FROM players WHERE credential = $1")
-        .bind(digest.as_bytes().as_slice())
-        .fetch_optional(pool)
-        .await?
-    {
+    let find = |sql: SqlStr| {
+        sqlx::query_scalar(sql)
+            .bind(digest.as_bytes().as_slice())
+            .fetch_optional(pool)
+    };
+    let upsert = |sql: SqlStr| {
+        sqlx::query_scalar(sql)
+            .bind(Uuid::new_v4())
+            .bind(digest.as_bytes().as_slice())
+            .fetch_one(pool)
+    };
+    if let Some(app) = crosswinds_telemetry::application() {
+        let tracer = TRACER.get_or_init(|| {
+            Tracer::new(app, "postgresql", Dialect::PostgreSql, "campaign")
+                .expect("static database naming")
+        });
+        let context = Context::current();
+        if let Some(id) = tracer
+            .query(&context, "PlayerByCredential", FIND, 1, find)
+            .await?
+        {
+            return Ok(id);
+        }
+        return tracer
+            .query(&context, "UpsertPlayerCredential", UPSERT, 2, upsert)
+            .await;
+    }
+
+    if let Some(id) = find(FIND.into_sql_str()).await? {
         return Ok(id);
     }
-    sqlx::query_scalar(
-        "INSERT INTO players (id, credential) VALUES ($1, $2)
-         ON CONFLICT (credential) DO UPDATE SET credential = excluded.credential RETURNING id",
-    )
-    .bind(Uuid::new_v4())
-    .bind(digest.as_bytes().as_slice())
-    .fetch_one(pool)
-    .await
+    upsert(UPSERT.into_sql_str()).await
 }
 
 pub fn party_code(code: &str) -> Option<(i16, Uuid)> {
@@ -99,6 +131,16 @@ pub fn party_code(code: &str) -> Option<(i16, Uuid)> {
 }
 
 pub async fn join(pool: &PgPool, player: Uuid, entry: QueueEntry) -> sqlx::Result<bool> {
+    join_with_trace(pool, player, entry, None).await
+}
+
+/// Save the server's admission span context with the same transaction as the queue entry.
+pub async fn join_with_trace(
+    pool: &PgPool,
+    player: Uuid,
+    entry: QueueEntry,
+    admission_traceparent: Option<&str>,
+) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     let existing: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM queue_players WHERE player_id = $1)")
@@ -130,12 +172,13 @@ pub async fn join(pool: &PgPool, player: Uuid, entry: QueueEntry) -> sqlx::Resul
         return Ok(false);
     }
     sqlx::query(
-        "INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at,admission_traceparent) VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(player)
     .bind(ticket)
     .bind(Json(entry))
     .bind(time)
+    .bind(admission_traceparent)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -252,29 +295,39 @@ async fn release(
 }
 
 pub async fn cancel(pool: &PgPool, player: Uuid) -> sqlx::Result<bool> {
+    cancel_with_wait(pool, player)
+        .await
+        .map(|(accepted, _)| accepted)
+}
+
+/// Return the enqueue timestamp when this cancellation actually removes an entry.
+pub async fn cancel_with_wait(pool: &PgPool, player: Uuid) -> sqlx::Result<(bool, Option<i64>)> {
     let mut tx = edit(pool).await?;
-    let row: Option<(Uuid, Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT q.ticket_id,q.reservation_id,r.state FROM queue_players q
+    let row: Option<(Uuid, Option<Uuid>, Option<String>, i64)> = sqlx::query_as(
+        "SELECT q.ticket_id,q.reservation_id,r.state,t.queued_at FROM queue_players q
+         JOIN tickets t ON t.id=q.ticket_id
          LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.player_id=$1",
     )
     .bind(player)
     .fetch_optional(&mut *tx)
     .await?;
-    match row {
-        Some((_, Some(reservation), Some(state))) if state == "ready" => {
+    let queued_at = match row {
+        Some((_, Some(reservation), Some(state), queued_at)) if state == "ready" => {
             release(&mut tx, reservation, &[player]).await?;
+            queued_at
         }
-        Some((ticket, None, _)) => {
+        Some((ticket, None, _, queued_at)) => {
             sqlx::query("DELETE FROM tickets WHERE id=$1")
                 .bind(ticket)
                 .execute(&mut *tx)
                 .await?;
+            queued_at
         }
-        Some(_) => return Ok(false),
-        None => return Ok(true),
-    }
+        Some(_) => return Ok((false, None)),
+        None => return Ok((true, None)),
+    };
     tx.commit().await?;
-    Ok(true)
+    Ok((true, Some(queued_at)))
 }
 
 pub async fn answer(
@@ -318,6 +371,11 @@ pub async fn answer(
 }
 
 pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
+    expire_with_wait(pool, false).await.map(drop)
+}
+
+/// Remove stale entries and report a bounded number of enqueue timestamps when observed.
+pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<i64>> {
     let mut tx = edit(pool).await?;
     let time = now();
     let expired: Vec<Uuid> =
@@ -334,15 +392,31 @@ pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
         .await?;
         release(&mut tx, reservation, &unready).await?;
     }
-    sqlx::query(
-        "DELETE FROM tickets WHERE id IN (
-            SELECT ticket_id FROM queue_players WHERE reservation_id IS NULL AND flushed_at < $1
-         )",
-    )
-    .bind(time - QUEUE_LEASE_SECONDS)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await
+    let queued = if observe {
+        sqlx::query_scalar(
+            "WITH expired AS (
+                DELETE FROM tickets WHERE id IN (
+                    SELECT ticket_id FROM queue_players WHERE reservation_id IS NULL AND flushed_at < $1
+                ) RETURNING queued_at
+             )
+             SELECT queued_at FROM expired ORDER BY queued_at LIMIT 100",
+        )
+        .bind(time - QUEUE_LEASE_SECONDS)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        sqlx::query(
+            "DELETE FROM tickets WHERE id IN (
+                SELECT ticket_id FROM queue_players WHERE reservation_id IS NULL AND flushed_at < $1
+             )",
+        )
+        .bind(time - QUEUE_LEASE_SECONDS)
+        .execute(&mut *tx)
+        .await?;
+        Vec::new()
+    };
+    tx.commit().await?;
+    Ok(queued)
 }
 
 #[derive(sqlx::FromRow)]
@@ -436,6 +510,17 @@ pub async fn rooms(pool: &PgPool) -> sqlx::Result<Vec<Room>> {
     .await
 }
 
+pub async fn admission_contexts(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT admission_traceparent FROM queue_players
+         WHERE reservation_id=$1 AND admission_traceparent IS NOT NULL
+         ORDER BY seat LIMIT 10",
+    )
+    .bind(room)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Result<Option<u16>> {
     let mut tx = edit(pool).await?;
     let occupied: Vec<i32> = sqlx::query_scalar(
@@ -463,6 +548,15 @@ pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Res
 }
 
 pub async fn publish(pool: &PgPool, room: Uuid, invitations: &[Vec<u8>]) -> sqlx::Result<()> {
+    publish_room(pool, room, invitations).await.map(drop)
+}
+
+/// Return whether this call made the durable transition to assigned.
+pub async fn publish_room(
+    pool: &PgPool,
+    room: Uuid,
+    invitations: &[Vec<u8>],
+) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     for (seat, invitation) in invitations.iter().enumerate() {
         sqlx::query("UPDATE queue_players SET invitation=$3 WHERE reservation_id=$1 AND seat=$2")
@@ -472,14 +566,26 @@ pub async fn publish(pool: &PgPool, room: Uuid, invitations: &[Vec<u8>]) -> sqlx
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query(
+    let assigned = sqlx::query(
         "UPDATE reservations SET state='assigned',expires_at=$2 WHERE id=$1 AND state='starting'",
     )
     .bind(room)
     .bind(now() + ROOM_LEASE_SECONDS)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(assigned.rows_affected() != 0)
+}
+
+pub async fn published_ticket_times(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar(
+        "SELECT t.queued_at FROM tickets t WHERE EXISTS (
+            SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id AND q.reservation_id=$1
+        )",
+    )
+    .bind(room)
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Result<()> {

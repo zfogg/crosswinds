@@ -17,7 +17,7 @@ use uuid::Uuid;
 const DEVELOPMENT_DATABASE: &str = "crosswinds";
 const TEST_DATABASE: &str = "crosswinds_test";
 const DATABASE_NAME_VARIABLE: &str = "CROSSWINDS_DATABASE_NAME";
-const POSTGRES_PORT: u16 = 55432;
+const DEFAULT_POSTGRES_PORT: u16 = 55432;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 type TestTaskResult = Result<sqlx::Result<()>, tokio::task::JoinError>;
@@ -27,17 +27,26 @@ where
     F: Future<Output = sqlx::Result<()>> + Send + 'static,
 {
     check_configuration()?;
+    let port = match std::env::var("CROSSWINDS_TEST_POSTGRES_PORT") {
+        Ok(value) => value
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("CROSSWINDS_TEST_POSTGRES_PORT must be a valid TCP port")?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_POSTGRES_PORT,
+        Err(error) => return Err(error.into()),
+    };
     let options = PgConnectOptions::new_without_pgpass()
         .host("127.0.0.1")
         .hostaddr(Ipv4Addr::LOCALHOST)
-        .port(POSTGRES_PORT)
+        .port(port)
         .username(TEST_DATABASE)
         .password("crosswinds-test-local")
         .database(TEST_DATABASE)
         .ssl_mode(PgSslMode::Disable);
     let pool = connect(options.clone(), "public").await.map_err(|error| {
         format!(
-            "Cannot connect to {TEST_DATABASE} on 127.0.0.1:{POSTGRES_PORT}. Start PostgreSQL with docker compose up -d --wait postgres. {error}"
+            "Cannot connect to {TEST_DATABASE} on 127.0.0.1:{port}. Start PostgreSQL with docker compose up -d --wait postgres. {error}"
         )
     })?;
     let (database, user): (String, String) =

@@ -5,7 +5,7 @@ query: |
   SELECT count(*) AS value
   FROM telemetry_spans
   WHERE service_name = 'crosswinds-matchmaker'
-    AND name IN ('crosswinds.result.persist')
+    AND name IN ('result.persist')
     AND status_code = 2
     AND start_ns > epoch_ns(current_timestamp) - 300000000000
 condition:

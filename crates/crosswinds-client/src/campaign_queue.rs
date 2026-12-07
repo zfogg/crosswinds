@@ -368,8 +368,9 @@ fn update(
             ..
         } = std::mem::take(&mut queue.status)
     {
-        queue.assignment = Some(match_id);
+        queue.assignment = Some(match_id.clone());
         online.assign(
+            match_id,
             invitation,
             format!("{} assigned. Connecting...", role_name(Some(role), "Role")),
         );

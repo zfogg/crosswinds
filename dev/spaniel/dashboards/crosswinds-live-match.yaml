@@ -1,7 +1,7 @@
 version: 1
 id: e55cbd75-4605-44d2-ba37-409e82fb31d2
 name: Crosswinds live match health
-description: Worst observed process windows per time bucket for the selected session over the last 30 minutes.
+description: Worst observed process windows per time bucket for the selected session over the final 30 minutes of telemetry.
 magic_variables:
   - name: session_id
     kind: string
@@ -19,7 +19,20 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND name = 'crosswinds.server.tick.p95'
       GROUP BY
@@ -50,7 +63,20 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND name = 'crosswinds.server.tick.overrun_ratio'
       GROUP BY
@@ -77,7 +103,20 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-client'
         AND name = 'crosswinds.client.snapshot_gap.p95'
       GROUP BY
@@ -102,7 +141,20 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-client'
         AND name = 'crosswinds.client.frame.p95'
       GROUP BY
@@ -118,7 +170,7 @@ panels:
       w: 6
       h: 1
     position: 3
-  - title: Worst snapshot bytes per connected seat
+  - title: Worst outbound link bytes per connected seat
     display_type: time_series
     query: |
       SELECT
@@ -127,9 +179,22 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-server'
-        AND name = 'crosswinds.server.snapshot.bytes.p95'
+        AND name = 'crosswinds.server.link.tx_bytes.p95'
       GROUP BY
         1
       ORDER BY
@@ -152,7 +217,20 @@ panels:
       FROM telemetry_metrics
       WHERE
         session_id = $session_id
-        AND timestamp_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-client'
         AND name = 'crosswinds.client.snapshot_age.p95'
       GROUP BY
@@ -181,11 +259,24 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name IN ('crosswinds-client', 'crosswinds-server')
         AND name IN (
-          'crosswinds.client.network_anomaly',
-          'crosswinds.server.tick_anomaly'
+          'client.network_anomaly',
+          'server.tick_anomaly'
         )
       ORDER BY
         start_ns DESC

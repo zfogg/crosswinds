@@ -1,0 +1,17 @@
+[package]
+name = "crosswinds-telemetry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+postgres = ["gotel/db-sqlx-09"]
+
+[dependencies]
+gotel = { git = "https://github.com/zfogg/gotel", rev = "770e7879985aacb200923053e638ef6995005091", features = [
+  "http-axum",
+  "http-ureq",
+  "tracing",
+] }
+opentelemetry_sdk = { version = "0.33.1", features = ["trace"] }
+uuid = { version = "1.29.3", features = ["v4"] }

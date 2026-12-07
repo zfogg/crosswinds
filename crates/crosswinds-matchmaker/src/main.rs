@@ -14,6 +14,9 @@ use axum::{
 use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use crosswinds_telemetry::{
+    Context, Operation, Runtime, SpanKind, TraceHeaders, axum as otel_axum,
+};
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -64,10 +67,24 @@ struct Service {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
 
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let command = Cli::parse().command;
+    match command {
+        Command::Replay { input } => {
+            replay(serde_json::from_slice(&std::fs::read(input)?)?)?;
+            Ok(())
+        }
+        serve => {
+            let _telemetry = Runtime::start("crosswinds-matchmaker");
+            serve_async(serve)
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match Cli::parse().command {
-        Command::Replay { input } => replay(serde_json::from_slice(&std::fs::read(input)?)?)?,
+async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match command {
+        Command::Replay { .. } => unreachable!("replay runs without a runtime"),
         Command::Serve {
             database_url,
             bind,
@@ -97,22 +114,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
             });
-            let app = Router::new()
+            let mut app = Router::new()
                 .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
                 .route("/v1/regions", get(regions_list))
                 .route("/v1/queue", get(status).post(join).delete(cancel))
                 .route("/v1/ready", post(ready))
                 .route("/v1/queue/{match_id}/leave", post(leave_assignment))
                 .with_state(state.clone());
+            if let Some(otel) = crosswinds_telemetry::application() {
+                let tracer = otel_axum::Tracer::new(otel)?;
+                app = app.layer(axum::middleware::from_fn_with_state(
+                    tracer,
+                    otel_axum::trace,
+                ));
+            }
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
             tokio::select! {
-                result = axum::serve(socket, app) => result?,
+                result = axum::serve(socket, app).with_graceful_shutdown(shutdown_signal()) => result?,
                 result = worker(state, lock) => result?,
             }
         }
     }
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+        return;
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+pub(crate) async fn db<T>(
+    name: &'static str,
+    query: impl std::future::Future<Output = sqlx::Result<T>>,
+) -> sqlx::Result<T> {
+    let operation = Operation::at(
+        name,
+        SpanKind::Client,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    operation.attribute("db.system.name", "postgresql");
+    operation.attribute("db.operation.name", name);
+    let result = query.await;
+    let error = result.as_ref().err().map(|error| match error {
+        sqlx::Error::PoolTimedOut => "db.pool_timeout",
+        sqlx::Error::PoolClosed => "db.pool_closed",
+        sqlx::Error::Io(_) => "db.io",
+        _ => "db.query",
+    });
+    operation.finish(if error.is_some() { "failed" } else { "ok" }, error);
+    result
+}
+
+fn queue_wait(queued_at: i64, outcome: &'static str, parent: &Context) {
+    let started = std::time::UNIX_EPOCH + Duration::from_secs(queued_at.max(0) as u64);
+    Operation::at("queue.wait", SpanKind::Internal, parent, started).finish(outcome, None);
+}
+
+fn cycle_failure(error: &'static str) {
+    Operation::start("queue.cycle_failure").finish("failed", Some(error));
 }
 
 fn validate_regions(regions: &[Region]) -> Result<(), &'static str> {
@@ -228,9 +300,13 @@ async fn join(
             "Check your roles, party code and ping limit",
         ));
     }
-    if !storage::join(&service.pool, player, entry)
-        .await
-        .map_err(database_error)?
+    let admission = TraceHeaders::from_context(&Context::current());
+    if !db(
+        "join",
+        storage::join_with_trace(&service.pool, player, entry, admission.traceparent()),
+    )
+    .await
+    .map_err(database_error)?
     {
         return Err((
             StatusCode::CONFLICT,
@@ -246,7 +322,7 @@ async fn status(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiR
 }
 
 async fn queue_status(service: &Service, player: Uuid) -> ApiResult<QueueStatus> {
-    storage::status(&service.pool, player)
+    db("status", storage::status(&service.pool, player))
         .await
         .map(Json)
         .map_err(database_error)
@@ -254,9 +330,12 @@ async fn queue_status(service: &Service, player: Uuid) -> ApiResult<QueueStatus>
 
 async fn cancel(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    storage::cancel(&service.pool, player)
+    let (_, queued_at) = db("cancel", storage::cancel_with_wait(&service.pool, player))
         .await
         .map_err(database_error)?;
+    if let Some(queued_at) = queued_at {
+        queue_wait(queued_at, "cancelled", &Context::current());
+    }
     queue_status(&service, player).await
 }
 
@@ -266,9 +345,12 @@ async fn leave_assignment(
     headers: HeaderMap,
 ) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    if let Some(seat) = storage::assigned_seat(&service.pool, room, player)
-        .await
-        .map_err(database_error)?
+    if let Some(seat) = db(
+        "assigned_seat",
+        storage::assigned_seat(&service.pool, room, player),
+    )
+    .await
+    .map_err(database_error)?
     {
         let path = service
             .room_dir
@@ -290,9 +372,12 @@ async fn ready(
     let player = identify(&service, &headers).await?;
     let id = Uuid::parse_str(&answer.match_id)
         .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid ready check identifier"))?;
-    storage::answer(&service.pool, player, id, answer.accept)
-        .await
-        .map_err(database_error)?;
+    db(
+        "answer",
+        storage::answer(&service.pool, player, id, answer.accept),
+    )
+    .await
+    .map_err(database_error)?;
     queue_status(&service, player).await
 }
 
@@ -309,26 +394,148 @@ async fn worker(
     mut lock: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut rooms = room_process::Rooms::default();
+    let queue = QueueMetrics::new();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
-        sqlx::query("SELECT 1").execute(&mut *lock).await?;
-        if let Err(error) = match_waiting(&service).await {
+        let scheduled = interval.tick().await;
+        let started = tokio::time::Instant::now();
+        if let Some(queue) = &queue {
+            queue.lag.record(
+                started.saturating_duration_since(scheduled).as_secs_f64(),
+                &[],
+            );
+            queue.pool_size.record(u64::from(service.pool.size()), &[]);
+            queue.pool_idle.record(service.pool.num_idle() as u64, &[]);
+        }
+        if let Err(error) = sqlx::query("SELECT 1").execute(&mut *lock).await {
+            cycle_failure("db.worker_lock");
+            return Err(error.into());
+        }
+        if let Err(error) = match_waiting(&service, queue.as_ref()).await {
+            cycle_failure("queue.update");
             eprintln!("Campaign queue update failed: {error}");
         }
         rooms.update(&service).await;
+        if let Some(queue) = &queue {
+            queue.cycle.record(started.elapsed().as_secs_f64(), &[]);
+        }
     }
 }
 
-async fn match_waiting(service: &Service) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    storage::expire(&service.pool).await?;
-    for _ in 0..4 {
-        let waiting = storage::waiting(&service.pool).await?;
+struct QueueMetrics {
+    players: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    oldest: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    search: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
+    lag: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
+    cycle: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
+    pool_size: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    pool_idle: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    conflicts: crosswinds_telemetry::opentelemetry::metrics::Counter<u64>,
+}
+
+impl QueueMetrics {
+    fn new() -> Option<Self> {
+        let meter = crosswinds_telemetry::meter()?;
+        Some(Self {
+            players: meter
+                .u64_gauge("crosswinds.queue.players")
+                .with_unit("{player}")
+                .build(),
+            oldest: meter
+                .u64_gauge("crosswinds.queue.oldest_wait")
+                .with_unit("s")
+                .build(),
+            lag: meter
+                .f64_histogram("crosswinds.queue.worker.lag")
+                .with_unit("s")
+                .build(),
+            cycle: meter
+                .f64_histogram("crosswinds.queue.worker.duration")
+                .with_unit("s")
+                .build(),
+            pool_size: meter
+                .u64_gauge("crosswinds.db.pool.connections")
+                .with_unit("{connection}")
+                .build(),
+            pool_idle: meter
+                .u64_gauge("crosswinds.db.pool.idle")
+                .with_unit("{connection}")
+                .build(),
+            conflicts: meter
+                .u64_counter("crosswinds.queue.reserve_conflicts")
+                .build(),
+            search: meter
+                .f64_histogram("crosswinds.queue.pairing.duration")
+                .with_unit("s")
+                .build(),
+        })
+    }
+
+    fn record(&self, waiting: &[pairing::Ticket]) {
+        self.players.record(
+            waiting
+                .iter()
+                .map(|ticket| ticket.players.len() as u64)
+                .sum(),
+            &[],
+        );
+        if let Some(oldest) = waiting.iter().map(|ticket| ticket.queued_at).min() {
+            self.oldest
+                .record(storage::now().saturating_sub(oldest).max(0) as u64, &[]);
+        }
+    }
+}
+
+async fn match_waiting(
+    service: &Service,
+    metrics: Option<&QueueMetrics>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let expired = db(
+        "expire",
+        storage::expire_with_wait(&service.pool, metrics.is_some()),
+    )
+    .await?;
+    for queued_at in expired {
+        queue_wait(queued_at, "expired", &Context::current());
+    }
+    for iteration in 0..4 {
+        let waiting = db("waiting", storage::waiting(&service.pool)).await?;
+        if iteration == 0
+            && let Some(metrics) = metrics
+        {
+            metrics.record(&waiting);
+        }
+        let candidate_count = waiting
+            .iter()
+            .map(|ticket| ticket.players.len())
+            .sum::<usize>();
+        let started = std::time::Instant::now();
         let pair =
             tokio::task::spawn_blocking(move || pairing::find(&waiting, storage::now())).await?;
+        if let Some(metrics) = metrics {
+            let outcome = if pair.is_some() {
+                "matched"
+            } else if candidate_count < crosswinds_protocol::TEAM_SIZE * 2 {
+                "candidate_shortage"
+            } else {
+                "incompatible"
+            };
+            metrics.search.record(
+                started.elapsed().as_secs_f64(),
+                &[crosswinds_telemetry::KeyValue::new(
+                    "crosswinds.outcome",
+                    outcome,
+                )],
+            );
+        }
         let Some(pair) = pair else { break };
-        storage::reserve(&service.pool, &pair).await?;
+        let reservation = db("reserve", storage::reserve(&service.pool, &pair)).await?;
+        if reservation.is_none()
+            && let Some(metrics) = metrics
+        {
+            metrics.conflicts.add(1, &[]);
+        }
     }
     Ok(())
 }

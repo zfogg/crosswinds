@@ -381,9 +381,16 @@ fn desktop_smoke_peers() {
         })
         .collect();
     let finish = std::env::var_os("CROSSWINDS_SMOKE_FINISH").is_some();
+    let reconnect_enabled = std::env::var_os("CROSSWINDS_SMOKE_RECONNECT").is_some();
+    let mut reconnect_started = false;
+    let mut reconnected = false;
     let mut driver = CampaignDriver::new();
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(if finish { 250 } else { 180 }) {
+    let duration = std::env::var("CROSSWINDS_SMOKE_DURATION")
+        .ok()
+        .map(|value| value.parse().expect("smoke duration in seconds"))
+        .unwrap_or(if finish { 250 } else { 180 });
+    while start.elapsed() < Duration::from_secs(duration) {
         for (client, smoke) in &mut clients {
             client.app.update();
             if client.app.world().get::<Connected>(client.entity).is_none() {
@@ -394,19 +401,28 @@ fn desktop_smoke_peers() {
                 smoke.sent_hello = true;
                 messages.push(ClientRoomMessage::Hello {
                     compatibility: Compatibility::current(),
-                    reconnect: None,
+                    reconnect: smoke.reconnect,
                 });
             }
             let inbox = client.app.world_mut().resource_mut::<Inbox>();
             let Inbox(messages_in, snapshot) = inbox.into_inner();
             for message in messages_in.drain(..) {
                 match message {
-                    ServerRoomMessage::Welcome { player, .. } => {
+                    ServerRoomMessage::Welcome {
+                        player,
+                        reconnect,
+                        reconnect_ticket,
+                    } => {
                         smoke.player = Some(player);
-                        messages.extend([
-                            ClientRoomMessage::Pick(HeroPick::Sable),
-                            ClientRoomMessage::Ready(true),
-                        ]);
+                        smoke.grant = Some((reconnect, reconnect_ticket));
+                        if smoke.reconnect.take().is_some() {
+                            reconnected = true;
+                        } else {
+                            messages.extend([
+                                ClientRoomMessage::Pick(HeroPick::Sable),
+                                ClientRoomMessage::Ready(true),
+                            ]);
+                        }
                     }
                     ServerRoomMessage::Roster(roster) => smoke.phase = Some(roster.phase),
                     ServerRoomMessage::JoinDenied | ServerRoomMessage::Incompatible(_) => {
@@ -483,6 +499,25 @@ fn desktop_smoke_peers() {
                     .send::<RoomChannel>(message);
             }
         }
+        if reconnect_enabled
+            && !reconnect_started
+            && let Some((client, smoke)) = clients.first_mut()
+            && smoke.sequence > 30
+            && let Some((proof, ticket)) = smoke.grant.take()
+        {
+            reconnect_started = true;
+            client.app.world_mut().trigger(Disconnect {
+                entity: client.entity,
+            });
+            let deadline = Instant::now() + Duration::from_millis(350);
+            while Instant::now() < deadline {
+                client.app.update();
+                thread::sleep(Duration::from_millis(3));
+            }
+            *client = TestClient::connect(address, &ticket);
+            smoke.reconnect = Some(proof);
+            smoke.sent_hello = false;
+        }
         if finish
             && clients.iter().all(|(_, smoke)| {
                 matches!(
@@ -494,6 +529,10 @@ fn desktop_smoke_peers() {
                 )
             })
         {
+            assert!(
+                !reconnect_enabled || reconnected,
+                "the first seat did not rejoin"
+            );
             println!("All ten queue-assigned seats saw Tide destroy Gale's core.");
             return;
         }
@@ -504,11 +543,17 @@ fn desktop_smoke_peers() {
         "Ten queue-assigned clients did not reach a shared result in time"
     );
     assert!(clients.iter().all(|(_, smoke)| smoke.sequence > 0));
+    assert!(
+        !reconnect_enabled || reconnected,
+        "the first seat did not rejoin"
+    );
 }
 
 #[derive(Default)]
 struct SmokeState {
     player: Option<PlayerId>,
+    grant: Option<(Key, Vec<u8>)>,
+    reconnect: Option<Key>,
     sent_hello: bool,
     phase: Option<RoomPhase>,
     loaded: Option<crosswinds_protocol::MatchId>,

@@ -87,6 +87,7 @@ struct MatchHud;
 struct TowerVisual(usize);
 
 fn main() -> AppExit {
+    let _telemetry = crosswinds_telemetry::Runtime::start("crosswinds-client");
     let args = screenshots::cli().get_matches();
     if args.get_flag("script-list-builtins") {
         script::print_builtins();
@@ -156,7 +157,17 @@ fn main() -> AppExit {
                 primary_window: Some(settings.window()),
                 ..default()
             })
-            .set(renderer::plugin()),
+            .set(renderer::plugin())
+            .set(bevy::log::LogPlugin {
+                custom_layer: |_| {
+                    let app = crosswinds_telemetry::application()?;
+                    Some(Box::new(crosswinds_telemetry::tracing::logs(
+                        app,
+                        |event| event.target() == "crosswinds.telemetry",
+                    )))
+                },
+                ..default()
+            }),
         scenery::GaleReachArt,
         storm_bridge::StormBridge,
         water::GaleWater,

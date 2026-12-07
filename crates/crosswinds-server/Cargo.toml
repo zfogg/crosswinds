@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+crosswinds-telemetry.workspace = true
 crosswinds-sim.workspace = true
 crosswinds-protocol = { workspace = true, features = ["server", "simulation"] }
 bevy_app.workspace = true

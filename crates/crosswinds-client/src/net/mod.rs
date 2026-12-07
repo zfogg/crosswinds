@@ -1,6 +1,7 @@
 mod connect;
 mod lobby;
 mod playback;
+mod telemetry;
 
 use std::path::PathBuf;
 

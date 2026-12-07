@@ -1,7 +1,7 @@
 version: 1
 id: a5d02796-e0b0-495f-896f-5c67d9069b69
 name: Crosswinds room and client lifecycle
-description: Room provisioning, client milestones and results for the selected session over the last 30 minutes.
+description: Room provisioning, client milestones and results for the selected session over the final 30 minutes of telemetry.
 magic_variables:
   - name: session_id
     kind: string
@@ -15,9 +15,22 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
-        AND name IN ('crosswinds.room.provision', 'crosswinds.result.persist')
+        AND name IN ('room.provision', 'result.persist')
       GROUP BY
         1
       ORDER BY
@@ -40,13 +53,26 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-client'
         AND name IN (
-          'crosswinds.client.connect',
-          'crosswinds.client.load',
-          'crosswinds.client.first_baseline',
-          'crosswinds.client.reconnect'
+          'client.connect',
+          'client.load',
+          'client.first_baseline',
+          'client.reconnect'
         )
       GROUP BY
         1
@@ -71,13 +97,26 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND name IN (
-          'crosswinds.room.load',
-          'crosswinds.room.round',
-          'crosswinds.room.reconnect',
-          'crosswinds.result.write'
+          'room.load',
+          'room.round',
+          'room.reconnect',
+          'result.write'
         )
       GROUP BY
         1,
@@ -104,9 +143,22 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
-        AND name IN ('crosswinds.room.provision', 'crosswinds.result.persist')
+        AND name IN ('room.provision', 'result.persist')
         AND status_code = 2
       ORDER BY
         start_ns DESC
@@ -130,13 +182,26 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-client'
         AND name IN (
-          'crosswinds.client.connect',
-          'crosswinds.client.load',
-          'crosswinds.client.first_baseline',
-          'crosswinds.client.reconnect'
+          'client.connect',
+          'client.load',
+          'client.first_baseline',
+          'client.reconnect'
         )
         AND status_code = 2
       ORDER BY
@@ -161,7 +226,20 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > epoch_ns(current_timestamp) - 1800000000000
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND status_code = 2
       ORDER BY

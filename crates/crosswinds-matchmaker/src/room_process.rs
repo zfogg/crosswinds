@@ -6,13 +6,15 @@ use std::{
 };
 
 use crosswinds_matchmaker::storage::{self, Room};
+use crosswinds_telemetry::opentelemetry::trace::FutureExt;
+use crosswinds_telemetry::{Context, Operation, SpanKind, TraceHeaders};
 use tokio::{
     fs,
     process::{Child, Command},
 };
 use uuid::Uuid;
 
-use crate::Service;
+use crate::{Service, db};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -24,20 +26,54 @@ struct Running {
 #[derive(Default)]
 pub(crate) struct Rooms {
     children: HashMap<Uuid, Running>,
+    provisioning: HashMap<Uuid, Operation>,
+    context: HashMap<Uuid, Context>,
 }
 
 impl Rooms {
     pub(crate) async fn update(&mut self, service: &Service) {
-        let rooms = match storage::rooms(&service.pool).await {
+        let rooms = match db("rooms", storage::rooms(&service.pool)).await {
             Ok(rooms) => rooms,
             Err(error) => {
+                crate::cycle_failure("room.list");
                 eprintln!("Could not list managed Campaign rooms: {error}");
                 return;
             }
         };
         self.children
             .retain(|_, child| matches!(child.process.try_wait(), Ok(None)));
+        let active = rooms
+            .iter()
+            .map(|room| room.id)
+            .collect::<std::collections::HashSet<_>>();
+        self.context.retain(|id, _| active.contains(id));
+        self.provisioning.retain(|id, _| active.contains(id));
         for room in &rooms {
+            if room.state == "starting"
+                && crosswinds_telemetry::application().is_some()
+                && !self.provisioning.contains_key(&room.id)
+            {
+                let admissions = match storage::admission_contexts(&service.pool, room.id).await {
+                    Ok(admissions) => admissions,
+                    Err(_) => {
+                        Operation::start("room.admission_contexts")
+                            .finish("failed", Some("db.admissions"));
+                        Vec::new()
+                    }
+                };
+                let operation = Operation::linked(
+                    "room.provision",
+                    admissions.into_iter().map(|value| {
+                        let mut headers = TraceHeaders::default();
+                        headers.insert("traceparent", value);
+                        headers.context()
+                    }),
+                );
+                operation.attribute("crosswinds.room.id", room.id.to_string());
+                operation.attribute("crosswinds.region", room.region.clone());
+                self.context.insert(room.id, operation.context());
+                self.provisioning.insert(room.id, operation);
+            }
             if let Err(error) = self.update_room(service, room).await {
                 eprintln!("Could not update Campaign room {}: {error}", room.id);
             }
@@ -46,14 +82,33 @@ impl Rooms {
 
     async fn update_room(&mut self, service: &Service, room: &Room) -> Result<(), Error> {
         let directory = service.room_dir.join(room.id.to_string());
+        let parent = self.context.get(&room.id).cloned().unwrap_or_default();
         if room.state == "assigned" {
             match fs::read_to_string(directory.join("result")).await {
                 Ok(result) => {
-                    let winner = result.trim().parse::<i16>()?;
-                    if !matches!(winner, 0 | 1) {
+                    let operation = Operation::at(
+                        "result.persist",
+                        SpanKind::Internal,
+                        &parent,
+                        std::time::SystemTime::now(),
+                    );
+                    operation.attribute("crosswinds.room.id", room.id.to_string());
+                    let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() else {
+                        operation.finish("failed", Some("result.invalid"));
                         return Err("invalid managed Campaign result".into());
+                    };
+                    let saved = db(
+                        "persist_result",
+                        storage::result(&service.pool, room.id, winner),
+                    )
+                    .with_context(operation.context())
+                    .await;
+                    match &saved {
+                        Ok(true) => operation.finish("committed", None),
+                        Ok(false) => operation.finish("already_applied", None),
+                        Err(_) => operation.finish("failed", Some("db.result")),
                     }
-                    storage::result(&service.pool, room.id, winner).await?;
+                    saved?;
                     return Ok(());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -81,6 +136,7 @@ impl Rooms {
         if room.expires_at <= storage::now() || (room.state == "assigned" && !alive) {
             self.stop(room.id).await;
             storage::failed_room(&service.pool, room.id, room.state == "starting").await?;
+            self.finish_provision(room.id, Some("room.lease_expired"));
             return Ok(());
         }
         if room.state == "assigned" {
@@ -90,7 +146,43 @@ impl Rooms {
             if fresh(&directory.join("heartbeat")).await
                 && fs::try_exists(directory.join("ready")).await?
             {
-                storage::publish(&service.pool, room.id, &invitations(&directory).await?).await?;
+                let publish = Operation::at(
+                    "room.publish",
+                    SpanKind::Internal,
+                    &parent,
+                    std::time::SystemTime::now(),
+                );
+                let result = async {
+                    let invitations = invitations(&directory).await?;
+                    let assigned = db(
+                        "publish_room",
+                        storage::publish_room(&service.pool, room.id, &invitations),
+                    )
+                    .with_context(publish.context())
+                    .await?;
+                    Ok::<_, Error>(assigned)
+                }
+                .await;
+                publish.finish(
+                    if result.is_ok() {
+                        "published"
+                    } else {
+                        "failed"
+                    },
+                    result.as_ref().err().map(|_| "room.publish"),
+                );
+                if result? && crosswinds_telemetry::application().is_some() {
+                    match storage::published_ticket_times(&service.pool, room.id).await {
+                        Ok(tickets) => {
+                            for queued_at in tickets {
+                                crate::queue_wait(queued_at, "assigned", &parent);
+                            }
+                        }
+                        Err(_) => Operation::start("queue.wait_observation")
+                            .finish("failed", Some("db.queue_wait")),
+                    }
+                }
+                self.finish_provision(room.id, None);
             } else if self
                 .children
                 .get(&room.id)
@@ -98,6 +190,7 @@ impl Rooms {
             {
                 self.stop(room.id).await;
                 storage::failed_room(&service.pool, room.id, true).await?;
+                self.finish_provision(room.id, Some("room.ready_timeout"));
             }
             return Ok(());
         }
@@ -108,6 +201,7 @@ impl Rooms {
                 return Ok(());
             }
             storage::failed_room(&service.pool, room.id, true).await?;
+            self.finish_provision(room.id, Some("room.heartbeat_stale"));
             return Ok(());
         }
         let Some(region) = service
@@ -116,13 +210,26 @@ impl Rooms {
             .find(|region| region.name == room.region)
         else {
             storage::failed_room(&service.pool, room.id, false).await?;
+            self.finish_provision(room.id, Some("room.unknown_region"));
             return Ok(());
         };
         let port = if let Some(port) = room.port {
             Some(u16::try_from(port)?)
         } else {
             let ports = (region.first_port..=region.last_port).collect::<Vec<_>>();
-            storage::assign_port(&service.pool, room, &ports).await?
+            let attempt = Operation::at(
+                "room.port",
+                SpanKind::Internal,
+                &parent,
+                std::time::SystemTime::now(),
+            );
+            let port = storage::assign_port(&service.pool, room, &ports).await;
+            match &port {
+                Ok(Some(_)) => attempt.finish("leased", None),
+                Ok(None) => attempt.finish("exhausted", None),
+                Err(_) => attempt.finish("failed", Some("db.port_lease")),
+            }
+            port?
         };
         let Some(port) = port else {
             return Ok(());
@@ -130,7 +237,23 @@ impl Rooms {
         fs::create_dir(&directory).await?;
         let bind = SocketAddr::new(region.bind_ip, port);
         let public = SocketAddr::new(region.public_ip, port);
-        let spawned = Command::new(&service.server)
+        let mut child = Command::new(&service.server);
+        for (key, value) in TraceHeaders::from_context(&parent) {
+            child.env(
+                format!("CROSSWINDS_ROOM_{}", key.to_ascii_uppercase()),
+                value,
+            );
+        }
+        child
+            .env("CROSSWINDS_ROOM_ID", room.id.to_string())
+            .env("CROSSWINDS_ROOM_REGION", &room.region);
+        let spawn = Operation::at(
+            "room.spawn",
+            SpanKind::Internal,
+            &parent,
+            std::time::SystemTime::now(),
+        );
+        let spawned = child
             .arg("--bind")
             .arg(bind.to_string())
             .arg("--public-address")
@@ -142,6 +265,10 @@ impl Rooms {
             .arg("--load-timeout")
             .arg("120")
             .spawn();
+        spawn.finish(
+            if spawned.is_ok() { "spawned" } else { "failed" },
+            spawned.as_ref().err().map(|_| "room.spawn"),
+        );
         match spawned {
             Ok(process) => {
                 self.children.insert(
@@ -154,10 +281,24 @@ impl Rooms {
             }
             Err(error) => {
                 storage::failed_room(&service.pool, room.id, false).await?;
+                self.finish_provision(room.id, Some("room.spawn"));
                 return Err(error.into());
             }
         }
         Ok(())
+    }
+
+    fn finish_provision(&mut self, room: Uuid, error: Option<&'static str>) {
+        if let Some(operation) = self.provisioning.remove(&room) {
+            operation.finish(
+                if error.is_some() {
+                    "failed"
+                } else {
+                    "published"
+                },
+                error,
+            );
+        }
     }
 
     async fn stop(&mut self, id: Uuid) {
