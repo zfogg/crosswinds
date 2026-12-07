@@ -23,14 +23,14 @@ impl ClientMetrics {
         let meter = crosswinds_telemetry::meter()?;
         Some(Self {
             duration: meter
-                .f64_histogram("crosswinds.client.frame.duration")
+                .f64_histogram("client.frame.duration")
                 .with_unit("ms")
                 .with_boundaries(vec![4.0, 8.0, 12.0, 16.667, 25.0, 33.333, 50.0, 100.0])
                 .build(),
-            accepted: meter.u64_counter("crosswinds.client.snapshots").build(),
-            frame: WindowGauge::new(&meter, "crosswinds.client.frame.p95", "ms"),
-            gap: WindowGauge::new(&meter, "crosswinds.client.snapshot_gap.p95", "ms"),
-            age: WindowGauge::new(&meter, "crosswinds.client.snapshot_age.p95", "ms"),
+            accepted: meter.u64_counter("client.snapshots").build(),
+            frame: WindowGauge::new(&meter, "client.frame.p95", "ms"),
+            gap: WindowGauge::new(&meter, "client.snapshot_gap.p95", "ms"),
+            age: WindowGauge::new(&meter, "client.snapshot_age.p95", "ms"),
             since: None,
             stale: false,
             frames: Samples::default(),
@@ -51,7 +51,7 @@ impl ClientMetrics {
         self.accepted.add(
             1,
             &[KeyValue::new(
-                "crosswinds.outcome",
+                "outcome",
                 if gap.is_some() {
                     "accepted"
                 } else {
@@ -79,9 +79,9 @@ impl ClientMetrics {
         let stale = snapshot_age >= 250.0;
         if stale && !self.stale {
             let anomaly = Operation::start("client.network_anomaly");
-            anomaly.attribute("crosswinds.reason", "snapshot_starvation");
+            anomaly.attribute("reason", "snapshot_starvation");
             if let Some(room) = room {
-                anomaly.attribute("crosswinds.room.id", room.to_owned());
+                anomaly.attribute("room.id", room.to_owned());
             }
             anomaly.finish("degraded", None);
         }

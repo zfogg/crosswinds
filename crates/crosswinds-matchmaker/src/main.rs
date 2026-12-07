@@ -439,31 +439,29 @@ impl QueueMetrics {
         let meter = crosswinds_telemetry::meter()?;
         Some(Self {
             players: meter
-                .u64_gauge("crosswinds.queue.players")
+                .u64_gauge("queue.players")
                 .with_unit("{player}")
                 .build(),
-            oldest: WindowGauge::new(&meter, "crosswinds.queue.oldest_wait", "s"),
+            oldest: WindowGauge::new(&meter, "queue.oldest_wait", "s"),
             lag: meter
-                .f64_histogram("crosswinds.queue.worker.lag")
+                .f64_histogram("queue.worker.lag")
                 .with_unit("s")
                 .build(),
             cycle: meter
-                .f64_histogram("crosswinds.queue.worker.duration")
+                .f64_histogram("queue.worker.duration")
                 .with_unit("s")
                 .build(),
             pool_size: meter
-                .u64_gauge("crosswinds.db.pool.connections")
+                .u64_gauge("db.pool.connections")
                 .with_unit("{connection}")
                 .build(),
             pool_idle: meter
-                .u64_gauge("crosswinds.db.pool.idle")
+                .u64_gauge("db.pool.idle")
                 .with_unit("{connection}")
                 .build(),
-            conflicts: meter
-                .u64_counter("crosswinds.queue.reserve_conflicts")
-                .build(),
+            conflicts: meter.u64_counter("queue.reserve_conflicts").build(),
             search: meter
-                .f64_histogram("crosswinds.queue.pairing.duration")
+                .f64_histogram("queue.pairing.duration")
                 .with_unit("s")
                 .build(),
         })
@@ -522,10 +520,7 @@ async fn match_waiting(
             };
             metrics.search.record(
                 started.elapsed().as_secs_f64(),
-                &[crosswinds_telemetry::KeyValue::new(
-                    "crosswinds.outcome",
-                    outcome,
-                )],
+                &[crosswinds_telemetry::KeyValue::new("outcome", outcome)],
             );
         }
         let Some(pair) = pair else { break };

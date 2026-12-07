@@ -62,7 +62,7 @@ impl Connection {
             pending: None,
             apply_lag: crosswinds_telemetry::meter().map(|meter| {
                 meter
-                    .f64_histogram("crosswinds.client.queue.apply_lag")
+                    .f64_histogram("client.queue.apply_lag")
                     .with_unit("s")
                     .build()
             }),

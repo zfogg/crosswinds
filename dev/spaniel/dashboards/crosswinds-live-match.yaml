@@ -13,7 +13,7 @@ panels:
         (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
         max(value) AS value,
         coalesce(
-          json_extract_string(attributes, '$."crosswinds.region"'),
+          json_extract_string(attributes, '$."region"'),
           'local'
         ) AS group_value
       FROM telemetry_metrics
@@ -34,7 +34,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-server'
-        AND name = 'crosswinds.server.tick.p95'
+        AND name = 'server.tick.p95'
       GROUP BY
         1,
         3
@@ -57,7 +57,7 @@ panels:
         (timestamp_ns // 30000000000) * 30000000000 AS timestamp_ns,
         100.0 * max(value) AS value,
         coalesce(
-          json_extract_string(attributes, '$."crosswinds.region"'),
+          json_extract_string(attributes, '$."region"'),
           'local'
         ) AS group_value
       FROM telemetry_metrics
@@ -78,7 +78,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-server'
-        AND name = 'crosswinds.server.tick.overrun_ratio'
+        AND name = 'server.tick.overrun_ratio'
       GROUP BY
         1,
         3
@@ -118,7 +118,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-client'
-        AND name = 'crosswinds.client.snapshot_gap.p95'
+        AND name = 'client.snapshot_gap.p95'
       GROUP BY
         1
       ORDER BY
@@ -156,7 +156,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-client'
-        AND name = 'crosswinds.client.frame.p95'
+        AND name = 'client.frame.p95'
       GROUP BY
         1
       ORDER BY
@@ -194,7 +194,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-server'
-        AND name = 'crosswinds.server.link.tx_bytes.p95'
+        AND name = 'server.link.tx_bytes.p95'
       GROUP BY
         1
       ORDER BY
@@ -232,7 +232,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-client'
-        AND name = 'crosswinds.client.snapshot_age.p95'
+        AND name = 'client.snapshot_age.p95'
       GROUP BY
         1
       ORDER BY
@@ -253,7 +253,7 @@ panels:
         start_ns AS timestamp_ns,
         service_name,
         name,
-        json_extract_string(attributes, '$."crosswinds.reason"') AS reason,
+        json_extract_string(attributes, '$."reason"') AS reason,
         trace_id,
         span_id
       FROM telemetry_spans

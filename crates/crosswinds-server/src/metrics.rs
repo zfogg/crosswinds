@@ -83,22 +83,20 @@ impl RoomMetrics {
             .unwrap_or_else(|| "local".into());
         Some(Self {
             tick: meter
-                .f64_histogram("crosswinds.server.tick.duration")
+                .f64_histogram("server.tick.duration")
                 .with_unit("ms")
                 .with_boundaries(vec![1.0, 2.0, 4.0, 8.0, 12.0, 16.667, 25.0, 50.0, 100.0])
                 .build(),
             scheduler: meter
-                .f64_histogram("crosswinds.server.tick.scheduler_delay")
+                .f64_histogram("server.tick.scheduler_delay")
                 .with_unit("ms")
                 .with_boundaries(vec![1.0, 2.0, 4.0, 8.0, 16.667, 33.333, 100.0])
                 .build(),
-            rejected: meter
-                .u64_counter("crosswinds.server.input.rejected")
-                .build(),
-            missed: meter.u64_counter("crosswinds.server.tick.overruns").build(),
-            tick_p95: WindowGauge::new(&meter, "crosswinds.server.tick.p95", "ms"),
-            overrun_ratio: WindowGauge::new(&meter, "crosswinds.server.tick.overrun_ratio", "1"),
-            wire_bytes: WindowGauge::new(&meter, "crosswinds.server.link.tx_bytes.p95", "By"),
+            rejected: meter.u64_counter("server.input.rejected").build(),
+            missed: meter.u64_counter("server.tick.overruns").build(),
+            tick_p95: WindowGauge::new(&meter, "server.tick.p95", "ms"),
+            overrun_ratio: WindowGauge::new(&meter, "server.tick.overrun_ratio", "1"),
+            wire_bytes: WindowGauge::new(&meter, "server.link.tx_bytes.p95", "By"),
             active_since: None,
             previous_start: None,
             rate: 1.0,
@@ -106,12 +104,9 @@ impl RoomMetrics {
             durations: Samples::default(),
             outbound: std::array::from_fn(|_| Samples::default()),
             tags: vec![
-                KeyValue::new("crosswinds.region", region),
-                KeyValue::new(
-                    "crosswinds.room_mode",
-                    if managed { "managed" } else { "standalone" },
-                ),
-                KeyValue::new("crosswinds.rate_mode", "normal"),
+                KeyValue::new("region", region),
+                KeyValue::new("room_mode", if managed { "managed" } else { "standalone" }),
+                KeyValue::new("rate_mode", "normal"),
             ],
         })
     }
@@ -131,7 +126,7 @@ impl RoomMetrics {
             self.reset();
             self.rate = rate;
             self.tags[2] = KeyValue::new(
-                "crosswinds.rate_mode",
+                "rate_mode",
                 if rate == 1.0 {
                     "normal"
                 } else if rate > 1.0 {
@@ -178,8 +173,8 @@ impl RoomMetrics {
                     parent,
                     std::time::SystemTime::now(),
                 );
-                anomaly.attribute("crosswinds.reason", "tick_overrun");
-                anomaly.attribute("crosswinds.overrun_ratio", ratio);
+                anomaly.attribute("reason", "tick_overrun");
+                anomaly.attribute("overrun_ratio", ratio);
                 anomaly.finish("degraded", None);
             }
         }
@@ -209,7 +204,6 @@ impl RoomMetrics {
             InputRejection::TickOccupied => "tick_occupied",
             InputRejection::InvalidVector => "invalid_vector",
         };
-        self.rejected
-            .add(1, &[KeyValue::new("crosswinds.reason", reason)]);
+        self.rejected.add(1, &[KeyValue::new("reason", reason)]);
     }
 }

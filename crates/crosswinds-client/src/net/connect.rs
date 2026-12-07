@@ -161,7 +161,7 @@ impl Online {
     fn operation(&self, name: &'static str) -> Operation {
         let operation = Operation::start(name);
         if let Some(room) = &self.room_id {
-            operation.attribute("crosswinds.room.id", room.clone());
+            operation.attribute("room.id", room.clone());
         }
         operation
     }
@@ -400,7 +400,7 @@ pub(super) fn exchange(
                 online.status = "Connected".into();
                 if let Some(connection) = online.connection_span.take() {
                     let _context = connection.context().attach();
-                    info!(target: "crosswinds.telemetry", outcome = "connected", "Campaign join confirmed");
+                    info!(target: "campaign_telemetry", outcome = "connected", "Campaign join confirmed");
                     connection.finish("connected", None);
                 }
                 if online.round.is_none()

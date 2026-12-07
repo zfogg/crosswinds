@@ -187,7 +187,7 @@ impl Operation {
     pub fn finish(mut self, outcome: &'static str, error: Option<&'static str>) {
         if let Some(context) = self.0.take() {
             let span = context.span();
-            span.set_attribute(KeyValue::new("crosswinds.outcome", outcome));
+            span.set_attribute(KeyValue::new("outcome", outcome));
             if let Some(error) = error {
                 span.set_attribute(KeyValue::new("error.type", error));
                 span.set_status(Status::error(error));
@@ -214,7 +214,7 @@ impl Drop for Operation {
     fn drop(&mut self) {
         if let Some(context) = self.0.take() {
             let span = context.span();
-            span.set_attribute(KeyValue::new("crosswinds.outcome", "cancelled"));
+            span.set_attribute(KeyValue::new("outcome", "cancelled"));
             span.end();
         }
     }

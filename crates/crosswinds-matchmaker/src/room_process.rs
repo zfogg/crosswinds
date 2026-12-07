@@ -69,8 +69,8 @@ impl Rooms {
                         headers.context()
                     }),
                 );
-                operation.attribute("crosswinds.room.id", room.id.to_string());
-                operation.attribute("crosswinds.region", room.region.clone());
+                operation.attribute("room.id", room.id.to_string());
+                operation.attribute("region", room.region.clone());
                 self.context.insert(room.id, operation.context());
                 self.provisioning.insert(room.id, operation);
             }
@@ -92,7 +92,7 @@ impl Rooms {
                         &parent,
                         std::time::SystemTime::now(),
                     );
-                    operation.attribute("crosswinds.room.id", room.id.to_string());
+                    operation.attribute("room.id", room.id.to_string());
                     let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() else {
                         operation.finish("failed", Some("result.invalid"));
                         return Err("invalid managed Campaign result".into());
@@ -119,7 +119,7 @@ impl Rooms {
                         &parent,
                         std::time::SystemTime::now(),
                     );
-                    operation.attribute("crosswinds.room.id", room.id.to_string());
+                    operation.attribute("room.id", room.id.to_string());
                     operation.finish("failed", Some("result.read"));
                     return Err(error.into());
                 }

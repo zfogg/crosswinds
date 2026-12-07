@@ -92,7 +92,7 @@ panels:
     query: |
       SELECT
         name,
-        json_extract_string(attributes, '$."crosswinds.outcome"') AS outcome,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
         count(*) AS events
       FROM telemetry_spans
       WHERE

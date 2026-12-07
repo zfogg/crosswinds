@@ -163,7 +163,7 @@ fn main() -> AppExit {
                     let app = crosswinds_telemetry::application()?;
                     Some(Box::new(crosswinds_telemetry::tracing::logs(
                         app,
-                        |event| event.target() == "crosswinds.telemetry",
+                        |event| event.target() == "campaign_telemetry",
                     )))
                 },
                 ..default()

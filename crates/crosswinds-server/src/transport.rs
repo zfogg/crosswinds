@@ -92,7 +92,7 @@ pub fn serve(config: Config) -> io::Result<()> {
         Ok(mut app) => {
             {
                 let _context = startup.context().attach();
-                bevy_log::info!(target: "crosswinds.telemetry", outcome = "ready", "Campaign room ready");
+                bevy_log::info!(target: "campaign_telemetry", outcome = "ready", "Campaign room ready");
             }
             let running = startup.context();
             startup.finish("ready", None);
@@ -134,7 +134,7 @@ fn room_operation(parent: &Context, id: Option<&str>, name: &'static str) -> Ope
         std::time::SystemTime::now(),
     );
     if let Some(id) = id {
-        operation.attribute("crosswinds.room.id", id.to_owned());
+        operation.attribute("room.id", id.to_owned());
     }
     operation
 }
@@ -194,7 +194,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
             let app = crosswinds_telemetry::application()?;
             Some(Box::new(crosswinds_telemetry::tracing::logs(
                 app,
-                |event| event.target() == "crosswinds.telemetry",
+                |event| event.target() == "campaign_telemetry",
             )))
         },
         ..Default::default()

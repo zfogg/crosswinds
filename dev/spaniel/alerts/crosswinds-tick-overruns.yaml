@@ -7,9 +7,9 @@ query: |
       timestamp_ns, value
     FROM telemetry_metrics
     WHERE service_name = 'crosswinds-server'
-      AND name = 'crosswinds.server.tick.overrun_ratio'
-      AND json_extract_string(attributes, '$."crosswinds.room_mode"') = 'managed'
-      AND json_extract_string(attributes, '$."crosswinds.rate_mode"') = 'normal'
+      AND name = 'server.tick.overrun_ratio'
+      AND json_extract_string(attributes, '$."room_mode"') = 'managed'
+      AND json_extract_string(attributes, '$."rate_mode"') = 'normal'
       AND timestamp_ns > epoch_ns(current_timestamp) - 60000000000
       AND timestamp_ns <= epoch_ns(current_timestamp)
   )

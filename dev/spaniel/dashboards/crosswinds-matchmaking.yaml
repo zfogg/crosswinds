@@ -30,7 +30,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
-        AND name = 'crosswinds.queue.players'
+        AND name = 'queue.players'
       GROUP BY
         1
       ORDER BY
@@ -68,7 +68,7 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
-        AND name = 'crosswinds.queue.oldest_wait'
+        AND name = 'queue.oldest_wait'
       GROUP BY
         1
       ORDER BY
@@ -169,7 +169,7 @@ panels:
     display_type: bar
     query: |
       SELECT
-        json_extract_string(attributes, '$."crosswinds.outcome"') AS label,
+        json_extract_string(attributes, '$."outcome"') AS label,
         quantile_cont(duration_ns / 1000000.0, 0.95) AS value
       FROM telemetry_spans
       WHERE
@@ -190,7 +190,7 @@ panels:
       ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
         AND name = 'queue.wait'
-        AND json_extract_string(attributes, '$."crosswinds.outcome"') IS NOT NULL
+        AND json_extract_string(attributes, '$."outcome"') IS NOT NULL
       GROUP BY
         1
       ORDER BY
