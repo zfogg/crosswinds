@@ -30,6 +30,8 @@ pub use hit_geometry::{
     HeroSilhouette, HitShape, MINION_MODEL_LIFT, hit_shape_rotation, visit_hit_shapes,
 };
 mod minions;
+pub mod modes;
+use modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning};
 mod navigation;
 pub use navigation::Navigator;
 pub mod presentation;
@@ -270,6 +272,7 @@ pub struct MatchState {
     pub gale_core: f32,
     replica_core_protection: Option<[bool; 2]>,
     pub outcome: MatchOutcome,
+    arena: Option<ArenaScore>,
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
@@ -370,6 +373,7 @@ impl MatchState {
             gale_core: CORE_MAX_HEALTH,
             replica_core_protection: None,
             outcome: MatchOutcome::InProgress,
+            arena: None,
             zones: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
@@ -391,7 +395,29 @@ impl MatchState {
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
     ) -> Self {
-        let map = Terrain::gale_reach();
+        Self::team_match_on_map(tide, gale, Terrain::gale_reach())
+    }
+
+    pub fn arena_on_map(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        map: &'static Terrain,
+        tuning: ArenaTuning,
+    ) -> Self {
+        let mut state = Self::team_match_on_map(tide, gale, map);
+        state.arena = Some(ArenaScore::new(tuning));
+        state
+    }
+
+    pub fn arena_tickets(&self) -> Option<ArenaTickets> {
+        self.arena.as_ref().map(ArenaScore::tickets)
+    }
+
+    fn team_match_on_map(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        map: &'static Terrain,
+    ) -> Self {
         let mut state = Self::on_map(tide[0], map);
         state.enemy = HeroState::at_spawn(TeamRole::Top.hero(Team::Gale), gale[0], Team::Gale, map);
         for (team, picks) in [(Team::Tide, tide), (Team::Gale, gale)] {
@@ -551,14 +577,15 @@ impl MatchState {
             *id = self.next_effect_id;
             self.next_effect_id += 1;
         }
-        self.outcome = if self.gale_core <= 0.0 {
-            MatchOutcome::TideVictory
-        } else if self.tide_core <= 0.0 {
-            MatchOutcome::GaleVictory
+        if let Some(arena) = &mut self.arena {
+            self.outcome = arena.resolve_tick(self.events.iter().filter_map(|event| match event {
+                SimEvent::Death(death) => Some(ArenaScoreEvent::Defeat(*death)),
+                _ => None,
+            }));
         } else {
-            MatchOutcome::InProgress
-        };
-        self.record_objectives(was_open);
+            self.outcome = modes::campaign::victory(self.tide_core, self.gale_core);
+            self.record_objectives(was_open);
+        }
     }
 
     fn record_hero_stats(&mut self) {
@@ -930,10 +957,11 @@ impl MatchState {
     }
 
     pub fn core_is_protected(&self, team: Team) -> bool {
-        self.replica_core_protection.map_or_else(
-            || core_protected(&self.towers, team),
-            |protected| protected[usize::from(team == Team::Gale)],
-        )
+        self.arena.is_some()
+            || self.replica_core_protection.map_or_else(
+                || core_protected(&self.towers, team),
+                |protected| protected[usize::from(team == Team::Gale)],
+            )
     }
 
     fn enemy_core_center(&self) -> Vec3 {

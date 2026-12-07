@@ -1,0 +1,189 @@
+mod common;
+
+use std::num::NonZeroU16;
+
+use crosswinds_sim::{
+    Combatant, Death, HeroId, HeroInstanceId, MatchOutcome, MatchState, Team,
+    modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning},
+};
+use glam::Vec3;
+
+fn hero(team: Team) -> Combatant {
+    Combatant::Hero {
+        id: HeroInstanceId(if team == Team::Tide { 0 } else { 5 }),
+        hero: HeroId::Sable,
+        team,
+    }
+}
+
+fn defeat(killer: Combatant, victim: Combatant) -> ArenaScoreEvent {
+    ArenaScoreEvent::Defeat(Death {
+        killer,
+        victim,
+        position: Vec3::ZERO,
+    })
+}
+
+fn score_with(tickets: u16) -> ArenaScore {
+    ArenaScore::new(ArenaTuning {
+        starting_tickets: NonZeroU16::new(tickets).unwrap(),
+        ..ArenaTuning::default()
+    })
+}
+
+#[test]
+fn hero_defeats_credited_minion_kills_and_gate_arrivals_cost_their_own_amounts() {
+    let mut score = score_with(250);
+    let hero_defeat = defeat(hero(Team::Tide), hero(Team::Gale));
+    let minion_defeat = defeat(
+        hero(Team::Tide),
+        Combatant::Minion {
+            team: Team::Gale,
+            id: 1,
+        },
+    );
+    let minion_skirmish = defeat(
+        Combatant::Minion {
+            team: Team::Gale,
+            id: 2,
+        },
+        Combatant::Minion {
+            team: Team::Tide,
+            id: 3,
+        },
+    );
+    let gate = ArenaScoreEvent::MinionAtGate {
+        id: 2,
+        team: Team::Gale,
+    };
+    assert_eq!(
+        score.resolve_tick([hero_defeat, minion_defeat, minion_skirmish, gate]),
+        MatchOutcome::InProgress
+    );
+    assert_eq!(
+        score.tickets(),
+        ArenaTickets {
+            tide: 248,
+            gale: 244,
+            sudden_death: false
+        }
+    );
+}
+
+#[test]
+fn duplicate_events_do_not_charge_twice_and_combat_precedes_arrivals() {
+    let mut score = score_with(250);
+    let hero_defeat = defeat(hero(Team::Tide), hero(Team::Gale));
+    let gate = ArenaScoreEvent::MinionAtGate {
+        id: 4,
+        team: Team::Gale,
+    };
+    let blocked_gate = ArenaScoreEvent::MinionAtGate {
+        id: 5,
+        team: Team::Gale,
+    };
+    let killed_at_gate = defeat(
+        hero(Team::Tide),
+        Combatant::Minion {
+            id: 5,
+            team: Team::Gale,
+        },
+    );
+    score.resolve_tick([
+        hero_defeat,
+        hero_defeat,
+        gate,
+        gate,
+        blocked_gate,
+        killed_at_gate,
+        killed_at_gate,
+    ]);
+    score.resolve_tick([gate, blocked_gate, killed_at_gate]);
+    assert_eq!(
+        score.tickets(),
+        ArenaTickets {
+            tide: 248,
+            gale: 244,
+            sudden_death: false
+        }
+    );
+
+    // The same hero can die again after respawning.
+    score.resolve_tick([hero_defeat]);
+    assert_eq!(score.tickets().gale, 239);
+}
+
+#[test]
+fn simultaneous_zero_waits_for_a_later_unilateral_hero_defeat_or_gate() {
+    let lost_tide = defeat(hero(Team::Gale), hero(Team::Tide));
+    let lost_gale = defeat(hero(Team::Tide), hero(Team::Gale));
+    for opening in [[lost_tide, lost_gale], [lost_gale, lost_tide]] {
+        let mut score = score_with(3);
+        assert_eq!(score.resolve_tick(opening), MatchOutcome::InProgress);
+        assert_eq!(
+            score.tickets(),
+            ArenaTickets {
+                tide: 0,
+                gale: 0,
+                sudden_death: true
+            }
+        );
+        let minion_defeat = defeat(
+            hero(Team::Tide),
+            Combatant::Minion {
+                team: Team::Gale,
+                id: 1,
+            },
+        );
+        assert_eq!(
+            score.resolve_tick([minion_defeat]),
+            MatchOutcome::InProgress
+        );
+        assert_eq!(
+            score.resolve_tick([lost_tide, lost_gale]),
+            MatchOutcome::InProgress
+        );
+        let gate = ArenaScoreEvent::MinionAtGate {
+            id: 2,
+            team: Team::Tide,
+        };
+        assert_eq!(
+            score.resolve_tick([gate, lost_tide]),
+            MatchOutcome::InProgress
+        );
+        assert_eq!(score.resolve_tick([gate]), MatchOutcome::InProgress);
+        let later_gate = ArenaScoreEvent::MinionAtGate {
+            id: 3,
+            team: Team::Tide,
+        };
+        assert_eq!(score.resolve_tick([later_gate]), MatchOutcome::TideVictory);
+        assert_eq!(score.resolve_tick([lost_tide]), MatchOutcome::TideVictory);
+    }
+    let mut score = score_with(3);
+    score.resolve_tick([lost_tide, lost_gale]);
+    assert_eq!(score.resolve_tick([lost_tide]), MatchOutcome::GaleVictory);
+}
+
+#[test]
+fn an_arena_match_uses_its_combat_events_and_ignores_core_health_for_victory() {
+    let mut game = MatchState::arena_on_map(
+        [HeroId::Brann; 5],
+        [HeroId::Sable; 5],
+        common::arena(),
+        ArenaTuning {
+            starting_tickets: NonZeroU16::new(5).unwrap(),
+            ..ArenaTuning::default()
+        },
+    );
+    assert_eq!(game.heroes().count(), 10);
+    game.tide_core = 0.0;
+    game.tick(1.0 / 60.0);
+    assert_eq!(game.outcome, MatchOutcome::InProgress);
+    game.hero.position = Vec3::new(-1.0, 1.0, -4.8);
+    game.enemy.position = game.hero.position + Vec3::X * 2.0;
+    game.enemy.health = 1.0;
+    assert!(game.attack());
+    game.tick(game.hero.definition.attack_windup);
+    assert_eq!(game.outcome, MatchOutcome::TideVictory);
+    assert_eq!(game.arena_tickets().unwrap().gale, 0);
+}
