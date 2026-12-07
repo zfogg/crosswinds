@@ -8,20 +8,12 @@ use bevy::{
 };
 use crosswinds_sim::{AnchorState, Team, Terrain};
 
-use crate::{Game, menu::Screen, scenery::MapLayer};
+use crate::{Game, menu::Screen};
 
 pub(crate) struct StormBridge;
 
-#[derive(Component)]
-struct BridgeLayer(MapLayer);
-
 pub(crate) const WARNING_SECONDS: f32 = 3.0;
 const SHADER: &str = "shaders/storm_bridge.wesl";
-
-pub(crate) fn arena_warning(game: &crosswinds_sim::MatchState) -> bool {
-    matches!(game.anchor, AnchorState::Cooling { remaining }
-        if game.terrain().arena_site().is_some_and(|site| remaining <= site.bridge_warning))
-}
 
 impl Plugin for StormBridge {
     fn build(&self, app: &mut App) {
@@ -70,56 +62,45 @@ fn spawn(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<BridgeMaterial>>,
 ) {
-    for (terrain, layer) in [
-        (Terrain::gale_reach(), MapLayer::Campaign),
-        (Terrain::the_bellring(), MapLayer::Arena),
-    ] {
-        let shortcut = terrain.shortcut();
-        let [start, end] = terrain.shortcut_endpoints();
-        let axis = end - start;
-        let [width, height, length] = shortcut.size.to_array();
-        commands.spawn((
-            Name::new("Storm bridge"),
-            BridgeLayer(layer),
-            Mesh3d(meshes.add(Cuboid::new(width, height, length))),
-            MeshMaterial3d(materials.add(BridgeMaterial {
-                look: BridgeUniform {
-                    start_width: start.extend(width),
-                    axis_length: axis.normalize().extend(axis.length()),
-                    status: Vec4::ZERO,
-                },
-            })),
-            Transform::from_translation(shortcut.center).with_rotation(shortcut.rotation),
-            Visibility::Hidden,
-        ));
-    }
+    let terrain = Terrain::gale_reach();
+    let shortcut = terrain.shortcut();
+    let [start, end] = terrain.shortcut_endpoints();
+    let axis = end - start;
+    let [width, height, length] = shortcut.size.to_array();
+    commands.spawn((
+        Name::new("Storm bridge"),
+        Mesh3d(meshes.add(Cuboid::new(width, height, length))),
+        MeshMaterial3d(materials.add(BridgeMaterial {
+            look: BridgeUniform {
+                start_width: start.extend(width),
+                axis_length: axis.normalize().extend(axis.length()),
+                status: Vec4::ZERO,
+            },
+        })),
+        Transform::from_translation(shortcut.center).with_rotation(shortcut.rotation),
+        Visibility::Hidden,
+    ));
 }
 
 fn update_surface(
     game: Res<Game>,
     screen: Res<State<Screen>>,
-    mut surfaces: Query<(
-        &BridgeLayer,
-        &mut Visibility,
-        &MeshMaterial3d<BridgeMaterial>,
-    )>,
+    mut surfaces: Query<(&mut Visibility, &MeshMaterial3d<BridgeMaterial>)>,
     mut materials: ResMut<Assets<BridgeMaterial>>,
 ) {
-    let layer = MapLayer::current(&game, *screen.get());
     let bridge = game.0.shortcut_active() && screen.get().match_is_live();
     let status = match game.0.anchor {
         AnchorState::Open { remaining } if remaining < WARNING_SECONDS => Vec4::X,
         AnchorState::Open { .. } => Vec4::ZERO,
         _ => Vec4::Y,
     };
-    for (map, mut visibility, handle) in &mut surfaces {
-        let active = bridge && map.0 == layer;
-        visibility.set_if_neq(if active {
+    for (mut visibility, handle) in &mut surfaces {
+        visibility.set_if_neq(if bridge {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
-        if active
+        if bridge
             && materials
                 .get(&handle.0)
                 .is_some_and(|material| material.look.status != status)

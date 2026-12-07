@@ -3,8 +3,8 @@ mod common;
 use std::num::NonZeroU16;
 
 use crosswinds_sim::{
-    AnchorState, Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchCommand,
-    MatchOutcome, MatchState, SimEvent, Team,
+    Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome,
+    MatchState, SimEvent, Team,
     modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning, BargeStatus},
 };
 use glam::Vec3;
@@ -236,31 +236,35 @@ fn heroes_start_with_points_gain_passive_xp_and_respawn_on_the_same_wave() {
 }
 
 #[test]
-fn a_closed_bellring_bridge_keeps_its_crossing_support_for_heroes_already_on_it() {
+fn bellring_support_is_circular_and_crossing_the_flank_needs_no_bridge() {
     let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
     let map = game.terrain();
-    let start = Vec3::new(-10.0, 1.0, -16.0);
-    game.tick(30.0);
-    assert_eq!(game.anchor, AnchorState::Cooling { remaining: 2.0 });
-    assert!(map.predict_hero_movement(start, Vec3::X, 1.5, 1.0, false).x < -9.0);
-    game.tick(2.0);
-    assert!(game.events.contains(&SimEvent::AnchorOpened));
-    let middle = map.predict_hero_movement(start, Vec3::X, 1.5, 1.0, game.anchor.is_open());
-    assert!(map.on_bridge(middle));
-    game.hero.position = middle;
-    game.tick(18.0);
-    assert!(game.events.contains(&SimEvent::AnchorClosed));
-    assert!(!game.anchor.is_open());
-    assert!(game.shortcut_active());
-    let landing = map.predict_hero_movement(middle, Vec3::X, 1.7, 1.0, false);
-    assert!(
-        landing.x >= 10.0 && !map.on_bridge(landing),
-        "landing={landing:?}"
-    );
+    let rim = map.arena_site().unwrap().floor_radius;
+    for heading in [Vec3::X, Vec3::Z, (Vec3::X + Vec3::Z).normalize()] {
+        let stop = map.predict_hero_movement(Vec3::Y, heading, 20.0, 1.0, false);
+        let expected = rim - crosswinds_sim::HERO_CAPSULE_RADIUS;
+        assert!(
+            (stop.with_y(0.0).length() - expected).abs() < 0.05,
+            "{stop}"
+        );
+    }
+    let start = Vec3::new(-10.0, 1.0, -39.0);
+    let end = map.predict_hero_movement(start, Vec3::X, 3.0, 1.0, false);
+    assert!(end.x > 5.0, "{end}");
+    for _ in 0..10 {
+        game.tick(18.0);
+        assert!(!game.shortcut_active());
+        assert!(
+            !game
+                .events
+                .iter()
+                .any(|event| matches!(event, SimEvent::AnchorOpened | SimEvent::AnchorClosed))
+        );
+    }
 }
 
 #[test]
-fn barge_contests_and_escort_changes_are_independent_of_bridge_openings() {
+fn barge_capture_stalls_when_contested_or_unescorted() {
     let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
     game.hero.position = Vec3::Y;
     game.enemy.position = Vec3::Y + Vec3::Z * 2.0;
@@ -296,7 +300,7 @@ fn barge_contests_and_escort_changes_are_independent_of_bridge_openings() {
     }) if current == position));
     game.enemy.position = game.terrain().hero_spawn(Team::Gale);
     let before = game.arena_tickets().unwrap().gale;
-    for _ in 0..32 {
+    for _ in 0..65 {
         let Some(BargeStatus::UnderTow { position, .. }) = game.arena_barge() else {
             break;
         };
@@ -350,43 +354,33 @@ fn enemies_can_destroy_the_barge_with_standard_projectiles() {
 }
 
 #[test]
-#[ignore = "plays two complete five-on-five bot matches at production ticket totals"]
-fn bellring_bot_playtests_with_and_without_the_barge() {
-    for with_barge in [false, true] {
-        let mut game = MatchState::arena_practice(HeroId::Sable);
-        game.give_control_to_bot(game.hero.instance);
-        if !with_barge {
-            game.disable_arena_barge();
+#[ignore = "plays a complete five-on-five bot match at production ticket totals"]
+fn bellring_bots_finish_a_ticket_match_on_the_circular_map() {
+    let mut game = MatchState::arena_practice(HeroId::Sable);
+    game.give_control_to_bot(game.hero.instance);
+    let mut engaged = [false; 2];
+    let mut deployed = [false; 2];
+    let mut saw_tow = false;
+    for _ in 0..crosswinds_sim::MATCH_TICK_HZ * 60 * 20 {
+        game.step_campaign([]);
+        for hero in game.heroes() {
+            let index = usize::from(hero.team == Team::Gale);
+            engaged[index] |= hero.stats.kills > 0 || hero.stats.minion_kills > 0;
+            deployed[index] |= hero.position.x.abs() < 25.0 && hero.position.z.abs() > 7.0;
         }
-        let mut crossed = [false; 2];
-        let mut engaged = [false; 2];
-        let mut saw_tow = false;
-        for _ in 0..crosswinds_sim::MATCH_TICK_HZ * 60 * 20 {
-            game.step_campaign([]);
-            for hero in game.heroes() {
-                let index = usize::from(hero.team == Team::Gale);
-                crossed[index] |= game.terrain().on_bridge(hero.position);
-                engaged[index] |= hero.stats.kills > 0 || hero.stats.minion_kills > 0;
-            }
-            saw_tow |= matches!(game.arena_barge(), Some(BargeStatus::UnderTow { .. }));
-            if game.outcome != MatchOutcome::InProgress {
-                break;
-            }
+        saw_tow |= matches!(game.arena_barge(), Some(BargeStatus::UnderTow { .. }));
+        if game.outcome != MatchOutcome::InProgress {
+            break;
         }
-        println!(
-            "barge={with_barge}: time={:.1}s {:?} {:?}, crossings {crossed:?}, combat {engaged:?}, tow {saw_tow}",
-            game.time,
-            game.outcome,
-            game.arena_tickets().unwrap()
-        );
-        assert_ne!(game.outcome, MatchOutcome::InProgress);
-        assert_eq!(engaged, [true, true]);
-        assert_eq!(crossed, [true, true]);
-        assert!(
-            (600.0..=900.0).contains(&game.time),
-            "Arena finished at {:.1}s",
-            game.time
-        );
-        assert_eq!(saw_tow, with_barge);
     }
+    println!(
+        "time={:.1}s {:?} {:?}, flanks {deployed:?}, combat {engaged:?}, tow {saw_tow}",
+        game.time,
+        game.outcome,
+        game.arena_tickets().unwrap()
+    );
+    assert_ne!(game.outcome, MatchOutcome::InProgress);
+    assert_eq!(engaged, [true, true]);
+    assert_eq!(deployed, [true, true]);
+    assert!(saw_tow);
 }

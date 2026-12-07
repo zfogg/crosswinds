@@ -127,10 +127,9 @@ fn update_signals(
     {
         return;
     }
-    let Some((_, kind, _)) = PING_KEYS
-        .into_iter()
-        .find(|(key, _, _)| keys.just_pressed(*key))
-    else {
+    let Some((_, kind, _)) = PING_KEYS.into_iter().find(|(key, kind, _)| {
+        keys.just_pressed(*key) && (*kind != PingKind::Cross || game.0.arena_tickets().is_none())
+    }) else {
         return;
     };
     signals.sent_at = Some(now);

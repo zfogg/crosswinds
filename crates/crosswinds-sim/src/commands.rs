@@ -102,11 +102,7 @@ impl MatchState {
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         if command == MatchCommand::Rematch {
             *self = if self.arena.is_some() && self.map.arena_site().is_some() {
-                let mut game = Self::arena_practice(self.hero.definition.id);
-                if self.barge.is_none() {
-                    game.disable_arena_barge();
-                }
-                game
+                Self::arena_practice(self.hero.definition.id)
             } else {
                 Self::on_map(self.hero.definition.id, self.map)
             };

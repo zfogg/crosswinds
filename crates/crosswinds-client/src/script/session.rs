@@ -10,7 +10,6 @@ pub(super) enum MatchMode {
     BotMatch,
     Campaign,
     Arena,
-    ArenaBridgeOnly,
 }
 
 impl MatchMode {
@@ -19,23 +18,14 @@ impl MatchMode {
             "bot-match" => Ok(Self::BotMatch),
             "campaign" => Ok(Self::Campaign),
             "arena" => Ok(Self::Arena),
-            "arena-bridge-only" => Ok(Self::ArenaBridgeOnly),
-            _ => Err("expected bot-match, campaign, arena, or arena-bridge-only".into()),
+            _ => Err("expected bot-match, campaign, or arena".into()),
         }
     }
 
     pub(super) fn starting_hero(self) -> Result<HeroId, &'static str> {
         match self {
-            Self::BotMatch | Self::Arena | Self::ArenaBridgeOnly => Ok(HeroId::Sable),
+            Self::BotMatch | Self::Arena => Ok(HeroId::Sable),
             Self::Campaign => Err("campaign is not available yet"),
-        }
-    }
-
-    pub(super) fn arena_barge(self) -> Option<bool> {
-        match self {
-            Self::Arena => Some(true),
-            Self::ArenaBridgeOnly => Some(false),
-            _ => None,
         }
     }
 }

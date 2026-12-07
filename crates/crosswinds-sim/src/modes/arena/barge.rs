@@ -1,7 +1,7 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{CombatBody, Combatant, HeroState, Hurtbox, Team, Terrain};
+use crate::{CombatBody, Combatant, HeroState, Hurtbox, Team};
 
 use super::{ArenaScoreEvent, ArenaSite};
 
@@ -167,12 +167,11 @@ impl BargeObjective {
         &mut self,
         now: f32,
         dt: f32,
-        map: &Terrain,
         site: &ArenaSite,
         heroes: impl IntoIterator<Item = &'a HeroState>,
     ) -> Option<ArenaScoreEvent> {
         let rules = site.barge?;
-        let center = Vec3::from_array(map.anchor().position) + Vec3::Y * BARGE_RADIUS;
+        let center = Vec3::from_array(site.tow_point) + Vec3::Y * BARGE_RADIUS;
         let position = self.body.as_ref().map_or(center, |body| body.position);
         let mut occupants = [false; 2];
         for hero in heroes.into_iter().filter(|hero| {

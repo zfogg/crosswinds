@@ -7,16 +7,16 @@ use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, Sim
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
 const CUE_COUNT: usize = 13;
-const BELLRING_WARNING: usize = 12;
+const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
 
 impl CombatSounds {
-    pub(crate) fn play_bridge_warning(&self, commands: &mut Commands, master: f32) {
+    pub(crate) fn play_barge_arrival(&self, commands: &mut Commands, master: f32) {
         if master > 0.0 {
             commands.spawn((
-                AudioPlayer::new(self.0[BELLRING_WARNING].clone()),
+                AudioPlayer::new(self.0[BARGE_ARRIVAL].clone()),
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.65)),
             ));
         }

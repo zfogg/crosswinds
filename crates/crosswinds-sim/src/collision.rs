@@ -70,7 +70,7 @@ impl TerrainQueries {
             .decks()
             .iter()
             .map(|deck| (deck, DECK))
-            .chain(std::iter::once((map.shortcut(), SHORTCUT)))
+            .chain(map.anchor_site().map(|_| (map.shortcut(), SHORTCUT)))
         {
             let [width, height, length] = deck.size.to_array();
             insert(
@@ -106,13 +106,22 @@ impl TerrainQueries {
                 Collider::convex_hull(&points).expect("rock profile must enclose a volume");
             insert(center, Quat::IDENTITY, collider, COVER);
         }
-        let anchor = map.anchor();
-        insert(
-            Vec3::from_array(anchor.position),
-            Quat::IDENTITY,
-            Collider::cylinder(anchor.radius, 4.0),
-            ANCHOR,
-        );
+        if let Some(anchor) = map.anchor_site() {
+            insert(
+                Vec3::from_array(anchor.position),
+                Quat::IDENTITY,
+                Collider::cylinder(anchor.radius, 4.0),
+                ANCHOR,
+            );
+        }
+        if let Some(arena) = map.arena_site() {
+            insert(
+                Vec3::NEG_Y * (arena.floor_depth * 0.5),
+                Quat::IDENTITY,
+                Collider::cylinder(arena.floor_radius, arena.floor_depth),
+                DECK,
+            );
+        }
         // Static map geometry can be indexed once without running Avian's physics schedule.
         trees.static_tree.rebuild_full();
         world.insert_resource(trees);

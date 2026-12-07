@@ -721,7 +721,7 @@ mod tests {
         for hero in &mut baseline.heroes {
             hero.position = game.terrain().hero_spawn(hero.team.into()).to_array();
         }
-        baseline.anchor = AnchorFrame::Open { remaining: 5.0 };
+        baseline.anchor = AnchorFrame::Ready;
         let tickets = ArenaTickets {
             tide: 82,
             gale: 24,
@@ -746,7 +746,7 @@ mod tests {
         playback.present(&mut game, 2.0);
         assert_eq!(game.arena_tickets(), Some(tickets));
         assert_eq!(game.arena_barge(), Some(barge));
-        assert!(game.shortcut_active());
+        assert!(!game.shortcut_active());
         assert!(!playback.has_finished(Team::Tide));
 
         baseline.tick += 3;

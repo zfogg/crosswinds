@@ -59,7 +59,8 @@ pub struct Terrain {
     pub connections: Vec<Vec<[f32; 3]>>,
     pub cores: Vec<CoreSite>,
     pub towers: Vec<TowerSite>,
-    anchor: AnchorSite,
+    #[serde(default, deserialize_with = "read_anchor")]
+    anchor: Option<AnchorSite>,
     #[serde(default)]
     arena: Option<ArenaSite>,
 }
@@ -87,8 +88,22 @@ pub struct TowerSite {
     pub range: f32,
 }
 
+fn read_anchor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AnchorSite>, D::Error> {
+    AnchorSite::deserialize(d).map(Some)
+}
+
 impl Terrain {
+    pub(crate) fn on_arena_floor(&self, point: Vec3, margin: f32) -> bool {
+        self.arena.as_ref().is_some_and(|arena| {
+            point.xz().length_squared() <= (arena.floor_radius - margin).max(0.0).powi(2)
+        })
+    }
+
     pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
+        if self.arena.is_some() {
+            return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
+                .then(|| point.with_y(0.0));
+        }
         self.decks()
             .iter()
             .chain(shortcut.then(|| self.shortcut()))
@@ -99,7 +114,7 @@ impl Terrain {
     }
 
     pub(crate) fn zone_reach(&self, center: Vec3, edge: Vec3, bridge: bool) -> Vec3 {
-        let shortcut = bridge.then(|| self.shortcut());
+        let shortcut = (bridge && self.anchor.is_some()).then(|| self.shortcut());
         let surface = self.supported_path(center, edge.with_y(0.0), 0.0, 0.0, shortcut);
         let lift = Vec3::Y * 0.25;
         let Some(contact) = self.sphere_cast_in_match(
@@ -121,7 +136,7 @@ impl Terrain {
 
     pub fn shortcut(&self) -> &Deck {
         self.shortcut
-            .get_or_init(|| Deck::from_spec(&self.anchor.shortcut))
+            .get_or_init(|| Deck::from_spec(&self.anchor().shortcut))
     }
 
     pub fn cover(&self) -> &[TerrainBox] {
@@ -129,7 +144,13 @@ impl Terrain {
     }
 
     pub fn anchor(&self) -> &AnchorSite {
-        &self.anchor
+        self.anchor
+            .as_ref()
+            .expect("Campaign terrain has a storm anchor")
+    }
+
+    pub(crate) fn anchor_site(&self) -> Option<&AnchorSite> {
+        self.anchor.as_ref()
     }
 
     pub fn arena_site(&self) -> Option<&ArenaSite> {
@@ -150,9 +171,10 @@ impl Terrain {
     }
 
     pub fn shortcut_endpoints(&self) -> [Vec3; 2] {
+        let shortcut = &self.anchor().shortcut;
         [
-            Vec3::from_array(self.anchor.shortcut.start),
-            Vec3::from_array(self.anchor.shortcut.end),
+            Vec3::from_array(shortcut.start),
+            Vec3::from_array(shortcut.end),
         ]
     }
     pub fn core_position(&self, team: Team) -> Vec3 {
@@ -228,6 +250,9 @@ impl Terrain {
     }
 
     pub fn on_bridge(&self, position: Vec3) -> bool {
+        if self.anchor.is_none() {
+            return false;
+        }
         let feet = position.y - 1.0;
         self.shortcut()
             .height_at(position)
@@ -283,7 +308,8 @@ impl Terrain {
             GroundedBody::Hero => (HERO_CAPSULE_RADIUS, 1.0),
             GroundedBody::Minion => (MINION_RADIUS, MINION_RADIUS),
         };
-        let shortcut = (matches!(body, GroundedBody::Hero)
+        let shortcut = (self.anchor.is_some()
+            && matches!(body, GroundedBody::Hero)
             && (bridge_open || self.on_bridge(start)))
         .then(|| self.shortcut());
         let limit = Vec3::new(
@@ -382,6 +408,11 @@ impl Terrain {
         radius: f32,
         shortcut: Option<&Deck>,
     ) -> Option<f32> {
+        if self.arena.is_some() {
+            return ((-MAX_STEP_UP..=MAX_STEP_DOWN).contains(&feet)
+                && self.on_arena_floor(point, radius))
+            .then_some(0.0);
+        }
         self.decks_at(point, shortcut)
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| (feet - MAX_STEP_DOWN..=feet + MAX_STEP_UP).contains(height))

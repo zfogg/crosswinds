@@ -43,8 +43,23 @@ struct BridgeReadout;
 #[derive(Component)]
 struct CampaignLegend;
 
+#[derive(Component)]
+struct PingHint;
+
 fn course(map: &Terrain) -> Vec<u8> {
     let mut pixels = [13, 28, 39, 237].repeat((WIDTH * HEIGHT) as usize);
+    if let Some(arena) = map.arena_site() {
+        let center = project(map, [0.0; 3]);
+        let rim = project(map, [arena.floor_radius, 0.0, 0.0]).x - center.x;
+        dot(&mut pixels, center, rim, [104, 150, 159, 255]);
+        dot(&mut pixels, center, rim - 2, [48, 75, 88, 255]);
+        dot(&mut pixels, center, rim * 3 / 4, [53, 84, 93, 255]);
+        for cover in map.cover() {
+            let mark = project(map, cover.center);
+            dot(&mut pixels, mark, 2, [93, 113, 122, 255]);
+        }
+        return pixels;
+    }
     for connection in &map.connections {
         for edge in connection.windows(2) {
             line(
@@ -56,9 +71,7 @@ fn course(map: &Terrain) -> Vec<u8> {
             );
         }
     }
-    let arena = map.arena_site().is_some();
     for (index, ink) in LANES.into_iter().take(map.lanes.len()).enumerate() {
-        let ink = if arena { LANES[1] } else { ink };
         let mut previous = None;
         for point in map.lane_route(index, Team::Tide) {
             let point = project(map, point.to_array());
@@ -142,6 +155,7 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 }
             });
             hud.spawn((
+                PingHint,
                 Text::new("Alt+Z Contest · Alt+X Cross · Alt+V Fall back"),
                 style::text(11.0),
                 TextColor(style::MUTED),
@@ -154,15 +168,15 @@ fn refresh(
     game: Res<Game>,
     map_image: Res<MapImage>,
     mut images: ResMut<Assets<Image>>,
-    mut last: Local<Option<f32>>,
-    mut label: Single<&mut Text, With<BridgeReadout>>,
+    mut last: Local<Option<(f32, bool)>>,
+    mut label: Single<&mut Text, (With<BridgeReadout>, Without<PingHint>)>,
     mut legend: Single<&mut Node, With<CampaignLegend>>,
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
+    mut hint: Single<&mut Text, (With<PingHint>, Without<BridgeReadout>)>,
 ) {
     let map = game.0.terrain();
     let arena = map.arena_site();
-    let warning = crate::storm_bridge::arena_warning(&game.0);
     let display = if arena.is_some() {
         Display::None
     } else {
@@ -172,9 +186,7 @@ fn refresh(
         legend.display = display;
     }
     label.set_if_neq(Text::new(match game.0.anchor {
-        AnchorState::Open { .. } if arena.is_some() => "North bridge open".into(),
-        _ if warning => "North flank opening".into(),
-        _ if arena.is_some() => "Bell Way".into(),
+        _ if arena.is_some() => "The Bellring".into(),
         AnchorState::Ready => "Storm anchor ready".into(),
         AnchorState::Capturing { remaining, .. } => {
             format!("Anchor capture · {:.0}s", remaining.ceil())
@@ -183,11 +195,16 @@ fn refresh(
         AnchorState::Open { remaining } => format!("Bridge closes in {:.0}s", remaining.ceil()),
         AnchorState::Cooling { remaining } => format!("Anchor returns in {:.0}s", remaining.ceil()),
     }));
-    let now = game.0.time;
-    if last.is_some_and(|previous| now >= previous && now - previous < 0.085) {
+    hint.set_if_neq(Text::new(if arena.is_some() {
+        "Alt+Z Contest · Alt+V Fall back"
+    } else {
+        "Alt+Z Contest · Alt+X Cross · Alt+V Fall back"
+    }));
+    let now = time.elapsed_secs();
+    if last.is_some_and(|(previous, mode)| mode == arena.is_some() && now - previous < 0.085) {
         return;
     }
-    *last = Some(now);
+    *last = Some((now, arena.is_some()));
     let Some(mut image) = images.get_mut(&map_image.texture) else {
         return;
     };
@@ -195,32 +212,22 @@ fn refresh(
         return;
     };
     pixels.copy_from_slice(&map_image.courses[usize::from(arena.is_some())]);
-    let [a, b] = map
-        .shortcut_endpoints()
-        .map(|point| project(map, point.to_array()));
-    if game.0.shortcut_active() {
-        line(pixels, a, b, 1, [92, 226, 232, 255]);
-    } else if warning {
-        let (a, b) = (a.as_vec2(), b.as_vec2());
-        for i in (0..10).step_by(2) {
-            line(
-                pixels,
-                a.lerp(b, i as f32 / 10.0).as_ivec2(),
-                a.lerp(b, (i + 1) as f32 / 10.0).as_ivec2(),
-                1,
-                [246, 177, 82, 255],
-            );
+    if arena.is_none() {
+        let [a, b] = map
+            .shortcut_endpoints()
+            .map(|point| project(map, point.to_array()));
+        if game.0.shortcut_active() {
+            line(pixels, a, b, 1, [92, 226, 232, 255]);
         }
-    }
-    let landing = match game.0.anchor {
-        AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
-        AnchorState::Open { .. } => [172, 239, 222, 255],
-        _ if warning => [246, 177, 82, 255],
-        _ => [129, 100, 145, 255],
-    };
-    for endpoint in [a, b] {
-        dot(pixels, endpoint, 4, landing);
-        dot(pixels, endpoint, 2, [24, 21, 40, 255]);
+        let landing = match game.0.anchor {
+            AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
+            AnchorState::Open { .. } => [172, 239, 222, 255],
+            _ => [129, 100, 145, 255],
+        };
+        for endpoint in [a, b] {
+            dot(pixels, endpoint, 4, landing);
+            dot(pixels, endpoint, 2, [24, 21, 40, 255]);
+        }
     }
     for team in [Team::Tide, Team::Gale] {
         let site = arena.map_or_else(|| map.core_position(team), |site| site.gate(team));
@@ -242,7 +249,10 @@ fn refresh(
             team_ink(unit.team),
         );
     }
-    let anchor = project(map, map.anchor().position);
+    let anchor = project(
+        map,
+        arena.map_or_else(|| map.anchor().position, |site| site.tow_point),
+    );
     match game.0.arena_barge() {
         Some(BargeStatus::Available { .. }) => ring(pixels, anchor, [246, 177, 82, 255]),
         Some(BargeStatus::UnderTow { position, team, .. }) => {
@@ -309,7 +319,13 @@ fn team_ink(team: Team) -> Ink {
 }
 
 fn project(map: &Terrain, [x, _, z]: [f32; 3]) -> IVec2 {
-    let scale = Vec2::new(WIDTH as f32 - 14.0, HEIGHT as f32 - 14.0);
+    let height = HEIGHT as f32 - 14.0;
+    let width = if map.arena_site().is_some() {
+        height
+    } else {
+        WIDTH as f32 - 14.0
+    };
+    let scale = Vec2::new(width, height);
     (Vec2::new(x / map.bounds[0], z / map.bounds[1]) * scale
         + Vec2::new(WIDTH as f32, HEIGHT as f32) * 0.5)
         .round()

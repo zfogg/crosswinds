@@ -120,16 +120,15 @@ mod tests {
     }
 
     #[test]
-    fn arena_scripts_launch_both_bellring_variants_through_the_client_lifecycle() {
-        for (mode, barge) in [("arena", true), ("arena-bridge-only", false)] {
-            for (separator, inline) in [("\n", false), ("|", true)] {
-                let source = format!("new game: {mode}{separator}sleep: 0.5");
-                let game = run(Script::parse(&source, inline).unwrap()).unwrap();
-                assert_eq!(game.heroes().count(), 10);
-                assert!(game.terrain().arena_site().is_some());
-                assert_eq!(game.arena_barge().is_some(), barge);
-                assert!(game.time >= 0.5);
-            }
+    fn arena_scripts_use_the_circular_map_in_both_source_formats() {
+        for (separator, inline) in [("\n", false), ("|", true)] {
+            let source = format!("new game: arena{separator}navigate: x=-12 y=35");
+            let game = run(Script::parse(&source, inline).unwrap()).unwrap();
+            assert_eq!(game.heroes().count(), 10);
+            assert_eq!(game.terrain().arena_site().unwrap().floor_radius, 57.0);
+            assert!(game.arena_barge().is_some());
+            assert!(!game.shortcut_active());
+            assert!(game.hero.position.distance(Vec3::new(-12.0, 1.0, 35.0)) < 0.5);
         }
     }
 

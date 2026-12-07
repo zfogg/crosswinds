@@ -914,11 +914,10 @@ fn play_script(
                 return;
             };
             release_inputs(&mut script, &mut input, entity);
-            let arena = mode.arena_barge();
-            if let Some(barge) = arena {
+            let arena = mode == MatchMode::Arena;
+            if arena {
                 reset_arena_match(
                     hero,
-                    barge,
                     &mut session.game,
                     &mut session.look,
                     &mut session.previous,
@@ -931,7 +930,7 @@ fn play_script(
                     &mut session.previous,
                 );
             }
-            if arena.is_none()
+            if !arena
                 && script
                     .commands
                     .iter()

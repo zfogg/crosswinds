@@ -41,9 +41,6 @@ pub struct RoomOptions {
     /// Override the default map with gale-reach or the-bellring.
     #[arg(long, value_parser = parse_map)]
     map: Option<RoomMap>,
-    /// Run Arena with the bridge and without the anchor barge.
-    #[arg(long)]
-    bridge_only: bool,
     /// Starting tickets per team in a private Arena room.
     #[arg(long)]
     pub arena_tickets: Option<NonZeroU16>,
@@ -54,15 +51,6 @@ impl Config {
         let mut rules = RoomRules::for_mode(self.room.mode);
         if let Some(map) = self.room.map {
             rules.map = map;
-        }
-        if self.room.bridge_only {
-            if rules.mode != RoomMode::Arena {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "--bridge-only requires Arena",
-                ));
-            }
-            rules.barge = false;
         }
         if self.room.arena_tickets.is_some() && rules.mode != RoomMode::Arena {
             return Err(io::Error::new(
@@ -123,10 +111,8 @@ mod tests {
             rules(&["--mode", "arena"]).unwrap(),
             RoomRules::for_mode(RoomMode::Arena)
         );
-        assert!(!rules(&["--mode", "arena", "--bridge-only"]).unwrap().barge);
         assert!(rules(&["--mode", "arena", "--map", "gale-reach"]).is_err());
         assert!(rules(&["--map", "the-bellring"]).is_err());
-        assert!(rules(&["--bridge-only"]).is_err());
         assert!(rules(&["--arena-tickets", "18"]).is_err());
         assert!(rules(&["--mode", "arena", "--managed-room", "rated-room"]).is_err());
     }

@@ -419,7 +419,6 @@ impl MatchState {
         let mut state = Self::team_match_on_map(tide, gale, map);
         state.arena = Some(ArenaScore::new(tuning));
         if let Some(site) = map.arena_site() {
-            state.anchor = site.bridge(0.0, map.anchor());
             state.barge = site.barge.map(BargeObjective::new);
             for hero in [&mut state.hero, &mut state.enemy]
                 .into_iter()
@@ -473,10 +472,6 @@ impl MatchState {
         }
         let rules = self.map.arena_site()?.barge?;
         Some(self.barge.as_ref()?.view(self.time, rules))
-    }
-
-    pub fn disable_arena_barge(&mut self) {
-        self.barge = None;
     }
 
     pub fn set_replica_arena(&mut self, frame: Option<(ArenaTickets, Option<BargeStatus>)>) {
@@ -557,7 +552,6 @@ impl MatchState {
             return;
         }
         self.time += dt;
-        let was_open = self.anchor.is_open();
         let arena_site = self.arena.as_ref().and(self.map.arena_site());
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
@@ -570,14 +564,7 @@ impl MatchState {
             };
             hero.tick_vitals(dt, home);
         }
-        if let Some(site) = arena_site {
-            self.anchor = site.bridge(self.time, self.map.anchor());
-            match (was_open, self.anchor.is_open()) {
-                (false, true) => self.events.push(SimEvent::AnchorOpened),
-                (true, false) => self.events.push(SimEvent::AnchorClosed),
-                _ => {}
-            }
-        } else {
+        if self.map.anchor_site().is_some() {
             self.anchor.update(
                 dt,
                 self.map,
@@ -702,7 +689,6 @@ impl MatchState {
                 barge.tick(
                     self.time,
                     dt,
-                    self.map,
                     site,
                     [&self.hero, &self.enemy]
                         .into_iter()
@@ -1142,10 +1128,11 @@ impl MatchState {
     }
 
     pub fn shortcut_active(&self) -> bool {
-        self.anchor.is_open()
-            || self
-                .heroes()
-                .any(|hero| hero.is_alive() && self.map.on_bridge(hero.position))
+        self.map.anchor_site().is_some()
+            && (self.anchor.is_open()
+                || self
+                    .heroes()
+                    .any(|hero| hero.is_alive() && self.map.on_bridge(hero.position)))
     }
 
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {

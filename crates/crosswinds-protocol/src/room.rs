@@ -51,7 +51,6 @@ impl RoomMode {
 pub struct RoomRules {
     pub mode: RoomMode,
     pub map: RoomMap,
-    pub barge: bool,
 }
 
 impl Default for RoomRules {
@@ -66,21 +65,18 @@ impl RoomRules {
             RoomMode::Campaign => Self {
                 mode,
                 map: RoomMap::GaleReach,
-                barge: false,
             },
             RoomMode::Arena => Self {
                 mode,
                 map: RoomMap::TheBellring,
-                barge: true,
             },
         }
     }
 
     pub const fn is_valid(self) -> bool {
         matches!(
-            (self.mode, self.map, self.barge),
-            (RoomMode::Campaign, RoomMap::GaleReach, false)
-                | (RoomMode::Arena, RoomMap::TheBellring, _)
+            (self.mode, self.map),
+            (RoomMode::Campaign, RoomMap::GaleReach) | (RoomMode::Arena, RoomMap::TheBellring)
         )
     }
 }

@@ -3,7 +3,7 @@ use std::{collections::HashSet, num::NonZeroU16};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{AnchorSite, AnchorState, Combatant, Death, MatchOutcome, Team};
+use crate::{Combatant, Death, MatchOutcome, Team};
 
 mod barge;
 pub use barge::{BARGE_RADIUS, BargeRules, BargeStatus};
@@ -20,8 +20,9 @@ pub struct ArenaSite {
     pub starting_level: u32,
     pub starting_skill_points: u32,
     pub passive_xp_per_second: f32,
-    first_bridge_open: f32,
-    pub bridge_warning: f32,
+    pub floor_radius: f32,
+    pub floor_depth: f32,
+    pub tow_point: [f32; 3],
     pub tickets: ArenaTuning,
     pub barge: Option<BargeRules>,
 }
@@ -38,25 +39,6 @@ impl ArenaSite {
 
     pub(crate) fn respawn_at(&self, now: f32) -> f32 {
         ((now + self.minimum_respawn_wait) / self.respawn_interval).ceil() * self.respawn_interval
-    }
-
-    pub(crate) fn bridge(&self, now: f32, site: &AnchorSite) -> AnchorState {
-        if now < self.first_bridge_open {
-            return AnchorState::Cooling {
-                remaining: self.first_bridge_open - now,
-            };
-        }
-        let period = site.open_seconds + site.cooldown_seconds;
-        let phase = (now - self.first_bridge_open) % period;
-        if phase < site.open_seconds {
-            AnchorState::Open {
-                remaining: site.open_seconds - phase,
-            }
-        } else {
-            AnchorState::Cooling {
-                remaining: period - phase,
-            }
-        }
     }
 }
 

@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::{AnchorState, MatchState, Team, modes::arena::BargeStatus};
+use crosswinds_sim::{Team, modes::arena::BargeStatus};
 
 use crate::{
     Game, art_textures::PropTextures, menu::Screen, settings::ClientSettings, sound::CombatSounds,
@@ -13,7 +13,7 @@ impl Plugin for ArenaHud {
         app.add_systems(Startup, (spawn_hud, spawn_barge))
             .add_systems(
                 Update,
-                (update_hud, update_barge, draw_tow_point, warn_bridge),
+                (update_hud, update_barge, draw_tow_point, announce_barge),
             );
     }
 }
@@ -26,23 +26,7 @@ enum Readout {
     Tide,
     Gale,
     Center,
-    Bridge,
     Barge,
-}
-
-use crate::storm_bridge::arena_warning as bridge_warning;
-
-fn bridge_text(game: &MatchState) -> String {
-    match game.anchor {
-        AnchorState::Open { remaining } => format!("North bridge open · {:.0}s", remaining.ceil()),
-        AnchorState::Cooling { remaining } if bridge_warning(game) => {
-            format!("North flank opens in {:.0}s", remaining.ceil())
-        }
-        AnchorState::Cooling { remaining } => {
-            format!("Next north crossing · {:.0}s", remaining.ceil())
-        }
-        _ => "North bridge preparing".into(),
-    }
 }
 
 fn spawn_hud(mut commands: Commands) {
@@ -108,14 +92,6 @@ fn spawn_hud(mut commands: Commands) {
                     BackgroundColor(style::RULE),
                 ));
                 ribbon.spawn((
-                    Readout::Bridge,
-                    Text::default(),
-                    style::heading(14.0),
-                    TextColor(style::MINT),
-                    Node::default(),
-                    Pickable::IGNORE,
-                ));
-                ribbon.spawn((
                     Readout::Barge,
                     Text::default(),
                     style::text(13.0),
@@ -131,7 +107,7 @@ fn update_hud(
     game: Res<Game>,
     screen: Res<State<Screen>>,
     mut ribbon: Single<&mut Visibility, With<Ribbon>>,
-    mut labels: Query<(&Readout, &mut Text, &mut TextColor, &mut Node)>,
+    mut labels: Query<(&Readout, &mut Text, &mut Node)>,
 ) {
     let Some(tickets) = game
         .0
@@ -142,20 +118,12 @@ fn update_hud(
         return;
     };
     ribbon.set_if_neq(Visibility::Inherited);
-    for (field, mut text, mut ink, mut node) in &mut labels {
+    for (field, mut text, mut node) in &mut labels {
         let value = match field {
             Readout::Tide => format!("Tide {}", tickets.tide),
             Readout::Gale => format!("{} Gale", tickets.gale),
             Readout::Center if tickets.sudden_death => "Sudden death".into(),
             Readout::Center => "Tickets".into(),
-            Readout::Bridge => {
-                ink.set_if_neq(TextColor(if bridge_warning(&game.0) {
-                    style::PEACH
-                } else {
-                    style::MINT
-                }));
-                bridge_text(&game.0)
-            }
             Readout::Barge => {
                 let barge = game.0.arena_barge();
                 let display = if barge.is_some() {
@@ -321,7 +289,10 @@ fn draw_tow_point(game: Res<Game>, screen: Res<State<Screen>>, mut gizmos: Gizmo
     else {
         return;
     };
-    let center = Vec3::from_array(game.0.terrain().anchor().position) + Vec3::Y * 0.1;
+    let Some(site) = game.0.terrain().arena_site() else {
+        return;
+    };
+    let center = Vec3::from_array(site.tow_point) + Vec3::Y * 0.1;
     let color = match (claiming, contested) {
         (_, true) => style::PINK,
         (Some(Team::Tide), _) => style::MINT,
@@ -351,17 +322,21 @@ fn draw_tow_point(game: Res<Game>, screen: Res<State<Screen>>, mut gizmos: Gizmo
     }
 }
 
-fn warn_bridge(
+fn announce_barge(
     mut commands: Commands,
     game: Res<Game>,
     screen: Res<State<Screen>>,
     sounds: Res<CombatSounds>,
     settings: Res<ClientSettings>,
-    mut warned: Local<bool>,
+    mut offered: Local<bool>,
 ) {
-    let warning = screen.get().match_is_live() && bridge_warning(&game.0);
-    if warning && !*warned {
-        sounds.play_bridge_warning(&mut commands, settings.master_volume());
+    let active = screen.get().match_is_live()
+        && matches!(
+            game.0.arena_barge(),
+            Some(BargeStatus::Available { .. } | BargeStatus::UnderTow { .. })
+        );
+    if active && !*offered {
+        sounds.play_barge_arrival(&mut commands, settings.master_volume());
     }
-    *warned = warning;
+    *offered = active;
 }

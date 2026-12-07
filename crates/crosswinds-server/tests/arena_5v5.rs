@@ -230,8 +230,10 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
             .iter()
             .all(|peer| peer.snapshot().unwrap().arena.unwrap().tickets == starting)
     );
-    let escort = [3, 5, 7, 9, 11, 13, 15, 17, 19, 21]
+    let escort = (3..=35)
+        .step_by(2)
         .map(|x| format!("navigate: x={x} y=2|sleep: 1.25"))
+        .collect::<Vec<_>>()
         .join("|");
     let script = format!(
         "speed: 8x|navigate: x=0 y=2|sleep: 27|speed: 1x|sleep: 7|speed: 8x|sleep: 83|{escort}|sleep: 30"
@@ -245,7 +247,7 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
         peers.iter_mut().for_each(Peer::cycle);
         peers[9]
             .snapshot()
-            .is_some_and(|frame| matches!(frame.anchor, AnchorFrame::Open { .. }))
+            .is_some_and(|frame| frame.time >= 32.0 && frame.arena.is_some())
     });
     let disconnected = &mut peers[9];
     let entity = disconnected.udp.entity;
@@ -275,7 +277,7 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
     assert_eq!(reconnect.rules, Some(RoomRules::for_mode(RoomMode::Arena)));
     let rejoined = reconnect.snapshot().unwrap();
     assert_eq!(rejoined.match_id, MatchId(1));
-    assert!(matches!(rejoined.anchor, AnchorFrame::Open { .. }));
+    assert!(matches!(rejoined.anchor, AnchorFrame::Ready));
     assert_eq!(rejoined.arena.unwrap().tickets, starting);
     assert!(matches!(
         rejoined.arena.unwrap().barge,

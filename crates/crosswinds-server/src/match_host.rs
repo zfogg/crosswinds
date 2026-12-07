@@ -43,11 +43,7 @@ impl LiveRound {
                 if let Some(tickets) = arena_tickets {
                     tuning.starting_tickets = tickets;
                 }
-                let mut sim = MatchState::arena_on_map(tide, gale, map, tuning);
-                if !roster.rules.barge {
-                    sim.disable_arena_barge();
-                }
-                sim
+                MatchState::arena_on_map(tide, gale, map, tuning)
             }
         };
         Self {
