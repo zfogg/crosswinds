@@ -7,6 +7,7 @@ use glam::Vec3;
 fn walking_into_cover_preserves_motion_along_the_wall() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     game.hero.position = Vec3::new(-5.2, 1.0, -3.4);
+    game.hero.facing = Vec3::NEG_Z;
     for _ in 0..10 {
         game.apply_command(MatchCommand::Move {
             direction: [1.0, 0.0, 1.0],

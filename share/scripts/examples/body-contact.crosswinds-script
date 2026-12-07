@@ -1,0 +1,50 @@
+# Check contact with the Tide jungler, the Tide core, and a friendly minion.
+new game: bot-match
+player select: 2
+player select: 1
+assert: player=2: position: x=-208.963 y=-101.668 within=0.06
+key: a down
+sleep: 0.95
+key: a up
+assert: player=2: position: x=-208.838 y=-101.941 within=0.08
+assert: player=self: position: x=-209.313 y=-100.904 within=0.08
+key: ControlLeft down
+key: LeftShift down
+mouse delta: x=-380 y=175
+sleep: 0.6
+screenshot
+key: LeftShift up
+key: ControlLeft up
+quit: game
+new game: bot-match
+speed: 8x
+navigate: x=-240 y=-109.910
+navigate: x=-244.4 y=-109.910
+key: w down
+sleep: 1.0
+key: w up
+assert: player=self: position: x=-246.262 y=-109.910 within=0.30
+speed: 1
+key: ControlLeft down
+key: LeftShift down
+mouse delta: x=430 y=180
+sleep: 0.6
+screenshot
+key: LeftShift up
+key: ControlLeft up
+quit: game
+new game: bot-match
+speed: 8x
+navigate: x=-230.0 y=-100.21
+assert: player=self: position: x=-229.6 y=-100.21 within=0.25
+key: ControlLeft down
+key: LeftShift down
+mouse delta: x=415 y=175
+sleep: 0.65
+speed: 1
+wait: minion=ally/2: position: x=-230.24 y=-100.11 within=0.15 timeout=12
+assert: player=self: position: x=-229.6 y=-100.21 within=0.25
+screenshot
+key: LeftShift up
+key: ControlLeft up
+quit: crosswinds
