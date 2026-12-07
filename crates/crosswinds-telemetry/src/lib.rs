@@ -1,7 +1,7 @@
 //! Process-owned telemetry. App code supplies names and bounded attributes.
 use std::{
     collections::BTreeMap,
-    sync::{OnceLock, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     time::{Duration, SystemTime},
 };
 
@@ -239,6 +239,53 @@ impl Extractor for TraceHeaders {
     }
 }
 
+/// A window result is consumed by the metrics reader at most once. An
+/// observable gauge omits the point completely when there is no new window.
+pub struct WindowGauge {
+    pending: Arc<Mutex<Option<WindowPoint>>>,
+}
+
+struct WindowPoint {
+    value: f64,
+    labels: Vec<KeyValue>,
+}
+
+impl WindowGauge {
+    pub fn new(meter: &Meter, name: &'static str, unit: &'static str) -> Self {
+        let pending = Arc::new(Mutex::new(None::<WindowPoint>));
+        let observation = pending.clone();
+        meter
+            .f64_observable_gauge(name)
+            .with_unit(unit)
+            .with_callback(move |gauge| {
+                if let Some(point) = observation
+                    .lock()
+                    .ok()
+                    .and_then(|mut pending| pending.take())
+                {
+                    gauge.observe(point.value, &point.labels);
+                }
+            })
+            .build();
+        Self { pending }
+    }
+
+    pub fn record(&self, value: f64, labels: &[KeyValue]) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(WindowPoint {
+                value,
+                labels: labels.to_vec(),
+            });
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+    }
+}
+
 /// Bounded samples for a single reporting window. Sorting happens once per
 /// window, never for each observation.
 #[derive(Default)]
@@ -305,6 +352,64 @@ mod tests {
                 .traceparent()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn observable_windows_are_not_reexported_under_cumulative_temporality() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use opentelemetry_sdk::{
+            error::OTelSdkResult,
+            metrics::{
+                SdkMeterProvider, Temporality, data::ResourceMetrics, exporter::PushMetricExporter,
+            },
+        };
+
+        struct Capture(Arc<AtomicUsize>);
+
+        impl PushMetricExporter for Capture {
+            async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+                let points = metrics
+                    .scope_metrics()
+                    .flat_map(|scope| scope.metrics())
+                    .filter(|metric| metric.name() == "test.window")
+                    .count();
+                self.0.fetch_add(points, Ordering::Relaxed);
+                Ok(())
+            }
+
+            fn force_flush(&self) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+                Ok(())
+            }
+
+            fn temporality(&self) -> Temporality {
+                Temporality::Cumulative
+            }
+        }
+
+        let captured = Arc::new(AtomicUsize::new(0));
+        let provider = SdkMeterProvider::builder()
+            .with_periodic_exporter(Capture(captured.clone()))
+            .build();
+        let meter = provider.meter("test");
+        let gauge = WindowGauge::new(&meter, "test.window", "1");
+        let snapshots = || captured.load(Ordering::Relaxed);
+
+        gauge.record(0.12, &[]);
+        provider.force_flush().unwrap();
+        assert_eq!(snapshots(), 1);
+        provider.force_flush().unwrap();
+        provider.force_flush().unwrap();
+        assert_eq!(snapshots(), 1);
+
+        gauge.record(2.0, &[]);
+        gauge.clear();
+        provider.force_flush().unwrap();
+        assert_eq!(snapshots(), 1);
     }
 
     #[test]

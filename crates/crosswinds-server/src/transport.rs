@@ -605,16 +605,21 @@ fn tick_room(
     }
 }
 
-fn measure_receive(mut room: ResMut<Room>, links: Query<&Link>) {
+fn measure_receive(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
     if room.metrics.is_none() || !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
+    let mut packets = Vec::new();
     let mut received = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
-            && let Ok(link) = links.get(entity)
+            && let Ok(mut link) = links.get_mut(entity)
         {
-            received[i] = link.recv.iter().map(|packet| packet.len()).sum();
+            packets.extend(link.recv.drain());
+            received[i] = packets.iter().map(|packet| packet.len()).sum();
+            for packet in packets.drain(..) {
+                link.recv.push_raw(packet);
+            }
         }
     }
     let metrics = room.metrics.as_mut().expect("profiling enabled");
@@ -623,16 +628,21 @@ fn measure_receive(mut room: ResMut<Room>, links: Query<&Link>) {
     }
 }
 
-fn measure_send(mut room: ResMut<Room>, links: Query<&Link>) {
+fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
     if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
+    let mut packets = Vec::new();
     let mut sent = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
-            && let Ok(link) = links.get(entity)
+            && let Ok(mut link) = links.get_mut(entity)
         {
-            sent[i] = link.send.iter().map(|packet| packet.len()).sum();
+            packets.extend(link.send.drain());
+            sent[i] = packets.iter().map(|packet| packet.len()).sum();
+            for packet in packets.drain(..) {
+                link.send.push(packet);
+            }
         }
     }
     if let Some(telemetry) = &mut room.telemetry {

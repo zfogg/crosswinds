@@ -47,8 +47,8 @@ impl CampaignMetrics {
 
 use crate::input_validation::InputRejection;
 use crosswinds_telemetry::{
-    KeyValue, Operation, Samples, elapsed_millis,
-    opentelemetry::metrics::{Counter, Gauge, Histogram},
+    KeyValue, Operation, Samples, WindowGauge, elapsed_millis,
+    opentelemetry::metrics::{Counter, Histogram},
 };
 use std::time::Instant;
 
@@ -57,9 +57,9 @@ pub(crate) struct RoomMetrics {
     scheduler: Histogram<f64>,
     rejected: Counter<u64>,
     missed: Counter<u64>,
-    tick_p95: Gauge<f64>,
-    overrun_ratio: Gauge<f64>,
-    wire_bytes: Gauge<f64>,
+    tick_p95: WindowGauge,
+    overrun_ratio: WindowGauge,
+    wire_bytes: WindowGauge,
     active_since: Option<Instant>,
     previous_start: Option<Instant>,
     rate: f64,
@@ -96,18 +96,9 @@ impl RoomMetrics {
                 .u64_counter("crosswinds.server.input.rejected")
                 .build(),
             missed: meter.u64_counter("crosswinds.server.tick.overruns").build(),
-            tick_p95: meter
-                .f64_gauge("crosswinds.server.tick.p95")
-                .with_unit("ms")
-                .build(),
-            overrun_ratio: meter
-                .f64_gauge("crosswinds.server.tick.overrun_ratio")
-                .with_unit("1")
-                .build(),
-            wire_bytes: meter
-                .f64_gauge("crosswinds.server.link.tx_bytes.p95")
-                .with_unit("By")
-                .build(),
+            tick_p95: WindowGauge::new(&meter, "crosswinds.server.tick.p95", "ms"),
+            overrun_ratio: WindowGauge::new(&meter, "crosswinds.server.tick.overrun_ratio", "1"),
+            wire_bytes: WindowGauge::new(&meter, "crosswinds.server.link.tx_bytes.p95", "By"),
             active_since: None,
             previous_start: None,
             rate: 1.0,

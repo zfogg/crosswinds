@@ -15,7 +15,7 @@ use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use crosswinds_telemetry::{
-    Context, Operation, Runtime, SpanKind, TraceHeaders, axum as otel_axum,
+    Context, Operation, Runtime, SpanKind, TraceHeaders, WindowGauge, axum as otel_axum,
 };
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -425,7 +425,7 @@ async fn worker(
 
 struct QueueMetrics {
     players: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
-    oldest: crosswinds_telemetry::opentelemetry::metrics::Gauge<u64>,
+    oldest: WindowGauge,
     search: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
     lag: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
     cycle: crosswinds_telemetry::opentelemetry::metrics::Histogram<f64>,
@@ -442,10 +442,7 @@ impl QueueMetrics {
                 .u64_gauge("crosswinds.queue.players")
                 .with_unit("{player}")
                 .build(),
-            oldest: meter
-                .u64_gauge("crosswinds.queue.oldest_wait")
-                .with_unit("s")
-                .build(),
+            oldest: WindowGauge::new(&meter, "crosswinds.queue.oldest_wait", "s"),
             lag: meter
                 .f64_histogram("crosswinds.queue.worker.lag")
                 .with_unit("s")
@@ -482,7 +479,9 @@ impl QueueMetrics {
         );
         if let Some(oldest) = waiting.iter().map(|ticket| ticket.queued_at).min() {
             self.oldest
-                .record(storage::now().saturating_sub(oldest).max(0) as u64, &[]);
+                .record(storage::now().saturating_sub(oldest).max(0) as f64, &[]);
+        } else {
+            self.oldest.clear();
         }
     }
 }

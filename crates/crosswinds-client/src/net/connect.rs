@@ -521,9 +521,9 @@ pub(super) fn exchange(
         let Online {
             round, telemetry, ..
         } = &mut *online;
-        if let Some(round) = round {
-            let now = time.elapsed_secs_f64();
-            for snapshot in snapshots.iter_mut().flat_map(|receiver| receiver.receive()) {
+        let now = time.elapsed_secs_f64();
+        for snapshot in snapshots.iter_mut().flat_map(|receiver| receiver.receive()) {
+            if let Some(round) = round.as_mut() {
                 let previous = round.last_received();
                 let accepted = round.push(snapshot, now);
                 if let Some(telemetry) = telemetry.as_mut() {

@@ -1,16 +1,16 @@
 use std::time::Duration;
 
 use crosswinds_telemetry::{
-    KeyValue, Operation, Samples, elapsed_millis,
-    opentelemetry::metrics::{Counter, Gauge, Histogram},
+    KeyValue, Operation, Samples, WindowGauge, elapsed_millis,
+    opentelemetry::metrics::{Counter, Histogram},
 };
 
 pub(super) struct ClientMetrics {
     duration: Histogram<f64>,
     accepted: Counter<u64>,
-    frame: Gauge<f64>,
-    gap: Gauge<f64>,
-    age: Gauge<f64>,
+    frame: WindowGauge,
+    gap: WindowGauge,
+    age: WindowGauge,
     since: Option<Duration>,
     stale: bool,
     frames: Samples,
@@ -28,18 +28,9 @@ impl ClientMetrics {
                 .with_boundaries(vec![4.0, 8.0, 12.0, 16.667, 25.0, 33.333, 50.0, 100.0])
                 .build(),
             accepted: meter.u64_counter("crosswinds.client.snapshots").build(),
-            frame: meter
-                .f64_gauge("crosswinds.client.frame.p95")
-                .with_unit("ms")
-                .build(),
-            gap: meter
-                .f64_gauge("crosswinds.client.snapshot_gap.p95")
-                .with_unit("ms")
-                .build(),
-            age: meter
-                .f64_gauge("crosswinds.client.snapshot_age.p95")
-                .with_unit("ms")
-                .build(),
+            frame: WindowGauge::new(&meter, "crosswinds.client.frame.p95", "ms"),
+            gap: WindowGauge::new(&meter, "crosswinds.client.snapshot_gap.p95", "ms"),
+            age: WindowGauge::new(&meter, "crosswinds.client.snapshot_age.p95", "ms"),
             since: None,
             stale: false,
             frames: Samples::default(),

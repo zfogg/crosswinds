@@ -112,7 +112,17 @@ impl Rooms {
                     return Ok(());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    let operation = Operation::at(
+                        "result.persist",
+                        SpanKind::Internal,
+                        &parent,
+                        std::time::SystemTime::now(),
+                    );
+                    operation.attribute("crosswinds.room.id", room.id.to_string());
+                    operation.finish("failed", Some("result.read"));
+                    return Err(error.into());
+                }
             }
             match fs::read_to_string(directory.join("abandoned")).await {
                 Ok(seats) => {

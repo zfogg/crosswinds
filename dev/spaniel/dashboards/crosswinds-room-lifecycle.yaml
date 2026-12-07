@@ -97,7 +97,7 @@ panels:
       FROM telemetry_spans
       WHERE
         session_id = $session_id
-        AND start_ns > (
+        AND end_ns > (
         SELECT max(last_seen)
         FROM (
           SELECT max(end_ns) AS last_seen
