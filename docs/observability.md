@@ -21,6 +21,14 @@ For in-match hitching, compare tick overruns, snapshot age and frame time in **C
 live match health**. The error and anomaly tables return trace IDs for the corresponding
 MCP trace lookup.
 
+For a matchmaking rejection, cancellation, or expired ready check, use **Queue decisions
+and failure reasons**. It shows the matchmaker's decision alongside client request
+failures. **Recent queue state changes** shows when the client observed each transition.
+Use **Crosswinds gameplay and scripts** to compare selected game types, anchor
+milestones, tower destruction, and match results. Script rows distinguish accepted starts, completed
+runs, execution failures, and interruptions. Trace links lead to the run and its
+correlated structured error without exposing script contents.
+
 Dashboard and alert sources live in `dev/spaniel/`. Run `docker compose restart spaniel`
 after edits. Startup copies definitions into writable container storage because Spaniel
 can canonicalize SQL on import. Keep the file IDs stable to preserve dashboard and alert

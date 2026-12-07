@@ -371,6 +371,8 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                             .start_script(player, &scripts, viewport)
                             .map_or_else(|error| error, |()| "Server script started".into())
                     } else {
+                        crate::play_telemetry::ScriptRun::new("server", &room.trace_parent)
+                            .stop("rejected", "round_not_playing");
                         "Join a live match before sending a script".into()
                     };
                     sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
@@ -488,7 +490,11 @@ fn tick_room(
             if let Some(round) = &mut room.round
                 && round.script_owner() == Some(player)
             {
-                round.end_script("Script stopped when its player disconnected".into(), false);
+                round.end_script(
+                    "Script stopped when its player disconnected".into(),
+                    false,
+                    "player_disconnected",
+                );
             }
             transition = room.lobby.disconnect(player).or(transition);
             changed = true;
@@ -518,7 +524,8 @@ fn tick_room(
             }
         }
         if let Some(winner) = round.step(now, inputs) {
-            round.end_script("Script stopped at match end".into(), true);
+            round.end_script("Script stopped at match end".into(), true, "match_finished");
+            crate::play_telemetry::result(round.sim.outcome, round.sim.time, &round.trace_parent);
             finished = room.lobby.finish(winner);
             if finished && let Some(play) = room.play.take() {
                 play.finish("completed", None);
@@ -680,7 +687,20 @@ impl Room {
                 if let Some(load) = self.load.take() {
                     load.finish("ready", None);
                 }
-                self.play = Some(self.operation("room.round"));
+                let play = self.operation("room.round");
+                let mode = if self.managed {
+                    "campaign"
+                } else {
+                    "private_room"
+                };
+                play.attribute("game.mode", mode);
+                let round = self.round.as_mut().expect("started round");
+                round.trace_parent = play.context();
+                let started =
+                    room_operation(&round.trace_parent, self.room_id.as_deref(), "game.started");
+                started.attribute("game.mode", mode);
+                started.finish("started", None);
+                self.play = Some(play);
             }
             Some(Transition::CancelLoad(_) | Transition::Reset) => {
                 if let Some(load) = self.load.take() {

@@ -242,3 +242,67 @@ panels:
       w: 6
       h: 1
     position: 5
+  - title: Queue decisions and failure reasons
+    display_type: table
+    query: |
+      SELECT
+        service_name AS service,
+        json_extract_string(attributes, '$."queue.action"') AS action,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        coalesce(
+          json_extract_string(attributes, '$."queue.reason"'),
+          json_extract_string(attributes, '$."error.type"')
+        ) AS reason,
+        sum(coalesce(try_cast(json_extract_string(attributes, '$."queue.ready_checks"') AS BIGINT), 1)) AS events
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND (
+          (service_name = 'crosswinds-matchmaker' AND name = 'queue.decision')
+          OR (
+            service_name = 'crosswinds-client' AND name = 'queue.request'
+            AND json_extract_string(attributes, '$."outcome"') IN ('failed', 'rejected')
+          )
+        )
+      GROUP BY 1, 2, 3, 4
+      ORDER BY events DESC, service, action
+      LIMIT 40
+    settings: {}
+    layout:
+      x: 1
+      y: 4
+      w: 6
+      h: 1
+    position: 6
+  - title: Recent queue state changes
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        json_extract_string(attributes, '$."queue.previous_state"') AS previous_state,
+        json_extract_string(attributes, '$."queue.state"') AS state,
+        trace_id
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name = 'queue.state_changed'
+      ORDER BY start_ns DESC
+      LIMIT 40
+    settings: {}
+    layout:
+      x: 7
+      y: 4
+      w: 6
+      h: 1
+    position: 7

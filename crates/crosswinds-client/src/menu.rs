@@ -582,9 +582,19 @@ fn menu_input(
         leave.0 = None;
     }
     match action {
-        Action::Play(hero) => local_match.0 = Some(LocalMatch::Play(hero)),
-        Action::Try(hero) => local_match.0 = Some(LocalMatch::Practice(hero)),
+        Action::Play(hero) => {
+            mode_selected("bots", "menu");
+            local_match.0 = Some(LocalMatch::Play(hero));
+        }
+        Action::Try(hero) => {
+            mode_selected("practice", "menu");
+            local_match.0 = Some(LocalMatch::Practice(hero));
+        }
+        Action::Online => mode_selected("campaign", "menu"),
         Action::Title | Action::QueueAgain => {
+            if matches!(action, Action::QueueAgain) {
+                mode_selected("campaign", "menu");
+            }
             if let Some(session) = &mut online
                 && session.round.is_some()
             {
@@ -615,6 +625,19 @@ fn menu_input(
     next.set_if_different(action.destination(*screen.get()));
 }
 
+pub(crate) fn mode_selected(mode: &'static str, source: &'static str) {
+    let operation = gotel::process::Span::start("game.mode_selected");
+    operation.attribute("game.mode", mode);
+    operation.attribute("game.selection_source", source);
+    operation.finish("selected", None);
+}
+
+pub(crate) fn local_game_started(mode: &'static str) {
+    let operation = gotel::process::Span::start("game.started");
+    operation.attribute("game.mode", mode);
+    operation.finish("started", None);
+}
+
 // Swap the match data with the route, before its enter systems warm up the new scene.
 fn start_local_match(
     screen: Res<State<Screen>>,
@@ -634,11 +657,13 @@ fn start_local_match(
     match request {
         LocalMatch::Play(hero) => {
             reset_bot_match(hero, &mut game, &mut look, &mut previous);
+            local_game_started("bots");
             return;
         }
         LocalMatch::Practice(hero) => {
             if let Some(mut practice) = practice {
                 practice.begin(hero, &mut game);
+                local_game_started("practice");
             }
         }
         LocalMatch::Rematch => {

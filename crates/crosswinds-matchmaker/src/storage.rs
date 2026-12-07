@@ -383,7 +383,7 @@ pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<
             .bind(time)
             .fetch_all(&mut *tx)
             .await?;
-    for reservation in expired {
+    for &reservation in &expired {
         let unready: Vec<Uuid> = sqlx::query_scalar(
             "SELECT player_id FROM queue_players WHERE reservation_id=$1 AND NOT accepted",
         )
@@ -416,6 +416,12 @@ pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<
         Vec::new()
     };
     tx.commit().await?;
+    if observe && !expired.is_empty() {
+        let operation = gotel::process::Span::start("queue.decision");
+        operation.attribute("queue.action", "ready_timeout");
+        operation.attribute("queue.ready_checks", expired.len() as i64);
+        operation.finish("expired", None);
+    }
     Ok(queued)
 }
 

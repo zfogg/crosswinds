@@ -86,44 +86,56 @@ struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize);
 
+#[path = "../../play_telemetry.rs"]
+mod play_telemetry;
 #[path = "../../telemetry_config.rs"]
 mod telemetry_config;
 
 fn main() -> AppExit {
     let _telemetry = telemetry_config::Telemetry::start("crosswinds-client");
+    match run() {
+        Ok(exit) => exit,
+        Err(error) => {
+            play_telemetry::ScriptRun::new("client", &gotel::opentelemetry::Context::current())
+                .fail("script.configuration");
+            let _ = error.print();
+            AppExit::from_code(error.exit_code() as u8)
+        }
+    }
+}
+
+fn run() -> Result<AppExit, clap::Error> {
     let args = screenshots::cli().get_matches();
     if args.get_flag("script-list-builtins") {
         script::print_builtins();
-        return AppExit::Success;
+        return Ok(AppExit::Success);
     }
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
-    let mut sources = script::batch::sources(&args).unwrap_or_else(|error| error.exit());
+    let mut sources = script::batch::sources(&args)?;
     let targeted = !sources.is_empty();
     if (targeted || invite.is_some())
-        && let Some(primary) = script::primary_source(&args).unwrap_or_else(|error| error.exit())
+        && let Some(primary) = script::primary_source(&args)?
     {
         sources.insert(0, (0, primary));
     }
     let online_script = if invite.is_some() && !sources.is_empty() {
         if !cfg!(debug_assertions) {
-            screenshots::cli()
-                .error(
-                    clap::error::ErrorKind::InvalidValue,
-                    "Online scripts require a debug client",
-                )
-                .exit();
+            return Err(screenshots::cli().error(
+                clap::error::ErrorKind::InvalidValue,
+                "Online scripts require a debug client",
+            ));
         }
         Some(std::mem::take(&mut sources))
     } else {
         None
     };
     if targeted && invite.is_none() {
-        script::batch::validate_local(&sources).unwrap_or_else(|error| error.exit());
+        script::batch::validate_local(&sources)?;
     }
     let script = if targeted || invite.is_some() {
         script::Script::empty()
     } else {
-        script::Script::from_args(&args).unwrap_or_else(|error| error.exit())
+        script::Script::from_args(&args)?
     };
     let local_scripts = if targeted && invite.is_none() {
         sources
@@ -136,7 +148,7 @@ fn main() -> AppExit {
         } else {
             script::run_headless_batch(local_scripts)
         };
-        return match result {
+        return Ok(match result {
             Ok(game) => {
                 println!("Script passed at {:.3}s", game.time);
                 AppExit::Success
@@ -145,7 +157,7 @@ fn main() -> AppExit {
                 eprintln!("{error}");
                 AppExit::error()
             }
-        };
+        });
     }
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
@@ -268,8 +280,8 @@ fn main() -> AppExit {
             .run_if(script::can_tick)
             .run_if(loading::match_frame_ready)
             .run_if(in_state(LiveMatch)),
-    )
-    .run()
+    );
+    Ok(app.run())
 }
 
 const COAST_FOG: FogFalloff = FogFalloff::Linear {
@@ -500,6 +512,7 @@ fn tick(
     let replay = history.as_mut().and_then(|history| history.next_frame());
     let replaying = history.as_ref().is_some_and(|history| history.replaying);
     let mut leaving_match = false;
+    let previous_outcome = game.0.outcome;
     if let Some(batch) = batch.as_deref_mut().filter(|batch| batch.active()) {
         let before = batch.speed;
         let disposition = batch.step(
@@ -607,7 +620,11 @@ fn tick(
     if !replaying && let Some(history) = &mut history {
         history.observe(&game.0);
     }
+    let observe_game = !replaying && gotel::process::application().is_some();
     for event in &game.0.events {
+        if observe_game {
+            play_telemetry::objective(event, game.0.time, gotel::opentelemetry::Context::current);
+        }
         if let SimEvent::HeroRespawned(team) = event {
             if *team == game.0.hero.team {
                 previous.hero = Vec3::from_array(game.0.hero.position.to_array());
@@ -615,6 +632,13 @@ fn tick(
                 previous.enemy = Vec3::from_array(game.0.enemy.position.to_array());
             }
         }
+    }
+    if observe_game && previous_outcome != game.0.outcome {
+        play_telemetry::result(
+            game.0.outcome,
+            game.0.time,
+            &gotel::opentelemetry::Context::current(),
+        );
     }
     if !leaving_match && game.0.outcome != MatchOutcome::InProgress {
         next.set(Screen::Results);

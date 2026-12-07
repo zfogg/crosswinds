@@ -22,7 +22,8 @@ pub(super) enum Request {
     Answer(ReadyAnswer),
 }
 
-type Completed = (Instant, Result<QueueStatus, String>);
+type QueueResponse = (Result<QueueStatus, String>, Context);
+type Completed = (Instant, QueueResponse);
 
 pub(super) struct Connection {
     endpoint: String,
@@ -99,7 +100,7 @@ impl Connection {
         self.pending = Some(Mutex::new(receiver));
     }
 
-    pub(super) fn receive(&mut self) -> Option<Result<QueueStatus, String>> {
+    pub(super) fn receive(&mut self) -> Option<QueueResponse> {
         let result = match self
             .pending
             .as_mut()?
@@ -114,11 +115,24 @@ impl Connection {
                 result
             }
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Campaign request stopped.".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                (Err("Campaign request stopped.".into()), Context::new())
+            }
         };
         self.pending = None;
         self.changing_queue = false;
         Some(result)
+    }
+}
+
+pub(super) fn queue_state(status: &QueueStatus) -> &'static str {
+    match status {
+        QueueStatus::Idle => "idle",
+        QueueStatus::Party { .. } => "party",
+        QueueStatus::Searching { .. } => "searching",
+        QueueStatus::Ready { .. } => "ready",
+        QueueStatus::Starting => "starting",
+        QueueStatus::Assigned { .. } => "assigned",
     }
 }
 
@@ -129,27 +143,42 @@ fn exchange(
     request: Request,
     parent: &Context,
     started: std::time::SystemTime,
-) -> Result<QueueStatus, String> {
-    let (method, route) = match &request {
-        Request::Status => ("GET", "/v1/queue"),
-        Request::Join(_) => ("POST", "/v1/queue"),
-        Request::Cancel => ("DELETE", "/v1/queue"),
-        Request::LeaveAssignment(_) => ("POST", "/v1/queue/{match_id}/leave"),
-        Request::Answer(_) => ("POST", "/v1/ready"),
+) -> QueueResponse {
+    let (method, route, action) = match &request {
+        Request::Status => ("GET", "/v1/queue", "poll"),
+        Request::Join(_) => ("POST", "/v1/queue", "join"),
+        Request::Cancel => ("DELETE", "/v1/queue", "cancel"),
+        Request::LeaveAssignment(_) => ("POST", "/v1/queue/{match_id}/leave", "leave_assignment"),
+        Request::Answer(answer) => (
+            "POST",
+            "/v1/ready",
+            if answer.accept { "accept" } else { "decline" },
+        ),
     };
     let operation = Operation::at("queue.request", SpanKind::Client, parent, started);
     operation.attribute("http.request.method", method);
     operation.attribute("http.route", route);
+    operation.attribute("queue.action", action);
     let context = operation.context();
     let result = request_queue(agent, endpoint, credential, request, &context);
     match &result {
-        Ok((status, _)) => {
+        Ok((status, queue)) => {
             operation.attribute("http.response.status_code", i64::from(*status));
+            operation.attribute("queue.state", queue_state(queue));
             operation.finish("ok", None);
         }
         Err((status, _, reason)) => {
             if let Some(status) = status {
                 operation.attribute("http.response.status_code", i64::from(*status));
+            }
+            if reason.is_none() {
+                let reason = match status {
+                    Some(400) => "invalid_request",
+                    Some(401 | 403) => "unauthorized",
+                    Some(409) => "conflict",
+                    _ => "http_rejection",
+                };
+                operation.attribute("queue.reason", reason);
             }
             operation.finish(
                 if reason.is_some() {
@@ -161,9 +190,12 @@ fn exchange(
             );
         }
     }
-    result
-        .map(|(_, status)| status)
-        .map_err(|(_, message, _)| message)
+    (
+        result
+            .map(|(_, status)| status)
+            .map_err(|(_, message, _)| message),
+        context,
+    )
 }
 
 type QueueError = (Option<u16>, String, Option<&'static str>);

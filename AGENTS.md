@@ -12,6 +12,22 @@ Run `make setup` to initialize `deps/dprint-pre-commit` and install the shared d
 
 On pushes to `main` or `master`, CI formats the branch, pushes a formatting commit when needed, and checks the exact resulting revision. GitHub's workflow token cannot update `.github/workflows/`. Format workflow YAML locally with the hook or `make format`. The final CI format check includes workflow YAML. Pull requests run the test matrix. The matrix uses the GitHub Actions cache for sccache and verifies a Rust cache hit before running workspace tests.
 
+## OpenTelemetry
+
+Instrument every new feature using gotel. Record meaningful state changes, latency,
+cancellation, and failures with the spans, metrics, and structured logs that help
+diagnose the feature. Use stable unprefixed signal names and bounded attributes.
+Keep credentials, invite codes, script bodies, file paths, player identities, and
+raw errors out of telemetry. Keep export work off gameplay and network hot paths.
+
+Refactor instrumentation alongside its code. Keep the Spaniel dashboards and alerts
+in `dev/spaniel/` aligned when changing signal names, attributes, or behavior.
+
+Use the project’s Spaniel MCP while developing and debugging. Start local Spaniel
+with `docker compose up -d --wait spaniel`, then verify actual traces, metrics, and
+correlated logs through MCP. Exercise relevant success, failure, and cancellation
+paths. Use the exported signals to confirm where a repro first diverges.
+
 ## Local PostgreSQL
 
 Use Docker Compose for local PostgreSQL. Start it from the repository root and leave it running while developing or rerunning tests.

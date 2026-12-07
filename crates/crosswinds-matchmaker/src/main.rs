@@ -190,6 +190,15 @@ fn queue_wait(queued_at: i64, outcome: &'static str, parent: &Context) {
     Operation::at("queue.wait", SpanKind::Internal, parent, started).finish(outcome, None);
 }
 
+fn queue_decision(action: &'static str, outcome: &'static str, reason: Option<&'static str>) {
+    let operation = Operation::start("queue.decision");
+    operation.attribute("queue.action", action);
+    if let Some(reason) = reason {
+        operation.attribute("queue.reason", reason);
+    }
+    operation.finish(outcome, None);
+}
+
 fn cycle_failure(error: &'static str) {
     Operation::start("queue.cycle_failure").finish("failed", Some(error));
 }
@@ -302,6 +311,7 @@ async fn join(
             .as_deref()
             .is_some_and(|code| storage::party_code(code).is_none())
     {
+        queue_decision("join", "rejected", Some("invalid_preferences"));
         return Err((
             StatusCode::BAD_REQUEST,
             "Check your roles, party code and ping limit",
@@ -315,11 +325,13 @@ async fn join(
     .await
     .map_err(database_error)?
     {
+        queue_decision("join", "rejected", Some("party_unavailable"));
         return Err((
             StatusCode::CONFLICT,
             "This party is full or its code is invalid",
         ));
     }
+    queue_decision("join", "joined", None);
     queue_status(&service, player).await
 }
 
@@ -337,11 +349,16 @@ async fn queue_status(service: &Service, player: Uuid) -> ApiResult<QueueStatus>
 
 async fn cancel(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    let (_, queued_at) = db("cancel", storage::cancel_with_wait(&service.pool, player))
+    let (can_cancel, queued_at) = db("cancel", storage::cancel_with_wait(&service.pool, player))
         .await
         .map_err(database_error)?;
     if let Some(queued_at) = queued_at {
         queue_wait(queued_at, "cancelled", &Context::current());
+        queue_decision("cancel", "cancelled", None);
+    } else if can_cancel {
+        queue_decision("cancel", "unchanged", Some("no_active_ticket"));
+    } else {
+        queue_decision("cancel", "rejected", Some("reservation_starting"));
     }
     queue_status(&service, player).await
 }
@@ -377,14 +394,30 @@ async fn ready(
     Json(answer): Json<ReadyAnswer>,
 ) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    let id = Uuid::parse_str(&answer.match_id)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid ready check identifier"))?;
-    db(
+    let action = if answer.accept { "accept" } else { "decline" };
+    let id = Uuid::parse_str(&answer.match_id).map_err(|_| {
+        queue_decision(action, "rejected", Some("invalid_ready_check"));
+        (StatusCode::BAD_REQUEST, "Invalid ready check identifier")
+    })?;
+    let changed = db(
         "answer",
         storage::answer(&service.pool, player, id, answer.accept),
     )
     .await
     .map_err(database_error)?;
+    if changed {
+        queue_decision(
+            action,
+            if answer.accept {
+                "accepted"
+            } else {
+                "declined"
+            },
+            None,
+        );
+    } else {
+        queue_decision(action, "unchanged", Some("ready_check_inactive"));
+    }
     queue_status(&service, player).await
 }
 
@@ -532,6 +565,15 @@ async fn match_waiting(
         }
         let Some(pair) = pair else { break };
         let reservation = db("reserve", storage::reserve(&service.pool, &pair)).await?;
+        queue_decision(
+            "reserve",
+            if reservation.is_some() {
+                "ready_check_started"
+            } else {
+                "conflict"
+            },
+            None,
+        );
         if reservation.is_none()
             && let Some(metrics) = metrics
         {
