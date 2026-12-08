@@ -597,7 +597,10 @@ impl HorizontalCollider for CoreSite {
 
 impl Terrain {
     pub(crate) fn core_blockers(&self) -> impl Iterator<Item = CollisionFootprint> + Clone + '_ {
-        self.cores.iter().filter_map(fixed_footprint)
+        self.cores
+            .iter()
+            .filter(|_| self.arena_site().is_none())
+            .filter_map(fixed_footprint)
     }
 
     pub fn predict_hero_movement_with_bodies(

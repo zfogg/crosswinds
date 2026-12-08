@@ -9,6 +9,7 @@ use crate::{
 };
 
 const WAVE_INTERVAL: f32 = 12.0;
+const ARENA_SPAWN_SPACING: f32 = 0.75;
 const ROW_DELAY: f32 = 1.0;
 const FORMATION_RUNOUT: f32 = 11.0;
 const ROW_WIDTH: u8 = 3;
@@ -408,8 +409,12 @@ impl Waves {
         let interval = arena.map_or(WAVE_INTERVAL, |site| site.wave_interval);
         let row_width = if arena.is_some() { 1 } else { ROW_WIDTH };
         let rows = count.div_ceil(row_width);
-        let spacing =
-            if arena.is_some() { 0.75 } else { ROW_DELAY }.min(interval * 0.5 / f32::from(rows));
+        let spacing = if arena.is_some() {
+            ARENA_SPAWN_SPACING
+        } else {
+            ROW_DELAY
+        }
+        .min(interval * 0.5 / f32::from(rows));
         if self.until_next <= 0.0 {
             let end = self.spawned_in_wave.saturating_add(row_width).min(count);
             for index in self.spawned_in_wave..end {
@@ -1049,6 +1054,9 @@ mod tests {
         let offset = Vec3::new(0.0, MINION_RADIUS, 1.8);
         waves.units[0].position = start;
         waves.units[1].position = offset;
+        for unit in &mut waves.units {
+            unit.previous = unit.position;
+        }
 
         waves.advance(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units[0].position.z > start.z);
@@ -1159,6 +1167,9 @@ mod tests {
         let rear = front - Vec3::X * 0.95;
         waves.units[0].position = front;
         waves.units[1].position = rear;
+        for unit in &mut waves.units {
+            unit.previous = unit.position;
+        }
         waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units[0].position.x > front.x);
         assert_eq!(waves.units[1].position, rear);
@@ -1242,10 +1253,12 @@ mod tests {
         waves.units.retain(|unit| unit.lane == 1);
         for (index, unit) in waves.units.iter_mut().enumerate() {
             unit.position = Vec3::new(index as f32 * 0.9, MINION_RADIUS, 4.0);
+            unit.previous = unit.position;
         }
         waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units.iter().all(|unit| unit.attack.is_some()));
         waves.units[1].position.x += 2.0;
+        waves.units[1].previous = waves.units[1].position;
         waves.advance(ATTACK_WINDUP, map, &mut [], &mut events, &mut [], &[]);
         assert_eq!(events.len(), 2);
         for unit in &waves.units {
