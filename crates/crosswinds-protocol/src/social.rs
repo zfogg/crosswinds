@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::matchmaking::QueueEntry;
 
+pub const FRIEND_LIMIT: usize = 256;
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SocialPlayer {
     pub tag: String,
@@ -27,6 +29,9 @@ pub struct Party {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SocialState {
     pub friends: Vec<SocialPlayer>,
+    /// Public tags of accepted friends with an active client presence lease.
+    #[serde(default)]
+    pub online_friends: Vec<String>,
     pub incoming_requests: Vec<SocialPlayer>,
     pub outgoing_requests: Vec<SocialPlayer>,
     pub invites: Vec<SocialPlayer>,

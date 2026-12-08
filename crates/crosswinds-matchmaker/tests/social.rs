@@ -7,6 +7,86 @@ use crosswinds_protocol::{matchmaking::QueueEntry, social::SocialAction as A};
 mod test_database;
 
 #[tokio::test]
+async fn postgres_friend_capacity_is_atomic_and_presence_is_private() {
+    use crosswinds_protocol::social::FRIEND_LIMIT;
+    test_database::run(|pool| async move {
+        let center = accounts::issue_session(&pool, "center", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let id = center.id;
+        let center = center.profile();
+        sqlx::query(
+            "WITH seed AS (
+               INSERT INTO players (id,playfab_id,display_name,public_tag)
+               SELECT gen_random_uuid(),'seed-'||i,'Sprite '||i,nextval('player_public_tags')
+               FROM generate_series(1,$2) AS i RETURNING id
+             )
+             INSERT INTO friendships (low_player,high_player,requester,accepted)
+             SELECT least($1,id),greatest($1,id),$1,true FROM seed",
+        )
+        .bind(id)
+        .bind((FRIEND_LIMIT - 1) as i32)
+        .execute(&pool)
+        .await?;
+        let first = accounts::issue_session(&pool, "first", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let second = accounts::issue_session(&pool, "second", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let first_id = first.id;
+        let second_id = second.id;
+        let first = first.profile().public_tag;
+        let second = second.profile().public_tag;
+        for sender in [first_id, second_id] {
+            social::apply(
+                &pool,
+                sender,
+                A::RequestFriend {
+                    handle: center.handle.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+            social::observe_presence(&pool, sender).await?;
+        }
+        assert!(social::view(&pool, id).await?.online_friends.is_empty());
+        let (a, b) = tokio::join!(
+            social::apply(&pool, id, A::AcceptFriend { tag: first.clone() }, None),
+            social::apply(
+                &pool,
+                id,
+                A::AcceptFriend {
+                    tag: second.clone()
+                },
+                None
+            ),
+        );
+        let (winner, winner_id) = match (a, b) {
+            (Ok(()), Err(social::Error::FriendLimit)) => (first, first_id),
+            (Err(social::Error::FriendLimit), Ok(())) => (second, second_id),
+            _ => panic!("exactly one request can fill the last slot"),
+        };
+        let state = social::view(&pool, id).await?;
+        assert_eq!(state.friends.len(), FRIEND_LIMIT);
+        assert_eq!(state.online_friends, [winner]);
+        sqlx::query("UPDATE players SET social_seen_at=$2 WHERE id=$1")
+            .bind(winner_id)
+            .bind(storage::now() - 46)
+            .execute(&pool)
+            .await?;
+        assert!(social::view(&pool, id).await?.online_friends.is_empty());
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_player_reports_and_mutes_are_private_idempotent_and_channel_specific() {
     use crosswinds_protocol::social::{MuteChannel, ReportReason};
     test_database::run(|pool| async move {

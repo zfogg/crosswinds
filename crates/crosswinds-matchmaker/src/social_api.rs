@@ -132,6 +132,19 @@ pub(super) async fn update(
             };
             finish(operation, started, action_name, outcome, None);
         }
+        Err(social::Error::FriendLimit) => {
+            finish(
+                operation,
+                started,
+                action_name,
+                "rejected",
+                Some("social.friend_limit"),
+            );
+            return Err((
+                StatusCode::CONFLICT,
+                "The friend list is full. Each player can have up to 256 friends.",
+            ));
+        }
         Err(social::Error::Conflict) => {
             finish(
                 operation,

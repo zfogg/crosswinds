@@ -1,6 +1,6 @@
 use crosswinds_protocol::{
     matchmaking::QueueEntry,
-    social::{Party, PartyMember, SocialAction, SocialPlayer, SocialState},
+    social::{FRIEND_LIMIT, Party, PartyMember, SocialAction, SocialPlayer, SocialState},
 };
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
@@ -8,10 +8,12 @@ use uuid::Uuid;
 use crate::storage;
 
 type Tx<'a> = Transaction<'a, Postgres>;
+const PRESENCE_SECONDS: i64 = 45;
 
 #[derive(Debug)]
 pub enum Error {
     Conflict,
+    FriendLimit,
     Database(sqlx::Error),
 }
 
@@ -56,6 +58,11 @@ fn profile(name: String, tag: i64) -> SocialPlayer {
 /// A connected party member can inherit leadership after the leader's presence lease expires.
 pub async fn observe_presence(pool: &PgPool, player: Uuid) -> sqlx::Result<bool> {
     let now = storage::now();
+    sqlx::query("UPDATE players SET social_seen_at=$2 WHERE id=$1 AND social_seen_at<$2-8")
+        .bind(player)
+        .bind(now)
+        .execute(pool)
+        .await?;
     sqlx::query("UPDATE social_members SET seen_at=$2 WHERE player_id=$1 AND seen_at<$2-8")
         .bind(player)
         .bind(now)
@@ -67,7 +74,7 @@ pub async fn observe_presence(pool: &PgPool, player: Uuid) -> sqlx::Result<bool>
          WHERE me.player_id=$1 AND me.slot>0 AND p.queue_ticket IS NULL AND owner.seen_at<$2)",
     )
     .bind(player)
-    .bind(now - 45)
+    .bind(now - PRESENCE_SECONDS)
     .fetch_one(pool)
     .await?;
     if !candidate {
@@ -80,7 +87,7 @@ pub async fn observe_presence(pool: &PgPool, player: Uuid) -> sqlx::Result<bool>
          AND owner.player_id=p.leader AND owner.seen_at<$2 RETURNING p.id",
     )
     .bind(player)
-    .bind(now - 45)
+    .bind(now - PRESENCE_SECONDS)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(party) = promoted {
@@ -114,20 +121,24 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
             },
         )
         .collect();
-    let friends: Vec<(String, i64, bool, bool)> = sqlx::query_as(
-        "SELECT p.display_name,p.public_tag,f.accepted,f.requester=$1
+    let friends: Vec<(String, i64, bool, bool, bool)> = sqlx::query_as(
+        "SELECT p.display_name,p.public_tag,f.accepted,f.requester=$1,p.social_seen_at>$2
          FROM friendships f JOIN players p ON p.id=CASE WHEN low_player=$1 THEN high_player ELSE low_player END
          WHERE $1 IN (low_player,high_player) ORDER BY lower(p.display_name),p.public_tag",
-    ).bind(player).fetch_all(&mut *tx).await?;
-    for (name, tag, accepted, outgoing) in friends {
+    ).bind(player).bind(storage::now() - PRESENCE_SECONDS).fetch_all(&mut *tx).await?;
+    for (name, tag, accepted, outgoing, online) in friends {
+        let player = profile(name, tag);
         let list = if accepted {
+            if online {
+                state.online_friends.push(player.tag.clone());
+            }
             &mut state.friends
         } else if outgoing {
             &mut state.outgoing_requests
         } else {
             &mut state.incoming_requests
         };
-        list.push(profile(name, tag));
+        list.push(player);
     }
     let invites: Vec<(String, i64)> = sqlx::query_as(
         "SELECT p.display_name,p.public_tag FROM social_invites i JOIN players p ON p.id=i.inviter
@@ -193,6 +204,7 @@ async fn request_friend(tx: &mut Tx<'_>, player: Uuid, handle: &str) -> Result<(
     if player == other || !matches {
         return Err(Error::Conflict);
     }
+    check_friend_limit(tx, player, other).await?;
     sqlx::query(
         "INSERT INTO friendships (low_player,high_player,requester)
                  VALUES (least($1,$2),greatest($1,$2),$1) ON CONFLICT DO NOTHING",
@@ -204,6 +216,26 @@ async fn request_friend(tx: &mut Tx<'_>, player: Uuid, handle: &str) -> Result<(
     Ok(())
 }
 
+async fn check_friend_limit(tx: &mut Tx<'_>, first: Uuid, second: Uuid) -> Result<(), Error> {
+    // Friendship edits share the advisory transaction lock, so competing
+    // accepts cannot both claim the last available slot.
+    let full: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM unnest(ARRAY[$1,$2]::uuid[]) AS each(id)
+          WHERE (SELECT count(*) FROM friendships
+                 WHERE accepted AND (low_player=each.id OR high_player=each.id)) >= $3)",
+    )
+    .bind(first)
+    .bind(second)
+    .bind(FRIEND_LIMIT as i64)
+    .fetch_one(&mut **tx)
+    .await?;
+    if full {
+        Err(Error::FriendLimit)
+    } else {
+        Ok(())
+    }
+}
+
 async fn change_friend(
     tx: &mut Tx<'_>,
     player: Uuid,
@@ -212,6 +244,19 @@ async fn change_friend(
 ) -> Result<(), Error> {
     let other = target(tx, tag).await?;
     if accept {
+        let accepted: Option<bool> = sqlx::query_scalar(
+            "SELECT accepted FROM friendships WHERE low_player=least($1,$2)
+             AND high_player=greatest($1,$2) AND requester=$2",
+        )
+        .bind(player)
+        .bind(other)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match accepted {
+            Some(true) => return Ok(()),
+            Some(false) => check_friend_limit(tx, player, other).await?,
+            None => return Err(Error::Conflict),
+        }
         let changed = sqlx::query(
             "UPDATE friendships SET accepted=true WHERE low_player=least($1,$2)
              AND high_player=greatest($1,$2) AND requester=$2",
