@@ -134,7 +134,8 @@ fn fetch(page: &Page, identity: Option<&Identity>) -> Fetch {
             Page::Match(_) => "match",
         };
         span.attribute("ladder.view", view);
-        let result = request(page, token.as_deref(), &span.context());
+        let result = configured_endpoint()
+            .and_then(|endpoint| request(&endpoint, page, token.as_deref(), &span.context()));
         let (outcome, error) = match &result {
             Ok(Payload::Match(_)) => ("published", None),
             Ok(Payload::Pending) => ("pending", None),
@@ -157,8 +158,8 @@ struct RequestError {
     message: String,
 }
 
-fn request(page: Page, token: Option<&str>, context: &Context) -> Result<Payload, RequestError> {
-    let endpoint = matchmaker_endpoint()
+fn configured_endpoint() -> Result<String, RequestError> {
+    matchmaker_endpoint()
         .map_err(|message| RequestError {
             kind: "ladder.configuration",
             message,
@@ -166,7 +167,10 @@ fn request(page: Page, token: Option<&str>, context: &Context) -> Result<Payload
         .ok_or_else(|| RequestError {
             kind: "ladder.configuration",
             message: "Campaign matchmaking is not configured.".into(),
-        })?;
+        })
+}
+
+fn request(endpoint: &str, page: Page, token: Option<&str>, context: &Context) -> Reply {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
         .max_redirects(0)
@@ -939,6 +943,94 @@ mod tests {
         modifiers.press(KeyCode::ControlLeft);
         sync_search_modifiers(&mut modifiers, &frame_state);
         assert!(!modifiers.any_pressed(PASTE_MODIFIERS));
+    }
+
+    #[test]
+    fn match_requests_send_the_assignment_and_authenticate_only_for_match_reads() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let id = "af804256-e788-42a6-a632-e02650688bc4";
+        let token = "test-participant-token";
+        let game = PublicMatch {
+            summary: MatchSummary {
+                match_id: id.into(),
+                winner: Team::Gale,
+                season: Some(20264),
+                recorded_at: String::new(),
+            },
+            seats: Vec::new(),
+            bridge_story: Some(Vec::new()),
+        };
+        let json = serde_json::to_string(&game).unwrap();
+        let serve = |page, expected_path, expected_token, status, body: String| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let responder = thread::spawn(move || {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut headers = BufReader::new(&mut connection);
+                let mut line = String::new();
+                headers.read_line(&mut line).unwrap();
+                assert_eq!(line.trim_end(), format!("GET {expected_path} HTTP/1.1"));
+                let mut authorization = None;
+                loop {
+                    line.clear();
+                    assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+                    let header = line.trim_end();
+                    if header.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        authorization = Some(value.trim().to_owned());
+                    }
+                }
+                assert_eq!(authorization.as_deref(), expected_token);
+                write!(
+                    connection,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                ).unwrap();
+            });
+            let response = request(&endpoint, page, Some(token), &Context::new());
+            responder.join().unwrap();
+            response
+        };
+        let path = format!("/v1/matches/{id}");
+        let auth = Some("Bearer test-participant-token");
+        let result = |status, body| serve(Page::Match(id.into()), path.clone(), auth, status, body);
+        assert!(matches!(
+            result("202 Accepted", String::new()),
+            Ok(Payload::Pending)
+        ));
+        assert_eq!(
+            result_retry_delay(&result("503 Service Unavailable", String::new())),
+            Some(5.0)
+        );
+        assert!(
+            matches!(result("200 OK", json), Ok(Payload::Match(game)) if game.summary.match_id == id)
+        );
+        assert!(matches!(
+            result("404 Not Found", String::new()),
+            Ok(Payload::Missing)
+        ));
+        assert!(matches!(
+            serve(
+                Page::Player("000001".into()),
+                "/v1/players/000001".into(),
+                None,
+                "404 Not Found",
+                String::new()
+            ),
+            Ok(Payload::Missing)
+        ));
     }
 
     #[test]
