@@ -2,17 +2,9 @@ use crosswinds_protocol::{
     ServerTick,
     campaign_result::{BridgeCrossing, BridgeOpening, BridgeTowerFall},
 };
-use crosswinds_sim::{CombatBody, Combatant, MatchState, SimEvent, TowerLine};
-use glam::Vec3;
+use crosswinds_sim::{BridgeContact, CombatBody, Combatant, MatchState, SimEvent, TowerLine};
 
 use crate::lobby::SEAT_COUNT;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Position {
-    Landing(usize),
-    Bridge,
-    Elsewhere,
-}
 
 #[derive(Clone, Copy)]
 struct Attempt {
@@ -26,7 +18,7 @@ pub(crate) struct BridgeStory {
     open: Option<usize>,
     started_at: Option<ServerTick>,
     opening_team: Option<crosswinds_protocol::Team>,
-    previous: [Option<Position>; SEAT_COUNT],
+    previous: [Option<BridgeContact>; SEAT_COUNT],
     attempts: [Option<Attempt>; SEAT_COUNT],
 }
 
@@ -94,7 +86,6 @@ impl BridgeStory {
         }
 
         let map = sim.terrain();
-        let ends = map.shortcut_endpoints();
         for (order, hero) in sim.heroes().enumerate() {
             let index = usize::from(hero.instance.0);
             if !hero.is_alive() {
@@ -102,23 +93,17 @@ impl BridgeStory {
                 self.previous[index] = None;
                 continue;
             }
-            let position = if map.on_bridge(hero.position) {
-                Position::Bridge
-            } else if let Some(landing) = landing(ends, hero.position) {
-                Position::Landing(landing)
-            } else {
-                Position::Elsewhere
-            };
-            let previous = self.previous[index].replace(position);
-            if position == Position::Bridge {
+            let contact = map.bridge_contact(hero.position);
+            let previous = std::mem::replace(&mut self.previous[index], contact);
+            if contact == Some(BridgeContact::Deck) {
                 if self.attempts[index].is_none()
-                    && let Some(Position::Landing(entry)) = previous
+                    && let Some(BridgeContact::Landing(entry)) = previous
                     && let Some(opening) = was_open.or(self.open)
                 {
                     self.attempts[index] = Some(Attempt { opening, entry });
                 }
             } else if let Some(attempt) = self.attempts[index].take()
-                && let Position::Landing(exit) = position
+                && let Some(BridgeContact::Landing(exit)) = contact
                 && exit != attempt.entry
             {
                 let team = hero.team.into();
@@ -135,17 +120,12 @@ impl BridgeStory {
     }
 }
 
-fn landing(ends: [Vec3; 2], position: Vec3) -> Option<usize> {
-    let distances = ends.map(|end| end.distance_squared(position - Vec3::Y));
-    let nearest = usize::from(distances[1] < distances[0]);
-    (distances[nearest] <= 36.0).then_some(nearest)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crosswinds_protocol::Team as ResultTeam;
     use crosswinds_sim::{AnchorState, HeroId, MatchCommand, Team};
+    use glam::Vec3;
 
     #[test]
     fn only_side_lane_towers_that_fall_during_an_opening_are_recorded() {
@@ -217,6 +197,7 @@ mod tests {
                 break;
             }
         }
+        assert_eq!(story.openings[0].crossings.len(), 1);
         let crossing = &story.openings[0].crossings[0];
         assert_eq!(story.openings[0].team, ResultTeam::Gale);
         assert_eq!(crossing.team, ResultTeam::Tide);
@@ -225,5 +206,41 @@ mod tests {
         story.capture(3001, &sim);
         assert_eq!(story.openings.len(), 2);
         assert!(story.openings[1].crossings.is_empty());
+    }
+    #[test]
+    fn retreating_and_dying_end_a_crossing_attempt() {
+        let mut sim = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let [left, right] = sim
+            .terrain()
+            .shortcut_endpoints()
+            .map(|point| point + Vec3::Y);
+        let direction = (right - left).normalize();
+        let entry = left + direction * 10.0;
+        let exit = right - direction * 4.0;
+        let deck = left.lerp(right, 0.5);
+        let mut story = BridgeStory::default();
+        sim.hero.position = entry;
+        sim.events = vec![SimEvent::AnchorCaptured(Team::Gale), SimEvent::AnchorOpened];
+        story.capture(1, &sim);
+        sim.events.clear();
+
+        sim.hero.position = deck;
+        story.capture(2, &sim);
+        assert!(story.attempts[0].is_some());
+        sim.hero.position = entry;
+        story.capture(3, &sim);
+        assert!(story.attempts[0].is_none());
+        assert!(story.openings[0].crossings.is_empty());
+
+        sim.hero.position = deck;
+        story.capture(4, &sim);
+        assert!(story.attempts[0].is_some());
+        sim.hero.health = 0.0;
+        story.capture(5, &sim);
+        assert!(story.attempts[0].is_none());
+        sim.hero.health = 1.0;
+        sim.hero.position = exit;
+        story.capture(6, &sim);
+        assert!(story.openings[0].crossings.is_empty());
     }
 }

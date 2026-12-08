@@ -62,7 +62,7 @@ pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
 use projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use projectiles::{ProjectileFrame, ProjectileImpact};
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
-pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
+pub use terrain::{BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 use towers::core_protected;
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 pub use zones::{PlacedZone, ZoneKind};

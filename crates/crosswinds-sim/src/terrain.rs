@@ -29,6 +29,12 @@ const MAX_STEP_DOWN: f32 = 0.42;
 const SUPPORT_SAMPLE: f32 = 0.24;
 const DECK_CELL_SIZE: f32 = 16.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeContact {
+    Deck,
+    Landing(usize),
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct TerrainBox {
     pub center: [f32; 3],
@@ -401,17 +407,26 @@ impl Terrain {
     }
 
     pub fn on_bridge(&self, position: Vec3) -> bool {
-        if self.anchor.is_none() {
-            return false;
-        }
+        self.bridge_contact(position) == Some(BridgeContact::Deck)
+    }
+
+    /// Identify the surface beneath a hero where the shortcut overlaps solid terrain.
+    pub fn bridge_contact(&self, position: Vec3) -> Option<BridgeContact> {
+        self.anchor.as_ref()?;
+        let deck = self.shortcut();
         let feet = position.y - 1.0;
-        self.shortcut()
+        let height = deck
             .height_at(position)
-            .is_some_and(|height| (feet - height).abs() < 0.42)
-            // Keep the bridge under a capsule until the entire footprint has a landing.
-            && self
-                .support_at(position, feet, HERO_CAPSULE_RADIUS, None)
-                .is_none()
+            .filter(|height| (feet - height).abs() < MAX_STEP_DOWN)?;
+        // Keep the bridge under a capsule until its entire footprint has a landing.
+        if self
+            .support_at(position, feet, HERO_CAPSULE_RADIUS, None)
+            .is_none()
+        {
+            return Some(BridgeContact::Deck);
+        }
+        let along = (deck.rotation.conjugate() * (position.with_y(height) - deck.center)).z;
+        Some(BridgeContact::Landing(usize::from(along > 0.0)))
     }
 
     pub fn predict_hero_movement(

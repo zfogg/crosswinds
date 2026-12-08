@@ -1,7 +1,9 @@
-use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{CAMPAIGN_TEAM_SIZE, CombatBody, Combatant, MatchOutcome, MatchState, SimEvent, Team};
+use crate::{
+    BridgeContact, CAMPAIGN_TEAM_SIZE, CombatBody, Combatant, MatchOutcome, MatchState, SimEvent,
+    Team,
+};
 
 const MAX_EVENTS: usize = 48;
 
@@ -65,13 +67,6 @@ impl ObjectiveLog {
     }
 }
 
-fn landing(endpoints: [Vec3; 2], body: Vec3) -> Option<usize> {
-    let feet = body - Vec3::Y;
-    endpoints.iter().position(|point| {
-        (point.y - feet.y).abs() <= 1.2 && point.distance_squared(feet) <= 9.0_f32.powi(2)
-    })
-}
-
 impl MatchState {
     pub fn objective_events(&self) -> &[ObjectiveEvent] {
         &self.objective_log.events
@@ -119,7 +114,6 @@ impl MatchState {
             }
         }
 
-        let endpoints = self.map.shortcut_endpoints();
         for hero in [&self.hero, &self.enemy]
             .into_iter()
             .chain(&self.other_heroes)
@@ -132,11 +126,13 @@ impl MatchState {
                 *crossing = None;
                 continue;
             }
-            if self.map.on_bridge(hero.position) {
+            let contact = self.map.bridge_contact(hero.position);
+            if contact == Some(BridgeContact::Deck) {
                 if crossing.is_none()
                     && log.opening > 0
                     && (was_open || self.anchor.is_open())
-                    && let Some(entry) = landing(endpoints, hero.previous_position)
+                    && let Some(BridgeContact::Landing(entry)) =
+                        self.map.bridge_contact(hero.previous_position)
                 {
                     *crossing = Some(Crossing {
                         opening: log.opening,
@@ -144,7 +140,7 @@ impl MatchState {
                     });
                 }
             } else if let Some(transit) = crossing.take()
-                && landing(endpoints, hero.position) == Some(1 - transit.entry)
+                && contact == Some(BridgeContact::Landing(1 - transit.entry))
             {
                 log.first_crossing(seconds, transit, hero.team);
             }
@@ -191,9 +187,24 @@ mod tests {
 
     #[test]
     fn landing_requires_feet_at_deck_height() {
-        let ends = [Vec3::ZERO, Vec3::X * 50.0];
-        assert_eq!(landing(ends, Vec3::Y), Some(0));
-        assert_eq!(landing(ends, Vec3::X * 50.0 + Vec3::Y), Some(1));
-        assert_eq!(landing(ends, Vec3::X * 50.0 - Vec3::Y * 5.0), None);
+        let map = crate::Terrain::gale_reach();
+        let [left, right] = map.shortcut_endpoints().map(|point| point + glam::Vec3::Y);
+        let direction = (right - left).normalize();
+        assert_eq!(
+            map.bridge_contact(left + direction * 10.0),
+            Some(BridgeContact::Landing(0))
+        );
+        assert_eq!(
+            map.bridge_contact(right - direction * 4.0),
+            Some(BridgeContact::Landing(1))
+        );
+        assert_eq!(
+            map.bridge_contact(left.lerp(right, 0.5)),
+            Some(BridgeContact::Deck)
+        );
+        assert_eq!(
+            map.bridge_contact(right - direction * 4.0 - glam::Vec3::Y * 5.0),
+            None
+        );
     }
 }
