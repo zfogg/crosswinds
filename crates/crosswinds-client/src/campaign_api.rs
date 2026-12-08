@@ -8,6 +8,10 @@ use std::{
 };
 
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+};
 use uuid::Uuid;
 
 pub(super) enum Request {
@@ -18,11 +22,15 @@ pub(super) enum Request {
     Answer(ReadyAnswer),
 }
 
+type QueueResponse = (Result<QueueStatus, QueueFailure>, Context);
+type Completed = (Instant, QueueResponse);
+
 pub(super) struct Connection {
     endpoint: String,
     credential: String,
     agent: ureq::Agent,
-    pending: Option<Mutex<mpsc::Receiver<Result<QueueStatus, QueueFailure>>>>,
+    pending: Option<Mutex<mpsc::Receiver<Completed>>>,
+    apply_lag: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
     changing_queue: bool,
 }
 
@@ -67,6 +75,12 @@ impl Connection {
                 .build()
                 .into(),
             pending: None,
+            apply_lag: gotel::process::meter("crosswinds").map(|meter| {
+                meter
+                    .f64_histogram("client.queue.apply_lag")
+                    .with_unit("s")
+                    .build()
+            }),
             changing_queue: false,
         }))
     }
@@ -92,13 +106,16 @@ impl Connection {
         let agent = self.agent.clone();
         self.changing_queue = !matches!(request, Request::Status);
         let (sender, receiver) = mpsc::channel();
+        let parent = Context::current();
+        let started = std::time::SystemTime::now();
         std::thread::spawn(move || {
-            let _ = sender.send(exchange(&agent, &endpoint, &credential, request));
+            let result = exchange(&agent, &endpoint, &credential, request, &parent, started);
+            let _ = sender.send((Instant::now(), result));
         });
         self.pending = Some(Mutex::new(receiver));
     }
 
-    pub(super) fn receive(&mut self) -> Option<Result<QueueStatus, QueueFailure>> {
+    pub(super) fn receive(&mut self) -> Option<QueueResponse> {
         let result = match self
             .pending
             .as_mut()?
@@ -106,13 +123,31 @@ impl Connection {
             .expect("queue receiver")
             .try_recv()
         {
-            Ok(result) => result,
+            Ok((completed, result)) => {
+                if let Some(lag) = &self.apply_lag {
+                    lag.record(completed.elapsed().as_secs_f64(), &[]);
+                }
+                result
+            }
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Campaign request stopped.".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                (Err("Campaign request stopped.".into()), Context::new())
+            }
         };
         self.pending = None;
         self.changing_queue = false;
         Some(result)
+    }
+}
+
+pub(super) fn queue_state(status: &QueueStatus) -> &'static str {
+    match status {
+        QueueStatus::Idle => "idle",
+        QueueStatus::Party { .. } => "party",
+        QueueStatus::Searching { .. } => "searching",
+        QueueStatus::Ready { .. } => "ready",
+        QueueStatus::Starting => "starting",
+        QueueStatus::Assigned { .. } => "assigned",
     }
 }
 
@@ -141,50 +176,140 @@ fn exchange(
     endpoint: &str,
     credential: &str,
     request: Request,
-) -> Result<QueueStatus, QueueFailure> {
+    parent: &Context,
+    started: std::time::SystemTime,
+) -> QueueResponse {
+    let (method, route, action) = match &request {
+        Request::Status => ("GET", "/v1/queue", "poll"),
+        Request::Join(_) => ("POST", "/v1/queue", "join"),
+        Request::Cancel => ("DELETE", "/v1/queue", "cancel"),
+        Request::LeaveAssignment(_) => ("POST", "/v1/queue/{match_id}/leave", "leave_assignment"),
+        Request::Answer(answer) => (
+            "POST",
+            "/v1/ready",
+            if answer.accept { "accept" } else { "decline" },
+        ),
+    };
+    let operation = Operation::at("queue.request", SpanKind::Client, parent, started);
+    operation.attribute("http.request.method", method);
+    operation.attribute("http.route", route);
+    operation.attribute("queue.action", action);
+    let context = operation.context();
+    let result = request_queue(agent, endpoint, credential, request, &context);
+    match &result {
+        Ok((status, queue)) => {
+            operation.attribute("http.response.status_code", i64::from(*status));
+            operation.attribute("queue.state", queue_state(queue));
+            operation.finish("ok", None);
+        }
+        Err((status, _, reason)) => {
+            if let Some(status) = status {
+                operation.attribute("http.response.status_code", i64::from(*status));
+            }
+            if reason.is_none() {
+                let reason = match status {
+                    Some(400) => "invalid_request",
+                    Some(401 | 403) => "unauthorized",
+                    Some(409) => "conflict",
+                    _ => "http_rejection",
+                };
+                operation.attribute("queue.reason", reason);
+            }
+            operation.finish(
+                if reason.is_some() {
+                    "failed"
+                } else {
+                    "rejected"
+                },
+                *reason,
+            );
+        }
+    }
+    (
+        result
+            .map(|(_, status)| status)
+            .map_err(|(_, message, _)| message),
+        context,
+    )
+}
+
+type QueueError = (Option<u16>, QueueFailure, Option<&'static str>);
+
+fn request_queue(
+    agent: &ureq::Agent,
+    endpoint: &str,
+    credential: &str,
+    request: Request,
+    context: &Context,
+) -> Result<(u16, QueueStatus), QueueError> {
     let authorization = format!("Bearer {credential}");
     let url = format!("{endpoint}/v1/queue");
     let response = match request {
-        Request::Status => agent
-            .get(&url)
+        Request::Status => gotel::tracers::ureq::inject(agent.get(&url), context)
             .header("Authorization", &authorization)
             .call(),
-        Request::Cancel => agent
-            .delete(&url)
+        Request::Cancel => gotel::tracers::ureq::inject(agent.delete(&url), context)
             .header("Authorization", &authorization)
             .call(),
         Request::LeaveAssignment(id) => {
-            let id = Uuid::parse_str(&id).map_err(|_| "Invalid Campaign assignment".to_owned())?;
-            agent
-                .post(format!("{url}/{id}/leave"))
+            let id = Uuid::parse_str(&id)
+                .map_err(|_| (None, "Invalid Campaign assignment".into(), None))?;
+            gotel::tracers::ureq::inject(agent.post(format!("{url}/{id}/leave")), context)
                 .header("Authorization", &authorization)
                 .send_empty()
         }
-        Request::Answer(answer) => agent
-            .post(format!("{endpoint}/v1/ready"))
-            .header("Authorization", &authorization)
-            .send_json(answer),
+        Request::Answer(answer) => {
+            gotel::tracers::ureq::inject(agent.post(format!("{endpoint}/v1/ready")), context)
+                .header("Authorization", &authorization)
+                .send_json(answer)
+        }
         Request::Join(mut entry) => {
-            entry.region_ping_ms = measure_regions(agent, endpoint, entry.max_ping_ms)?;
-            agent
-                .post(&url)
+            entry.region_ping_ms = measure_regions(agent, endpoint, entry.max_ping_ms)
+                .map_err(|message| (None, message, Some("queue.region_probe")))?;
+            gotel::tracers::ureq::inject(agent.post(&url), context)
                 .header("Authorization", &authorization)
                 .send_json(entry)
         }
     };
     match response {
-        Ok(mut response) => response
-            .body_mut()
-            .read_json()
-            .map_err(|_| "Campaign returned an invalid queue response.".into()),
-        Err(ureq::Error::StatusCode(409)) => {
-            Err("That party is full or its invite is invalid.".into())
+        Ok(mut response) => {
+            let code = response.status().as_u16();
+            response
+                .body_mut()
+                .read_json()
+                .map(|status| (code, status))
+                .map_err(|_| {
+                    (
+                        Some(code),
+                        "Campaign returned an invalid queue response.".into(),
+                        Some("http.body"),
+                    )
+                })
         }
-        Err(ureq::Error::StatusCode(400)) => {
-            Err("Check your role choices, party invite, and ping limit.".into())
+        Err(ureq::Error::StatusCode(409)) => Err((
+            Some(409),
+            "That party is full or its invite is invalid.".into(),
+            None,
+        )),
+        Err(ureq::Error::StatusCode(401)) => Err((Some(401), QueueFailure::Unauthorized, None)),
+        Err(ureq::Error::StatusCode(400)) => Err((
+            Some(400),
+            "Check your role choices, party invite, and ping limit.".into(),
+            None,
+        )),
+        Err(error) => {
+            let (status, reason) = match error {
+                ureq::Error::StatusCode(code) => {
+                    (Some(code), (code >= 500).then_some("http.status"))
+                }
+                _ => (None, Some("http.transport")),
+            };
+            Err((
+                status,
+                "Could not reach Campaign matchmaking. Try again.".into(),
+                reason,
+            ))
         }
-        Err(ureq::Error::StatusCode(401)) => Err(QueueFailure::Unauthorized),
-        Err(_) => Err("Could not reach Campaign matchmaking. Try again.".into()),
     }
 }
 

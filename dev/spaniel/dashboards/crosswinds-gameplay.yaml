@@ -1,0 +1,128 @@
+version: 1
+id: 618b6bb7-e6d1-419f-bce5-5523cbcd292e
+name: Crosswinds gameplay and scripts
+description: Game selection, objective timing, results and script outcomes over the selected session’s final 30 minutes.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Game types selected
+    display_type: bar
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."game.mode"') AS label,
+        count(*) AS value
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name = 'game.mode_selected'
+      GROUP BY 1
+      ORDER BY value DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 1
+      w: 6
+      h: 1
+    position: 0
+  - title: Game and script timeline
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        service_name AS service,
+        name,
+        json_extract_string(attributes, '$."game.mode"') AS mode,
+        json_extract_string(attributes, '$."game.objective"') AS objective,
+        json_extract_string(attributes, '$."script.execution"') AS executor,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        coalesce(
+          json_extract_string(attributes, '$."game.team"'),
+          json_extract_string(attributes, '$."game.winner"')
+        ) AS team,
+        json_extract_string(attributes, '$."game.time_seconds"') AS game_seconds,
+        trace_id
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND name IN ('game.started', 'game.objective', 'game.result', 'script.started', 'script.error')
+      ORDER BY start_ns DESC
+      LIMIT 50
+    settings: {}
+    layout:
+      x: 7
+      y: 1
+      w: 6
+      h: 1
+    position: 1
+  - title: Script outcomes and duration
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."script.execution"') AS executor,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS runs,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND name = 'script.run'
+      GROUP BY 1, 2
+      ORDER BY executor, outcome
+    settings: {}
+    layout:
+      x: 1
+      y: 2
+      w: 6
+      h: 1
+    position: 2
+  - title: Recent script failures and interruptions
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        json_extract_string(attributes, '$."script.execution"') AS executor,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        coalesce(
+          json_extract_string(attributes, '$."error.type"'),
+          json_extract_string(attributes, '$."script.reason"')
+        ) AS reason,
+        trace_id
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) - 1800000000000
+        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND name = 'script.run'
+        AND json_extract_string(attributes, '$."outcome"') IN ('failed', 'rejected', 'cancelled')
+      ORDER BY start_ns DESC
+      LIMIT 40
+    settings: {}
+    layout:
+      x: 7
+      y: 2
+      w: 6
+      h: 1
+    position: 3

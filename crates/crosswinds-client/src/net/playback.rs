@@ -86,10 +86,14 @@ impl Playback {
         })
     }
 
-    pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) {
+    pub(super) fn last_received(&self) -> f64 {
+        self.received
+    }
+
+    pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) -> bool {
         let newest = self.snapshots.back().expect("baseline");
         if snapshot.match_id != self.id || snapshot.tick <= newest.tick {
-            return;
+            return false;
         }
         let rate_changed = snapshot.simulation_rate != newest.simulation_rate;
         let control_changed =
@@ -134,6 +138,7 @@ impl Playback {
         while self.snapshots.len() > 12 {
             self.snapshots.pop_front();
         }
+        true
     }
 
     fn estimated_server_tick(&self, now: f64) -> f64 {
@@ -381,6 +386,7 @@ impl Playback {
                     .find(|next| next.id == unit.id)
                     .unwrap_or(unit);
                 MinionView {
+                    kind: unit.kind,
                     id: unit.id,
                     team: unit.team.into(),
                     previous,
@@ -925,6 +931,7 @@ mod tests {
     fn interpolates_across_a_lost_snapshot_and_plays_bridge_event_once() {
         let mut baseline = world(100);
         baseline.minions.push(MinionFrame {
+            kind: crosswinds_sim::MinionKind::Mage,
             id: 1,
             team: Team::Tide,
             position: [0.0; 3],
@@ -951,6 +958,10 @@ mod tests {
         playback.present(&mut game, 0.167);
         assert!((game.enemy.position.x - remote_start - 0.5).abs() < 0.01);
         assert!((game.minion(1).unwrap().position.x - 1.0).abs() < 0.01);
+        assert_eq!(
+            game.minion(1).unwrap().kind,
+            crosswinds_sim::MinionKind::Mage
+        );
         assert!(game.shortcut_active());
         assert_eq!(game.events, [SimEvent::AnchorOpened]);
         next.tick = 109;

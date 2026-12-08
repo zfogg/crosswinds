@@ -1,0 +1,254 @@
+version: 1
+id: a5d02796-e0b0-495f-896f-5c67d9069b69
+name: Crosswinds room and client lifecycle
+description: Room provisioning, client milestones and results for the selected session over the final 30 minutes of telemetry.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Provisioning and result latency p95
+    display_type: bar
+    query: |
+      SELECT
+        name AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name IN ('room.provision', 'result.persist')
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 20
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 1
+      w: 6
+      h: 1
+    position: 0
+  - title: Client connection and loading p95
+    display_type: bar
+    query: |
+      SELECT
+        name AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name IN (
+          'client.connect',
+          'client.load',
+          'client.first_baseline',
+          'client.reconnect'
+        )
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 20
+    settings:
+      unit: ms
+    layout:
+      x: 7
+      y: 1
+      w: 6
+      h: 1
+    position: 1
+  - title: Room milestone outcomes
+    display_type: table
+    query: |
+      SELECT
+        name,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS events
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND end_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name IN (
+          'room.load',
+          'room.round',
+          'room.reconnect',
+          'result.write'
+        )
+      GROUP BY
+        1,
+        2
+      ORDER BY
+        1,
+        2
+    settings: {}
+    layout:
+      x: 1
+      y: 2
+      w: 6
+      h: 1
+    position: 2
+  - title: Recent orchestration errors
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        name,
+        json_extract_string(attributes, '$."error.type"') AS error_type,
+        trace_id,
+        span_id
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name IN ('room.provision', 'result.persist')
+        AND status_code = 2
+      ORDER BY
+        start_ns DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 7
+      y: 2
+      w: 6
+      h: 1
+    position: 3
+  - title: Recent client connection errors
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        name,
+        json_extract_string(attributes, '$."error.type"') AS error_type,
+        trace_id,
+        span_id
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-client'
+        AND name IN (
+          'client.connect',
+          'client.load',
+          'client.first_baseline',
+          'client.reconnect'
+        )
+        AND status_code = 2
+      ORDER BY
+        start_ns DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 1
+      y: 3
+      w: 6
+      h: 1
+    position: 4
+  - title: Recent room errors
+    display_type: table
+    query: |
+      SELECT
+        start_ns AS timestamp_ns,
+        name,
+        json_extract_string(attributes, '$."error.type"') AS error_type,
+        trace_id,
+        span_id
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND status_code = 2
+      ORDER BY
+        start_ns DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 7
+      y: 3
+      w: 6
+      h: 1
+    position: 5

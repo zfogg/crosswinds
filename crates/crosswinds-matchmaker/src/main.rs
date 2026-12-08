@@ -14,6 +14,13 @@ use axum::{
 use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use gotel::{
+    metrics::WindowGauge,
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+    propagation::TraceHeaders,
+    tracers::axum as otel_axum,
+};
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -75,10 +82,27 @@ struct Service {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
 
+#[path = "../../telemetry_config.rs"]
+mod telemetry_config;
+
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let command = Cli::parse().command;
+    match command {
+        Command::Replay { input } => {
+            replay(serde_json::from_slice(&std::fs::read(input)?)?)?;
+            Ok(())
+        }
+        serve => {
+            let _telemetry = telemetry_config::Telemetry::start("crosswinds-matchmaker");
+            serve_async(serve)
+        }
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    match Cli::parse().command {
-        Command::Replay { input } => replay(serde_json::from_slice(&std::fs::read(input)?)?)?,
+async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    match command {
+        Command::Replay { .. } => unreachable!("replay runs without a runtime"),
         Command::Serve {
             database_url,
             bind,
@@ -127,11 +151,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
             });
-            let app = campaign_router(state.clone(), playfab);
+            let mut app = campaign_router(state.clone(), playfab);
+            if let Some(otel) = gotel::process::application() {
+                let tracer = otel_axum::Tracer::new(otel)?;
+                app = app.layer(axum::middleware::from_fn_with_state(
+                    tracer,
+                    otel_axum::trace,
+                ));
+            }
             let socket = tokio::net::TcpListener::bind(bind).await?;
             eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
             tokio::select! {
-                result = axum::serve(socket, app) => result?,
+                result = axum::serve(socket, app).with_graceful_shutdown(shutdown_signal()) => result?,
                 result = worker(state, lock) => result?,
             }
         }
@@ -152,6 +183,63 @@ fn campaign_router(
         .route("/v1/queue/{match_id}/leave", post(leave_assignment))
         .with_state(state)
         .merge(accounts)
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+        return;
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+pub(crate) async fn db<T>(
+    name: &'static str,
+    query: impl std::future::Future<Output = sqlx::Result<T>>,
+) -> sqlx::Result<T> {
+    let operation = Operation::at(
+        name,
+        SpanKind::Client,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    operation.attribute("db.system.name", "postgresql");
+    operation.attribute("db.operation.name", name);
+    let result = query.await;
+    let error = result.as_ref().err().map(|error| match error {
+        sqlx::Error::PoolTimedOut => "db.pool_timeout",
+        sqlx::Error::PoolClosed => "db.pool_closed",
+        sqlx::Error::Io(_) => "db.io",
+        _ => "db.query",
+    });
+    operation.finish(if error.is_some() { "failed" } else { "ok" }, error);
+    result
+}
+
+fn queue_wait(queued_at: i64, outcome: &'static str, parent: &Context) {
+    let started = std::time::UNIX_EPOCH + Duration::from_secs(queued_at.max(0) as u64);
+    Operation::at("queue.wait", SpanKind::Internal, parent, started).finish(outcome, None);
+}
+
+fn queue_decision(action: &'static str, outcome: &'static str, reason: Option<&'static str>) {
+    let operation = Operation::start("queue.decision");
+    operation.attribute("queue.action", action);
+    if let Some(reason) = reason {
+        operation.attribute("queue.reason", reason);
+    }
+    operation.finish(outcome, None);
+}
+
+fn cycle_failure(error: &'static str) {
+    Operation::start("queue.cycle_failure").finish("failed", Some(error));
 }
 
 fn validate_regions(regions: &[Region]) -> Result<(), &'static str> {
@@ -269,20 +357,27 @@ async fn join(
             .as_deref()
             .is_some_and(|code| storage::party_code(code).is_none())
     {
+        queue_decision("join", "rejected", Some("invalid_preferences"));
         return Err((
             StatusCode::BAD_REQUEST,
             "Check your roles, party code and ping limit",
         ));
     }
-    if !storage::join(&service.pool, player, entry)
-        .await
-        .map_err(database_error)?
+    let admission = TraceHeaders::from_context(&Context::current());
+    if !db(
+        "join",
+        storage::join_with_trace(&service.pool, player, entry, admission.traceparent()),
+    )
+    .await
+    .map_err(database_error)?
     {
+        queue_decision("join", "rejected", Some("party_unavailable"));
         return Err((
             StatusCode::CONFLICT,
             "This party is full or its code is invalid",
         ));
     }
+    queue_decision("join", "joined", None);
     queue_status(&service, player).await
 }
 
@@ -292,7 +387,7 @@ async fn status(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiR
 }
 
 async fn queue_status(service: &Service, player: Uuid) -> ApiResult<QueueStatus> {
-    storage::status(&service.pool, player)
+    db("status", storage::status(&service.pool, player))
         .await
         .map(Json)
         .map_err(database_error)
@@ -300,9 +395,17 @@ async fn queue_status(service: &Service, player: Uuid) -> ApiResult<QueueStatus>
 
 async fn cancel(State(service): State<Arc<Service>>, headers: HeaderMap) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    storage::cancel(&service.pool, player)
+    let (can_cancel, queued_at) = db("cancel", storage::cancel_with_wait(&service.pool, player))
         .await
         .map_err(database_error)?;
+    if let Some(queued_at) = queued_at {
+        queue_wait(queued_at, "cancelled", &Context::current());
+        queue_decision("cancel", "cancelled", None);
+    } else if can_cancel {
+        queue_decision("cancel", "unchanged", Some("no_active_ticket"));
+    } else {
+        queue_decision("cancel", "rejected", Some("reservation_starting"));
+    }
     queue_status(&service, player).await
 }
 
@@ -312,9 +415,12 @@ async fn leave_assignment(
     headers: HeaderMap,
 ) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    if let Some(seat) = storage::assigned_seat(&service.pool, room, player)
-        .await
-        .map_err(database_error)?
+    if let Some(seat) = db(
+        "assigned_seat",
+        storage::assigned_seat(&service.pool, room, player),
+    )
+    .await
+    .map_err(database_error)?
     {
         let path = service
             .room_dir
@@ -334,11 +440,30 @@ async fn ready(
     Json(answer): Json<ReadyAnswer>,
 ) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
-    let id = Uuid::parse_str(&answer.match_id)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Invalid ready check identifier"))?;
-    storage::answer(&service.pool, player, id, answer.accept)
-        .await
-        .map_err(database_error)?;
+    let action = if answer.accept { "accept" } else { "decline" };
+    let id = Uuid::parse_str(&answer.match_id).map_err(|_| {
+        queue_decision(action, "rejected", Some("invalid_ready_check"));
+        (StatusCode::BAD_REQUEST, "Invalid ready check identifier")
+    })?;
+    let changed = db(
+        "answer",
+        storage::answer(&service.pool, player, id, answer.accept),
+    )
+    .await
+    .map_err(database_error)?;
+    if changed {
+        queue_decision(
+            action,
+            if answer.accept {
+                "accepted"
+            } else {
+                "declined"
+            },
+            None,
+        );
+    } else {
+        queue_decision(action, "unchanged", Some("ready_check_inactive"));
+    }
     queue_status(&service, player).await
 }
 
@@ -355,33 +480,158 @@ async fn worker(
     mut lock: sqlx::pool::PoolConnection<sqlx::Postgres>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut rooms = room_process::Rooms::default();
+    let queue = QueueMetrics::new();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_session_cleanup = tokio::time::Instant::now();
     loop {
-        let tick = interval.tick().await;
-        sqlx::query("SELECT 1").execute(&mut *lock).await?;
-        if tick >= next_session_cleanup {
-            next_session_cleanup = tick + Duration::from_secs(60);
+        let scheduled = interval.tick().await;
+        let started = tokio::time::Instant::now();
+        if let Some(queue) = &queue {
+            queue.lag.record(
+                started.saturating_duration_since(scheduled).as_secs_f64(),
+                &[],
+            );
+            queue.pool_size.record(u64::from(service.pool.size()), &[]);
+            queue.pool_idle.record(service.pool.num_idle() as u64, &[]);
+        }
+        if let Err(error) = sqlx::query("SELECT 1").execute(&mut *lock).await {
+            cycle_failure("db.worker_lock");
+            return Err(error.into());
+        }
+        if scheduled >= next_session_cleanup {
+            next_session_cleanup = scheduled + Duration::from_secs(60);
             if let Err(error) = accounts::expire_sessions(&service.pool, storage::now()).await {
                 eprintln!("Campaign session cleanup failed: {error}");
             }
         }
-        if let Err(error) = match_waiting(&service).await {
+        if let Err(error) = match_waiting(&service, queue.as_ref()).await {
+            cycle_failure("queue.update");
             eprintln!("Campaign queue update failed: {error}");
         }
         rooms.update(&service).await;
+        if let Some(queue) = &queue {
+            queue.cycle.record(started.elapsed().as_secs_f64(), &[]);
+        }
     }
 }
 
-async fn match_waiting(service: &Service) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    storage::expire(&service.pool).await?;
-    for _ in 0..4 {
-        let waiting = storage::waiting(&service.pool).await?;
+struct QueueMetrics {
+    players: gotel::opentelemetry::metrics::Gauge<u64>,
+    oldest: WindowGauge,
+    search: gotel::opentelemetry::metrics::Histogram<f64>,
+    lag: gotel::opentelemetry::metrics::Histogram<f64>,
+    cycle: gotel::opentelemetry::metrics::Histogram<f64>,
+    pool_size: gotel::opentelemetry::metrics::Gauge<u64>,
+    pool_idle: gotel::opentelemetry::metrics::Gauge<u64>,
+    conflicts: gotel::opentelemetry::metrics::Counter<u64>,
+}
+
+impl QueueMetrics {
+    fn new() -> Option<Self> {
+        let meter = gotel::process::meter("crosswinds")?;
+        Some(Self {
+            players: meter
+                .u64_gauge("queue.players")
+                .with_unit("{player}")
+                .build(),
+            oldest: WindowGauge::new(&meter, "queue.oldest_wait", "s"),
+            lag: meter
+                .f64_histogram("queue.worker.lag")
+                .with_unit("s")
+                .build(),
+            cycle: meter
+                .f64_histogram("queue.worker.duration")
+                .with_unit("s")
+                .build(),
+            pool_size: meter
+                .u64_gauge("db.pool.connections")
+                .with_unit("{connection}")
+                .build(),
+            pool_idle: meter
+                .u64_gauge("db.pool.idle")
+                .with_unit("{connection}")
+                .build(),
+            conflicts: meter.u64_counter("queue.reserve_conflicts").build(),
+            search: meter
+                .f64_histogram("queue.pairing.duration")
+                .with_unit("s")
+                .build(),
+        })
+    }
+
+    fn record(&self, waiting: &[pairing::Ticket]) {
+        self.players.record(
+            waiting
+                .iter()
+                .map(|ticket| ticket.players.len() as u64)
+                .sum(),
+            &[],
+        );
+        if let Some(oldest) = waiting.iter().map(|ticket| ticket.queued_at).min() {
+            self.oldest
+                .record(storage::now().saturating_sub(oldest).max(0) as f64, &[]);
+        } else {
+            self.oldest.clear();
+        }
+    }
+}
+
+async fn match_waiting(
+    service: &Service,
+    metrics: Option<&QueueMetrics>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let expired = db(
+        "expire",
+        storage::expire_with_wait(&service.pool, metrics.is_some()),
+    )
+    .await?;
+    for queued_at in expired {
+        queue_wait(queued_at, "expired", &Context::current());
+    }
+    for iteration in 0..4 {
+        let waiting = db("waiting", storage::waiting(&service.pool)).await?;
+        if iteration == 0
+            && let Some(metrics) = metrics
+        {
+            metrics.record(&waiting);
+        }
+        let candidate_count = waiting
+            .iter()
+            .map(|ticket| ticket.players.len())
+            .sum::<usize>();
+        let started = std::time::Instant::now();
         let pair =
             tokio::task::spawn_blocking(move || pairing::find(&waiting, storage::now())).await?;
+        if let Some(metrics) = metrics {
+            let outcome = if pair.is_some() {
+                "matched"
+            } else if candidate_count < crosswinds_protocol::TEAM_SIZE * 2 {
+                "candidate_shortage"
+            } else {
+                "incompatible"
+            };
+            metrics.search.record(
+                started.elapsed().as_secs_f64(),
+                &[gotel::opentelemetry::KeyValue::new("outcome", outcome)],
+            );
+        }
         let Some(pair) = pair else { break };
-        storage::reserve(&service.pool, &pair).await?;
+        let reservation = db("reserve", storage::reserve(&service.pool, &pair)).await?;
+        queue_decision(
+            "reserve",
+            if reservation.is_some() {
+                "ready_check_started"
+            } else {
+                "conflict"
+            },
+            None,
+        );
+        if reservation.is_none()
+            && let Some(metrics) = metrics
+        {
+            metrics.conflicts.add(1, &[]);
+        }
     }
     Ok(())
 }

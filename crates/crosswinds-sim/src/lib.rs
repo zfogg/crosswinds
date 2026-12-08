@@ -47,7 +47,7 @@ mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
-pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion, MinionKind};
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use practice::PracticeDrill;
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;

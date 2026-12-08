@@ -76,11 +76,17 @@ impl KeyBinding {
     }
 
     pub(crate) fn pressed(self, keys: &ButtonInput<KeyCode>) -> bool {
-        keys.pressed(self.1) || self.2.is_some_and(|key| keys.pressed(key))
+        (keys.pressed(self.1) && !self.reserved_for_role_camera(keys))
+            || self.2.is_some_and(|key| keys.pressed(key))
     }
 
     pub(crate) fn just_pressed(self, keys: &ButtonInput<KeyCode>) -> bool {
-        keys.just_pressed(self.1) || self.2.is_some_and(|key| keys.just_pressed(key))
+        (keys.just_pressed(self.1) && !self.reserved_for_role_camera(keys))
+            || self.2.is_some_and(|key| keys.just_pressed(key))
+    }
+
+    pub(crate) fn reserved_for_role_camera(self, keys: &ButtonInput<KeyCode>) -> bool {
+        crate::role_camera::reserves_key(keys, self.1)
     }
 
     pub(crate) fn from_key(key: KeyCode) -> Option<Self> {

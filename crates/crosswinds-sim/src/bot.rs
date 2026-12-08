@@ -92,6 +92,7 @@ impl Bot {
         };
         let secure_anchor = !self.opening_finished
             && matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. });
+        let mut farm_targets = 0;
         let farm = minions
             .iter()
             .filter(|unit| {
@@ -101,6 +102,7 @@ impl Bot {
                     && bot.position.distance_squared(unit.position) <= 13.0_f32.powi(2)
                     && visible(unit.position)
             })
+            .inspect(|_| farm_targets += 1)
             .min_by(|a, b| {
                 bot.position
                     .distance_squared(a.position)
@@ -156,8 +158,9 @@ impl Bot {
             let delta = previous.map_or(Vec3::ZERO, |(_, _, last)| player.position - last);
             (player.position, tracked_velocity(delta, dt))
         })
-        .or(siege_target)
-        .or_else(|| {
+        .or(siege_target);
+        let advancing_through_wave = target.is_none() && farm_targets >= 4;
+        let target = target.or_else(|| {
             farm.map(|unit| {
                 let delta = unit.position - unit.previous_position();
                 (unit.position, tracked_velocity(delta, dt))
@@ -183,7 +186,11 @@ impl Bot {
                 };
                 return Order::Shoot(aim - bot.position);
             }
-            return Order::Wait;
+            // A full wave can take longer to clear than the interval between waves.
+            // Keep moving toward the siege objective between shots at minions.
+            if !advancing_through_wave || bot.pending_attack.is_some() {
+                return Order::Wait;
+            }
         }
         let destination = if secure_anchor {
             shrine

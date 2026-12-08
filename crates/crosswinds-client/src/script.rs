@@ -393,6 +393,7 @@ pub(crate) struct ScriptInput {
     waiting: Option<WaitState>,
     checks: checks::CheckState,
     failure: Option<String>,
+    run: Option<crate::play_telemetry::ScriptRun>,
     pub(crate) paused: bool,
     step_tick: bool,
     step_dispatched: bool,
@@ -637,6 +638,14 @@ fn play_script(
     let Ok((entity, window)) = window.single() else {
         return;
     };
+    if script.run.is_none() && script.failure.is_none() && !script.stop_requested {
+        let run = crate::play_telemetry::ScriptRun::new(
+            "client",
+            &gotel::opentelemetry::Context::current(),
+        );
+        run.started();
+        script.run = Some(run);
+    }
     if session
         .online
         .as_ref()
@@ -649,6 +658,9 @@ fn play_script(
     }
     let on_tick = input.device.fixed;
     if script.stop_requested {
+        if let Some(run) = script.run.take() {
+            run.stop("cancelled", "stopped");
+        }
         session
             .seats
             .default_player(&session.game.0, &mut session.look);
@@ -678,7 +690,11 @@ fn play_script(
         let now = clock.elapsed_secs_f64();
         let deadline = *script.exit_capture_deadline.get_or_insert(now + 5.0);
         if now >= deadline {
-            script.fail(session.game.0.time, "timed out waiting for a screenshot");
+            script.fail_as(
+                session.game.0.time,
+                "script.capture_timeout",
+                "timed out waiting for a screenshot",
+            );
         }
         return;
     }
@@ -723,7 +739,11 @@ fn play_script(
         return;
     }
     if *screen.get() == Screen::LoadFailed {
-        script.fail(session.game.0.time, "Gale Reach could not load");
+        script.fail_as(
+            session.game.0.time,
+            "script.map_load",
+            "Gale Reach could not load",
+        );
         return;
     }
     if (script.objective.is_some() || script.navigation.is_some())
@@ -830,8 +850,9 @@ fn play_script(
             let actor = session.seats.controlled(game);
             let body = condition.observe(game, actor, &script.checks, None);
             if !body.is_some_and(|body| condition.matches(body)) {
-                script.fail(
+                script.fail_as(
                     game.time,
+                    "script.assertion",
                     format!("assertion failed (observed {})", condition.actual(body)),
                 );
             }
@@ -962,6 +983,8 @@ fn play_script(
                 );
                 return;
             };
+            let _script_context = script.run.as_ref().map(|run| run.context().attach());
+            crate::menu::mode_selected("bots", "script");
             release_inputs(&mut script, &mut input, entity);
             reset_bot_match(
                 hero,
@@ -969,6 +992,7 @@ fn play_script(
                 &mut session.look,
                 &mut session.previous,
             );
+            crate::menu::local_game_started("bots");
             if script
                 .commands
                 .iter()
@@ -1032,6 +1056,9 @@ fn release_inputs(script: &mut ScriptInput, input: &mut VirtualInput, window: En
 }
 
 fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Entity) {
+    if let Some(run) = script.run.take() {
+        run.complete();
+    }
     release_inputs(script, input, window);
     script.active = false;
     script.speed = speed::Speed::default();
@@ -1053,6 +1080,13 @@ impl ScriptInput {
     }
 
     fn fail(&mut self, time: f32, reason: impl std::fmt::Display) {
+        self.fail_as(time, "script.execution", reason);
+    }
+
+    fn fail_as(&mut self, time: f32, error_type: &'static str, reason: impl std::fmt::Display) {
+        if let Some(run) = self.run.take() {
+            run.fail(error_type);
+        }
         let tick = (f64::from(time) * f64::from(crosswinds_sim::MATCH_TICK_HZ)).round() as u64;
         self.failure = Some(format!(
             "Script line {}, tick {tick}, {}: {reason}",
@@ -1134,8 +1168,14 @@ fn remember_checks(mut script: ResMut<ScriptInput>, game: Res<Game>, seats: Res<
         return;
     }
     if game.0.time >= wait.deadline || game.0.outcome != crosswinds_sim::MatchOutcome::InProgress {
-        script.fail(
+        let error_type = if game.0.outcome == crosswinds_sim::MatchOutcome::InProgress {
+            "script.wait_timeout"
+        } else {
+            "script.match_finished"
+        };
+        script.fail_as(
             game.0.time,
+            error_type,
             format!(
                 "wait ended before the condition became true (observed {})",
                 wait.condition.actual(body)
