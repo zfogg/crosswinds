@@ -206,6 +206,9 @@ fn top() -> Page {
 impl Ladder {
     fn show(&mut self, page: Page, identity: Option<&Identity>) {
         self.request = Some(fetch(&page, identity));
+        if let Page::Top { search, .. } = &page {
+            self.search.clone_from(search);
+        }
         self.page = Some(page);
         self.payload = None;
         self.editing = false;
@@ -276,11 +279,14 @@ fn controls(
         if ladder.editing {
             if event.key_code == KeyCode::Backspace {
                 ladder.search.pop();
+            } else if event.key_code == KeyCode::KeyV
+                && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::SuperLeft))
+                && let Ok(text) =
+                    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
+            {
+                append_search(&mut ladder.search, &text);
             } else if let Some(text) = &event.text {
-                let room = 64_usize.saturating_sub(ladder.search.chars().count());
-                ladder
-                    .search
-                    .extend(text.chars().filter(|c| !c.is_control()).take(room));
+                append_search(&mut ladder.search, text);
             }
         }
     }
@@ -319,6 +325,11 @@ fn controls(
         }
         None => {}
     }
+}
+
+fn append_search(search: &mut String, text: &str) {
+    let room = 64_usize.saturating_sub(search.chars().count());
+    search.extend(text.chars().filter(|c| !c.is_control()).take(room));
 }
 
 fn update_search(ladder: Res<Ladder>, mut labels: Query<&mut Text, With<SearchLabel>>) {
