@@ -1,6 +1,8 @@
 use glam::Vec3;
 
-use crate::{HeroId, HeroInstanceId, SimEvent, Team, hit_geometry::body_contact};
+use crate::{
+    HeroId, HeroInstanceId, HorizontalCollider, SimEvent, Team, hit_geometry::body_contact,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combatant {
@@ -82,7 +84,7 @@ pub struct Hurtbox {
     pub team: Team,
 }
 
-pub trait CombatBody {
+pub trait CombatBody: HorizontalCollider {
     fn combatant(&self) -> Combatant;
     fn hurtbox(&self) -> Hurtbox;
     fn is_alive(&self) -> bool;

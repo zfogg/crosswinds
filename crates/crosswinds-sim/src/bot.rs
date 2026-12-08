@@ -1,8 +1,10 @@
-use glam::Vec3;
+use std::f32::consts::FRAC_PI_4;
+
+use glam::{Quat, Vec3};
 
 use crate::{
-    AbilityId, AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, MINION_MODEL_LIFT, Minion,
-    TOWER_RADIUS, TeamRole, Terrain, Tower, TowerLine,
+    AbilityId, AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState,
+    MINION_MODEL_LIFT, Minion, TOWER_RADIUS, Team, TeamRole, Terrain, Tower, TowerLine,
     modes::arena::BargeStatus,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
@@ -61,12 +63,13 @@ impl Bot {
         } else if health >= 0.7 {
             self.retreating = false;
         }
-        let home = if map.arena_site().is_some() {
-            bot.spawn
-        } else {
-            map.core_position(bot.team) + Vec3::Y
-        };
         if self.retreating {
+            // Leave the lane entrance open for outgoing minions while healing.
+            let home = if map.arena_site().is_some() {
+                bot.spawn
+            } else {
+                core_approach(map, bot.team, FRAC_PI_4)
+            };
             return Order::Move(
                 self.navigation
                     .heading(map, bot.position, home, anchor.is_open()),
@@ -202,6 +205,8 @@ impl Bot {
         }
         let destination = if secure_anchor {
             shrine
+        } else if next_tower.is_none() {
+            core_approach(map, defending_team, 0.0)
         } else {
             siege + Vec3::Y * (1.0 - ground_height)
         };
@@ -319,4 +324,20 @@ impl Bot {
                 .heading(map, bot.position, destination, false),
         )
     }
+}
+
+fn core_approach(map: &Terrain, team: Team, angle: f32) -> Vec3 {
+    let core = map.core_position(team);
+    let entrance = map
+        .lanes
+        .get(map.lanes.len() / 2)
+        .and_then(|lane| match team {
+            Team::Tide => lane.waypoints.first(),
+            Team::Gale => lane.waypoints.last(),
+        })
+        .map(|point| Vec3::from_array(*point))
+        .unwrap_or_else(|| map.hero_spawn(team));
+    let outward = Quat::from_rotation_y(angle) * (entrance - core).with_y(0.0).normalize_or_zero();
+    // The healing radius extends beyond the pedestal and the widest hero.
+    core + Vec3::Y + outward * (CORE_RADIUS + HERO_CAPSULE_RADIUS + 0.05)
 }

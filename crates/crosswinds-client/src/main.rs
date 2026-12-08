@@ -39,6 +39,7 @@ mod net;
 mod practice;
 mod renderer;
 mod reticle;
+mod role_camera;
 mod scenery;
 mod scoreboard;
 mod screenshots;
@@ -395,6 +396,10 @@ fn sample_input(
             casts[index] = pressed.then_some(id);
             continue;
         }
+        if slot.reserved_for_role_camera(keys) {
+            input.held_ground_slots[index] = false;
+            continue;
+        }
         input.held_ground_slots[index] |= pressed;
         if input.held_ground_slots[index] && !slot.pressed(keys) {
             input.held_ground_slots[index] = false;
@@ -642,7 +647,8 @@ fn present_actors(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
-    (online, seats): (Option<Res<net::Online>>, Option<Res<script::ScriptSeats>>),
+    online: Option<Res<net::Online>>,
+    view: role_camera::CameraView,
     mut actors: Query<(
         &Actor,
         &avatar::Avatar,
@@ -660,9 +666,7 @@ fn present_actors(
         .as_secs_f32();
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
-    let viewed = seats
-        .as_ref()
-        .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+    let viewed = view.subject(&game.0);
     let viewed_position = if viewed.instance == game.0.hero.instance {
         hero
     } else {
@@ -717,7 +721,8 @@ fn present_actors(
         }
         match actor {
             Actor::Player => {
-                let local_look = seats
+                let local_look = view
+                    .seats
                     .as_ref()
                     .map(|seats| seats.look_for(&game.0, state, &look));
                 let look = local_look.as_ref().unwrap_or(&look);
@@ -799,14 +804,15 @@ fn coast_camera(terrain: &Terrain) -> Transform {
 }
 
 fn present_camera(
-    screen: Res<State<Screen>>,
+    view: role_camera::CameraView,
     time: Res<Time<Fixed>>,
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
-    seats: Option<Res<script::ScriptSeats>>,
+    mut previous_subject: Local<Option<crosswinds_sim::HeroInstanceId>>,
 ) {
+    let screen = &view.screen;
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
     };
@@ -826,7 +832,6 @@ fn present_camera(
         };
     }
     match screen.get() {
-        Screen::Playing if look.cursor_mode.is_hud() => {}
         Screen::Exiting => {}
         Screen::Loading
         | Screen::LoadFailed
@@ -836,6 +841,7 @@ fn present_camera(
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
+            *previous_subject = None;
             *transform = coast_camera(Terrain::gale_reach());
         }
         Screen::Playing
@@ -846,14 +852,24 @@ fn present_camera(
         | Screen::Debug(menu::DebugOrigin::Results, _)
         | Screen::Results
         | Screen::OnlineLoading => {
-            let viewed = seats
-                .as_ref()
-                .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+            let viewed = view.subject(&game.0);
+            if *screen.get() == Screen::Playing
+                && look.cursor_mode.is_hud()
+                && *previous_subject == Some(viewed.instance)
+            {
+                return;
+            }
+            *previous_subject = Some(viewed.instance);
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
-            let viewed_look = seats
+            let viewed_look = view
+                .seats
                 .as_ref()
-                .map(|seats| seats.look_for(&game.0, viewed, &look));
+                .map(|seats| seats.look_for(&game.0, viewed, &look))
+                .or_else(|| {
+                    (viewed.instance != game.0.hero.instance)
+                        .then(|| ShoulderLook::for_spawn(viewed.facing.to_array()))
+                });
             *transform = viewed_look.as_ref().unwrap_or(&look).camera(
                 game.0.terrain(),
                 position,
@@ -1096,6 +1112,7 @@ mod input_tests {
             .insert_resource(positions(&game))
             .insert_resource(Game(game))
             .init_resource::<ShoulderLook>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Update, present_camera);
         let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
         app.update();
@@ -1114,6 +1131,74 @@ mod input_tests {
     }
 
     #[test]
+    fn holding_each_role_chord_moves_the_camera_until_either_key_is_released() {
+        use crosswinds_sim::TeamRole;
+
+        let game = MatchState::squad_practice(HeroId::Sable);
+        let team = game.hero.team;
+        let mut app = App::new();
+        app.insert_resource(State::new(Screen::Playing))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<ShoulderLook>()
+            .init_resource::<script::ScriptSeats>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(Update, present_camera);
+        let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
+        app.update();
+        let local = *app.world().get::<Transform>(camera).unwrap();
+        for (key, role) in [
+            (KeyCode::F1, TeamRole::Top),
+            (KeyCode::F2, TeamRole::Jungler),
+            (KeyCode::F3, TeamRole::Mid),
+            (KeyCode::F4, TeamRole::Support),
+            (KeyCode::F5, TeamRole::Adc),
+        ] {
+            for (modifier, released) in [
+                (KeyCode::ControlLeft, key),
+                (KeyCode::ControlRight, KeyCode::ControlRight),
+            ] {
+                app.world_mut().resource_mut::<ShoulderLook>().cursor_mode =
+                    if modifier == KeyCode::ControlRight {
+                        hud_input::CursorMode::CombatHud
+                    } else {
+                        hud_input::CursorMode::Aim
+                    };
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(key);
+                app.update();
+                assert_eq!(*app.world().get::<Transform>(camera).unwrap(), local);
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(modifier);
+                app.update();
+
+                let game = &app.world().resource::<Game>().0;
+                let hero = game.hero_instance(role.hero(team)).unwrap();
+                let expected = if role == TeamRole::Top {
+                    local
+                } else {
+                    ShoulderLook::for_spawn(hero.facing.to_array())
+                        .camera(render_hero_position(hero, 0.0), game.shortcut_active())
+                };
+                assert_eq!(
+                    *app.world().get::<Transform>(camera).unwrap(),
+                    expected,
+                    "{role:?}"
+                );
+
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .release(released);
+                app.update();
+                assert_eq!(*app.world().get::<Transform>(camera).unwrap(), local);
+            }
+        }
+    }
+
+    #[test]
     fn a_stormway_wall_pulls_the_camera_in_without_blocking_the_view_with_the_hero() {
         let mut game = MatchState::new(HeroId::Sable);
         let near_wall = Vec3::new(-12.0, 1.0, 2.35);
@@ -1125,6 +1210,7 @@ mod input_tests {
             .insert_resource(positions(&game))
             .insert_resource(Game(game))
             .insert_resource(ShoulderLook::for_spawn(Vec3::Z.to_array()))
+            .init_resource::<ButtonInput<KeyCode>>()
             .add_systems(Update, (present_camera, present_actors).chain());
         let camera = app.world_mut().spawn((CameraRig, Transform::IDENTITY)).id();
         let player = app
@@ -1257,6 +1343,18 @@ mod input_tests {
             upgrades,
             [AbilityId::SableSidestep, AbilityId::SableSnaringLine]
         );
+
+        app.world_mut()
+            .resource_mut::<PlayerInput>()
+            .pending
+            .clear();
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::F2);
+        keys.press(KeyCode::F5);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().pending.is_empty());
     }
 
     #[test]
@@ -1265,18 +1363,23 @@ mod input_tests {
         let mut look = ShoulderLook::default();
         look.captured = true;
         let game = MatchState::new(HeroId::Ione);
+        let mut settings = settings::ClientSettings::default();
+        settings.rebind(
+            Control::Ability(1),
+            bindings::KeyBinding::from_key(KeyCode::F5).unwrap(),
+        );
         app.insert_resource(look)
             .insert_resource(positions(&game))
             .insert_resource(Game(game))
             .init_resource::<Time<Fixed>>()
-            .init_resource::<settings::ClientSettings>()
+            .insert_resource(settings)
             .init_resource::<PlayerInput>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .add_systems(Update, sample_input);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Digit2);
+            .press(KeyCode::F5);
         app.update();
         let input = app.world().resource::<PlayerInput>();
         assert_eq!(input.placement, Some(AbilityId::IoneGroundSlow));
@@ -1284,7 +1387,19 @@ mod input_tests {
 
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
-            .release(KeyCode::Digit2);
+            .press(KeyCode::ControlLeft);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.placement, None);
+        assert!(input.pending.is_empty());
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(KeyCode::F5);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::F5);
         app.update();
         let input = app.world().resource::<PlayerInput>();
         assert_eq!(input.placement, None);

@@ -1,7 +1,9 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{CombatBody, Combatant, HeroState, Hurtbox, Team};
+use crate::{
+    CollisionFootprint, CombatBody, Combatant, HeroState, HorizontalCollider, Hurtbox, Team,
+};
 
 use super::{ArenaScoreEvent, ArenaSite};
 
@@ -72,6 +74,13 @@ impl Barge {
             health,
             max_health,
         })
+    }
+}
+
+impl HorizontalCollider for Barge {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        // The barge follows its tow route and only participates in hit queries.
+        None
     }
 }
 

@@ -11,7 +11,9 @@ use bevy_ecs::{system::SystemState, world::World};
 use bevy_math::Dir3;
 use glam::{Quat, Vec3};
 
-use crate::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain};
+use crate::{
+    CollisionFootprint, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain,
+};
 
 const COVER: u32 = 1 << 0;
 const DECK: u32 = 1 << 1;
@@ -22,6 +24,7 @@ const ANCHOR: u32 = 1 << 3;
 pub(crate) enum GroundedBody {
     Hero,
     Minion,
+    Wall,
 }
 
 pub(crate) struct SweepHit {
@@ -33,6 +36,7 @@ pub(crate) struct TerrainQueries {
     world: World,
     query: Mutex<SystemState<SpatialQuery<'static, 'static>>>,
     hero: Collider,
+    hero_lobes: [(f32, Collider); 3],
     minion: Collider,
 }
 
@@ -130,6 +134,7 @@ impl TerrainQueries {
             world,
             query,
             hero: Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
+            hero_lobes: [0.23, 0.24, 0.31].map(|radius| (radius, Collider::capsule(radius, 1.50))),
             minion: Collider::sphere(MINION_RADIUS),
         }
     }
@@ -163,12 +168,66 @@ impl TerrainQueries {
             .map(|hit| hit.fraction)
     }
 
-    pub fn sweep_motion(&self, body: GroundedBody, start: Vec3, step: Vec3) -> Option<SweepHit> {
-        let shape = match body {
-            GroundedBody::Hero => &self.hero,
-            GroundedBody::Minion => &self.minion,
-        };
-        self.sweep(shape, start, step, COVER)
+    pub fn sweep_motion(
+        &self,
+        body: GroundedBody,
+        footprint: CollisionFootprint,
+        step: Vec3,
+    ) -> Option<SweepHit> {
+        match body {
+            GroundedBody::Hero => footprint
+                .lobes()
+                .filter_map(|(center, radius)| {
+                    self.sweep(self.hero_lobe(radius), center, step, COVER)
+                })
+                .min_by(|a, b| a.fraction.total_cmp(&b.fraction)),
+            GroundedBody::Minion => self.sweep(&self.minion, footprint.position, step, COVER),
+            GroundedBody::Wall => self.sweep(
+                &Self::wall_shape(footprint),
+                footprint.position,
+                step,
+                COVER,
+            ),
+        }
+    }
+
+    pub fn wall_overlaps_cover(&self, footprint: CollisionFootprint) -> bool {
+        self.overlaps_cover(&Self::wall_shape(footprint), footprint.position)
+    }
+
+    pub fn hero_overlaps_cover(&self, footprint: CollisionFootprint) -> bool {
+        footprint
+            .lobes()
+            .any(|(center, radius)| self.overlaps_cover(self.hero_lobe(radius), center))
+    }
+
+    fn hero_lobe(&self, radius: f32) -> &Collider {
+        self.hero_lobes
+            .iter()
+            .find(|(known, _)| *known == radius)
+            .map_or(&self.hero, |(_, shape)| shape)
+    }
+
+    fn overlaps_cover(&self, shape: &Collider, position: Vec3) -> bool {
+        self.with_query(|query| {
+            let mut hit = false;
+            query.shape_intersections_callback(
+                shape,
+                position,
+                Quat::IDENTITY,
+                &SpatialQueryFilter::from_mask(COVER),
+                |_| {
+                    hit = true;
+                    false
+                },
+            );
+            hit
+        })
+    }
+
+    fn wall_shape(footprint: CollisionFootprint) -> Collider {
+        let [width, height, depth] = footprint.wall_size().expect("wall footprint").to_array();
+        Collider::cuboid(width, height, depth)
     }
 
     pub fn anchor_contains(&self, point: Vec3) -> bool {

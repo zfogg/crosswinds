@@ -1,0 +1,888 @@
+use glam::{Vec2, Vec3, Vec3Swizzles};
+use parry3d::{
+    math::{Pose, Vector},
+    query::{ShapeCastOptions, cast_shapes},
+    shape::{Ball, Cuboid, Shape},
+};
+
+use crate::{
+    CombatBody, Combatant, HERO_CAPSULE_RADIUS, HeroId, HeroInstanceId, HeroState, MINION_RADIUS,
+    MatchState, Minion, Terrain, Tower,
+    collision::{GroundedBody, SweepHit},
+    terrain::{CoreSite, TerrainBox},
+};
+
+/// Living movement blockers share this footprint independently of their weapon hurtboxes.
+pub trait HorizontalCollider {
+    fn collision_footprint(&self) -> Option<CollisionFootprint>;
+}
+
+/// A body that can be displaced by a hero walking into it.
+pub trait BodyPushable: HorizontalCollider {
+    /// Fraction of the mover's unused normal displacement transferred on contact.
+    fn push_transfer(&self) -> f32;
+}
+
+/// Fixed geometry that blocks motion and never receives a push.
+pub trait BodyUnpushable {}
+
+impl BodyPushable for HeroState {
+    fn push_transfer(&self) -> f32 {
+        0.32
+    }
+}
+
+impl BodyPushable for Minion {
+    fn push_transfer(&self) -> f32 {
+        0.65
+    }
+}
+
+impl BodyUnpushable for Terrain {}
+impl BodyUnpushable for TerrainBox {}
+impl BodyUnpushable for CoreSite {}
+impl BodyUnpushable for Tower {}
+
+fn fixed_footprint(
+    body: &(impl BodyUnpushable + HorizontalCollider),
+) -> Option<CollisionFootprint> {
+    body.collision_footprint()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CollisionFootprint {
+    pub position: Vec3,
+    pub radius: f32,
+    pub bottom: f32,
+    pub top: f32,
+    axis: Vec3,
+    lobe_radius: f32,
+    wall_half: Option<Vec2>,
+    phaseable: bool,
+}
+
+/// A wall with the same box geometry as map cover and a resistance to shoving.
+#[derive(Debug)]
+pub struct PushableWall {
+    bounds: TerrainBox,
+    transfer: f32,
+}
+
+impl PushableWall {
+    pub fn bounds(&self) -> &TerrainBox {
+        &self.bounds
+    }
+}
+
+impl BodyPushable for PushableWall {
+    fn push_transfer(&self) -> f32 {
+        self.transfer
+    }
+}
+
+impl HorizontalCollider for PushableWall {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        let half = Vec3::from_array(self.bounds.size) * 0.5;
+        Some(CollisionFootprint {
+            position: self.bounds.center.into(),
+            radius: half.xz().length(),
+            bottom: -half.y,
+            top: half.y,
+            axis: Vec3::ZERO,
+            lobe_radius: 0.0,
+            wall_half: Some(half.xz()),
+            phaseable: false,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushTarget {
+    Combatant(Combatant),
+    Wall(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyInteraction {
+    Block,
+    PassThrough,
+}
+
+impl CollisionFootprint {
+    pub fn hero(kit: HeroId, position: Vec3, facing: Vec3) -> Self {
+        let (radius, lobe_radius) = match kit {
+            HeroId::Brann => (HERO_CAPSULE_RADIUS, 0.31),
+            HeroId::Sable => (0.49, 0.23),
+            HeroId::Ione => (0.50, 0.24),
+        };
+        Self {
+            position,
+            radius,
+            bottom: -1.0,
+            top: 1.22,
+            axis: facing.cross(Vec3::Y).normalize_or_zero() * (radius - lobe_radius),
+            lobe_radius,
+            wall_half: None,
+            phaseable: true,
+        }
+    }
+
+    pub fn minion(position: Vec3) -> Self {
+        Self {
+            position,
+            radius: MINION_RADIUS,
+            bottom: -MINION_RADIUS,
+            top: 0.36,
+            axis: Vec3::ZERO,
+            lobe_radius: MINION_RADIUS,
+            wall_half: None,
+            phaseable: true,
+        }
+    }
+
+    pub(crate) fn terrain_probe(position: Vec3) -> Self {
+        Self {
+            radius: HERO_CAPSULE_RADIUS,
+            lobe_radius: HERO_CAPSULE_RADIUS,
+            ..Self::minion(position)
+        }
+    }
+
+    pub fn tower(position: Vec3) -> Self {
+        Self {
+            position,
+            radius: 0.70,
+            bottom: -crate::TOWER_RADIUS,
+            top: 0.85,
+            axis: Vec3::ZERO,
+            lobe_radius: 0.70,
+            wall_half: None,
+            phaseable: false,
+        }
+    }
+
+    pub(crate) fn phaseable(self) -> bool {
+        self.phaseable
+    }
+
+    pub(crate) fn wall_size(self) -> Option<Vec3> {
+        self.wall_half
+            .map(|half| Vec3::new(half.x * 2.0, self.top - self.bottom, half.y * 2.0))
+    }
+
+    pub(crate) fn at(self, position: Vec3) -> Self {
+        Self { position, ..self }
+    }
+
+    // Overlapping discs fit the torso and shoulders without the empty corners of a box.
+    pub(crate) fn lobes(self) -> impl Iterator<Item = (Vec3, f32)> {
+        let offsets: &[_] = if self.axis == Vec3::ZERO {
+            &[0.0]
+        } else {
+            &[-1.0, -0.5, 0.0, 0.5, 1.0]
+        };
+        offsets
+            .iter()
+            .map(move |offset| (self.position + self.axis * *offset, self.lobe_radius))
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        let relative = self.position - other.position;
+        if relative.y <= other.bottom - self.top
+            || relative.y >= other.top - self.bottom
+            || relative.xz().length_squared() >= (self.radius + other.radius).powi(2)
+        {
+            return false;
+        }
+        match (self.wall_half, other.wall_half) {
+            (Some(a), Some(b)) => relative.xz().abs().cmplt(a + b).all(),
+            (Some(half), None) => self.box_overlaps(half, other),
+            (None, Some(half)) => other.box_overlaps(half, self),
+            (None, None) => self.lobes().any(|(a, ra)| {
+                other
+                    .lobes()
+                    .any(|(b, rb)| a.xz().distance_squared(b.xz()) < (ra + rb).powi(2))
+            }),
+        }
+    }
+
+    fn box_overlaps(self, half: Vec2, other: Self) -> bool {
+        other.lobes().any(|(center, radius)| {
+            let outside = ((center - self.position).xz().abs() - half).max(Vec2::ZERO);
+            outside.length_squared() < radius * radius
+        })
+    }
+
+    /// Intersect the time intervals of horizontal contact and vertical overlap.
+    pub(crate) fn sweep(self, step: Vec3, other: Self) -> Option<SweepHit> {
+        let travel = step.xz();
+        let relative = self.position - other.position;
+        if (relative.xz().abs() - travel.abs()).max_element() > self.radius + other.radius {
+            return None;
+        }
+        let bottom = other.bottom - self.top - relative.y;
+        let top = other.top - self.bottom - relative.y;
+        let (below, above) = if step.y > 0.0 {
+            (bottom / step.y, top / step.y)
+        } else if step.y < 0.0 {
+            (top / step.y, bottom / step.y)
+        } else if bottom < 0.0 && top > 0.0 {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else {
+            return None;
+        };
+        if below > 1.0 || above < 0.0 {
+            return None;
+        }
+        if self.wall_half.is_some() || other.wall_half.is_some() {
+            let start = below.max(0.0);
+            let end = above.min(1.0);
+            let hit = self
+                .at(self.position + step * start)
+                .sweep_box(travel * (end - start), other)?;
+            return Some(SweepHit {
+                fraction: start + hit.fraction * (end - start),
+                ..hit
+            });
+        }
+        self.lobes()
+            .flat_map(|(a, ra)| {
+                other.lobes().filter_map(move |(b, rb)| {
+                    sweep_discs((a - b).xz(), travel, ra + rb, below, above)
+                })
+            })
+            .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
+    }
+
+    fn sweep_box(self, travel: Vec2, other: Self) -> Option<SweepHit> {
+        let cuboid = |half: Vec2| Cuboid::new(Vector::new(half.x, 1.0, half.y));
+        match (self.wall_half, other.wall_half) {
+            (Some(a), Some(b)) => sweep_shapes(
+                self.position - other.position,
+                travel,
+                &cuboid(a),
+                &cuboid(b),
+            ),
+            (None, Some(half)) => self
+                .lobes()
+                .filter_map(|(center, radius)| {
+                    sweep_shapes(
+                        center - other.position,
+                        travel,
+                        &Ball::new(radius),
+                        &cuboid(half),
+                    )
+                })
+                .min_by(|a, b| a.fraction.total_cmp(&b.fraction)),
+            (Some(_), None) => other.sweep_box(-travel, self).map(|hit| SweepHit {
+                normal: -hit.normal,
+                ..hit
+            }),
+            (None, None) => unreachable!("box sweep"),
+        }
+    }
+}
+
+fn sweep_shapes(
+    from: Vec3,
+    travel: Vec2,
+    moving: &dyn Shape,
+    fixed: &dyn Shape,
+) -> Option<SweepHit> {
+    let hit = cast_shapes(
+        &Pose::from_translation(Vector::new(from.x, 0.0, from.z)),
+        Vector::new(travel.x, 0.0, travel.y),
+        moving,
+        &Pose::IDENTITY,
+        Vector::ZERO,
+        fixed,
+        ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+            ..Default::default()
+        },
+    )
+    .expect("wall boxes and body discs support shape casts")?;
+    let normal = Vec3::from_array(hit.normal2.to_array())
+        .with_y(0.0)
+        .normalize_or_zero();
+    (normal.xz().dot(travel) < 0.0).then_some(SweepHit {
+        fraction: hit.time_of_impact,
+        normal,
+    })
+}
+fn sweep_discs(
+    from: glam::Vec2,
+    travel: glam::Vec2,
+    radius: f32,
+    below: f32,
+    above: f32,
+) -> Option<SweepHit> {
+    let a = travel.length_squared();
+    let b = from.dot(travel);
+    let gap = from.length_squared() - radius * radius;
+    if a == 0.0 || (b >= 0.0 && (gap >= 0.0 || below <= 0.0)) {
+        return None;
+    }
+    let discriminant = b.mul_add(b, -a * gap);
+    if discriminant <= 0.0 {
+        return None;
+    }
+    let root = discriminant.sqrt();
+    let enter = if gap > 0.0 { gap / (-b + root) } else { 0.0 };
+    let leave = (-b + root) / a;
+    let fraction = enter.max(below).max(0.0);
+    if fraction >= leave.min(above) || fraction > 1.0 {
+        return None;
+    }
+    let normal = if below > enter {
+        -travel.normalize()
+    } else {
+        (from + travel * fraction)
+            .try_normalize()
+            .unwrap_or_else(|| -travel.normalize())
+    };
+    Some(SweepHit {
+        fraction,
+        normal: Vec3::new(normal.x, 0.0, normal.y),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MATCH_TICK_SECONDS, MatchCommand, Team, test_arena};
+
+    fn near_contact(a: CollisionFootprint, b: CollisionFootprint) {
+        let gap = a
+            .lobes()
+            .flat_map(|(ap, ar)| {
+                b.lobes()
+                    .map(move |(bp, br)| ap.xz().distance(bp.xz()) - ar - br)
+            })
+            .min_by(f32::total_cmp)
+            .unwrap();
+        assert!((0.0..0.002).contains(&gap), "gap was {gap} m");
+    }
+
+    #[test]
+    fn heroes_stop_at_contact_and_can_slide_or_move_away() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(-2.0, 1.0, 4.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        game.hero.facing = Vec3::X;
+        game.enemy.facing = Vec3::NEG_X;
+        for _ in 0..30 {
+            game.hero.position =
+                game.hero_motion(&game.hero, Vec3::X * 0.12, true, BodyInteraction::Block);
+        }
+        near_contact(
+            game.hero.collision_footprint().unwrap(),
+            game.enemy.collision_footprint().unwrap(),
+        );
+        game.hero.position = game.hero_motion(
+            &game.hero,
+            Vec3::new(0.085, 0.0, 0.085),
+            true,
+            BodyInteraction::Block,
+        );
+        assert!(game.hero.position.z > 4.07);
+        let x = game.hero.position.x;
+        game.apply_command(MatchCommand::Move {
+            direction: Vec3::NEG_X.to_array(),
+        });
+        assert!(game.hero.position.x < x - 0.1);
+    }
+
+    #[test]
+    fn solid_dash_cannot_tunnel_and_phasing_requires_a_clear_landing() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(-2.0, 1.0, 4.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        let footprint = game.hero.collision_footprint().unwrap();
+        let blocker = game.enemy.collision_footprint().unwrap();
+        let move_by = |distance, interaction| {
+            game.hero_motion(&game.hero, Vec3::X * distance, false, interaction)
+        };
+        near_contact(footprint.at(move_by(4.0, BodyInteraction::Block)), blocker);
+        near_contact(
+            footprint.at(move_by(2.0, BodyInteraction::PassThrough)),
+            blocker,
+        );
+        assert_eq!(move_by(4.0, BodyInteraction::PassThrough).x, 2.0);
+    }
+
+    #[test]
+    fn living_minions_towers_and_both_cores_block_movement() {
+        let map = test_arena();
+        let mut game = MatchState::on_map(HeroId::Sable, map);
+        game.tick(2.0);
+        game.hero.position = Vec3::new(-2.0, 1.0, 4.0);
+        game.waves.units[0].position = Vec3::new(0.0, MINION_RADIUS, 4.0);
+        let footprint = game.hero.collision_footprint().unwrap();
+        let march = |game: &MatchState| {
+            game.hero_motion(&game.hero, Vec3::X * 4.0, false, BodyInteraction::Block)
+        };
+        near_contact(
+            footprint.at(march(&game)),
+            game.waves.units[0].collision_footprint().unwrap(),
+        );
+        game.waves.units[0].health = 0.0;
+        assert_eq!(march(&game).x, 2.0);
+        let tower = game.towers[0].collision_footprint().unwrap();
+        game.hero.position = tower.position + Vec3::X * 2.5 + Vec3::Y * (1.0 - tower.position.y);
+        let stop = game.hero_motion(&game.hero, Vec3::NEG_X * 3.0, false, BodyInteraction::Block);
+        near_contact(footprint.at(stop), tower);
+        game.towers.clear();
+        game.waves.units.clear();
+        for team in [Team::Tide, Team::Gale] {
+            let center = map.core_position(team);
+            game.hero.position = center + Vec3::new(0.0, 1.0, 3.0);
+            let stop = game.hero_motion(
+                &game.hero,
+                Vec3::NEG_Z * 6.0,
+                false,
+                BodyInteraction::PassThrough,
+            );
+            near_contact(
+                footprint.at(stop),
+                map.core_blockers()
+                    .find(|core| core.position == center)
+                    .unwrap(),
+            );
+        }
+    }
+
+    #[test]
+    fn bodies_on_separate_decks_can_cross() {
+        let lower = CollisionFootprint::hero(HeroId::Sable, Vec3::Y, Vec3::NEG_Z);
+        let upper = lower.at(Vec3::new(-3.0, 4.0, 0.0));
+        assert!(upper.sweep(Vec3::X * 6.0, lower).is_none());
+        assert!(upper.sweep(Vec3::new(6.0, -6.0, 0.0), lower).is_some());
+    }
+
+    #[test]
+    fn walking_pushes_heroes_and_minions_with_different_resistance() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.tick(2.0);
+        let move_forward = MatchCommand::Move {
+            direction: Vec3::X.to_array(),
+        };
+        game.hero.facing = Vec3::X;
+        game.enemy.facing = Vec3::NEG_X;
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        game.hero.position = Vec3::new(-0.461, 1.0, 4.0);
+        assert!(game.apply_command(move_forward));
+        assert!((0.035..0.040).contains(&game.enemy.position.x));
+        near_contact(
+            game.hero.collision_footprint().unwrap(),
+            game.enemy.collision_footprint().unwrap(),
+        );
+
+        game.enemy.position.z = 6.0;
+        game.hero.position.x = -0.681;
+        game.waves.units[0].position = Vec3::new(0.0, MINION_RADIUS, 4.0);
+        assert!(game.apply_command(move_forward));
+        assert!((0.075..0.080).contains(&game.waves.units[0].position.x));
+        near_contact(
+            game.hero.collision_footprint().unwrap(),
+            game.waves.units[0].collision_footprint().unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_hero_can_push_a_movable_wall_but_cannot_shove_it_through_cover() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(-6.0, 1.0, -2.6);
+        game.hero.facing = Vec3::X;
+        let wall = game
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+            )
+            .expect("space before existing cover");
+        let move_forward = MatchCommand::Move {
+            direction: Vec3::X.to_array(),
+        };
+        for _ in 0..60 {
+            assert!(game.apply_command(move_forward));
+        }
+        let wall = &game.pushable_walls()[wall];
+        assert!(
+            (-4.66..=-4.625).contains(&wall.bounds().center[0]),
+            "{:?}",
+            wall.bounds()
+        );
+        assert!(
+            !wall
+                .collision_footprint()
+                .unwrap()
+                .overlaps(game.hero.collision_footprint().unwrap())
+        );
+        let fixed = &game.map.cover()[0];
+        assert_eq!(fixed.center[0], -4.0);
+        fn fixed_wall(_: &impl BodyUnpushable) {}
+        fixed_wall(fixed);
+    }
+
+    #[test]
+    fn wave_spawns_and_respawns_clear_occupied_footprints() {
+        let map = test_arena();
+        let mut game = MatchState::on_map(HeroId::Sable, map);
+        game.hero.health = 0.0;
+        game.hero.respawn_at = Some(0.0);
+        game.enemy.position = game.hero.spawn;
+        game.tick(MATCH_TICK_SECONDS);
+        let hero = game.hero.collision_footprint().unwrap();
+        assert!(!hero.overlaps(game.enemy.collision_footprint().unwrap()));
+        for _ in 0..180 {
+            game.tick(MATCH_TICK_SECONDS);
+            let bodies: Vec<_> = game
+                .waves
+                .units
+                .iter()
+                .filter_map(Minion::collision_footprint)
+                .collect();
+            for (index, a) in bodies.iter().enumerate() {
+                assert!(
+                    map.core_blockers()
+                        .chain(bodies[index + 1..].iter().copied())
+                        .all(|b| !a.overlaps(b))
+                );
+            }
+        }
+        assert!(game.waves.units.len() >= map.lanes.len() * 2);
+    }
+}
+
+impl HorizontalCollider for HeroState {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        self.is_alive()
+            .then(|| CollisionFootprint::hero(self.definition.id, self.position, self.facing))
+    }
+}
+
+impl HorizontalCollider for Minion {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        self.is_alive()
+            .then(|| CollisionFootprint::minion(self.position))
+    }
+}
+
+impl HorizontalCollider for Tower {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        self.is_alive()
+            .then(|| CollisionFootprint::tower(self.position))
+    }
+}
+
+impl HorizontalCollider for CoreSite {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        Some(CollisionFootprint {
+            position: self.position.into(),
+            radius: crate::CORE_RADIUS,
+            bottom: 0.0,
+            top: 2.45,
+            axis: Vec3::ZERO,
+            lobe_radius: crate::CORE_RADIUS,
+            wall_half: None,
+            phaseable: false,
+        })
+    }
+}
+
+impl Terrain {
+    pub(crate) fn core_blockers(&self) -> impl Iterator<Item = CollisionFootprint> + Clone + '_ {
+        self.cores.iter().filter_map(fixed_footprint)
+    }
+
+    pub fn predict_hero_movement_with_bodies(
+        &self,
+        hero: CollisionFootprint,
+        direction: Vec3,
+        seconds: f32,
+        speed_multiplier: f32,
+        bridge_open: bool,
+        blockers: impl Iterator<Item = CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        let Some(heading) = direction.with_y(0.0).try_normalize() else {
+            return hero.position;
+        };
+        self.move_with_bodies(
+            hero,
+            heading * crate::commands::PLAYER_SPEED * seconds * speed_multiplier,
+            true,
+            bridge_open,
+            GroundedBody::Hero,
+            BodyInteraction::Block,
+            blockers,
+        )
+    }
+
+    pub(crate) fn clear_spawn(
+        &self,
+        footprint: CollisionFootprint,
+        body: GroundedBody,
+        blockers: impl Iterator<Item = CollisionFootprint> + Clone,
+    ) -> Option<Vec3> {
+        let free = |position| {
+            !blockers
+                .clone()
+                .chain(self.core_blockers())
+                .any(|other| footprint.at(position).overlaps(other))
+        };
+        if free(footprint.position) {
+            return Some(footprint.position);
+        }
+        for ring in [1.0, 2.0, 3.0, 4.0] {
+            for spoke in 0..8 {
+                let angle = std::f32::consts::TAU * spoke as f32 / 8.0;
+                let offset = Vec3::new(angle.cos(), 0.0, angle.sin()) * ring;
+                let point = self.move_grounded(footprint.position, offset, false, false, body);
+                if point.xz().distance_squared(footprint.position.xz()) >= (ring - 0.03).powi(2)
+                    && free(point)
+                {
+                    return Some(point);
+                }
+            }
+        }
+        None
+    }
+}
+
+impl MatchState {
+    /// Installs a floor-standing wall for this match. The transfer controls how much it
+    /// moves per shove. Returns its index if there is room for it.
+    pub fn add_pushable_wall(&mut self, bounds: TerrainBox, transfer: f32) -> Option<usize> {
+        let size = Vec3::from_array(bounds.size);
+        if !transfer.is_finite()
+            || !(0.0..=1.0).contains(&transfer)
+            || transfer == 0.0
+            || !size.is_finite()
+            || size.min_element() <= 0.0
+        {
+            return None;
+        }
+        let mut wall = PushableWall { bounds, transfer };
+        let footprint = wall.collision_footprint()?;
+        let floor = self.map.wall_floor(footprint)?;
+        wall.bounds.center[1] = floor - footprint.bottom;
+        let footprint = wall.collision_footprint()?;
+        if self.map.wall_overlaps_cover(footprint)
+            || self
+                .blockers()
+                .map(|(_, other)| other)
+                .chain(self.map.core_blockers())
+                .any(|other| footprint.overlaps(other))
+        {
+            return None;
+        }
+        let index = self.pushable_walls.len();
+        self.pushable_walls.push(wall);
+        Some(index)
+    }
+
+    pub fn pushable_walls(&self) -> &[PushableWall] {
+        &self.pushable_walls
+    }
+
+    fn blockers(&self) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
+        self.heroes()
+            .map(|hero| hero as &dyn CombatBody)
+            .chain(self.waves.units.iter().map(|unit| unit as &dyn CombatBody))
+            .filter_map(|actor| {
+                Some((
+                    PushTarget::Combatant(actor.combatant()),
+                    actor.collision_footprint()?,
+                ))
+            })
+            .chain(self.towers.iter().filter_map(|tower| {
+                Some((
+                    PushTarget::Combatant(tower.combatant()),
+                    fixed_footprint(tower)?,
+                ))
+            }))
+            .chain(
+                self.pushable_walls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, wall)| {
+                        Some((PushTarget::Wall(index), wall.collision_footprint()?))
+                    }),
+            )
+    }
+
+    pub(crate) fn blockers_except(
+        &self,
+        actor: Combatant,
+    ) -> impl Iterator<Item = CollisionFootprint> + Clone + '_ {
+        self.blockers().filter_map(move |(target, footprint)| {
+            (target != PushTarget::Combatant(actor)).then_some(footprint)
+        })
+    }
+
+    pub(crate) fn hero_motion(
+        &self,
+        hero: &HeroState,
+        step: Vec3,
+        slide: bool,
+        interaction: BodyInteraction,
+    ) -> Vec3 {
+        self.map.move_with_bodies(
+            CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
+            step,
+            slide,
+            self.anchor.is_open(),
+            GroundedBody::Hero,
+            interaction,
+            self.blockers_except(hero.combatant()),
+        )
+    }
+
+    pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
+        let hero = self.hero_instance(id).expect("active seat");
+        let mover = hero.collision_footprint().expect("living mover");
+        let contact = self.hero_motion(hero, step, false, BodyInteraction::Block);
+        let stopped = (contact - mover.position).with_y(0.0).length();
+        let distance = step.length();
+        if stopped + 0.0001 < distance {
+            let candidates =
+                self.heroes()
+                    .filter(|other| other.instance != id)
+                    .map(|other| {
+                        (
+                            PushTarget::Combatant(other.combatant()),
+                            other as &dyn BodyPushable,
+                        )
+                    })
+                    .chain(self.waves.units.iter().map(|unit| {
+                        (
+                            PushTarget::Combatant(unit.combatant()),
+                            unit as &dyn BodyPushable,
+                        )
+                    }))
+                    .chain(
+                        self.pushable_walls.iter().enumerate().map(|(index, wall)| {
+                            (PushTarget::Wall(index), wall as &dyn BodyPushable)
+                        }),
+                    );
+            let hit = candidates
+                .filter_map(|(target, body)| {
+                    let footprint = body.collision_footprint()?;
+                    let hit = mover.sweep(step, footprint)?;
+                    // A nearer wall or another fixed obstacle takes precedence.
+                    (hit.fraction * distance <= stopped + 0.001).then_some((
+                        hit,
+                        footprint,
+                        target,
+                        body.push_transfer(),
+                    ))
+                })
+                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
+            if let Some((hit, footprint, actor, transfer)) = hit {
+                let remaining = step * (1.0 - hit.fraction);
+                let push = hit.normal * remaining.dot(hit.normal).min(0.0) * transfer;
+                self.push_body(actor, footprint, push);
+            }
+        } else {
+            self.hero_instance_mut(id).expect("active seat").position = contact;
+            return;
+        }
+        let hero = self.hero_instance(id).expect("active seat");
+        let end = self.hero_motion(hero, step, true, BodyInteraction::Block);
+        self.hero_instance_mut(id).expect("active seat").position = end;
+    }
+
+    pub(crate) fn turn_hero(&mut self, id: HeroInstanceId, direction: Vec3) {
+        let hero = self.hero_instance(id).expect("active seat");
+        let Some(direction) = direction.with_y(0.0).try_normalize() else {
+            return;
+        };
+        if !hero.is_alive() || direction.distance_squared(hero.facing) < 0.000001 {
+            return;
+        }
+        let footprint = CollisionFootprint::hero(hero.definition.id, hero.position, direction);
+        if !self
+            .blockers_except(hero.combatant())
+            .chain(self.map.core_blockers())
+            .any(|other| footprint.overlaps(other))
+            && !self.map.queries().hero_overlaps_cover(footprint)
+        {
+            self.hero_instance_mut(id)
+                .expect("active seat")
+                .face(direction);
+        }
+    }
+
+    fn push_body(&mut self, actor: PushTarget, footprint: CollisionFootprint, step: Vec3) {
+        let body = match actor {
+            PushTarget::Combatant(Combatant::Hero { .. }) => GroundedBody::Hero,
+            PushTarget::Combatant(Combatant::Minion { .. }) => GroundedBody::Minion,
+            PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
+                unreachable!("non-pushable body")
+            }
+            PushTarget::Wall(_) => GroundedBody::Wall,
+        };
+        let end = self.map.move_with_bodies(
+            footprint,
+            step,
+            false,
+            self.anchor.is_open(),
+            body,
+            BodyInteraction::Block,
+            self.blockers()
+                .filter_map(|(target, footprint)| (target != actor).then_some(footprint)),
+        );
+        match actor {
+            PushTarget::Combatant(Combatant::Hero { id, .. }) => {
+                self.hero_instance_mut(id).expect("pushed hero").position = end
+            }
+            PushTarget::Combatant(Combatant::Minion { id, .. }) => {
+                self.waves
+                    .units
+                    .iter_mut()
+                    .find(|unit| unit.id() == id)
+                    .expect("pushed minion")
+                    .position = end;
+            }
+            PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
+                unreachable!("non-pushable body")
+            }
+            PushTarget::Wall(index) => self.pushable_walls[index].bounds.center = end.to_array(),
+        }
+    }
+
+    pub(crate) fn respawn_hero(&mut self, id: HeroInstanceId) -> bool {
+        let hero = self.hero_instance(id).expect("active seat");
+        if hero.is_alive() {
+            return false;
+        }
+        let spawn = self.map.clear_spawn(
+            CollisionFootprint::hero(
+                hero.definition.id,
+                hero.spawn,
+                if id == self.hero.instance {
+                    hero.facing
+                } else {
+                    self.map.spawn_heading(hero.team)
+                },
+            ),
+            GroundedBody::Hero,
+            self.blockers_except(hero.combatant()),
+        );
+        let now = self.time;
+        let deadline = self
+            .map
+            .arena_site()
+            .map_or(now + crate::HERO_RESPAWN_SECONDS, |site| {
+                site.respawn_at(now)
+            });
+        self.hero_instance_mut(id)
+            .expect("active seat")
+            .update_respawn(now, spawn, deadline)
+    }
+}

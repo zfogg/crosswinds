@@ -49,15 +49,13 @@ pub(crate) fn update_reticle(
     mut reticle: Query<(&mut Node, &mut Visibility), With<AimReticle>>,
     look: Res<ShoulderLook>,
     game: Res<crate::Game>,
-    seats: Option<Res<crate::script::ScriptSeats>>,
+    view: crate::role_camera::CameraView,
 ) {
     let (Ok(window), Ok((mut node, mut visibility))) = (window.single(), reticle.single_mut())
     else {
         return;
     };
-    let looking_at_controlled = seats
-        .as_ref()
-        .is_none_or(|seats| seats.viewed(&game.0).instance == seats.controlled(&game.0).instance);
+    let looking_at_controlled = view.subject(&game.0).instance == view.controlled(&game.0).instance;
     if look.captured && !look.orbiting() && looking_at_controlled {
         node.left = Val::Px((window.width() - SIZE) * 0.5);
         node.top = Val::Px((window.height() - SIZE) * 0.5);

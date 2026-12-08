@@ -22,6 +22,10 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
+mod locomotion;
+pub use locomotion::{
+    BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
+};
 mod objectives;
 mod practice;
 pub use combat_body::{
@@ -308,6 +312,7 @@ pub struct MatchState {
     bot: bot::Bot,
     waves: Waves,
     towers: Vec<Tower>,
+    pushable_walls: Vec<PushableWall>,
 }
 
 #[derive(Clone, Debug)]
@@ -416,6 +421,7 @@ impl MatchState {
             objective_log: objectives::ObjectiveLog::default(),
             bot: bot::Bot::default(),
             waves: Waves::default(),
+            pushable_walls: Vec::new(),
             towers: map
                 .towers
                 .iter()
@@ -573,7 +579,7 @@ impl MatchState {
         game
     }
 
-    pub fn heroes(&self) -> impl Iterator<Item = &HeroState> {
+    pub fn heroes(&self) -> impl Iterator<Item = &HeroState> + Clone {
         [&self.hero, &self.enemy]
             .into_iter()
             .chain(&self.other_heroes)
@@ -597,6 +603,7 @@ impl MatchState {
         {
             hero.previous_position = hero.position;
         }
+        self.waves.remember_positions();
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -646,7 +653,7 @@ impl MatchState {
                 &mut self.events,
             );
         }
-        let wave = self.waves.tick(
+        let wave = self.waves.advance(
             dt,
             &self.map,
             &mut [&mut self.hero, &mut self.enemy]
@@ -655,6 +662,7 @@ impl MatchState {
                 .collect::<Vec<_>>(),
             &mut self.events,
             &mut self.towers,
+            &self.pushable_walls,
         );
         if !self.core_is_protected(Team::Tide) {
             self.tide_core = (self.tide_core - wave.tide_core).max(0.0);
@@ -714,29 +722,20 @@ impl MatchState {
             }
             true
         });
-        let terrain = self.map.clone();
         let map = &*terrain;
-        let respawn_at = arena_site.map_or(self.time + HERO_RESPAWN_SECONDS, |site| {
-            site.respawn_at(self.time)
-        });
-        if self
-            .enemy
-            .update_respawn(self.time, self.enemy.spawn, respawn_at)
-        {
+        if self.respawn_hero(self.enemy.instance) {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.enemy.aim_direction = self.enemy.facing;
             self.enemy.aim_position = None;
             self.bot = bot::Bot::default();
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
-        if self
-            .hero
-            .update_respawn(self.time, self.hero.spawn, respawn_at)
-        {
+        if self.respawn_hero(self.hero.instance) {
             self.events.push(SimEvent::HeroRespawned(self.hero.team));
         }
-        for hero in &mut self.other_heroes {
-            if hero.update_respawn(self.time, hero.spawn, respawn_at) {
+        for i in 0..self.other_heroes.len() {
+            if self.respawn_hero(self.other_heroes[i].instance) {
+                let hero = &mut self.other_heroes[i];
                 hero.face(map.spawn_heading(hero.team));
                 hero.aim_direction = hero.facing;
                 hero.aim_position = None;
@@ -1074,6 +1073,8 @@ impl MatchState {
                 self.anchor.is_open(),
                 &mut heroes,
                 &mut self.waves.units,
+                &self.towers,
+                &self.pushable_walls,
                 self.barge.as_mut().and_then(|barge| barge.body.as_mut()),
                 &mut self.events,
             );
@@ -1726,7 +1727,7 @@ impl HeroState {
         }
     }
 
-    fn update_respawn(&mut self, now: f32, spawn: Vec3, next_deadline: f32) -> bool {
+    fn update_respawn(&mut self, now: f32, spawn: Option<Vec3>, next_deadline: f32) -> bool {
         if self.is_alive() {
             return false;
         }
@@ -1734,10 +1735,14 @@ impl HeroState {
         if now < deadline {
             return false;
         }
+        let Some(spawn) = spawn else {
+            return false;
+        };
         self.respawn_at = None;
         self.health = self.definition.health;
         self.mana = self.definition.mana;
         self.position = spawn;
+        self.previous_position = spawn;
         self.statuses.clear();
         true
     }

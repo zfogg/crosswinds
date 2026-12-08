@@ -110,6 +110,27 @@ impl Terrain {
         })
     }
 
+    pub(crate) fn wall_floor(&self, footprint: crate::CollisionFootprint) -> Option<f32> {
+        let position = footprint.position;
+        if !position.is_finite()
+            || (position.xz().abs() + Vec2::splat(footprint.radius))
+                .cmpgt(Vec2::from_array(self.bounds) * 0.5)
+                .any()
+        {
+            return None;
+        }
+        self.support_at(
+            position,
+            position.y + footprint.bottom,
+            footprint.radius,
+            None,
+        )
+    }
+
+    pub(crate) fn wall_overlaps_cover(&self, footprint: crate::CollisionFootprint) -> bool {
+        self.queries().wall_overlaps_cover(footprint)
+    }
+
     pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
         if self.arena.is_some() {
             return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
@@ -287,7 +308,7 @@ impl Terrain {
             .map_or_else(|| self.core_position(team), |arena| arena.gate(team))
     }
 
-    fn queries(&self) -> &TerrainQueries {
+    pub(crate) fn queries(&self) -> &TerrainQueries {
         self.queries.get_or_init(|| TerrainQueries::new(self))
     }
 
@@ -429,7 +450,7 @@ impl Terrain {
         self.move_grounded(start, step, slide, false, GroundedBody::Minion)
     }
 
-    fn move_grounded(
+    pub(crate) fn move_grounded(
         &self,
         start: Vec3,
         step: Vec3,
@@ -437,9 +458,71 @@ impl Terrain {
         bridge_open: bool,
         body: GroundedBody,
     ) -> Vec3 {
+        let footprint = match body {
+            GroundedBody::Hero => crate::CollisionFootprint::terrain_probe(start),
+            GroundedBody::Minion => crate::CollisionFootprint::minion(start),
+            GroundedBody::Wall => unreachable!("a wall needs its own footprint"),
+        };
+        self.solve_grounded(
+            footprint,
+            step,
+            slide,
+            bridge_open,
+            body,
+            std::iter::empty(),
+        )
+    }
+
+    pub(crate) fn move_with_bodies(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+        body: GroundedBody,
+        interaction: crate::locomotion::BodyInteraction,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        use crate::locomotion::BodyInteraction;
+
+        if interaction == BodyInteraction::PassThrough {
+            let end = self.solve_grounded(
+                footprint,
+                step,
+                slide,
+                bridge_open,
+                body,
+                blockers.clone().filter(|other| !other.phaseable()),
+            );
+            let landing = footprint.at(end);
+            if !blockers
+                .clone()
+                .chain(self.core_blockers())
+                .any(|other| landing.overlaps(other))
+            {
+                return end;
+            }
+        }
+        self.solve_grounded(footprint, step, slide, bridge_open, body, blockers)
+    }
+
+    fn solve_grounded(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+        body: GroundedBody,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        let start = footprint.position;
+        if matches!(body, GroundedBody::Hero) && self.has_moving_cover() && start.y > 1.001 {
+            return start;
+        }
         let (radius, ground_offset) = match body {
             GroundedBody::Hero => (HERO_CAPSULE_RADIUS, 1.0),
             GroundedBody::Minion => (MINION_RADIUS, MINION_RADIUS),
+            GroundedBody::Wall => (footprint.radius, -footprint.bottom),
         };
         let shortcut = (self.anchor.is_some()
             && matches!(body, GroundedBody::Hero)
@@ -467,30 +550,55 @@ impl Terrain {
             if distance <= f32::EPSILON {
                 break;
             }
-            let mut hit = self.queries().sweep_motion(body, position, delta);
-            if self.has_moving_cover() {
-                let moving = match body {
-                    GroundedBody::Hero => self.sweep_cover(
-                        position,
-                        delta,
-                        Vec3::new(radius, radius + HERO_CAPSULE_SEGMENT * 0.5, radius),
-                        &Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, radius),
-                    ),
+            let moving = footprint.at(position);
+            let terrain_hit = self.queries().sweep_motion(body, moving, delta);
+            let cover_hit = self
+                .has_moving_cover()
+                .then(|| match body {
+                    GroundedBody::Hero => moving
+                        .lobes()
+                        .filter_map(|(center, radius)| {
+                            self.sweep_cover(
+                                center,
+                                delta,
+                                Vec3::new(radius, radius + HERO_CAPSULE_SEGMENT * 0.5, radius),
+                                &Capsule::new_y(HERO_CAPSULE_SEGMENT * 0.5, radius),
+                            )
+                        })
+                        .min_by(|a, b| a.fraction.total_cmp(&b.fraction)),
                     GroundedBody::Minion => {
                         self.sweep_cover(position, delta, Vec3::splat(radius), &Ball::new(radius))
                     }
-                };
-                if let Some(moving) = moving.filter(|candidate| {
-                    hit.as_ref()
-                        .is_none_or(|fixed| candidate.fraction < fixed.fraction)
-                }) {
-                    hit = Some(moving);
-                }
-            }
-            let Some(hit) = hit else {
+                    GroundedBody::Wall => {
+                        let half = moving.wall_size().expect("wall footprint") * 0.5;
+                        self.sweep_cover(
+                            position,
+                            delta,
+                            half,
+                            &Cuboid::new(Vector::from_array(half.to_array())),
+                        )
+                    }
+                })
+                .flatten();
+            let terrain_hit = terrain_hit
+                .into_iter()
+                .chain(cover_hit)
+                .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
+                .map(|hit| (hit, SKIN));
+            let body_hit = blockers
+                .clone()
+                .chain(self.core_blockers())
+                .filter_map(|other| moving.sweep(delta, other))
+                .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
+                .map(|hit| (hit, 0.0005));
+            let Some((hit, skin)) = terrain_hit
+                .into_iter()
+                .chain(body_hit)
+                .min_by(|(a, _), (b, _)| a.fraction.total_cmp(&b.fraction))
+            else {
                 return supported;
             };
-            position += delta * (hit.fraction - SKIN / distance).max(0.0);
+            position += delta * (hit.fraction - skin / distance).max(0.0);
             let normal = hit.normal.with_y(0.0).normalize_or_zero();
             let remaining = delta * (1.0 - hit.fraction);
             let tangent = remaining - normal * remaining.dot(normal).min(0.0);
@@ -887,9 +995,14 @@ mod tests {
                     .collect::<Vec<_>>()
             );
             let mut length = 0.0;
-            for edge in route.windows(2) {
+            for (i, edge) in route.windows(2).enumerate() {
                 let start = edge[0] + Vec3::Y * MINION_RADIUS;
-                let desired = edge[1] + Vec3::Y * MINION_RADIUS;
+                let end = edge[1] + Vec3::Y * MINION_RADIUS;
+                let desired = if i + 2 == route.len() {
+                    end + (start - end).normalize() * (crate::CORE_RADIUS + MINION_RADIUS + 0.005)
+                } else {
+                    end
+                };
                 let reached = map.move_minion(start, desired - start, true);
                 if reached.distance(desired) >= 0.05 {
                     blocked.push(format!(
@@ -897,7 +1010,7 @@ mod tests {
                         lane.name
                     ));
                 }
-                length += start.distance(desired);
+                length += start.distance(end);
             }
             lengths.push(length);
         }

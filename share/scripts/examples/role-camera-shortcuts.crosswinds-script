@@ -1,0 +1,36 @@
+new game: bot-match
+camera select: 3
+camera reset: player
+sleep: 0.25
+screenshot
+key: ControlLeft down
+key: F1 down
+screenshot
+key: F1 up
+key: F2 down
+screenshot
+key: F2 up
+screenshot
+key: F3 down
+screenshot
+key: ControlLeft up
+screenshot
+key: F3 up
+key: ControlRight down
+key: F4 down
+screenshot
+key: F4 up
+key: F5 down
+screenshot
+key: F5 up
+key: ControlRight up
+player select: 3
+camera select: 3
+screenshot
+key: ControlLeft down
+key: F1 down
+screenshot
+key: F1 up
+screenshot
+key: ControlLeft up
+quit: crosswinds

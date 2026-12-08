@@ -311,12 +311,21 @@ impl MatchState {
                 let terrain = self.map.clone();
                 let map = &*terrain;
                 let start = origin;
-                let end =
-                    map.move_capsule(start, direction * 3.0 * power, false, self.anchor.is_open());
+                let interaction = if ability == AbilityId::SableSidestep {
+                    crate::locomotion::BodyInteraction::PassThrough
+                } else {
+                    crate::locomotion::BodyInteraction::Block
+                };
+                let end = self.hero_motion(
+                    self.hero_instance(id).expect("active caster"),
+                    direction * 3.0 * power,
+                    false,
+                    interaction,
+                );
                 self.hero_instance_mut(id).expect("active caster").position = end;
                 if ability == AbilityId::BrannShoulderCharge {
                     self.strike_hostile_units(killer, 45.0 * power, |target| {
-                        brann::charge_hits(map, start, end, target)
+                        brann::charge_hits(map, start, end + direction * 0.02, target)
                     });
                 }
                 self.events.push(SimEvent::Dash);

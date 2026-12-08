@@ -140,6 +140,8 @@ camera reset: view
 
 The first screenshot is from the original hero. The second is from Mid. A script that selects seats 2–5 starts squad practice so those seats are present from the first tick. These commands are for offline scripts. When the script ends, keyboard and mouse control return to the original hero.
 
+During play, hold Ctrl with F1 for Top, F2 for Jungler, F3 for Mid, F4 for Support, or F5 for ADC to view that teammate. Release either key to return to your own camera. Your own role's shortcut leaves the view alone. The [role camera script](../share/scripts/examples/role-camera-shortcuts.crosswinds-script) captures each shortcut and the return to the local camera.
+
 Hold Tab during active play to show the scoreboard over the HUD. Tide is above Gale, with roles in the order shown above. Each row shows kills, deaths, assists, minions defeated, and current HP and mana. Damaging an enemy hero within 10 seconds of a teammate landing the killing blow earns an assist. Enemy HP and mana appear while a living teammate is within 24 meters. Tab is inactive in the Esc and Settings menus.
 
 Mouse-look depends on the window size, sensitivity, and invert-Y setting. If you share a script that uses pixel offsets for precise aiming, include the settings you used. For a route across the map, use world coordinates instead.

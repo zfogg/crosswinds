@@ -760,8 +760,9 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .sim
                     .hero_instance(player.into())
                     .unwrap();
-                let saved = (hero.position, hero.level, hero.xp, hero.skill_points);
-                assert!(saved.0.distance(terrain.hero_spawn(hero.team)) > 5.0);
+                let saved_progress = (hero.level, hero.xp, hero.skill_points);
+                assert!(hero.position.distance(terrain.hero_spawn(hero.team)) > 5.0);
+                let mut positions = vec![(room.tick, hero.position)];
                 let mut client = TestClient::connect(address, &ticket);
                 if shaped {
                     client
@@ -779,6 +780,17 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                 let mut hello = false;
                 for _ in 0..240 {
                     cycle(&mut server, &mut clients);
+                    // The seat can be shoved while the new connection is being admitted.
+                    let room = server.world().resource::<Room>();
+                    let position = room
+                        .round
+                        .as_ref()
+                        .unwrap()
+                        .sim
+                        .hero_instance(player.into())
+                        .unwrap()
+                        .position;
+                    positions.push((room.tick, position));
                     let client = &mut clients[0];
                     if !hello && client.app.world().get::<Connected>(client.entity).is_some() {
                         send(
@@ -804,14 +816,14 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
                     .find(|frame| frame.player == player)
                     .unwrap();
                 assert_eq!(
-                    (
-                        Vec3::from_array(restored.position),
-                        restored.level,
-                        restored.xp,
-                        restored.skill_points
-                    ),
-                    saved
+                    (restored.level, restored.xp, restored.skill_points),
+                    saved_progress
                 );
+                let (_, position) = positions
+                    .iter()
+                    .find(|(tick, _)| *tick == baseline.tick)
+                    .expect("received snapshot tick was observed on the host");
+                assert_eq!(Vec3::from_array(restored.position), *position);
                 assert_eq!(baseline.towers.len(), 22);
             }
             if matches!(
@@ -911,6 +923,7 @@ struct CampaignDriver {
     navigators: [crosswinds_sim::Navigator; SEAT_COUNT],
     anchor: glam::Vec3,
     core: glam::Vec3,
+    core_approach: glam::Vec3,
     defense: Vec<(u32, glam::Vec3)>,
     took_anchor: bool,
 }
@@ -923,6 +936,11 @@ impl CampaignDriver {
         let anchor = Vec3::from_array(terrain.anchor().position) + Vec3::Y;
         let core = terrain.core_position(crosswinds_sim::Team::Gale)
             + Vec3::Y * crosswinds_sim::CORE_RADIUS;
+        let core_entry = terrain
+            .lane_route(terrain.lanes.len() / 2, crosswinds_sim::Team::Gale)
+            .nth(1)
+            .expect("the middle lane enters the Gale court");
+        let core_approach = core + (core_entry - core).with_y(0.0).normalize() * 4.0;
         let defense: Vec<_> = terrain
             .towers
             .iter()
@@ -944,6 +962,7 @@ impl CampaignDriver {
             navigators: std::array::from_fn(|_| crosswinds_sim::Navigator::default()),
             anchor,
             core,
+            core_approach,
             defense,
             took_anchor: false,
         }
@@ -996,7 +1015,7 @@ impl CampaignDriver {
                     a.distance_squared(position)
                         .total_cmp(&b.distance_squared(position))
                 });
-            destination = tower.unwrap_or(self.core).with_y(position.y);
+            destination = tower.unwrap_or(self.core_approach).with_y(position.y);
             let attack = tower.unwrap_or(self.core);
             if tower.is_some() {
                 let ray = attack - position;

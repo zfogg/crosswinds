@@ -1,9 +1,10 @@
 use glam::Vec3;
 
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HERO_CAPSULE_RADIUS, HeroInstanceId,
-    HeroState, SimEvent, Terrain, combat_body::Hurtbox, modes::arena::Barge,
-    terrain::cast_fraction,
+    AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant,
+    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, SimEvent, Terrain, Tower,
+    collision::GroundedBody, combat_body::Hurtbox, locomotion::BodyInteraction,
+    modes::arena::Barge, terrain::cast_fraction,
 };
 use parry3d::shape::Ball;
 
@@ -46,6 +47,8 @@ impl Shockwave {
         bridge_open: bool,
         heroes: &mut [&mut HeroState],
         minions: &mut [crate::Minion],
+        towers: &[Tower],
+        walls: &[crate::PushableWall],
         barge: Option<&mut Barge>,
         events: &mut Vec<SimEvent>,
     ) {
@@ -64,15 +67,39 @@ impl Shockwave {
             let direction = (position - self.origin).with_y(0.0).normalize_or_zero();
             direction * (1.65 * self.power)
         };
-        for hero in heroes {
+        let fixed = towers.iter().filter_map(Tower::collision_footprint).chain(
+            walls
+                .iter()
+                .filter_map(HorizontalCollider::collision_footprint),
+        );
+        for index in 0..heroes.len() {
+            let (before, tail) = heroes.split_at_mut(index);
+            let (hero, after) = tail.split_first_mut().expect("active seat");
             if !hero.is_alive()
                 || self.hit_heroes.contains(&hero.instance)
                 || !can_reach(hero.hurtbox())
             {
                 continue;
             }
-            hero.position =
-                map.move_capsule(hero.position, knockback(hero.position), false, bridge_open);
+            let blockers = before
+                .iter()
+                .chain(after.iter())
+                .filter_map(|hero| hero.collision_footprint())
+                .chain(
+                    minions
+                        .iter()
+                        .filter_map(crate::Minion::collision_footprint),
+                )
+                .chain(fixed.clone());
+            hero.position = map.move_with_bodies(
+                CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
+                knockback(hero.position),
+                false,
+                bridge_open,
+                GroundedBody::Hero,
+                BodyInteraction::Block,
+                blockers,
+            );
             hero.receive_hit(self.caster, 90.0 * self.power, events);
             self.hit_heroes.push(hero.instance);
             events.push(AttackResolution::event(
@@ -81,10 +108,26 @@ impl Shockwave {
                 hero.position,
             ));
         }
-        for unit in minions {
+        for index in 0..minions.len() {
+            let (before, tail) = minions.split_at_mut(index);
+            let (unit, after) = tail.split_first_mut().expect("active minion");
             if unit.is_alive() && !self.hit_minions.contains(&unit.id) && can_reach(unit.hurtbox())
             {
-                unit.position = map.move_minion(unit.position, knockback(unit.position), false);
+                let blockers = before
+                    .iter()
+                    .chain(after.iter())
+                    .filter_map(crate::Minion::collision_footprint)
+                    .chain(heroes.iter().filter_map(|hero| hero.collision_footprint()))
+                    .chain(fixed.clone());
+                unit.position = map.move_with_bodies(
+                    CollisionFootprint::minion(unit.position),
+                    knockback(unit.position),
+                    false,
+                    false,
+                    GroundedBody::Minion,
+                    BodyInteraction::Block,
+                    blockers,
+                );
                 unit.receive_hit(self.caster, 90.0 * self.power, events);
                 self.hit_minions.push(unit.id);
                 events.push(AttackResolution::event(
@@ -117,14 +160,14 @@ pub(crate) fn clear(map: &Terrain, from: Vec3, to: Vec3) -> bool {
 
 pub(crate) fn charge_hits(map: &Terrain, from: Vec3, to: Vec3, target: Hurtbox) -> bool {
     let delta = to - from;
-    if delta.length_squared() < 0.001 {
+    if (target.position.y - from.y).abs() > 1.2 {
         return false;
     }
     let contact = cast_fraction(
         from,
-        delta,
+        delta.with_y(0.0),
         &Ball::new(HERO_CAPSULE_RADIUS),
-        target.position,
+        target.position.with_y(from.y),
         &Ball::new(target.radius),
     );
     contact.is_some_and(|phase| clear(map, from + delta * phase, target.position))
@@ -164,6 +207,8 @@ mod tests {
             false,
             &mut [&mut game.enemy],
             &mut game.waves.units,
+            &[],
+            &[],
             None,
             &mut game.events,
         );
