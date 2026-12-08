@@ -110,7 +110,8 @@ async function match() {
       add(article, 'h3', clock(opening.opened) + ' · ' + opening.team + ' opened the bridge');
       const events = opening.crossings.map((crossing, index) => ({
         ...crossing, text: crossing.team + (index === 0 ? ' crossed first' : ' completed its first crossing') +
-          (opening.closed != null && crossing.tick >= opening.closed ? ' after closing' : ''),
+          (opening.closed != null && (crossing.tick > opening.closed ||
+            (crossing.tick === opening.closed && crossing.ordinal > (opening.closed_ordinal ?? 0))) ? ' after closing' : ''),
       })).concat(opening.towers.map((tower) => ({
         ...tower, text: tower.team + ' lost its ' + tower.lane + ' ' + tower.line + ' tower',
       })));

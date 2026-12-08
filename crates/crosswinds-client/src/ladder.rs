@@ -5,6 +5,7 @@ use std::{
 
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
+    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
     ui_widgets::Button,
@@ -30,9 +31,11 @@ impl Plugin for CampaignLadder {
             .add_systems(OnExit(Screen::Leaderboard(true)), clear)
             .add_systems(
                 Update,
-                (controls, collect, render, update_search).chain().run_if(
-                    |screen: Res<State<Screen>>| matches!(screen.get(), Screen::Leaderboard(_)),
-                ),
+                (controls, collect, render, update_search, update_buttons)
+                    .chain()
+                    .run_if(|screen: Res<State<Screen>>| {
+                        matches!(screen.get(), Screen::Leaderboard(_))
+                    }),
             )
             .add_systems(
                 Update,
@@ -401,6 +404,7 @@ fn render(
                         }
                         row.spawn((
                             Button,
+                            Hovered::default(),
                             Control::Edit,
                             button_node(),
                             BackgroundColor(style::SURFACE),
@@ -532,11 +536,23 @@ fn button(panel: &mut ChildSpawnerCommands, control: Control, text: &str) {
     panel
         .spawn((
             Button,
+            Hovered::default(),
             control,
             button_node(),
             BackgroundColor(style::SURFACE),
         ))
         .with_child((Text::new(text), style::text(16.0), TextColor(style::CREAM)));
+}
+
+fn update_buttons(
+    mut buttons: Query<(&Hovered, Option<&Pressed>, &mut BackgroundColor), With<Control>>,
+) {
+    for (hovered, pressed, mut color) in &mut buttons {
+        color.set_if_neq(BackgroundColor(style::control_color(
+            false,
+            hovered.get() || pressed.is_some(),
+        )));
+    }
 }
 
 fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>) {
@@ -587,11 +603,26 @@ fn result_label(
                     || "Campaign result published".into(),
                     |(after, before)| format!("Campaign score {:+} · {after}", after - before),
                 );
-            let lead = bridge_lines(game)
-                .into_iter()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join("\n");
+            let lead = game
+                .bridge_story
+                .as_ref()
+                .and_then(|story| story.iter().find(|opening| !opening.crossings.is_empty()))
+                .map_or_else(
+                    || {
+                        bridge_lines(game)
+                            .into_iter()
+                            .take(2)
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    },
+                    |opening| {
+                        format!(
+                            "{:?} opened the bridge\n{}",
+                            opening.team,
+                            crossing_description(opening, 0)
+                        )
+                    },
+                );
             format!("{delta}\n{lead}")
         }
         Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
@@ -600,6 +631,23 @@ fn result_label(
     for mut label in &mut labels {
         label.set_if_neq(Text::new(text.clone()));
     }
+}
+
+fn crossing_description(
+    opening: &crosswinds_protocol::campaign_result::BridgeOpening,
+    index: usize,
+) -> String {
+    let crossing = &opening.crossings[index];
+    let action = if index == 0 {
+        "crossed first"
+    } else {
+        "completed its first crossing"
+    };
+    let after_close = opening.closed.is_some_and(|tick| {
+        (crossing.tick, crossing.ordinal) > (tick, opening.closed_ordinal.unwrap_or(0))
+    });
+    let timing = if after_close { " after closing" } else { "" };
+    format!("{:?} {action}{timing}", crossing.team)
 }
 
 fn bridge_lines(game: &PublicMatch) -> Vec<String> {
@@ -622,20 +670,10 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
         ));
         let mut events = Vec::new();
         for (index, crossing) in opening.crossings.iter().enumerate() {
-            let action = if index == 0 {
-                "crossed first"
-            } else {
-                "completed its first crossing"
-            };
-            let timing = if opening.closed.is_some_and(|closed| crossing.tick >= closed) {
-                " after closing"
-            } else {
-                ""
-            };
             events.push((
                 crossing.tick,
                 i32::from(crossing.ordinal),
-                format!("{:?} {action}{timing}", crossing.team),
+                crossing_description(opening, index),
             ));
         }
         for tower in &opening.towers {
@@ -666,4 +704,73 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosswinds_protocol::{
+        Team,
+        campaign_result::{BridgeCrossing, BridgeOpening, BridgeTowerFall, MatchSummary},
+    };
+
+    #[test]
+    fn search_encodes_handles_and_unicode_without_changing_query_parameters() {
+        assert_eq!(
+            encode_query("Tide Finch#000042&β"),
+            "Tide%20Finch%23000042%26%CE%B2",
+        );
+    }
+
+    #[test]
+    fn bridge_story_orders_same_tick_events_and_keeps_empty_openings_visible() {
+        let result = PublicMatch {
+            summary: MatchSummary {
+                match_id: String::new(),
+                winner: Team::Gale,
+                season: Some(20264),
+                recorded_at: String::new(),
+            },
+            seats: Vec::new(),
+            bridge_story: Some(vec![
+                BridgeOpening {
+                    team: Team::Tide,
+                    opened: 600,
+                    closed: Some(720),
+                    closed_ordinal: Some(1),
+                    crossings: vec![BridgeCrossing {
+                        team: Team::Gale,
+                        tick: 720,
+                        ordinal: 2,
+                    }],
+                    towers: vec![BridgeTowerFall {
+                        team: Team::Tide,
+                        lane: "Low Docks".into(),
+                        line: "outer".into(),
+                        tick: 720,
+                        ordinal: 0,
+                    }],
+                },
+                BridgeOpening {
+                    team: Team::Gale,
+                    opened: 1200,
+                    closed: None,
+                    closed_ordinal: None,
+                    crossings: Vec::new(),
+                    towers: Vec::new(),
+                },
+            ]),
+        };
+        assert_eq!(
+            bridge_lines(&result),
+            [
+                "0:10 · Tide opened the bridge",
+                "0:12 · Tide lost its Low Docks outer tower",
+                "0:12 · The bridge closed",
+                "0:12 · Gale crossed first after closing",
+                "0:20 · Gale opened the bridge",
+                "Neither team completed a crossing.",
+            ]
+        );
+    }
 }
