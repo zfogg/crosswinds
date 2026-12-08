@@ -9,7 +9,13 @@ use crosswinds_sim::{
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
-use crate::{lobby::SEAT_COUNT, replication};
+use gotel::opentelemetry::Context;
+
+use crate::{
+    lobby::SEAT_COUNT,
+    play_telemetry::{self, ScriptRun},
+    replication,
+};
 
 const EVENT_HISTORY: ServerTick = 12;
 
@@ -19,6 +25,8 @@ pub(crate) struct LiveRound {
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<MatchEvent>,
     script: Option<(PlayerId, ScriptBatch)>,
+    script_run: Option<ScriptRun>,
+    pub trace_parent: Context,
     pub script_rate: f64,
     pub script_feedback: Vec<(PlayerId, String, ScriptExit)>,
     pending_casts: [Option<u32>; SEAT_COUNT],
@@ -38,6 +46,8 @@ impl LiveRound {
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
             script: None,
+            script_run: None,
+            trace_parent: Context::new(),
             script_rate: 1.0,
             script_feedback: Vec::new(),
         }
@@ -49,13 +59,24 @@ impl LiveRound {
         sources: &[(i8, String)],
         viewport: [u16; 2],
     ) -> Result<(), String> {
+        let run = ScriptRun::new("server", &self.trace_parent);
         if !cfg!(debug_assertions) {
+            run.stop("rejected", "debug_build_required");
             return Err("Online scripts require a debug server".into());
         }
         if self.script.is_some() {
+            run.stop("rejected", "already_running");
             return Err("This match already has a running script batch".into());
         }
-        let batch = ScriptBatch::compile(&self.sim, player.into(), sources, viewport, true)?;
+        let batch = match ScriptBatch::compile(&self.sim, player.into(), sources, viewport, true) {
+            Ok(batch) => batch,
+            Err(error) => {
+                run.fail("script.compile");
+                return Err(error);
+            }
+        };
+        run.started();
+        self.script_run = Some(run);
         self.script = Some((player, batch));
         Ok(())
     }
@@ -72,7 +93,10 @@ impl LiveRound {
         })
     }
 
-    pub fn end_script(&mut self, message: String, apply_exit: bool) {
+    pub fn end_script(&mut self, message: String, apply_exit: bool, reason: &'static str) {
+        if let Some(run) = self.script_run.take() {
+            run.stop("cancelled", reason);
+        }
         if let Some((owner, batch)) = self.script.take() {
             let exit = if apply_exit {
                 batch.requested_exit()
@@ -102,11 +126,19 @@ impl LiveRound {
                 self.script_rate = rate;
             }
             commands.extend(step.commands);
+            if !step.errors.is_empty()
+                && let Some(run) = &mut self.script_run
+            {
+                run.report_failure("script.execution");
+            }
             for error in step.errors {
                 self.script_feedback
                     .push((submitter, error, ScriptExit::None));
             }
             if step.finished {
+                if let Some(run) = self.script_run.take() {
+                    run.complete();
+                }
                 self.script_rate = 1.0;
                 self.script_feedback
                     .push((submitter, "Server script finished".into(), step.exit));
@@ -164,6 +196,7 @@ impl LiveRound {
         });
         let mut effects = Vec::new();
         for event in &self.sim.events {
+            play_telemetry::objective(event, self.sim.time, || self.trace_parent.clone());
             match *event {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick

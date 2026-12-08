@@ -16,5 +16,36 @@ services:
       timeout: 2s
       retries: 30
 
+  spaniel:
+    image: ghcr.io/zfogg/spaniel@sha256:5584ead83c9f28d84c5313e4680af184ca64d15ac16fdacdb573d719de85395d
+    profiles: [observability]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      # Spaniel canonicalizes SQL on load. Stage writable copies away from the host bind mounts.
+      - |
+        cp -R /etc/spaniel/dashboards /etc/spaniel/alerts /run/crosswinds-spaniel/
+        exec /usr/local/bin/spaniel --db-path /data/spaniel.duckdb --no-browser \
+          --public-url http://127.0.0.1:28086 \
+          --dashboards-dir /run/crosswinds-spaniel/dashboards \
+          --alerts-dir /run/crosswinds-spaniel/alerts
+    environment:
+      SPANIEL_OTLP_GRPC_PORT: "0"
+      SPANIEL_OTLP_HTTP_URL: http://127.0.0.1:28087
+    ports:
+      - "127.0.0.1:28086:8080"
+      - "127.0.0.1:28087:4318"
+    volumes:
+      - spaniel-data:/data
+      - ./dev/spaniel/dashboards:/etc/spaniel/dashboards:ro
+      - ./dev/spaniel/alerts:/etc/spaniel/alerts:ro
+    tmpfs:
+      - /run/crosswinds-spaniel:mode=1777
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
 volumes:
   postgres-data:
+  spaniel-data:

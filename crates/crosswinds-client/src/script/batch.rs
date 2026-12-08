@@ -70,6 +70,7 @@ impl Plugin for LocalScriptPlugin {
         app.insert_resource(LocalScripts {
             pending: Some(self.0.clone()),
             batch: None,
+            run: None,
             speed: Speed::default(),
             failure: None,
             suspended_bots: Vec::new(),
@@ -82,6 +83,7 @@ impl Plugin for LocalScriptPlugin {
 pub(crate) struct LocalScripts {
     pending: Option<Sources>,
     batch: Option<ScriptBatch>,
+    run: Option<crate::play_telemetry::ScriptRun>,
     pub speed: Speed,
     pub failure: Option<String>,
     suspended_bots: Vec<HeroInstanceId>,
@@ -98,14 +100,23 @@ fn start(
 ) {
     let Some(sources) = scripts.pending.take() else {
         scripts.batch = None;
+        if let Some(run) = scripts.run.take() {
+            run.stop("cancelled", "returned_to_title");
+        }
         scripts.suspended_bots.clear();
         scripts.speed = Speed::default();
         return;
     };
+    let run = crate::play_telemetry::ScriptRun::new(
+        "client_batch",
+        &gotel::opentelemetry::Context::current(),
+    );
     let new_game = MatchState::squad_practice(HeroId::Sable);
     let viewport = crate::net::script_viewport(window.single().ok());
     match ScriptBatch::compile(&new_game, new_game.hero.instance, &sources, viewport, false) {
         Ok(batch) => {
+            run.started();
+            scripts.run = Some(run);
             scripts.batch = Some(batch);
             *previous = positions(&new_game);
             *look = ShoulderLook::for_spawn(new_game.hero.facing.to_array());
@@ -113,6 +124,7 @@ fn start(
             screen.set(Screen::Playing);
         }
         Err(error) => {
+            run.fail("script.compile");
             error!("{error}");
             scripts.failure = Some(error);
             exit.write(AppExit::error());
@@ -121,6 +133,12 @@ fn start(
 }
 
 impl LocalScripts {
+    pub(super) fn fail_telemetry(&mut self, reason: &'static str) {
+        if let Some(run) = self.run.take() {
+            run.fail(reason);
+        }
+    }
+
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some() || self.batch.is_some()
     }
@@ -176,6 +194,9 @@ impl LocalScripts {
         }
         input.pending.clear();
         if !step.errors.is_empty() {
+            if let Some(run) = &mut self.run {
+                run.report_failure("script.execution");
+            }
             for error in &step.errors {
                 error!("{error}");
             }
@@ -187,6 +208,9 @@ impl LocalScripts {
             captures.request_from_script();
         }
         if step.finished {
+            if let Some(run) = self.run.take() {
+                run.complete();
+            }
             self.batch = None;
             self.speed = Speed::default();
             return Some(step.exit);
@@ -194,6 +218,9 @@ impl LocalScripts {
         game.step_campaign(step.commands);
         if game.outcome != MatchOutcome::InProgress {
             let disposition = batch.requested_exit();
+            if let Some(run) = self.run.take() {
+                run.stop("cancelled", "match_finished");
+            }
             for actor in self.suspended_bots.drain(..) {
                 game.give_control_to_bot(actor);
             }

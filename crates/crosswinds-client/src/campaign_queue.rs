@@ -380,7 +380,7 @@ fn update(
             }
         }
     }
-    if let Some(result) = queue.connection.as_mut().and_then(Connection::receive) {
+    if let Some((result, parent)) = queue.connection.as_mut().and_then(Connection::receive) {
         match result {
             Ok(status) => {
                 if queue.finished_assignment.is_some()
@@ -395,6 +395,19 @@ fn update(
                 {
                     queue.leaving_assignment = None;
                     queue.error = None;
+                }
+                let before = crate::campaign_api::queue_state(&queue.status);
+                let after = crate::campaign_api::queue_state(&status);
+                if before != after {
+                    let transition = gotel::process::Span::at(
+                        "queue.state_changed",
+                        gotel::opentelemetry::trace::SpanKind::Internal,
+                        &parent,
+                        std::time::SystemTime::now(),
+                    );
+                    transition.attribute("queue.previous_state", before);
+                    transition.attribute("queue.state", after);
+                    transition.finish("observed", None);
                 }
                 queue.known = true;
                 queue.status = status;
@@ -430,8 +443,9 @@ fn update(
             ..
         } = std::mem::take(&mut queue.status)
     {
-        queue.assignment = Some(match_id);
+        queue.assignment = Some(match_id.clone());
         online.assign(
+            match_id,
             invitation,
             format!("{} assigned. Connecting...", role_name(Some(role), "Role")),
         );
@@ -521,7 +535,10 @@ fn controls(
             queue.requeue = false;
             next.set(Screen::Title);
         }
-        QueueControl::PrivateRoom => next.set(Screen::OnlineRoom),
+        QueueControl::PrivateRoom => {
+            crate::menu::mode_selected("private_room", "menu");
+            next.set(Screen::OnlineRoom);
+        }
         QueueControl::Account => {
             identity.opened = true;
             identity.notice.clear();

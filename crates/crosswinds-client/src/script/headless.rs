@@ -57,7 +57,16 @@ fn run_app(mut app: App) -> Result<MatchState, String> {
                 .0);
         }
     }
-    let input = app.world().resource::<ScriptInput>();
+    if let Some(mut batch) = app
+        .world_mut()
+        .get_resource_mut::<super::batch::LocalScripts>()
+    {
+        batch.fail_telemetry("script.headless_timeout");
+    }
+    let mut input = app.world_mut().resource_mut::<ScriptInput>();
+    if let Some(run) = input.run.take() {
+        run.fail("script.headless_timeout");
+    }
     Err(format!(
         "Script line {} exceeded the headless simulation limit",
         input.current.line

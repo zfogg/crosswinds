@@ -1,0 +1,18 @@
+version: 1
+id: 5cc00f3a-d9ea-47c2-81e2-b3df0f866e85
+name: Crosswinds room provisioning failed
+query: |
+  SELECT count(*) AS value
+  FROM telemetry_spans
+  WHERE service_name = 'crosswinds-matchmaker'
+    AND name IN ('room.provision')
+    AND status_code = 2
+    AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 0
+pending_for: 15s
+cooldown: 5m
+severity: warning
+pushover_enabled: false
