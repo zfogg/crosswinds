@@ -1,0 +1,19 @@
+version: 1
+id: c46beeab-9969-4e64-9606-8acc30e71c91
+name: Crosswinds client FPS drops below target
+query: |
+  SELECT count(*) AS value
+  FROM telemetry_spans
+  WHERE service_name = 'crosswinds-client'
+    AND name = 'client.fps_below_target'
+    AND status_code = 2
+    AND start_ns > epoch_ns(current_timestamp) - 90000000000
+    AND start_ns <= epoch_ns(current_timestamp)
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 0
+pending_for: 0s
+cooldown: 5m
+severity: warning
+pushover_enabled: false
