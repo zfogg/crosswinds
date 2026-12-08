@@ -240,7 +240,8 @@ fn bellring_support_is_circular_and_crossing_the_flank_needs_no_bridge() {
     let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
     let map = game.terrain();
     let rim = map.arena_site().unwrap().floor_radius;
-    for heading in [Vec3::X, Vec3::Z, Vec3::new(0.36, 0.0, 1.0).normalize()] {
+    // The shallow angle clears the team spawn footprint on the horizontal axis.
+    for heading in [Vec3::new(1.0, 0.0, 0.1), Vec3::Z, Vec3::new(0.36, 0.0, 1.0)] {
         let stop = map.predict_hero_movement(Vec3::Y, heading, 20.0, 1.0, false);
         let expected = rim - crosswinds_sim::HERO_CAPSULE_RADIUS;
         assert!(

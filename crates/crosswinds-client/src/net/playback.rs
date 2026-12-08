@@ -90,10 +90,14 @@ impl Playback {
         })
     }
 
-    pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) {
+    pub(super) fn last_received(&self) -> f64 {
+        self.received
+    }
+
+    pub(super) fn push(&mut self, snapshot: Snapshot, received: f64) -> bool {
         let newest = self.snapshots.back().expect("baseline");
         if snapshot.match_id != self.id || snapshot.tick <= newest.tick {
-            return;
+            return false;
         }
         let rate_changed = snapshot.simulation_rate != newest.simulation_rate;
         let control_changed =
@@ -138,6 +142,7 @@ impl Playback {
         while self.snapshots.len() > 12 {
             self.snapshots.pop_front();
         }
+        true
     }
 
     fn estimated_server_tick(&self, now: f64) -> f64 {

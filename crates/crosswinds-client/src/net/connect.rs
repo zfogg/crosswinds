@@ -1,3 +1,5 @@
+use gotel::process::Span as Operation;
+
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -43,6 +45,12 @@ pub(crate) struct Online {
     next_attempt: Option<Duration>,
     initial_launch: bool,
     leaving: bool,
+    room_id: Option<String>,
+    connection_span: Option<Operation>,
+    reconnect_span: Option<Operation>,
+    load_span: Option<Operation>,
+    baseline_span: Option<Operation>,
+    telemetry: Option<super::telemetry::ClientMetrics>,
 }
 
 struct Rejoin {
@@ -77,6 +85,12 @@ impl Online {
             next_attempt: None,
             initial_launch,
             leaving: false,
+            room_id: None,
+            connection_span: None,
+            reconnect_span: None,
+            load_span: None,
+            baseline_span: None,
+            telemetry: super::telemetry::ClientMetrics::new(),
         }
     }
 
@@ -108,13 +122,24 @@ impl Online {
         Ok(())
     }
 
-    pub(crate) fn assign(&mut self, invitation: Vec<u8>, status: String) {
+    pub(crate) fn assign(&mut self, room_id: String, invitation: Vec<u8>, status: String) {
+        self.room_id = uuid::Uuid::parse_str(&room_id)
+            .ok()
+            .map(|id| id.to_string());
         self.managed = true;
         self.managed_invite = Some(invitation);
         self.status = status;
     }
 
     pub(crate) fn leave(&mut self) {
+        self.room_id = None;
+        self.connection_span = None;
+        self.reconnect_span = None;
+        self.load_span = None;
+        self.baseline_span = None;
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.reset();
+        }
         self.managed = false;
         self.managed_invite = None;
         self.leaving = true;
@@ -133,10 +158,31 @@ impl Online {
         self.status.clear();
     }
 
+    fn operation(&self, name: &'static str) -> Operation {
+        let operation = Operation::start(name);
+        if let Some(room) = &self.room_id {
+            operation.attribute("room.id", room.clone());
+        }
+        operation
+    }
+
+    fn fail_connection(&mut self, reason: &'static str) {
+        for operation in [self.connection_span.take(), self.reconnect_span.take()]
+            .into_iter()
+            .flatten()
+        {
+            operation.finish("failed", Some(reason));
+        }
+    }
+
     fn update_roster(&mut self, roster: RoomRoster, screen: Screen) -> bool {
         let mut return_to_room = false;
         if roster.phase == RoomPhase::ReadyUp {
             let was_loading = self.loading.take().is_some();
+            if let Some(load) = self.load_span.take() {
+                load.finish("abandoned", None);
+            }
+            self.baseline_span = None;
             let had_round = self.round.take().is_some();
             self.acked_load = None;
             return_to_room = had_round || screen == Screen::OnlineLoading;
@@ -252,6 +298,10 @@ pub(super) fn connect(
         return;
     };
     online.started = time.elapsed();
+    online.connection_span = Some(online.operation("client.connect"));
+    if online.rejoin.is_some() {
+        online.reconnect_span = Some(online.operation("client.reconnect"));
+    }
     online.hello_sent = false;
     online.status = if online.rejoin.is_some() {
         "Reconnecting...".into()
@@ -298,6 +348,7 @@ pub(super) fn exchange(
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
             commands.entity(entity).despawn();
             online.link = None;
+            online.fail_connection("connection.timeout");
             online.status = "Connection lost. Reconnecting...".into();
             if online.rejoin.is_some() || online.joining_ticket.is_some() {
                 online.next_attempt = Some(time.elapsed() + Duration::from_secs(1));
@@ -347,8 +398,19 @@ pub(super) fn exchange(
                 online.joining_ticket = None;
                 send.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(reconnect));
                 online.status = "Connected".into();
+                if let Some(connection) = online.connection_span.take() {
+                    let _context = connection.context().attach();
+                    info!(target: "campaign_telemetry", outcome = "connected", "Campaign join confirmed");
+                    connection.finish("connected", None);
+                }
+                if online.round.is_none()
+                    && let Some(reconnect) = online.reconnect_span.take()
+                {
+                    reconnect.finish("room_restored", None);
+                }
             }
             ServerRoomMessage::Incompatible(reason) => {
+                online.fail_connection("connection.incompatible");
                 commands.trigger(Disconnect { entity });
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
@@ -358,6 +420,7 @@ pub(super) fn exchange(
                     format!("The invitation is for a different Crosswinds build. {reason:?}");
             }
             ServerRoomMessage::JoinDenied => {
+                online.fail_connection("connection.denied");
                 commands.trigger(Disconnect { entity });
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
@@ -399,6 +462,10 @@ pub(super) fn exchange(
                 if !rules.is_valid() {
                     online.status = "The server sent an invalid mode or map.".into();
                     continue;
+                }
+                if online.loading != Some(match_id) {
+                    online.load_span = Some(online.operation("client.load"));
+                    online.baseline_span = Some(online.operation("client.first_baseline"));
                 }
                 online.loading = Some(match_id);
                 online.acked_load = None;
@@ -445,6 +512,9 @@ pub(super) fn exchange(
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
             *view.2 = positions(&view.0.0);
             online.round = Some(round);
+            if let Some(baseline) = online.baseline_span.take() {
+                baseline.finish("usable", None);
+            }
             let at_results = online
                 .roster
                 .as_ref()
@@ -458,9 +528,37 @@ pub(super) fn exchange(
             *view.2 = positions(&view.0.0);
         }
     }
-    for snapshot in snapshots.iter_mut().flat_map(|receiver| receiver.receive()) {
-        if let Some(round) = &mut online.round {
-            round.push(snapshot, time.elapsed_secs_f64());
+    {
+        let Online {
+            round, telemetry, ..
+        } = &mut *online;
+        let now = time.elapsed_secs_f64();
+        for snapshot in snapshots.iter_mut().flat_map(|receiver| receiver.receive()) {
+            if let Some(round) = round.as_mut() {
+                let previous = round.last_received();
+                let accepted = round.push(snapshot, now);
+                if let Some(telemetry) = telemetry.as_mut() {
+                    telemetry.snapshot(accepted.then_some((now - previous).max(0.0) * 1000.0));
+                }
+            }
+        }
+    }
+    {
+        let Online {
+            round,
+            telemetry,
+            room_id,
+            ..
+        } = &mut *online;
+        if let Some(telemetry) = telemetry {
+            if *screen.get() == Screen::Playing
+                && let Some(round) = round
+            {
+                let age = (time.elapsed_secs_f64() - round.last_received()).max(0.0) * 1000.0;
+                telemetry.frame(time.elapsed(), time.delta(), age, room_id.as_deref());
+            } else {
+                telemetry.reset();
+            }
         }
     }
     let Some(phase) = online.roster.as_ref().map(|roster| roster.phase) else {
@@ -491,9 +589,18 @@ pub(super) fn exchange(
             online.acked_load = Some(match_id);
             send.send::<RoomChannel>(ClientRoomMessage::Loaded(match_id));
             online.status = "Waiting for the other players...".into();
+            if let Some(load) = online.load_span.take() {
+                load.finish("assets_ready", None);
+            }
         }
         RoomPhase::Scheduled { .. } => online.status = "Starting Campaign...".into(),
         RoomPhase::Playing { .. } if connected => {
+            if let Some(load) = online.load_span.take() {
+                load.finish("assets_ready", None);
+            }
+            if let Some(reconnect) = online.reconnect_span.take() {
+                reconnect.finish("play_restored", None);
+            }
             next.set(Screen::Playing);
         }
         _ => {}

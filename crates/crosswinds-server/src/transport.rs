@@ -9,6 +9,11 @@ use crosswinds_protocol::{
     ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+    propagation::TraceHeaders,
+};
 use lightyear::{
     netcode::{Key, try_generate_key},
     prelude::server::{NetcodeConfig, NetcodeServer, ServerPlugins, ServerUdpIo, Start},
@@ -59,6 +64,11 @@ struct Room {
     metrics: Option<super::metrics::CampaignMetrics>,
     managed: bool,
     arena_tickets: Option<NonZeroU16>,
+    telemetry: Option<super::metrics::RoomMetrics>,
+    trace_parent: Context,
+    room_id: Option<String>,
+    load: Option<Operation>,
+    play: Option<Operation>,
 }
 
 type Connections<'w, 's> = Query<
@@ -81,9 +91,67 @@ fn fresh_key() -> io::Result<Key> {
 }
 
 pub fn serve(config: Config) -> io::Result<()> {
+    let (parent, room_id) = room_context();
+    let startup = room_operation(&parent, room_id.as_deref(), "room.start");
+    let result = prepare_room(config, parent, room_id);
+    match result {
+        Ok(mut app) => {
+            {
+                let _context = startup.context().attach();
+                bevy_log::info!(target: "campaign_telemetry", outcome = "ready", "Campaign room ready");
+            }
+            let running = startup.context();
+            startup.finish("ready", None);
+            app.run();
+            Operation::at(
+                "room.stop",
+                SpanKind::Internal,
+                &running,
+                std::time::SystemTime::now(),
+            )
+            .finish("stopped", None);
+            Ok(())
+        }
+        Err(error) => {
+            startup.finish("failed", Some("room.start"));
+            Err(error)
+        }
+    }
+}
+
+fn room_context() -> (Context, Option<String>) {
+    let mut headers = TraceHeaders::default();
+    for (key, env) in [
+        ("traceparent", "CROSSWINDS_ROOM_TRACEPARENT"),
+        ("tracestate", "CROSSWINDS_ROOM_TRACESTATE"),
+    ] {
+        if let Ok(value) = std::env::var(env) {
+            headers.insert(key, value);
+        }
+    }
+    (headers.context(), std::env::var("CROSSWINDS_ROOM_ID").ok())
+}
+
+fn room_operation(parent: &Context, id: Option<&str>, name: &'static str) -> Operation {
+    let operation = Operation::at(
+        name,
+        SpanKind::Internal,
+        parent,
+        std::time::SystemTime::now(),
+    );
+    if let Some(id) = id {
+        operation.attribute("room.id", id.to_owned());
+    }
+    operation
+}
+
+fn prepare_room(config: Config, parent: Context, room_id: Option<String>) -> io::Result<App> {
     let key = fresh_key()?;
     let (mut app, bound) = build_room(&config, key)?;
-    let public = app.world().resource::<Room>().public;
+    let mut room = app.world_mut().resource_mut::<Room>();
+    room.trace_parent = parent;
+    room.room_id = room_id;
+    let public = room.public;
     fs::create_dir(&config.invites)?;
     for i in 0..SEAT_COUNT {
         let path = config.invites.join(format!("seat-{:02}.token", i + 1));
@@ -120,8 +188,7 @@ pub fn serve(config: Config) -> io::Result<()> {
         });
         app.add_systems(Update, managed_room);
     }
-    app.run();
-    Ok(())
+    Ok(app)
 }
 
 fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
@@ -145,7 +212,15 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
     let profiles = read_profiles(config.managed_room.as_deref())?;
     let mut app = App::new();
-    app.add_plugins(bevy_log::LogPlugin::default());
+    app.add_plugins(bevy_log::LogPlugin {
+        custom_layer: |_| {
+            let app = gotel::process::application()?;
+            Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
+                event.target() == "campaign_telemetry"
+            })))
+        },
+        ..Default::default()
+    });
     app.add_plugins((
         TimePlugin,
         ScheduleRunnerPlugin::run_loop(tick_duration / 4),
@@ -167,6 +242,11 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         snapshot_hz: config.snapshot_hz,
         managed: config.managed_room.is_some(),
         arena_tickets: config.room.arena_tickets,
+        telemetry: super::metrics::RoomMetrics::new(config.managed_room.is_some()),
+        trace_parent: Context::new(),
+        room_id: None,
+        load: None,
+        play: None,
         metrics: config
             .profile
             .then(super::metrics::CampaignMetrics::default),
@@ -174,7 +254,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     .add_systems(First, configure_rate.before(TimeSystems))
     .add_systems(Update, receive)
     .add_systems(FixedUpdate, tick_room);
-    if config.profile {
+    if config.profile || gotel::process::application().is_some() {
         app.add_systems(
             PreUpdate,
             measure_receive
@@ -259,6 +339,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
                     continue;
                 }
+                if reconnect {
+                    room.operation("room.reconnect").finish("accepted", None);
+                }
                 let session = &mut room.sessions[slot];
                 session.connection = Some(entity);
                 let next = session.reconnect.offer(proof, next);
@@ -310,6 +393,8 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                             .start_script(player, &scripts, viewport)
                             .map_or_else(|error| error, |()| "Server script started".into())
                     } else {
+                        crate::play_telemetry::ScriptRun::new("server", &room.trace_parent)
+                            .stop("rejected", "round_not_playing");
                         "Join a live match before sending a script".into()
                     };
                     sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
@@ -349,7 +434,11 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 {
                     continue;
                 }
-                let _ = room.sessions[slot].input.submit(match_id, now, input);
+                if let Err(error) = room.sessions[slot].input.submit(match_id, now, input)
+                    && let Some(telemetry) = &room.telemetry
+                {
+                    telemetry.reject(error);
+                }
             }
         }
     }
@@ -409,7 +498,7 @@ fn tick_room(
     mut fixed: ResMut<Time<Fixed>>,
     real: Res<Time<Real>>,
 ) {
-    let started = room.metrics.as_ref().map(|_| Instant::now());
+    let started = (room.metrics.is_some() || room.telemetry.is_some()).then(Instant::now);
     room.tick += 1;
     let now = room.tick;
     let rate = room.simulation_rate();
@@ -429,7 +518,11 @@ fn tick_room(
             if let Some(round) = &mut room.round
                 && round.script_owner() == Some(player)
             {
-                round.end_script("Script stopped when its player disconnected".into(), false);
+                round.end_script(
+                    "Script stopped when its player disconnected".into(),
+                    false,
+                    "player_disconnected",
+                );
             }
             transition = room.lobby.disconnect(player).or(transition);
             changed = true;
@@ -459,8 +552,12 @@ fn tick_room(
             }
         }
         if let Some(winner) = round.step(now, inputs) {
-            round.end_script("Script stopped at match end".into(), true);
+            round.end_script("Script stopped at match end".into(), true, "match_finished");
+            crate::play_telemetry::result(round.sim.outcome, round.sim.time, &round.trace_parent);
             finished = room.lobby.finish(winner);
+            if finished && let Some(play) = room.play.take() {
+                play.finish("completed", None);
+            }
             changed |= finished;
         }
     }
@@ -520,7 +617,17 @@ fn tick_room(
         // Deliver the final baseline before making Results actionable.
         broadcast(&room, &mut connections, [false; SEAT_COUNT], transition);
     }
+    let playing = matches!(room.lobby.roster().phase, RoomPhase::Playing { .. });
+    let parent = room.trace_parent.clone();
+    if let Some(telemetry) = &mut room.telemetry {
+        if playing && let Some(started) = started {
+            telemetry.record(started, new_rate, &parent);
+        } else {
+            telemetry.reset();
+        }
+    }
     if let Some(started) = started
+        && room.metrics.is_some()
         && let Some((id, minions)) = room
             .round
             .as_ref()
@@ -537,18 +644,21 @@ fn tick_room(
 }
 
 fn measure_receive(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
-    if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
+    if room.metrics.is_none() || !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
-    let mut packets = Vec::new();
     let mut received = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
             && let Ok(mut link) = links.get_mut(entity)
         {
-            packets.extend(link.recv.drain());
-            received[i] = packets.iter().map(|packet| packet.len()).sum();
-            for packet in packets.drain(..) {
+            // Rotate the available FIFO exactly once without reconditioning packets.
+            for _ in 0..link.recv.len() {
+                let packet = link
+                    .recv
+                    .pop()
+                    .expect("the receive buffer keeps its length");
+                received[i] += packet.len();
                 link.recv.push_raw(packet);
             }
         }
@@ -563,26 +673,34 @@ fn measure_send(mut room: ResMut<Room>, mut links: Query<&mut Link>) {
     if !matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         return;
     }
-    let mut packets = Vec::new();
     let mut sent = [0; SEAT_COUNT];
     for (i, session) in room.sessions.iter().enumerate() {
         if let Some(entity) = session.connection
             && let Ok(mut link) = links.get_mut(entity)
         {
-            packets.extend(link.send.drain());
-            sent[i] = packets.iter().map(|packet| packet.len()).sum();
-            for packet in packets.drain(..) {
+            // Rotate the FIFO exactly once to preserve send order and capacity.
+            for _ in 0..link.send.len() {
+                let packet = link.send.pop().expect("the send buffer keeps its length");
+                sent[i] += packet.len();
                 link.send.push(packet);
             }
         }
     }
-    let metrics = room.metrics.as_mut().expect("profiling enabled");
-    for (total, bytes) in metrics.outbound.iter_mut().zip(sent) {
-        *total += bytes;
+    if let Some(telemetry) = &mut room.telemetry {
+        telemetry.sent(sent);
+    }
+    if let Some(metrics) = &mut room.metrics {
+        for (total, bytes) in metrics.outbound.iter_mut().zip(sent) {
+            *total += bytes;
+        }
     }
 }
 
 impl Room {
+    fn operation(&self, name: &'static str) -> Operation {
+        room_operation(&self.trace_parent, self.room_id.as_deref(), name)
+    }
+
     fn simulation_rate(&self) -> f64 {
         self.round.as_ref().map_or(1.0, |round| round.script_rate)
     }
@@ -590,9 +708,33 @@ impl Room {
     fn apply_transition(&mut self, transition: Option<Transition>) {
         match transition {
             Some(Transition::Load(id)) => {
+                self.load = Some(self.operation("room.load"));
                 self.round = Some(LiveRound::new(id, self.lobby.roster(), self.arena_tickets));
             }
+            Some(Transition::Start(_)) => {
+                if let Some(load) = self.load.take() {
+                    load.finish("ready", None);
+                }
+                let play = self.operation("room.round");
+                let mode = if self.managed {
+                    "campaign"
+                } else {
+                    "private_room"
+                };
+                play.attribute("game.mode", mode);
+                let round = self.round.as_mut().expect("started round");
+                round.trace_parent = play.context();
+                let started =
+                    room_operation(&round.trace_parent, self.room_id.as_deref(), "game.started");
+                started.attribute("game.mode", mode);
+                started.finish("started", None);
+                self.play = Some(play);
+            }
             Some(Transition::CancelLoad(_) | Transition::Reset) => {
+                if let Some(load) = self.load.take() {
+                    load.finish("abandoned", None);
+                }
+                self.play = None;
                 self.round = None;
                 for session in &mut self.sessions {
                     session.input = SeatInput::default();
@@ -710,9 +852,16 @@ fn managed_room(
             crosswinds_protocol::Team::Tide => b"0",
             crosswinds_protocol::Team::Gale => b"1",
         };
+        let write = room.operation("result.write");
         match atomic_write(&managed.path.join("result"), result) {
-            Ok(()) => managed.result_written = Some(Instant::now()),
-            Err(error) => bevy_log::warn!(%error, "Could not publish the Campaign result"),
+            Ok(()) => {
+                managed.result_written = Some(Instant::now());
+                write.finish("committed", None);
+            }
+            Err(error) => {
+                write.finish("failed", Some("room.result_write"));
+                bevy_log::warn!(%error, "Could not publish the Campaign result");
+            }
         }
     }
 }
