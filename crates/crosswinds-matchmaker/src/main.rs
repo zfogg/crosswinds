@@ -175,6 +175,7 @@ fn campaign_router(
     verifier: impl auth_api::TicketVerifier + 'static,
 ) -> Router {
     let accounts = auth_api::router(state.pool.clone(), verifier);
+    let ladder = crosswinds_matchmaker::ladder_api::router(state.pool.clone());
     Router::new()
         .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
         .route("/v1/regions", get(regions_list))
@@ -183,6 +184,7 @@ fn campaign_router(
         .route("/v1/queue/{match_id}/leave", post(leave_assignment))
         .with_state(state)
         .merge(accounts)
+        .merge(ladder)
 }
 
 async fn shutdown_signal() {

@@ -1,0 +1,380 @@
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use crosswinds_protocol::{
+    Team,
+    campaign_result::{
+        BridgeOpening, MatchSeat, MatchSummary, PublicMatch, PublicPlayer, Season, Standing,
+        StandingsPage,
+    },
+};
+use serde::Deserialize;
+use sqlx::{PgPool, types::Json as PgJson};
+use uuid::Uuid;
+
+use crate::{accounts, auth_api, ladder, storage};
+
+const PAGE_SIZE: i64 = 25;
+
+const RANKED: &str = "WITH ranked AS (
+    SELECT p.id, p.public_tag, p.display_name,
+        coalesce(s.score,0) AS score, coalesce(s.wins,0) AS wins, coalesce(s.losses,0) AS losses,
+        CASE WHEN s.wins + s.losses >= $2 THEN
+            row_number() OVER (
+                ORDER BY coalesce(s.wins + s.losses >= $2, false) DESC, s.score DESC NULLS LAST, p.id
+            )
+        END AS rank
+    FROM players p LEFT JOIN campaign_standings s ON s.player_id=p.id AND s.season_id=$1
+    WHERE p.public_tag IS NOT NULL
+) ";
+
+pub fn router(pool: PgPool) -> Router {
+    Router::new()
+        .route("/standings", get(web_page))
+        .route("/players/{tag}", get(web_page))
+        .route("/matches/{match_id}", get(web_match))
+        .route(
+            "/standings/assets/ladder.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../web/ladder.css"),
+                )
+            }),
+        )
+        .route(
+            "/standings/assets/ladder.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/ladder.js"),
+                )
+            }),
+        )
+        .route(
+            "/standings/assets/bricolage.ttf",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/ttf")],
+                    include_bytes!("../../../assets/fonts/bricolage-grotesque.ttf").as_slice(),
+                )
+            }),
+        )
+        .route("/v1/seasons", get(seasons))
+        .route("/v1/standings", get(standings))
+        .route("/v1/players/{tag}", get(player))
+        .route("/v1/matches/{match_id}", get(match_result))
+        .with_state(pool)
+}
+
+async fn web_page() -> Html<&'static str> {
+    Html(include_str!("../web/ladder.html"))
+}
+
+async fn web_match(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<Response, ApiError> {
+    let published: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM match_results WHERE match_id=$1)")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    let status = if published {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    };
+    Ok((
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        web_page().await,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct StandingQuery {
+    season: Option<i32>,
+    offset: Option<i64>,
+    search: Option<String>,
+    around_me: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SeasonQuery {
+    season: Option<i32>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Ranked {
+    public_tag: i64,
+    display_name: String,
+    rank: Option<i64>,
+    score: i32,
+    wins: i32,
+    losses: i32,
+}
+
+impl From<Ranked> for Standing {
+    fn from(row: Ranked) -> Self {
+        let public_tag = format!("{:06}", row.public_tag);
+        Self {
+            handle: format!("{}#{public_tag}", row.display_name),
+            public_tag,
+            rank: row.rank,
+            score: row.score,
+            wins: row.wins,
+            losses: row.losses,
+        }
+    }
+}
+
+async fn current_season(pool: &PgPool, season: Option<i32>) -> sqlx::Result<i32> {
+    match season {
+        Some(season) => Ok(season),
+        None => ladder::current_season(&mut *pool.acquire().await?).await,
+    }
+}
+
+async fn viewer(pool: &PgPool, headers: &HeaderMap) -> sqlx::Result<Option<Uuid>> {
+    match auth_api::bearer(headers) {
+        Some(token) => Ok(accounts::authenticate(pool, token, storage::now())
+            .await?
+            .map(|account| account.id)),
+        None => Ok(None),
+    }
+}
+
+async fn seasons(State(pool): State<PgPool>) -> Result<Json<Vec<Season>>, ApiError> {
+    current_season(&pool, None).await?;
+    let seasons: Vec<(i32, bool)> = sqlx::query_as(
+        "SELECT id, finalized_at IS NOT NULL FROM campaign_seasons ORDER BY starts_at DESC",
+    )
+    .fetch_all(&pool)
+    .await?;
+    Ok(Json(
+        seasons
+            .into_iter()
+            .map(|(id, finalized)| Season { id, finalized })
+            .collect(),
+    ))
+}
+
+async fn standings(
+    State(pool): State<PgPool>,
+    Query(query): Query<StandingQuery>,
+    headers: HeaderMap,
+) -> Result<Json<StandingsPage>, ApiError> {
+    let season = current_season(&pool, query.season).await?;
+    let mut offset = query.offset.unwrap_or(0).clamp(0, 1_000_000);
+    let search = query.search.as_deref().unwrap_or("").trim();
+    if search.chars().count() > 64 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let placement = ladder::PLACEMENT_MATCHES;
+    let mut me = None;
+    if query.around_me == Some(true) {
+        let id = viewer(&pool, &headers)
+            .await?
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        me = sqlx::query_as::<_, Ranked>(&format!(
+            "{RANKED}
+            SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
+        ))
+        .bind(season)
+        .bind(placement)
+        .bind(id)
+        .fetch_optional(&pool)
+        .await?;
+        offset = me
+            .as_ref()
+            .and_then(|row| row.rank)
+            .map_or(0, |rank| (rank - 1 - PAGE_SIZE / 2).max(0));
+    }
+    let query = format!("{RANKED}
+        SELECT public_tag,display_name,rank,score,wins,losses FROM ranked
+        WHERE ($3 = '' AND rank IS NOT NULL)
+            OR ($3 <> '' AND (
+                (position('#' IN $3) = 0 AND strpos(lower(display_name), lower($3)) > 0)
+                OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower($3)
+            ))
+        ORDER BY rank NULLS LAST, public_tag
+        LIMIT $4 OFFSET $5");
+    let mut rows = sqlx::query_as::<_, Ranked>(&query)
+        .bind(season)
+        .bind(placement)
+        .bind(search)
+        .bind(PAGE_SIZE + 1)
+        .bind(offset)
+        .fetch_all(&pool)
+        .await?;
+    let has_more = rows.len() as i64 > PAGE_SIZE;
+    rows.truncate(PAGE_SIZE as usize);
+    if let Some(row) = me.filter(|row| row.rank.is_none()) {
+        rows.insert(0, row);
+    }
+    Ok(Json(StandingsPage {
+        season,
+        offset,
+        placement_matches: placement,
+        has_more,
+        rows: rows.into_iter().map(Standing::from).collect(),
+    }))
+}
+
+async fn player(
+    State(pool): State<PgPool>,
+    Path(tag): Path<i64>,
+    Query(query): Query<SeasonQuery>,
+) -> Result<Json<PublicPlayer>, ApiError> {
+    let (id, name): (Uuid, String) =
+        sqlx::query_as("SELECT id,display_name FROM players WHERE public_tag=$1")
+            .bind(tag)
+            .fetch_optional(&pool)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let season = current_season(&pool, query.season).await?;
+    let standing = sqlx::query_as::<_, Ranked>(&format!(
+        "{RANKED}
+            SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
+    ))
+    .bind(season)
+    .bind(ladder::PLACEMENT_MATCHES)
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?;
+    let (wins, losses): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE (array_position(seats,$1) <= 5) = (winning_team=0)),
+                count(*) FILTER (WHERE (array_position(seats,$1) <= 5) <> (winning_team=0))
+         FROM match_results WHERE seats @> ARRAY[$1]::uuid[]",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    let matches: Vec<(Uuid, i16, Option<i32>, String)> = sqlx::query_as(
+        "SELECT m.match_id,m.winning_team,r.season_id,
+                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+         FROM match_results m JOIN reservations r ON r.id=m.match_id
+         WHERE m.seats @> ARRAY[$1]::uuid[]
+         ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    let public_tag = format!("{tag:06}");
+    Ok(Json(PublicPlayer {
+        handle: format!("{name}#{public_tag}"),
+        public_tag,
+        standing: standing.map(Standing::from),
+        wins,
+        losses,
+        matches: matches
+            .into_iter()
+            .map(|(id, winner, season, recorded)| summary(id, winner, season, recorded))
+            .collect(),
+    }))
+}
+
+type ResultRow = (i16, Option<i32>, String, Option<PgJson<Vec<BridgeOpening>>>);
+
+async fn match_result(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let participant = viewer(&pool, &headers).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<ResultRow> = sqlx::query_as(
+        "SELECT m.winning_team,r.season_id,
+                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                m.bridge_story
+         FROM match_results m JOIN reservations r ON r.id=m.match_id WHERE m.match_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((winner, season, recorded, story)) = row {
+        let seats: Vec<(i64, Option<i64>, Option<String>, Option<i32>, Option<i32>)> =
+            sqlx::query_as(
+                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after
+             FROM match_results m
+             CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player_id, position)
+             JOIN players p ON p.id=seat.player_id
+             LEFT JOIN campaign_score_changes s ON s.match_id=m.match_id AND s.player_id=p.id
+             WHERE m.match_id=$1 ORDER BY seat.position",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        return Ok(Json(PublicMatch {
+            summary: summary(id, winner, season, recorded),
+            seats: seats
+                .into_iter()
+                .map(|(position, tag, name, before, after)| {
+                    let player = tag.map(|tag| format!("{tag:06}"));
+                    let handle = name
+                        .zip(player.as_ref())
+                        .map(|(name, tag)| format!("{name}#{tag}"));
+                    MatchSeat {
+                        player,
+                        handle,
+                        team: team(i16::from(position > 5)),
+                        score_before: before,
+                        score_after: after,
+                    }
+                })
+                .collect(),
+            bridge_story: story.map(|story| story.0),
+        })
+        .into_response());
+    }
+    if let Some(player) = participant {
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
+             WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned')",
+        ).bind(id).bind(player).fetch_one(&mut *tx).await?;
+        if pending {
+            return Ok((
+                StatusCode::ACCEPTED,
+                [
+                    (header::CACHE_CONTROL, "private, no-store"),
+                    (header::RETRY_AFTER, "2"),
+                ],
+            )
+                .into_response());
+        }
+    }
+    Err(ApiError(StatusCode::NOT_FOUND))
+}
+
+fn team(winner: i16) -> Team {
+    if winner == 0 { Team::Tide } else { Team::Gale }
+}
+
+fn summary(id: Uuid, winner: i16, season: Option<i32>, recorded_at: String) -> MatchSummary {
+    MatchSummary {
+        match_id: id.to_string(),
+        winner: team(winner),
+        season,
+        recorded_at,
+    }
+}
+
+struct ApiError(StatusCode);
+
+impl From<sqlx::Error> for ApiError {
+    fn from(_: sqlx::Error) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, [(header::CACHE_CONTROL, "no-store")]).into_response()
+    }
+}
