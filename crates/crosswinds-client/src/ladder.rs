@@ -76,7 +76,7 @@ enum Payload {
     Missing,
 }
 
-type Reply = Result<Payload, String>;
+type Reply = Result<Payload, RequestError>;
 type Fetch = Mutex<mpsc::Receiver<Reply>>;
 
 #[derive(Resource, Default)]
@@ -143,7 +143,7 @@ fn fetch(page: &Page, identity: Option<&Identity>) -> Fetch {
             Err(error) if error.kind == "ladder.unauthorized" => ("rejected", None),
             Err(error) => ("failed", Some(error.kind)),
         };
-        if sender.send(result.map_err(|error| error.message)).is_ok() {
+        if sender.send(result).is_ok() {
             span.finish(outcome, error);
         } else {
             span.finish("cancelled", None);
@@ -196,7 +196,8 @@ fn request(page: Page, token: Option<&str>, context: &Context) -> Result<Payload
         kind: "ladder.network",
         message: "Could not reach the Campaign matchmaker.".into(),
     })?;
-    match response.status().as_u16() {
+    let status = response.status().as_u16();
+    match status {
         200 => match page {
             Page::Top { .. } => read_json(response).map(Payload::Standings),
             Page::Player(_) => read_json(response).map(Payload::Player),
@@ -209,7 +210,11 @@ fn request(page: Page, token: Option<&str>, context: &Context) -> Result<Payload
             message: "Sign in to view standings around your rank.".into(),
         }),
         _ => Err(RequestError {
-            kind: "ladder.http",
+            kind: if matches!(status, 408 | 429 | 500..=599) {
+                "ladder.http_temporary"
+            } else {
+                "ladder.http"
+            },
             message: "Could not load Campaign standings.".into(),
         }),
     }
@@ -246,10 +251,28 @@ fn receive(request: &mut Option<Fetch>) -> Option<Reply> {
     {
         Ok(reply) => reply,
         Err(mpsc::TryRecvError::Empty) => return None,
-        Err(mpsc::TryRecvError::Disconnected) => Err("The Campaign request stopped.".into()),
+        Err(mpsc::TryRecvError::Disconnected) => Err(RequestError {
+            kind: "ladder.worker",
+            message: "The Campaign request stopped.".into(),
+        }),
     };
     *request = None;
     Some(result)
+}
+
+fn result_retry_delay(reply: &Reply) -> Option<f64> {
+    match reply {
+        Ok(Payload::Pending) => Some(2.0),
+        Err(error)
+            if matches!(
+                error.kind,
+                "ladder.network" | "ladder.http_temporary" | "ladder.worker"
+            ) =>
+        {
+            Some(5.0)
+        }
+        _ => None,
+    }
 }
 
 fn top() -> Page {
@@ -299,13 +322,17 @@ fn clear(mut commands: Commands, panels: Query<Entity, With<LadderPanel>>) {
 fn collect(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>, time: Res<Time<Real>>) {
     let now = time.elapsed_secs_f64();
     if let Some(reply) = receive(&mut ladder.request) {
+        ladder.match_request_after = now + result_retry_delay(&reply).unwrap_or_default();
         ladder.payload = Some(reply);
-        ladder.match_request_after = now + 2.0;
         ladder.redraw = true;
     } else if ladder.request.is_none()
         && now >= ladder.match_request_after
-        && matches!(&ladder.payload, Some(Ok(Payload::Pending)))
-        && let Some(page) = &ladder.page
+        && ladder
+            .payload
+            .as_ref()
+            .and_then(result_retry_delay)
+            .is_some()
+        && let Some(page @ Page::Match(_)) = &ladder.page
     {
         ladder.request = Some(fetch(page, identity.as_deref()));
     }
@@ -617,7 +644,7 @@ fn render(
                     }
                     Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
                     Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
-                    Some(Err(error)) => line(panel, error.as_str()),
+                    Some(Err(error)) => line(panel, error.message.as_str()),
                     None => line(panel, "Loading…"),
                 }
             });
@@ -735,12 +762,15 @@ fn poll_result(
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(reply) = receive(&mut published.request) {
+        published.next = now + result_retry_delay(&reply).unwrap_or_default();
         published.payload = Some(reply);
-        published.next = now + 2.0;
     }
     if published.request.is_none()
         && now >= published.next
-        && matches!(&published.payload, None | Some(Ok(Payload::Pending)))
+        && published
+            .payload
+            .as_ref()
+            .is_none_or(|reply| result_retry_delay(reply).is_some())
         && let Some(id) = &published.id
     {
         published.request = Some(fetch(&Page::Match(id.clone()), identity.as_deref()));
@@ -787,6 +817,9 @@ fn result_label(
                     },
                 );
             format!("{delta}\n{lead}")
+        }
+        Some(reply @ Err(_)) if result_retry_delay(reply).is_some() => {
+            "Waiting for the matchmaker…".into()
         }
         Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
         _ => "Standings are updating…".into(),
@@ -926,16 +959,22 @@ mod tests {
         let label = app.world_mut().spawn((Text::default(), ResultLabel)).id();
         app.world_mut().run_system_cached(prepare_result).unwrap();
         assert_eq!(app.world().resource::<Published>().id.as_deref(), Some(id));
-        let mut reply = |payload| {
+        let mut reply = |response| {
             let (send, receive) = mpsc::channel();
-            send.send(Ok(payload))
+            send.send(response)
                 .unwrap_or_else(|_| panic!("results receiver closed"));
             app.world_mut().resource_mut::<Published>().request = Some(Mutex::new(receive));
             app.update();
             app.world().get::<Text>(label).unwrap().0.clone()
         };
-        assert_eq!(reply(Payload::Pending), "Standings are updating…");
-        let text = reply(Payload::Match(PublicMatch {
+        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updating…");
+        let transient = Err(RequestError {
+            kind: "ladder.network",
+            message: "Could not reach the Campaign matchmaker.".into(),
+        });
+        assert_eq!(result_retry_delay(&transient), Some(5.0));
+        assert_eq!(reply(transient), "Waiting for the matchmaker…");
+        let text = reply(Ok(Payload::Match(PublicMatch {
             summary: MatchSummary {
                 match_id: id.into(),
                 winner: Team::Gale,
@@ -950,9 +989,12 @@ mod tests {
                 score_after: Some(945),
             }],
             bridge_story: None,
-        }));
+        })));
         assert!(text.starts_with("Campaign score +8 · 945"));
-        assert_eq!(reply(Payload::Missing), "The score update is unavailable.");
+        assert_eq!(
+            reply(Ok(Payload::Missing)),
+            "The score update is unavailable."
+        );
         app.world_mut()
             .resource_mut::<Time<Real>>()
             .advance_by(Duration::from_secs(5));

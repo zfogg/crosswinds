@@ -623,7 +623,9 @@ mod tests {
     use crosswinds_protocol::Seat;
 
     #[test]
-    fn campaign_assignment_is_distinct_from_round_state_through_results() {
+    fn campaign_finish_after_reconnect_keeps_the_assignment_uuid() {
+        use lightyear::prelude::{PeerId, RemoteId};
+
         let id = "af804256-e788-42a6-a632-e02650688bc4";
         let round = MatchId(17);
         let mut online = Online::new(None);
@@ -656,6 +658,40 @@ mod tests {
             }),
             Screen::OnlineLoading,
         );
+        let mut final_frame = crate::net::playback::tests::world(120);
+        final_frame.match_id = round;
+        final_frame
+            .cores
+            .iter_mut()
+            .find(|core| core.team == Team::Tide)
+            .unwrap()
+            .health = 0.0;
+        online.round = Some(Playback::new(final_frame, PlayerId(0), 0.0));
+        online.hello_sent = true;
+        let mut app = App::new();
+        online.link = Some(
+            app.world_mut()
+                .spawn((
+                    RemoteId(PeerId::Server),
+                    Connected,
+                    MessageSender::<ClientRoomMessage>::default(),
+                ))
+                .id(),
+        );
+        let game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        app.insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<ShoulderLook>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(State::new(Screen::OnlineLoading))
+            .init_resource::<NextState<Screen>>()
+            .insert_resource(online);
+        app.world_mut().run_system_cached(exchange).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::Pending(Screen::Results)
+        ));
+        let mut online = app.world_mut().resource_mut::<Online>();
         assert_eq!(online.rated_match_id(), Some(id));
         online.leave();
         assert_eq!(online.rated_match_id(), None);
