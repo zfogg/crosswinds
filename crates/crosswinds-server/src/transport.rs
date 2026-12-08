@@ -860,8 +860,9 @@ fn managed_room(
                 .map(|story| story.openings.clone())
                 .unwrap_or_default(),
         };
-        let result = serde_json::to_vec(&result).expect("Campaign result has no fallible fields");
         let write = room.operation("result.write");
+        write.attribute("bridge.openings", result.bridge_story.len() as i64);
+        let result = serde_json::to_vec(&result).expect("Campaign result has no fallible fields");
         match atomic_write(&managed.path.join("result"), &result) {
             Ok(()) => {
                 managed.result_written = Some(Instant::now());

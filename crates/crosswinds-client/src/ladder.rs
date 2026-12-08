@@ -1,6 +1,6 @@
 use std::{
     sync::{Mutex, mpsc},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use bevy::{
@@ -11,6 +11,10 @@ use bevy::{
     ui_widgets::Button,
 };
 use crosswinds_protocol::campaign_result::{PublicMatch, PublicPlayer, StandingsPage};
+use gotel::{
+    opentelemetry::{Context, trace::SpanKind},
+    process::Span as Operation,
+};
 use serde::de::DeserializeOwned;
 
 use crate::{
@@ -25,6 +29,7 @@ impl Plugin for CampaignLadder {
         app.init_resource::<Ladder>()
             .init_resource::<Published>()
             .add_systems(OnEnter(Screen::Results), prepare_result)
+            .add_systems(OnExit(Screen::Results), cancel_result_request)
             .add_systems(OnEnter(Screen::Leaderboard(false)), open_top)
             .add_systems(OnEnter(Screen::Leaderboard(true)), open_match)
             .add_systems(OnExit(Screen::Leaderboard(false)), clear)
@@ -109,14 +114,53 @@ fn fetch(page: &Page, identity: Option<&Identity>) -> Fetch {
     let page = page.clone();
     let token = identity.and_then(Identity::token).map(str::to_owned);
     let (sender, receiver) = mpsc::channel();
+    let started = SystemTime::now();
+    let parent = Context::current();
     std::thread::spawn(move || {
-        let _ = sender.send(request(page, token.as_deref()));
+        let span = Operation::at("ladder.request", SpanKind::Client, &parent, started);
+        let view = match &page {
+            Page::Top {
+                around_me: true, ..
+            } => "around_me",
+            Page::Top { search, .. } if !search.is_empty() => "search",
+            Page::Top { .. } => "standings",
+            Page::Player(_) => "player",
+            Page::Match(_) => "match",
+        };
+        span.attribute("ladder.view", view);
+        let result = request(page, token.as_deref(), &span.context());
+        let (outcome, error) = match &result {
+            Ok(Payload::Match(_)) => ("published", None),
+            Ok(Payload::Pending) => ("pending", None),
+            Ok(Payload::Missing) => ("unavailable", None),
+            Ok(_) => ("loaded", None),
+            Err(error) if error.kind == "ladder.unauthorized" => ("rejected", None),
+            Err(error) => ("failed", Some(error.kind)),
+        };
+        if sender.send(result.map_err(|error| error.message)).is_ok() {
+            span.finish(outcome, error);
+        } else {
+            span.finish("cancelled", None);
+        }
     });
     Mutex::new(receiver)
 }
 
-fn request(page: Page, token: Option<&str>) -> Reply {
-    let endpoint = matchmaker_endpoint()?.ok_or("Campaign matchmaking is not configured.")?;
+struct RequestError {
+    kind: &'static str,
+    message: String,
+}
+
+fn request(page: Page, token: Option<&str>, context: &Context) -> Result<Payload, RequestError> {
+    let endpoint = matchmaker_endpoint()
+        .map_err(|message| RequestError {
+            kind: "ladder.configuration",
+            message,
+        })?
+        .ok_or_else(|| RequestError {
+            kind: "ladder.configuration",
+            message: "Campaign matchmaking is not configured.".into(),
+        })?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
         .max_redirects(0)
@@ -138,13 +182,14 @@ fn request(page: Page, token: Option<&str>) -> Reply {
         Page::Player(tag) => (format!("/v1/players/{tag}"), false),
         Page::Match(id) => (format!("/v1/matches/{id}"), true),
     };
-    let mut request = agent.get(format!("{endpoint}{path}"));
+    let mut request = gotel::tracers::ureq::inject(agent.get(format!("{endpoint}{path}")), context);
     if authorize && let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
-    let response = request
-        .call()
-        .map_err(|_| "Could not reach the Campaign matchmaker.")?;
+    let response = request.call().map_err(|_| RequestError {
+        kind: "ladder.network",
+        message: "Could not reach the Campaign matchmaker.".into(),
+    })?;
     match response.status().as_u16() {
         200 => match page {
             Page::Top { .. } => read_json(response).map(Payload::Standings),
@@ -153,18 +198,24 @@ fn request(page: Page, token: Option<&str>) -> Reply {
         },
         202 => Ok(Payload::Pending),
         404 => Ok(Payload::Missing),
-        401 => Err("Sign in to view standings around your rank.".into()),
-        _ => Err("Could not load Campaign standings.".into()),
+        401 => Err(RequestError {
+            kind: "ladder.unauthorized",
+            message: "Sign in to view standings around your rank.".into(),
+        }),
+        _ => Err(RequestError {
+            kind: "ladder.http",
+            message: "Could not load Campaign standings.".into(),
+        }),
     }
 }
 
 fn read_json<T: DeserializeOwned>(
     mut response: ureq::http::Response<ureq::Body>,
-) -> Result<T, String> {
-    response
-        .body_mut()
-        .read_json()
-        .map_err(|_| "The matchmaker response was invalid.".into())
+) -> Result<T, RequestError> {
+    response.body_mut().read_json().map_err(|_| RequestError {
+        kind: "ladder.response",
+        message: "The matchmaker response was invalid.".into(),
+    })
 }
 
 fn encode_query(text: &str) -> String {
@@ -229,7 +280,12 @@ fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<
     ladder.show(page, identity.as_deref());
 }
 
-fn clear(mut commands: Commands, panels: Query<Entity, With<LadderPanel>>) {
+fn clear(
+    mut commands: Commands,
+    panels: Query<Entity, With<LadderPanel>>,
+    mut ladder: ResMut<Ladder>,
+) {
+    ladder.request = None;
     for entity in &panels {
         commands.entity(entity).despawn();
     }
@@ -574,6 +630,10 @@ fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>)
             ..default()
         };
     }
+}
+
+fn cancel_result_request(mut published: ResMut<Published>) {
+    published.request = None;
 }
 
 fn poll_result(

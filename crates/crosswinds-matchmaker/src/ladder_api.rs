@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
 };
@@ -11,6 +12,10 @@ use crosswinds_protocol::{
         BridgeOpening, MatchSeat, MatchSummary, PublicMatch, PublicPlayer, Season, Standing,
         StandingsPage,
     },
+};
+use gotel::{
+    opentelemetry::{KeyValue, metrics::Counter, trace::FutureExt},
+    process::Span as Operation,
 };
 use serde::Deserialize;
 use sqlx::{AssertSqlSafe, PgPool, types::Json as PgJson};
@@ -33,6 +38,14 @@ const RANKED: &str = "WITH ranked AS (
 ) ";
 
 pub fn router(pool: PgPool) -> Router {
+    let requests = gotel::process::meter("crosswinds")
+        .map(|meter| meter.u64_counter("ladder.requests").build());
+    let api = Router::new()
+        .route("/v1/seasons", get(seasons))
+        .route("/v1/standings", get(standings))
+        .route("/v1/players/{tag}", get(player))
+        .route("/v1/matches/{match_id}", get(match_result))
+        .route_layer(middleware::from_fn_with_state(requests, observe_request));
     Router::new()
         .route("/standings", get(web_page))
         .route("/players/{tag}", get(web_page))
@@ -64,11 +77,51 @@ pub fn router(pool: PgPool) -> Router {
                 )
             }),
         )
-        .route("/v1/seasons", get(seasons))
-        .route("/v1/standings", get(standings))
-        .route("/v1/players/{tag}", get(player))
-        .route("/v1/matches/{match_id}", get(match_result))
+        .merge(api)
         .with_state(pool)
+}
+
+async fn observe_request(
+    State(requests): State<Option<Counter<u64>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let view = match request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+    {
+        Some("/v1/seasons") => "seasons",
+        Some("/v1/standings") => "standings",
+        Some("/v1/players/{tag}") => "player",
+        Some("/v1/matches/{match_id}") => "match",
+        _ => "other",
+    };
+    let span = Operation::start("ladder.read");
+    span.attribute("ladder.view", view);
+    let response = next.run(request).with_context(span.context()).await;
+    let status = response.status();
+    let (outcome, error) = match status {
+        StatusCode::OK if view == "match" => ("published", None),
+        StatusCode::OK => ("loaded", None),
+        StatusCode::ACCEPTED => ("pending", None),
+        StatusCode::NOT_FOUND => ("unavailable", None),
+        status if status.is_client_error() => ("rejected", None),
+        status if status.is_server_error() => ("failed", Some("ladder.read_failed")),
+        _ => ("other", None),
+    };
+    if let Some(requests) = requests {
+        requests.add(
+            1,
+            &[
+                KeyValue::new("ladder.view", view),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+    span.attribute("http.response.status_code", i64::from(status.as_u16()));
+    span.finish(outcome, error);
+    response
 }
 
 async fn web_page() -> Html<&'static str> {

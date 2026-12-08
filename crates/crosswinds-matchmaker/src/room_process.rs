@@ -100,7 +100,6 @@ impl Rooms {
                         &parent,
                         std::time::SystemTime::now(),
                     );
-                    operation.attribute("room.id", room.id.to_string());
                     let (winner, story) = if let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>()
                     {
                         (winner, None)
@@ -115,6 +114,17 @@ impl Rooms {
                         operation.finish("failed", Some("result.invalid"));
                         return Err("invalid managed Campaign result".into());
                     };
+                    operation.attribute(
+                        "result.format",
+                        if story.is_some() {
+                            "versioned"
+                        } else {
+                            "legacy"
+                        },
+                    );
+                    if let Some(story) = &story {
+                        operation.attribute("bridge.openings", story.len() as i64);
+                    }
                     let saved = db(
                         "persist_result",
                         storage::result_with_story(
