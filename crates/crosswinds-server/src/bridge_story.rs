@@ -64,11 +64,7 @@ impl BridgeStory {
                     Combatant::Tower { id, team } => {
                         if let Some(opening) = self.open
                             && let Some(tower) = sim.towers().iter().find(|tower| tower.id == id)
-                            && let Some(site) = sim
-                                .terrain()
-                                .towers
-                                .iter()
-                                .find(|site| site.position == tower.position.to_array())
+                            && let Some(site) = sim.terrain().towers.get(id as usize)
                             && let Some(lane) = sim
                                 .terrain()
                                 .lanes
@@ -150,6 +146,44 @@ mod tests {
     use super::*;
     use crosswinds_protocol::Team as ResultTeam;
     use crosswinds_sim::{AnchorState, HeroId, MatchCommand, Team};
+
+    #[test]
+    fn only_side_lane_towers_that_fall_during_an_opening_are_recorded() {
+        let mut sim = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let death = |lane: &str| {
+            let id = sim
+                .terrain()
+                .towers
+                .iter()
+                .position(|site| {
+                    site.lane.as_deref() == Some(lane) && site.line == TowerLine::Outer
+                })
+                .unwrap();
+            let tower = &sim.towers()[id];
+            SimEvent::Death(crosswinds_sim::Death {
+                killer: sim.hero.combatant(),
+                victim: tower.combatant(),
+                position: tower.position,
+            })
+        };
+        let outer = death("low_docks");
+        let mid = death("stormway");
+        let mut story = BridgeStory::default();
+        sim.events = vec![
+            SimEvent::AnchorCaptured(Team::Tide),
+            SimEvent::AnchorOpened,
+            mid,
+            outer,
+        ];
+        story.capture(20, &sim);
+        sim.events = vec![SimEvent::AnchorClosed, outer];
+        story.capture(21, &sim);
+        assert_eq!(story.openings[0].towers.len(), 1);
+        let fall = &story.openings[0].towers[0];
+        assert_eq!(fall.lane, "Low Docks");
+        assert_eq!(fall.line, "outer");
+        assert_eq!(fall.ordinal, 3);
+    }
 
     #[test]
     fn openings_track_first_crossings_and_allow_an_occupant_to_finish_after_closing() {
