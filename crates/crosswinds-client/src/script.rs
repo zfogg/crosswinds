@@ -911,7 +911,7 @@ fn play_script<const INTERACTIVE: bool>(
         input.button(entity, button, ButtonState::Released);
         return;
     }
-    if *screen.get() == Screen::LoadFailed {
+    if !INTERACTIVE && *screen.get() == Screen::LoadFailed {
         script.fail_as(
             session.game.0.time,
             "script.map_load",

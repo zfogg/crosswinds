@@ -151,7 +151,6 @@ pub(crate) struct History {
     pub(crate) replaying: bool,
     pub(crate) console_paused: bool,
     console_tick: u64,
-    console_actions: Vec<String>,
     #[cfg(debug_assertions)]
     pub(crate) replay_status: ReplayStatus,
     native_match: bool,
@@ -360,18 +359,19 @@ impl History {
         }
     }
 
-    pub(crate) fn next_frame(&mut self) -> Option<Frame> {
+    pub(crate) fn next_frame(
+        &mut self,
+        console: Option<&mut crate::script::console::Transcript>,
+    ) -> Option<Frame> {
         let record = self.playback.pop_front()?;
         self.console_tick += 1;
-        self.console_actions.extend(
-            record
-                .actions
-                .iter()
-                .map(|action| format!("Tape tick {}  {}", self.console_tick, action.text)),
-        );
-        if self.playback.is_empty() {
-            self.console_actions
-                .push("Recorded playback finished.".into());
+        if let Some(console) = console {
+            for action in &record.actions {
+                console.push(format!("Tape tick {}  {}", self.console_tick, action.text));
+            }
+            if self.playback.is_empty() {
+                console.push("Recorded playback finished.".into());
+            }
         }
         #[cfg(debug_assertions)]
         {
@@ -385,15 +385,6 @@ impl History {
             info!("Recorded match finished. Press a key or click to resume.");
         }
         Some(record.frame)
-    }
-
-    pub(crate) fn write_console_progress(
-        &mut self,
-        transcript: &mut crate::script::console::Transcript,
-    ) {
-        for action in self.console_actions.drain(..) {
-            transcript.push(action);
-        }
     }
 
     pub(crate) fn playing_tape(&self) -> bool {
