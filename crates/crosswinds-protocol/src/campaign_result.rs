@@ -8,6 +8,22 @@ pub struct CampaignResult {
     pub version: u16,
     pub winner: Team,
     pub bridge_story: Vec<BridgeOpening>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<CampaignCombat>,
+}
+
+/// Authoritative combat totals in reservation seat order.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CampaignCombat {
+    pub duration_seconds: u32,
+    pub seats: [CombatRecord; 10],
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CombatRecord {
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
 }
 
 impl CampaignResult {
@@ -88,6 +104,19 @@ pub struct PublicPlayer {
     pub wins: i64,
     pub losses: i64,
     pub matches: Vec<MatchSummary>,
+    #[serde(default)]
+    pub recent: RecentCampaign,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RecentCampaign {
+    pub wins: i64,
+    pub losses: i64,
+    pub tracked_matches: i64,
+    pub kills: i64,
+    pub deaths: i64,
+    pub assists: i64,
+    pub playtime_seconds: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

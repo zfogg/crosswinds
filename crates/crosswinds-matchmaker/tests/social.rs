@@ -7,6 +7,92 @@ use crosswinds_protocol::{matchmaking::QueueEntry, social::SocialAction as A};
 mod test_database;
 
 #[tokio::test]
+async fn postgres_player_reports_and_mutes_are_private_idempotent_and_channel_specific() {
+    use crosswinds_protocol::social::{MuteChannel, ReportReason};
+    test_database::run(|pool| async move {
+        let actor = accounts::issue_session(&pool, "reporter", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let other = accounts::issue_session(&pool, "other", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let other_id = other.id;
+        let tag = other.profile().public_tag;
+        for channel in [MuteChannel::Voice, MuteChannel::Text] {
+            social::apply(
+                &pool,
+                actor.id,
+                A::Mute {
+                    tag: tag.clone(),
+                    channel,
+                    muted: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let state = social::view(&pool, actor.id).await?;
+        assert_eq!(state.mutes.len(), 1);
+        assert!(state.mutes[0].voice && state.mutes[0].text);
+        assert!(social::view(&pool, other_id).await?.mutes.is_empty());
+        social::apply(
+            &pool,
+            actor.id,
+            A::Mute {
+                tag: tag.clone(),
+                channel: MuteChannel::Voice,
+                muted: false,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let state = social::view(&pool, actor.id).await?;
+        assert!(!state.mutes[0].voice && state.mutes[0].text);
+        for _ in 0..2 {
+            social::apply(
+                &pool,
+                actor.id,
+                A::Report {
+                    tag: tag.clone(),
+                    reason: ReportReason::Cheating,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let reports: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM player_reports WHERE player_id=$1 AND target_id=$2",
+        )
+        .bind(actor.id)
+        .bind(other_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(reports, 1);
+        assert!(matches!(
+            social::apply(
+                &pool,
+                actor.id,
+                A::Report {
+                    tag: actor.profile().public_tag,
+                    reason: ReportReason::Other,
+                },
+                None
+            )
+            .await,
+            Err(social::Error::Conflict)
+        ));
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_party_requires_mutual_friends_and_launches_the_ready_roster_once() {
     test_database::run(|pool| async move {
         let alice = accounts::issue_session(&pool, "alice", None, storage::now())

@@ -96,6 +96,24 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         .execute(&mut *tx)
         .await?;
     let mut state = SocialState::default();
+    let mutes: Vec<(i64, bool, bool)> = sqlx::query_as(
+        "SELECT p.public_tag,m.text_muted,m.voice_muted
+         FROM player_mutes m JOIN players p ON p.id=m.target_id
+         WHERE m.player_id=$1 AND (m.text_muted OR m.voice_muted) ORDER BY p.public_tag",
+    )
+    .bind(player)
+    .fetch_all(&mut *tx)
+    .await?;
+    state.mutes = mutes
+        .into_iter()
+        .map(
+            |(tag, text, voice)| crosswinds_protocol::social::PlayerMute {
+                tag: format!("{tag:06}"),
+                text,
+                voice,
+            },
+        )
+        .collect();
     let friends: Vec<(String, i64, bool, bool)> = sqlx::query_as(
         "SELECT p.display_name,p.public_tag,f.accepted,f.requester=$1
          FROM friendships f JOIN players p ON p.id=CASE WHEN low_player=$1 THEN high_player ELSE low_player END
@@ -386,6 +404,62 @@ pub async fn apply(
     let mut tx = storage::edit(pool).await?;
     let found = lobby(&mut tx, player).await?;
     match action {
+        SocialAction::Report { tag, reason } => {
+            use crosswinds_protocol::social::ReportReason;
+            let target = target(&mut tx, &tag).await?;
+            if target == player {
+                return Err(Error::Conflict);
+            }
+            let reason = match reason {
+                ReportReason::Harassment => "harassment",
+                ReportReason::Cheating => "cheating",
+                ReportReason::InappropriateName => "inappropriate_name",
+                ReportReason::Other => "other",
+            };
+            sqlx::query(
+                "INSERT INTO player_reports (player_id,target_id,reason) VALUES ($1,$2,$3)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(player)
+            .bind(target)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+        }
+        SocialAction::Mute {
+            tag,
+            channel,
+            muted,
+        } => {
+            use crosswinds_protocol::social::MuteChannel;
+            let target = target(&mut tx, &tag).await?;
+            if target == player {
+                return Err(Error::Conflict);
+            }
+            let text = matches!(channel, MuteChannel::Text).then_some(muted);
+            let voice = matches!(channel, MuteChannel::Voice).then_some(muted);
+            sqlx::query(
+                "INSERT INTO player_mutes (player_id,target_id,text_muted,voice_muted)
+                 VALUES ($1,$2,coalesce($3,false),coalesce($4,false))
+                 ON CONFLICT (player_id,target_id) DO UPDATE SET
+                   text_muted=coalesce($3,player_mutes.text_muted),
+                   voice_muted=coalesce($4,player_mutes.voice_muted)",
+            )
+            .bind(player)
+            .bind(target)
+            .bind(text)
+            .bind(voice)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "DELETE FROM player_mutes WHERE player_id=$1 AND target_id=$2
+                 AND NOT text_muted AND NOT voice_muted",
+            )
+            .bind(player)
+            .bind(target)
+            .execute(&mut *tx)
+            .await?;
+        }
         SocialAction::RequestFriend { handle } => request_friend(&mut tx, player, &handle).await?,
         SocialAction::AcceptFriend { tag } => change_friend(&mut tx, player, &tag, true).await?,
         SocialAction::RemoveFriend { tag } => change_friend(&mut tx, player, &tag, false).await?,

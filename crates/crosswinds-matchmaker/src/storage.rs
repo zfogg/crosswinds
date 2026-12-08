@@ -702,6 +702,16 @@ pub async fn result_with_story(
     winner: i16,
     story: Option<&[crosswinds_protocol::campaign_result::BridgeOpening]>,
 ) -> sqlx::Result<bool> {
+    result_with_details(pool, room, winner, story, None).await
+}
+
+pub async fn result_with_details(
+    pool: &PgPool,
+    room: Uuid,
+    winner: i16,
+    story: Option<&[crosswinds_protocol::campaign_result::BridgeOpening]>,
+    combat: Option<&crosswinds_protocol::campaign_result::CampaignCombat>,
+) -> sqlx::Result<bool> {
     if !matches!(winner, 0 | 1) {
         return Ok(false);
     }
@@ -752,6 +762,25 @@ pub async fn result_with_story(
     .bind(story.map(Json))
     .execute(&mut *tx)
     .await?;
+    if let Some(combat) = combat {
+        let kills = combat.seats.map(|stats| i64::from(stats.kills));
+        let deaths = combat.seats.map(|stats| i64::from(stats.deaths));
+        let assists = combat.seats.map(|stats| i64::from(stats.assists));
+        sqlx::query(
+            "INSERT INTO campaign_combat (match_id,player_id,kills,deaths,assists,playtime_seconds)
+             SELECT $1,player_id,kills,deaths,assists,$6 FROM
+                 unnest($2::uuid[],$3::bigint[],$4::bigint[],$5::bigint[])
+                 AS seat(player_id,kills,deaths,assists)",
+        )
+        .bind(room)
+        .bind(&seats)
+        .bind(kills.as_slice())
+        .bind(deaths.as_slice())
+        .bind(assists.as_slice())
+        .bind(i64::from(combat.duration_seconds))
+        .execute(&mut *tx)
+        .await?;
+    }
     crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
     for (id, rating) in seats.into_iter().zip(tide.into_iter().chain(gale)) {
         sqlx::query("UPDATE players SET rating=$2,uncertainty=$3 WHERE id=$1")

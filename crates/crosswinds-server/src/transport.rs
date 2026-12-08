@@ -859,7 +859,7 @@ fn managed_room(
     if managed.result_written.is_none()
         && let RoomPhase::Results { winner, .. } = phase
     {
-        use crosswinds_protocol::campaign_result::CampaignResult;
+        use crosswinds_protocol::campaign_result::{CampaignCombat, CampaignResult, CombatRecord};
 
         let result = CampaignResult {
             version: CampaignResult::VERSION,
@@ -870,6 +870,20 @@ fn managed_room(
                 .and_then(|round| round.bridge_story.as_ref())
                 .map(|story| story.openings.clone())
                 .unwrap_or_default(),
+            combat: room.round.as_ref().map(|round| CampaignCombat {
+                duration_seconds: round.sim.time.round() as u32,
+                seats: std::array::from_fn(|seat| {
+                    let hero = round
+                        .sim
+                        .hero_instance(PlayerId(seat as u8).into())
+                        .expect("hero for every Campaign seat");
+                    CombatRecord {
+                        kills: hero.stats.kills,
+                        deaths: hero.stats.deaths,
+                        assists: hero.stats.assists,
+                    }
+                }),
+            }),
         };
         let write = room.operation("result.write");
         write.attribute("bridge.openings", result.bridge_story.len() as i64);

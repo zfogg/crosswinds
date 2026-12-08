@@ -306,7 +306,7 @@ panels:
       w: 6
       h: 1
     position: 7
-  - title: Party actions
+  - title: Social actions
     display_type: table
     query: |
       SELECT

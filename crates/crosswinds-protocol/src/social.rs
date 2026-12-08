@@ -31,11 +31,45 @@ pub struct SocialState {
     pub outgoing_requests: Vec<SocialPlayer>,
     pub invites: Vec<SocialPlayer>,
     pub party: Option<Party>,
+    #[serde(default)]
+    pub mutes: Vec<PlayerMute>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PlayerMute {
+    pub tag: String,
+    pub text: bool,
+    pub voice: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportReason {
+    Harassment,
+    Cheating,
+    InappropriateName,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuteChannel {
+    Voice,
+    Text,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SocialAction {
+    Report {
+        tag: String,
+        reason: ReportReason,
+    },
+    Mute {
+        tag: String,
+        channel: MuteChannel,
+        muted: bool,
+    },
     RequestFriend {
         handle: String,
     },

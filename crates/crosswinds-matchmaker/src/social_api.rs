@@ -84,6 +84,8 @@ pub(super) async fn update(
     let operation = Span::start("social.action");
     let started = Instant::now();
     let action_name = match &action {
+        SocialAction::Report { .. } => "report",
+        SocialAction::Mute { .. } => "mute",
         SocialAction::RequestFriend { .. }
         | SocialAction::AcceptFriend { .. }
         | SocialAction::RemoveFriend { .. } => "friendship",
@@ -138,10 +140,7 @@ pub(super) async fn update(
                 "rejected",
                 Some("social.conflict"),
             );
-            return Err((
-                StatusCode::CONFLICT,
-                "That action is unavailable. Check the current party or friend request.",
-            ));
+            return Err((StatusCode::CONFLICT, "That action is unavailable."));
         }
         Err(social::Error::Database(error)) => {
             finish(operation, started, action_name, "failed", Some("db.query"));

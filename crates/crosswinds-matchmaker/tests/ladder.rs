@@ -4,7 +4,9 @@ use axum::http::StatusCode;
 use crosswinds_matchmaker::{accounts, ladder_api, pairing, storage};
 use crosswinds_protocol::{
     Team,
-    campaign_result::{BridgeOpening, PublicMatch, PublicPlayer, StandingsPage},
+    campaign_result::{
+        BridgeOpening, CampaignCombat, CombatRecord, PublicMatch, PublicPlayer, StandingsPage,
+    },
     matchmaking::QueueEntry,
 };
 use serde::de::DeserializeOwned;
@@ -97,7 +99,13 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             team: Team::Gale, opened: 300, closed: Some(800), closed_ordinal: Some(0),
             crossings: Vec::new(), towers: Vec::new(),
         }];
-        assert!(storage::result_with_story(&pool, match_id, 0, Some(&story)).await?);
+        let mut combat = CampaignCombat { duration_seconds: 925, seats: [CombatRecord::default(); 10] };
+        let ordered: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
+        ).bind(match_id).fetch_all(&pool).await?;
+        let seat = ordered.iter().position(|id| *id == players[0].0).unwrap();
+        combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12 };
+        assert!(storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?);
         assert!(!storage::result(&pool, match_id, 1).await?);
         assert_eq!(get(&endpoint, &website_match, None).await.0, StatusCode::OK);
         let published: PublicMatch = json(&endpoint, &path, None).await;
@@ -121,6 +129,18 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert!(profile.handle.starts_with("Sunbird#"));
         assert_eq!(profile.matches[0].match_id, match_id.to_string());
         assert_eq!(profile.wins + profile.losses, 1);
+        assert_eq!(profile.recent.wins, i64::from(seat < 5));
+        assert_eq!(profile.recent.losses, i64::from(seat >= 5));
+        assert_eq!(profile.recent.tracked_matches, 1);
+        assert_eq!((profile.recent.kills, profile.recent.deaths, profile.recent.assists), (5, 2, 12));
+        assert_eq!(profile.recent.playtime_seconds, 925);
+        sqlx::query("UPDATE match_results SET recorded_at=now()-interval '31 days' WHERE match_id=$1")
+            .bind(match_id).execute(&pool).await?;
+        let older: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
+        assert_eq!(older.matches.len(), 1);
+        assert_eq!(older.wins + older.losses, 1);
+        assert_eq!(older.recent.wins + older.recent.losses, 0);
+        assert_eq!(older.recent.playtime_seconds, 0);
         assert_eq!(get(&endpoint, "/standings", None).await.0, StatusCode::OK);
         server.abort();
         Ok(())
