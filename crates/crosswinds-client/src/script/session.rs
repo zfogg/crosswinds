@@ -31,9 +31,13 @@ impl MatchMode {
     }
 }
 
-pub(super) fn validate(commands: &[(usize, Instruction)], initial: Screen) -> Result<(), String> {
+pub(super) fn validate(
+    commands: &[(usize, Instruction)],
+    initial: Screen,
+    require_new_game: bool,
+) -> Result<(), String> {
     let (first_line, first) = &commands[0];
-    if initial == Screen::Title && !matches!(first, Instruction::NewGame(_)) {
+    if require_new_game && initial == Screen::Title && !matches!(first, Instruction::NewGame(_)) {
         return Err(format!(
             "{first_line}: scripts launched at the title screen must begin with new game: bot-match"
         ));
@@ -200,6 +204,20 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
         Screen::OnlineRoom => vec![Screen::OnlineRoom, Screen::Title],
         Screen::OnlineLoading => vec![Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],
     }
+}
+
+pub(super) fn online_interactive(command: &Instruction) -> bool {
+    matches!(
+        command,
+        Instruction::Button(..)
+            | Instruction::MouseMove(_)
+            | Instruction::MouseDelta(_)
+            | Instruction::Scroll(_)
+            | Instruction::Sleep(_)
+            | Instruction::Screenshot
+            | Instruction::QuitGame
+            | Instruction::QuitCrosswinds
+    )
 }
 
 fn allow_results(screens: &mut Vec<Screen>) {

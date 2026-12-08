@@ -47,7 +47,7 @@ enum Command {
 }
 
 /// Validated gameplay instructions for one already-started seat.
-pub struct Program(VecDeque<(usize, Command)>);
+pub struct Program(VecDeque<(usize, String, Command)>);
 
 impl Program {
     pub fn parse(source: &str, viewport: [u16; 2]) -> Result<Self, String> {
@@ -83,7 +83,7 @@ impl Program {
                     if skip {
                         continue;
                     }
-                    if matches!(commands.back(), Some((_, Command::Exit(_)))) {
+                    if matches!(commands.back(), Some((_, _, Command::Exit(_)))) {
                         return Err(format!(
                             "Line {}: quit must be the final command",
                             index + 1
@@ -91,7 +91,7 @@ impl Program {
                     }
                     let command = parse_command(text, center)
                         .map_err(|error| format!("Line {}: {error}", index + 1))?;
-                    commands.push_back((index + 1, command));
+                    commands.push_back((index + 1, text.into(), command));
                 }
             }
         }
@@ -103,6 +103,13 @@ impl Program {
 }
 
 fn parse_command(text: &str, center: Vec2) -> Result<Command, String> {
+    let verb = text.split_whitespace().next().unwrap_or_default();
+    if ["start", "pause", "resume", "takeover"]
+        .iter()
+        .any(|command| verb.eq_ignore_ascii_case(command))
+    {
+        return Err("start, pause, resume, and takeover are scripting console commands".into());
+    }
     let Some((name, value)) = text.split_once(':') else {
         if text.eq_ignore_ascii_case("screenshot") || text.eq_ignore_ascii_case("PrintScreen") {
             return Ok(Command::Screenshot);
@@ -294,6 +301,7 @@ struct ScriptPlayback {
     navigation: Option<Objective>,
     joining_navigation: bool,
     line: usize,
+    dispatched: Option<String>,
 }
 
 fn initial_look(hero: &HeroState) -> EngineView {
@@ -319,6 +327,7 @@ impl ScriptPlayback {
             navigation: None,
             joining_navigation: false,
             line: 0,
+            dispatched: None,
         }
     }
 
@@ -362,8 +371,11 @@ impl ScriptPlayback {
             && (!self.joining_navigation || self.navigation.is_none())
         {
             match self.program.0.pop_front() {
-                Some((line, command)) => {
+                Some((line, text, command)) => {
                     self.line = line;
+                    if !matches!(command, Command::Exit(_) if self.navigation.is_some()) {
+                        self.dispatched = Some(text.clone());
+                    }
                     match command {
                         Command::Input(key, gesture) => self.input(key, gesture),
                         Command::Motion(delta) => {
@@ -397,7 +409,7 @@ impl ScriptPlayback {
                         }
                         Command::Exit(exit) if self.navigation.is_some() => {
                             self.joining_navigation = true;
-                            self.program.0.push_front((line, Command::Exit(exit)));
+                            self.program.0.push_front((line, text, Command::Exit(exit)));
                             None
                         }
                         Command::Exit(exit) => {
@@ -569,6 +581,7 @@ impl ScriptPlayback {
 pub struct ScriptBatch {
     scripts: Vec<ScriptPlayback>,
     exit: ScriptExit,
+    suspended_at: Option<f32>,
 }
 
 pub struct BatchStep {
@@ -578,6 +591,7 @@ pub struct BatchStep {
     pub screenshot: bool,
     pub finished: bool,
     pub errors: Vec<String>,
+    pub dispatched: Vec<String>,
 }
 
 impl ScriptBatch {
@@ -624,7 +638,7 @@ impl ScriptBatch {
             let program = Program::parse_inner(source, viewport, !online && *target == 0)
                 .map_err(|error| format!("Seat {}: {error}", id.0 + 1))?;
             let mut reserved = vec![id];
-            for (line, command) in &program.0 {
+            for (line, _, command) in &program.0 {
                 match command {
                     Command::Select(role) => {
                         let seat = role.hero(hero.team);
@@ -666,6 +680,7 @@ impl ScriptBatch {
         Ok(Self {
             scripts,
             exit: ScriptExit::None,
+            suspended_at: None,
         })
     }
 
@@ -688,26 +703,72 @@ impl ScriptBatch {
             .map(|script| (script.look.angles, script.look.zoom))
     }
 
+    pub fn paused(&self) -> bool {
+        self.suspended_at.is_some()
+    }
+
+    pub fn set_paused(&mut self, paused: bool, now: f32) {
+        if paused {
+            self.suspended_at.get_or_insert(now);
+        } else if let Some(suspended_at) = self.suspended_at.take() {
+            let duration = now - suspended_at;
+            for script in &mut self.scripts {
+                if let Some((_, deadline, _)) = &mut script.wait {
+                    *deadline += duration;
+                }
+                for objective in script
+                    .objective
+                    .iter_mut()
+                    .chain(script.navigation.iter_mut())
+                {
+                    objective.defer(duration);
+                }
+            }
+        }
+    }
+
     pub fn step(&mut self, game: &MatchState) -> BatchStep {
+        if self.paused() {
+            return BatchStep {
+                commands: Vec::new(),
+                speed: None,
+                exit: ScriptExit::None,
+                screenshot: false,
+                finished: false,
+                errors: Vec::new(),
+                dispatched: Vec::new(),
+            };
+        }
         let mut commands = Vec::new();
         let mut speed = None;
         let mut screenshot = false;
         let mut errors = Vec::new();
-        self.scripts.retain_mut(|script| match script.step(game) {
-            Ok(step) => {
-                speed = speed.or(step.speed);
-                self.exit = self.exit.max(step.exit);
-                screenshot |= step.screenshot;
-                commands.extend(
-                    step.commands
-                        .into_iter()
-                        .map(|command| (script.actor, command)),
-                );
-                !step.finished
+        let mut dispatched = Vec::new();
+        self.scripts.retain_mut(|script| {
+            let result = script.step(game);
+            if let Some(text) = script.dispatched.take() {
+                dispatched.push(format!(
+                    "Seat {}:{}  {text}",
+                    script.owner().0 + 1,
+                    script.line
+                ));
             }
-            Err(error) => {
-                errors.push(format!("Seat {}: {error}", script.owner().0 + 1));
-                false
+            match result {
+                Ok(step) => {
+                    speed = speed.or(step.speed);
+                    self.exit = self.exit.max(step.exit);
+                    screenshot |= step.screenshot;
+                    commands.extend(
+                        step.commands
+                            .into_iter()
+                            .map(|command| (script.actor, command)),
+                    );
+                    !step.finished
+                }
+                Err(error) => {
+                    errors.push(format!("Seat {}: {error}", script.owner().0 + 1));
+                    false
+                }
             }
         });
         let finished = self.scripts.is_empty();
@@ -716,6 +777,7 @@ impl ScriptBatch {
             speed,
             screenshot,
             errors,
+            dispatched,
             finished,
             exit: if finished {
                 self.exit
@@ -743,7 +805,11 @@ mod tests {
         let script = "# setup\n\n  new game: bot-match | sleep: 1\nquit: game";
         let program = Program::parse_inner(script, [960, 600], true).unwrap();
         assert_eq!(
-            program.0.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
+            program
+                .0
+                .iter()
+                .map(|(line, _, _)| *line)
+                .collect::<Vec<_>>(),
             [3, 4]
         );
         assert!(Program::parse(script, [960, 600]).is_err());

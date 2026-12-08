@@ -35,6 +35,8 @@ pub(crate) struct Online {
     pub(crate) outgoing: Vec<ClientRoomMessage>,
     pub(crate) team_pings: Vec<(PlayerId, TeamPing)>,
     pub(crate) pending_script: Option<Vec<(i8, String)>>,
+    pub(crate) console_script: Option<String>,
+    pub(crate) console_script_paused: bool,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
     joining_ticket: Option<Vec<u8>>,
@@ -75,6 +77,8 @@ impl Online {
             outgoing: Vec::new(),
             team_pings: Vec::new(),
             pending_script: None,
+            console_script: None,
+            console_script_paused: false,
             link: None,
             rejoin: None,
             joining_ticket: None,
@@ -131,6 +135,17 @@ impl Online {
         self.status = status;
     }
 
+    pub(crate) fn control_script(&mut self, paused: bool) -> Result<(), String> {
+        let Some(round) = &self.round else {
+            return Err("Join a live match before controlling a script.".into());
+        };
+        self.outgoing.push(ClientRoomMessage::PauseScript {
+            match_id: round.id,
+            paused,
+        });
+        Ok(())
+    }
+
     pub(crate) fn leave(&mut self) {
         self.room_id = None;
         self.connection_span = None;
@@ -140,6 +155,8 @@ impl Online {
         if let Some(telemetry) = &mut self.telemetry {
             telemetry.reset();
         }
+        self.console_script = None;
+        self.console_script_paused = false;
         self.managed = false;
         self.managed_invite = None;
         self.leaving = true;
@@ -325,6 +342,7 @@ type LinkMessages<'w, 's> = Query<
 >;
 
 pub(super) fn exchange(
+    mut transcript: Option<ResMut<crate::script::console::Transcript>>,
     mut commands: Commands,
     mut online: ResMut<Online>,
     (time, frames): (Res<Time<Real>>, Option<Res<crate::loading::MatchFrames>>),
@@ -431,6 +449,33 @@ pub(super) fn exchange(
                 online.round = None;
                 next.set(Screen::OnlineRoom);
             }
+            ServerRoomMessage::ScriptStatus { match_id, paused }
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id) =>
+            {
+                if let Some(paused) = paused {
+                    online
+                        .console_script
+                        .get_or_insert_with(|| "Hosted script".into());
+                    online.console_script_paused = paused;
+                } else {
+                    online.console_script = None;
+                    online.console_script_paused = false;
+                }
+            }
+            ServerRoomMessage::ScriptCommand { match_id, command }
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id) =>
+            {
+                if let Some(transcript) = transcript.as_mut() {
+                    transcript.push(command);
+                }
+            }
+            ServerRoomMessage::ScriptStatus { .. } | ServerRoomMessage::ScriptCommand { .. } => {}
             ServerRoomMessage::ScriptFeedback {
                 match_id,
                 message,
@@ -441,7 +486,10 @@ pub(super) fn exchange(
                     .as_ref()
                     .is_some_and(|round| round.id == match_id)
                 {
-                    info!("{message}");
+                    info!("Hosted script reported a status update");
+                    if let Some(transcript) = transcript.as_mut() {
+                        transcript.push(message.clone());
+                    }
                     online.status = message;
                     match disposition {
                         ScriptExit::None => {}

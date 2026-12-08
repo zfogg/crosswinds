@@ -1,6 +1,6 @@
 use bevy::{ecs::system::SystemParam, prelude::*, ui::UiGlobalTransform, window::PrimaryWindow};
 
-use crate::script::ScriptInput;
+use crate::script::{ScriptInput, console::Interactive};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CursorMode {
@@ -45,14 +45,28 @@ impl CursorMode {
 pub(crate) struct HudPointer<'w, 's> {
     window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     script: Option<Res<'w, ScriptInput>>,
+    console: Option<Res<'w, Interactive>>,
 }
 
 impl HudPointer<'_, '_> {
     pub(crate) fn position(&self) -> Option<Vec2> {
         let window = self.window.single().ok()?;
-        let logical = match self.script.as_deref().filter(|script| script.active) {
-            Some(script) => script.pointer(),
-            None => window.cursor_position(),
+        let logical = if let Some(console) = self
+            .console
+            .as_deref()
+            .filter(|console| console.open || console.needs_device())
+        {
+            console
+                .pointer()
+                .or_else(|| self.script.as_deref().and_then(ScriptInput::pointer))
+        } else if let Some(script) = self
+            .script
+            .as_deref()
+            .filter(|script| script.is_dispatching())
+        {
+            script.pointer()
+        } else {
+            window.cursor_position()
         }?;
         Some(logical * window.scale_factor())
     }

@@ -18,6 +18,11 @@ use crate::{
 
 use super::{Script, ScriptInput, can_tick, frame_controls};
 
+#[cfg(test)]
+pub(super) fn console_app(script: Script) -> App {
+    make_app_with_console(script, Vec::new(), true)
+}
+
 const MAX_TICKS: usize = MATCH_TICK_HZ as usize * 900;
 
 pub(crate) fn run(script: Script) -> Result<MatchState, String> {
@@ -78,6 +83,9 @@ fn make_app(script: Script) -> App {
 }
 
 fn make_app_with_batch(script: Script, sources: super::batch::Sources) -> App {
+    make_app_with_console(script, sources, false)
+}
+fn make_app_with_console(script: Script, sources: super::batch::Sources, console: bool) -> App {
     let mut app = App::new();
     let game = MatchState::new(HeroId::Sable);
     let cadence = Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ));
@@ -114,6 +122,9 @@ fn make_app_with_batch(script: Script, sources: super::batch::Sources) -> App {
         );
     app.world_mut()
         .spawn((Window::default(), CursorOptions::default(), PrimaryWindow));
+    if console {
+        app.add_plugins(super::console::ScriptConsole);
+    }
     app.finish();
     app.cleanup();
     app

@@ -211,16 +211,18 @@ pub(crate) fn capture_cursor(
     mut window: Query<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut look: ResMut<ShoulderLook>,
     script: Option<Res<crate::script::ScriptInput>>,
+    console: Option<Res<crate::script::console::Interactive>>,
 ) {
     if let Ok((mut window, mut cursor)) = window.single_mut() {
-        let virtual_input = script.is_some_and(|script| script.active);
+        let virtual_input = script.is_some_and(|script| script.is_dispatching());
         look.captured = window.focused || virtual_input;
         look.cursor_mode = if look.captured {
             CursorMode::Aim
         } else {
             CursorMode::Menu
         };
-        let physical_capture = window.focused && !virtual_input;
+        let physical_capture =
+            window.focused && !virtual_input && !console.is_some_and(|console| console.open);
         if physical_capture {
             center_cursor(&mut window);
         }
@@ -263,6 +265,7 @@ pub(crate) fn update_look(
         Option<Res<crate::script::ScriptDevice>>,
     ),
     seats: Option<Res<crate::script::ScriptSeats>>,
+    console: Option<Res<crate::script::console::Interactive>>,
 ) {
     let scroll = wheel
         .read()
@@ -286,7 +289,8 @@ pub(crate) fn update_look(
         return;
     };
     let was_captured = look.captured;
-    let virtual_input = script.is_some_and(|script| script.active);
+    let virtual_input = script.is_some_and(|script| script.is_dispatching())
+        || device.as_deref().is_some_and(|device| device.fixed);
     let hero = seats
         .as_ref()
         .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
@@ -297,7 +301,10 @@ pub(crate) fn update_look(
         !modals.is_empty(),
     );
     look.captured = look.cursor_mode == CursorMode::Aim;
-    let physical_capture = window.focused && look.captured && !virtual_input;
+    let physical_capture = window.focused
+        && look.captured
+        && !virtual_input
+        && !console.is_some_and(|console| console.open);
     if physical_capture && (cursor.visible || window.physical_cursor_position().is_none()) {
         center_cursor(&mut window);
     }

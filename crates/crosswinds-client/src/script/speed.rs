@@ -1,12 +1,13 @@
 use bevy::prelude::*;
 
-use super::{ScriptInput, batch::LocalScripts};
+use super::{ScriptInput, batch::LocalScripts, console::Interactive};
 use crate::{menu::Screen, net::Online, screenshots::CapturePlan};
 
 pub(super) use crosswinds_sim::script::Speed;
 
 fn active_speed(script: &ScriptInput, screen: Screen, online: Option<&Online>) -> Option<Speed> {
     (script.active
+        && script.suspended_at.is_none()
         && !script.stop_requested
         && script.failure.is_none()
         && screen == Screen::Playing
@@ -20,16 +21,23 @@ pub(super) fn configure(
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
     batch: Option<Res<LocalScripts>>,
+    console: Option<Res<Interactive>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let capture_pending = captures.is_some_and(|plan| plan.script_captures_pending());
     let speed = batch
         .as_deref()
-        .filter(|batch| batch.active())
+        .filter(|batch| batch.active() && !batch.paused())
         .map(|batch| batch.speed)
+        .or_else(|| {
+            console
+                .as_deref()
+                .and_then(|console| console.requested_speed(*screen.get()))
+        })
         .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
     let ratio = match speed {
-        Some(_) if script.paused || capture_pending => 0.0,
+        _ if capture_pending => 0.0,
+        Some(_) if script.paused => 0.0,
         Some(Speed::Uncapped) => 0.0,
         Some(Speed::Timed(ratio)) => ratio,
         None => 1.0,
@@ -43,6 +51,7 @@ pub(super) fn supply_batch(
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
     batch: Option<Res<LocalScripts>>,
+    console: Option<Res<Interactive>>,
     mut fixed: ResMut<Time<Fixed>>,
 ) {
     if captures.is_some_and(|plan| plan.script_captures_pending()) {
@@ -50,8 +59,13 @@ pub(super) fn supply_batch(
     }
     let speed = batch
         .as_deref()
-        .filter(|batch| batch.active())
+        .filter(|batch| batch.active() && !batch.paused())
         .map(|batch| batch.speed)
+        .or_else(|| {
+            console
+                .as_deref()
+                .and_then(|console| console.requested_speed(*screen.get()))
+        })
         .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
     let ticks = match speed {
         Some(_) if script.paused => u32::from(script.step_tick),
