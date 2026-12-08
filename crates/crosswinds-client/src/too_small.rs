@@ -48,7 +48,7 @@ struct RestoreWindow;
 fn minimum_layout(screen: Screen, arena: bool) -> Vec2 {
     let (width, height) = match screen {
         Screen::Loading | Screen::LoadFailed | Screen::Exiting => (320, 200),
-        Screen::Title => (400, 300),
+        Screen::Title => (480, 300),
         Screen::EscMenu | Screen::LeaveConfirm => (360, 260),
         Screen::TitleSettings(tab) | Screen::MatchSettings(tab) => match tab {
             SettingsTab::Display => (520, 340),
@@ -274,6 +274,6 @@ mod tests {
         assert!(title.cmplt(campaign).all());
         assert!(campaign.cmplt(arena).all());
         assert_eq!(minimum_pixels(arena, 2.0, 1.25), UVec2::new(1600, 960));
-        assert_eq!(minimum_pixels(title, 1.0, 1.0), UVec2::new(400, 300));
+        assert_eq!(minimum_pixels(title, 1.0, 1.0), UVec2::new(480, 300));
     }
 }
