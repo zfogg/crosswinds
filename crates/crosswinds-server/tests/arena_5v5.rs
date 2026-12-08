@@ -335,3 +335,41 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
             .all(|core| core.health > 0.0)
     }));
 }
+
+#[test]
+fn campaign_reconnect_restores_the_same_player_and_round() {
+    let server = Server::start("campaign", &[]);
+    let mut peers = enter_match(&server, RoomMode::Campaign);
+    let disconnected = &mut peers[9];
+    let seat = disconnected.seat;
+    let round = disconnected.snapshot().unwrap().match_id;
+    let entity = disconnected.udp.entity;
+    disconnected
+        .udp
+        .app
+        .world_mut()
+        .trigger(Disconnect { entity });
+    let mut rejoined = Peer::new(
+        server.address,
+        &disconnected.reconnect_ticket,
+        disconnected.reconnect,
+    );
+    until(Duration::from_secs(10), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers[0]
+            .roster
+            .as_ref()
+            .is_some_and(|room| !room.seats[9].connected)
+    });
+    until(Duration::from_secs(10), || {
+        peers[..9].iter_mut().for_each(Peer::cycle);
+        rejoined.cycle();
+        rejoined.snapshot().is_some()
+    });
+    assert_eq!(rejoined.seat, seat);
+    assert_eq!(
+        rejoined.rules,
+        Some(RoomRules::for_mode(RoomMode::Campaign))
+    );
+    assert_eq!(rejoined.snapshot().unwrap().match_id, round);
+}
