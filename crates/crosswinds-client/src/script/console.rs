@@ -208,7 +208,7 @@ impl Transcript {
     }
 }
 
-fn directive(line: &str) -> Option<(&str, &str)> {
+fn directive(line: &str) -> Option<(&'static str, &str)> {
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     ["start", "pause", "resume", "takeover"]
         .into_iter()
