@@ -53,6 +53,7 @@ pub(crate) struct Social {
     submitting: bool,
     notice_after_submit: Option<&'static str>,
     poll_at: f64,
+    queue_handoff: bool,
     message: Option<String>,
     handle: String,
     editing: bool,
@@ -61,6 +62,16 @@ pub(crate) struct Social {
 }
 
 impl Social {
+    fn queued_for_viewer(&self, state: &SocialState) -> bool {
+        state.party.as_ref().is_some_and(|party| {
+            party.queued
+                && party
+                    .members
+                    .iter()
+                    .any(|member| member.queued && Some(&member.player.tag) == self.viewer.as_ref())
+        })
+    }
+
     pub(crate) fn in_party(&self) -> bool {
         self.state
             .as_ref()
@@ -170,6 +181,7 @@ fn update(
     time: Res<Time<Real>>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
     let identity = identity.as_deref();
     let visible = *screen.get() == Screen::Social;
@@ -178,6 +190,7 @@ fn update(
         .map(|profile| profile.public_tag.clone());
     if social.viewer != viewer {
         social.viewer = viewer;
+        social.queue_handoff = false;
         social.state = None;
         social.request = None;
         social.submitting = false;
@@ -210,17 +223,12 @@ fn update(
                     social.message = Some(notice.to_owned());
                     social.redraw = true;
                 }
-                let queued = state.party.as_ref().is_some_and(|party| {
-                    party.queued
-                        && party.members.iter().any(|member| {
-                            member.queued && Some(&member.player.tag) == social.viewer.as_ref()
-                        })
-                });
+                let queued = social.queued_for_viewer(&state);
                 let was_queued = social
                     .state
                     .as_ref()
-                    .and_then(|state| state.party.as_ref())
-                    .is_some_and(|party| party.queued);
+                    .is_some_and(|old| social.queued_for_viewer(old));
+                social.queue_handoff = queued && (social.queue_handoff || !was_queued);
                 if !queued
                     && notice.is_none()
                     && social
@@ -236,9 +244,6 @@ fn update(
                     social.message = Some("The party ready check ended.".into());
                     social.redraw = true;
                 }
-                if queued && !was_queued && (visible || *screen.get() == Screen::Title) {
-                    next.set(Screen::CampaignQueue);
-                }
                 social.redraw |= social.state.as_ref() != Some(&state);
                 social.state = Some(state);
             }
@@ -247,6 +252,15 @@ fn update(
                 social.message = Some(message);
             }
         }
+    }
+    if *screen.get() == Screen::CampaignQueue {
+        social.queue_handoff = false;
+    } else if social.queue_handoff
+        && matches!(screen.get(), Screen::Title | Screen::Social)
+        && matches!(*next, NextState::Unchanged)
+        && crate::view_transition::accepts_input(transition)
+    {
+        next.set_if_different(Screen::CampaignQueue);
     }
     if social.request.is_none()
         && now >= social.poll_at
@@ -747,4 +761,69 @@ fn control(panel: &mut ChildSpawnerCommands, label: &str, control: Control, prim
             BackgroundColor(fill),
         ))
         .with_child((Text::new(label), style::text(15.0), TextColor(ink)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosswinds_protocol::{
+        accounts::{AccountSession, PlayerProfile},
+        social::{Party, PartyMember},
+    };
+
+    #[test]
+    fn party_queue_handoff_survives_a_background_screen() {
+        let profile = PlayerProfile::new("test-account".into(), "Player".into(), 1);
+        let tag = profile.public_tag.clone();
+        let (send, receive) = mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(Identity::with_test_session(AccountSession {
+            access_token: String::new(),
+            expires_at: String::new(),
+            player: profile,
+        }))
+        .insert_resource(Social {
+            viewer: Some(tag.clone()),
+            request: Some(Mutex::new(receive)),
+            ..Default::default()
+        })
+        .insert_resource(State::new(Screen::TITLE_SETTINGS))
+        .init_resource::<Time<Real>>()
+        .init_resource::<NextState<Screen>>();
+        assert!(
+            send.send(Ok(SocialState {
+                party: Some(Party {
+                    members: vec![PartyMember {
+                        player: SocialPlayer {
+                            tag,
+                            handle: "Player#000001".into()
+                        },
+                        role: 1,
+                        leader: false,
+                        ready: false,
+                        queued: true,
+                    }],
+                    check: None,
+                    queued: true,
+                }),
+                ..Default::default()
+            }))
+            .is_ok()
+        );
+        app.world_mut().run_system_cached(update).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::Unchanged
+        ));
+        app.insert_resource(State::new(Screen::Title));
+        app.world_mut().run_system_cached(update).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::PendingIfDifferent(Screen::CampaignQueue)
+        ));
+        app.insert_resource(State::new(Screen::CampaignQueue))
+            .insert_resource(NextState::<Screen>::Unchanged);
+        app.world_mut().run_system_cached(update).unwrap();
+        assert!(!app.world().resource::<Social>().queue_handoff);
+    }
 }
