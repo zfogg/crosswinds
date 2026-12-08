@@ -262,13 +262,13 @@ fn show_menu(
             "A game map could not load. Restart to try again.",
         ),
         Screen::Title => {
-            actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
-            actions.push((Action::Online, "C", "Campaign".into()));
-            actions.push((Action::Standings, "", "Leaderboard".into()));
-            actions.push((Action::Social, "", "Friends & Party".into()));
             actions.push((Action::ArenaHeroes, "A", "Arena".into()));
+            actions.push((Action::Online, "C", "Campaign".into()));
+            actions.push((Action::Heroes, "Enter", "Bot Match".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
+            actions.push((Action::Social, "", "Friends & Party".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
+            actions.push((Action::Standings, "", "Leaderboard".into()));
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
