@@ -146,10 +146,11 @@ fn navigate_menu(
             Without<InteractionDisabled>,
         ),
     >,
-    (scopes, parents, context): (
+    (scopes, parents, context, recovery): (
         Query<(), With<FocusScope>>,
         Query<&ChildOf>,
         Query<Entity, With<crate::player_context::ContextOverlay>>,
+        Query<Entity, With<crate::too_small::TooSmallOverlay>>,
     ),
     (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
     transition: Option<Res<crate::view_transition::ViewTransition>>,
@@ -170,7 +171,7 @@ fn navigate_menu(
     if transition.is_some_and(|transition| transition.blocks_input()) {
         return;
     }
-    let overlay = context.single().ok();
+    let overlay = recovery.single().ok().or_else(|| context.single().ok());
     let eligible = |entity| {
         buttons
             .get(entity)

@@ -228,7 +228,7 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Exiting))
                     .run_if(crate::view_transition::accepts_input),
             )
-            .add_systems(Update, menu_input);
+            .add_systems(Update, menu_input.run_if(crate::too_small::fits));
         for screen in [
             Screen::Loading,
             Screen::LoadFailed,
@@ -267,8 +267,8 @@ fn show_menu(
             actions.push((Action::Heroes, "Enter", "Bot Match".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Social, "", "Friends & Party".into()));
-            actions.push((Action::Settings, "S", "Settings".into()));
             actions.push((Action::Standings, "", "Leaderboard".into()));
+            actions.push((Action::Settings, "S", "Settings".into()));
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {

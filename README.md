@@ -28,11 +28,13 @@ A bare `--screenshot` and `--screenshot 0` count as the same delay. Without `--s
 
 See the [scripting guide](docs/scripting.md) for recorded inputs, async routes, combat, and screenshots.
 
-Open Settings from the title or Esc menu to choose a display mode, resolution, and VSync. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
+Open Settings from the title or Esc menu to choose a display mode, resolution, DPI scale, and VSync. Resolution presets are 16:9, start at 960 × 540, and depend on the monitor and display mode. `window_width` and `window_height` are physical pixels, with a maximum of 7680 × 4320. Set `dpi_scale: None` to follow your monitor up to 4×, or use an override such as `dpi_scale: Some(1.5)`. Overrides must be between 0.5× and 4×. F9, F10, and F11 switch modes live. The Controls tab rebinds movement, the keyboard attack, and the keys for casting and ranking abilities. Aim and audio includes mouse sensitivity, invert-Y, camera shake, and master volume.
 
 - F9 selects `Windowed`, a regular decorated window.
 - F10 selects `FullscreenWindowed`, a maximized window with a native title bar and borders. The client renders at the resulting physical client-area size.
-- F11 selects `Fullscreen`, exclusive fullscreen on the primary display without a title bar or borders. The client requests an exact match for `window_width` and `window_height` in physical pixels. If that size is unavailable, it logs a warning and keeps the current display mode.
+- F11 selects `Fullscreen`, exclusive fullscreen on the current monitor without a title bar or borders. The shortcut selects the closest supported preset to the configured size. A fullscreen resolution set directly in the file must match an available video mode or the client uses a regular window and shows a warning in Display settings.
+
+If the current screen needs more room, the game shows its minimum size in pixels. Resize the window or press F9 to restore a usable size. An active match keeps running while this message is open.
 
 Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
 

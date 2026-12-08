@@ -13,6 +13,7 @@
     master_volume: 0.8,
     window_width: 1280,
     window_height: 720,
+    dpi_scale: None,
     window_mode: Windowed,
     vsync: false,
 )
