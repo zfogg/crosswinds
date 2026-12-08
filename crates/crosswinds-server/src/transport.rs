@@ -872,6 +872,7 @@ fn managed_room(
                 .unwrap_or_default(),
             combat: room.round.as_ref().map(|round| CampaignCombat {
                 duration_seconds: round.sim.time.round() as u32,
+                map_name: Some(room.lobby.roster().rules.map.name().to_owned()),
                 seats: std::array::from_fn(|seat| {
                     let hero = round
                         .sim
@@ -881,6 +882,7 @@ fn managed_room(
                         kills: hero.stats.kills,
                         deaths: hero.stats.deaths,
                         assists: hero.stats.assists,
+                        hero_name: Some(hero.definition.name.clone()),
                     }
                 }),
             }),

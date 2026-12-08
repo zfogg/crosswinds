@@ -754,23 +754,31 @@ pub async fn result_with_details(
     );
     let seats: Vec<_> = players.iter().map(|row| row.0).collect();
     sqlx::query(
-        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story,map_name) VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(room)
     .bind(winner)
     .bind(&seats)
     .bind(story.map(Json))
+    .bind(combat.and_then(|combat| combat.map_name.as_deref()))
     .execute(&mut *tx)
     .await?;
     if let Some(combat) = combat {
-        let kills = combat.seats.map(|stats| i64::from(stats.kills));
-        let deaths = combat.seats.map(|stats| i64::from(stats.deaths));
-        let assists = combat.seats.map(|stats| i64::from(stats.assists));
+        let kills = combat.seats.each_ref().map(|stats| i64::from(stats.kills));
+        let deaths = combat.seats.each_ref().map(|stats| i64::from(stats.deaths));
+        let assists = combat
+            .seats
+            .each_ref()
+            .map(|stats| i64::from(stats.assists));
+        let names = combat
+            .seats
+            .each_ref()
+            .map(|stats| stats.hero_name.as_deref());
         sqlx::query(
-            "INSERT INTO campaign_combat (match_id,player_id,kills,deaths,assists,playtime_seconds)
-             SELECT $1,player_id,kills,deaths,assists,$6 FROM
-                 unnest($2::uuid[],$3::bigint[],$4::bigint[],$5::bigint[])
-                 AS seat(player_id,kills,deaths,assists)",
+            "INSERT INTO campaign_combat (match_id,player_id,kills,deaths,assists,playtime_seconds,hero_name)
+             SELECT $1,player_id,kills,deaths,assists,$6,hero_name FROM
+                 unnest($2::uuid[],$3::bigint[],$4::bigint[],$5::bigint[],$7::text[])
+                 AS seat(player_id,kills,deaths,assists,hero_name)",
         )
         .bind(room)
         .bind(&seats)
@@ -778,6 +786,7 @@ pub async fn result_with_details(
         .bind(deaths.as_slice())
         .bind(assists.as_slice())
         .bind(i64::from(combat.duration_seconds))
+        .bind(names.as_slice())
         .execute(&mut *tx)
         .await?;
     }

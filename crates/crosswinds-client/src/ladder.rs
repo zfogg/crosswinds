@@ -552,16 +552,37 @@ fn render(
                     max_width: Val::Px(920.0),
                     flex_direction: FlexDirection::Column,
                     overflow: Overflow::scroll_y(),
-                    row_gap: Val::Px(9.0),
+                    row_gap: Val::Px(12.0),
+                    padding: UiRect::axes(Val::Px(16.0), Val::Px(10.0)),
                     ..default()
                 },
                 (),
                 |panel| {
-                    panel.spawn((
-                        Text::new(label),
-                        style::heading(38.0),
-                        TextColor(style::CREAM),
-                    ));
+                    panel
+                        .spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(16.0),
+                            margin: UiRect::bottom(Val::Px(7.0)),
+                            ..default()
+                        })
+                        .with_children(|heading| {
+                            if let Some(Ok(Payload::Player(profile))) = &ladder.payload {
+                                heading.spawn(crate::player_avatar::PlayerAvatar::icon(
+                                    &profile.public_tag,
+                                    68.0,
+                                ));
+                            }
+                            heading.spawn((
+                                Text::new(label),
+                                style::heading(38.0),
+                                TextColor(style::CREAM),
+                                Node {
+                                    min_width: Val::Px(0.0),
+                                    flex_shrink: 1.0,
+                                    ..default()
+                                },
+                            ));
+                        });
                     panel
                         .spawn(crate::hero_picker::list())
                         .with_children(|row| {
@@ -596,13 +617,13 @@ fn render(
                     match &ladder.payload {
                         Some(Ok(Payload::Standings(page))) => {
                             let (year, quarter) = (page.season / 10, page.season % 10);
-                            line(panel, format!("{year} · Season {quarter}"));
+                            line(panel, format!("{year} Â· Season {quarter}"));
                             if page.rows.is_empty() {
                                 line(panel, "No standings match this view.");
                             }
                             if !page.rows.is_empty() {
                                 panel.spawn(standing_columns()).with_children(|header| {
-                                    for title in ["Rank", "Player", "Score", "W–L"] {
+                                    for title in ["Rank", "Player", "Score", "Wâ€“L"] {
                                         header.spawn((
                                             Text::new(title),
                                             style::heading(13.0),
@@ -643,23 +664,34 @@ fn render(
                         }
                         Some(Ok(Payload::Player(profile))) => profile_cards(panel, profile),
                         Some(Ok(Payload::Match(game))) => {
-                            panel
-                                .spawn((style::card(), BackgroundColor(style::CARD)))
-                                .with_children(|card| {
-                                    section_heading(card, "Bridge Stories");
+                            if let Some(map) = &game.summary.map_name {
+                                line(panel, map);
+                            }
+                            style::bridge_card(
+                                panel,
+                                Node {
+                                    padding: UiRect::all(Val::Px(20.0)),
+                                    ..style::card()
+                                },
+                                |card| {
                                     for text in bridge_lines(game) {
                                         line(card, text);
                                     }
-                                });
+                                },
+                            );
                             section_heading(panel, "Score changes");
                             for seat in &game.seats {
                                 let delta = seat
                                     .score_after
                                     .zip(seat.score_before)
                                     .map(|(after, before)| format!("{:+}", after - before))
-                                    .unwrap_or_else(|| "—".into());
+                                    .unwrap_or_else(|| "â€”".into());
                                 let handle = seat.handle.as_deref().unwrap_or("Unclaimed player");
-                                let label = format!("{:?} · {handle} · {delta}", seat.team);
+                                let label = format!(
+                                    "{:?} Â· {handle} Â· {} Â· {delta}",
+                                    seat.team,
+                                    seat.hero_name.as_deref().unwrap_or("Hero unavailable")
+                                );
                                 if let Some(tag) = &seat.player {
                                     data_link(
                                         panel,
@@ -673,10 +705,10 @@ fn render(
                                 }
                             }
                         }
-                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
+                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updatingâ€¦"),
                         Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
                         Some(Err(error)) => line(panel, error.message.as_str()),
-                        None => line(panel, "Loading…"),
+                        None => line(panel, "Loadingâ€¦"),
                     }
                 },
             );
@@ -719,13 +751,35 @@ fn standing_row(
             BackgroundColor(style::CARD),
         ))
         .with_children(|cells| {
-            for (text, color) in [
+            for (index, (text, color)) in [
                 (rank, style::MUTED),
                 (row.handle.clone(), style::MINT),
                 (row.score.to_string(), style::CREAM),
-                (format!("{}–{}", row.wins, row.losses), style::CREAM),
-            ] {
-                cells.spawn((Text::new(text), style::text(16.0), TextColor(color)));
+                (format!("{}â€“{}", row.wins, row.losses), style::CREAM),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let label = (Text::new(text), style::text(16.0), TextColor(color));
+                if index == 1 {
+                    cells
+                        .spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(8.0),
+                            flex_wrap: FlexWrap::Wrap,
+                            min_width: Val::Px(0.0),
+                            ..default()
+                        })
+                        .with_children(|identity| {
+                            identity.spawn(crate::player_avatar::PlayerAvatar::icon(
+                                &row.public_tag,
+                                28.0,
+                            ));
+                            identity.spawn(label);
+                        });
+                } else {
+                    cells.spawn(label);
+                }
             }
         });
 }
@@ -736,7 +790,7 @@ fn standing(row: &crosswinds_protocol::campaign_result::Standing, threshold: i32
         |rank| format!("#{rank}"),
     );
     format!(
-        "{rank}   {}   ·   {} score   ·   {}–{}",
+        "{rank}   {}   Â·   {} score   Â·   {}â€“{}",
         row.handle, row.score, row.wins, row.losses
     )
 }
@@ -756,19 +810,25 @@ fn section_heading(panel: &mut ChildSpawnerCommands, title: &str) {
 fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
     let recent = &profile.recent;
     panel
-        .spawn((style::card(), BackgroundColor(style::CARD)))
+        .spawn((
+            Node {
+                padding: UiRect::all(Val::Px(20.0)),
+                ..style::card()
+            },
+            BackgroundColor(style::CARD),
+        ))
         .with_children(|card| {
-            section_heading(card, "Campaign · Last 30 days");
+            section_heading(card, "Campaign Â· Last 30 days");
             let recorded = recent.tracked_matches > 0;
             let metrics = [
                 ("Matches", (recent.wins + recent.losses).to_string()),
-                ("Win–loss", format!("{}–{}", recent.wins, recent.losses)),
+                ("Winâ€“loss", format!("{}â€“{}", recent.wins, recent.losses)),
                 (
                     "Kills / Deaths / Assists",
                     if recorded {
                         format!("{} / {} / {}", recent.kills, recent.deaths, recent.assists)
                     } else {
-                        "—".into()
+                        "â€”".into()
                     },
                 ),
                 (
@@ -780,7 +840,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
                             recent.playtime_seconds / 60 % 60
                         )
                     } else {
-                        "—".into()
+                        "â€”".into()
                     },
                 ),
             ];
@@ -823,7 +883,13 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             }
         });
     panel
-        .spawn((style::card(), BackgroundColor(style::CARD)))
+        .spawn((
+            Node {
+                padding: UiRect::all(Val::Px(20.0)),
+                ..style::card()
+            },
+            BackgroundColor(style::CARD),
+        ))
         .with_children(|card| {
             section_heading(card, "Campaign record");
             if let Some(row) = &profile.standing {
@@ -831,7 +897,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             }
             line(
                 card,
-                format!("{} wins · {} losses overall", profile.wins, profile.losses),
+                format!("{} wins Â· {} losses overall", profile.wins, profile.losses),
             );
         });
     section_heading(panel, "Match history");
@@ -844,12 +910,23 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             Some(false) => ("Defeat".to_owned(), style::LOSS),
             None => (format!("{:?} won", game.winner), style::MUTED),
         };
+        let metadata = format!(
+            "{} Â· {} Â· {}",
+            game.map_name.as_deref().unwrap_or("Map unavailable"),
+            game.hero_name.as_deref().unwrap_or("Hero unavailable"),
+            game.recorded_at
+        );
         data_link(
             panel,
             Control::Open(Page::Match(game.match_id.clone())),
-            &format!("{outcome} · {}", game.recorded_at),
+            &outcome,
             color,
-        );
+        )
+        .with_child((
+            Text::new(metadata),
+            style::text(14.0),
+            TextColor(style::MUTED),
+        ));
     }
 }
 
@@ -967,7 +1044,7 @@ fn result_label(
                 .and_then(|seat| seat.score_after.zip(seat.score_before))
                 .map_or_else(
                     || "Campaign result published".into(),
-                    |(after, before)| format!("Campaign score {:+} · {after}", after - before),
+                    |(after, before)| format!("Campaign score {:+} Â· {after}", after - before),
                 );
             let lead = game
                 .bridge_story
@@ -992,10 +1069,10 @@ fn result_label(
             format!("{delta}\n{lead}")
         }
         Some(reply @ Err(_)) if result_retry_delay(reply).is_some() => {
-            "Waiting for the matchmaker…".into()
+            "Waiting for the matchmakerâ€¦".into()
         }
         Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
-        _ => "Standings are updating…".into(),
+        _ => "Standings are updatingâ€¦".into(),
     };
     for mut label in &mut labels {
         label.set_if_neq(Text::new(text.clone()));
@@ -1033,7 +1110,7 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
     let mut lines = Vec::new();
     for opening in story {
         lines.push(format!(
-            "{} · {:?} opened the bridge",
+            "{} Â· {:?} opened the bridge",
             clock(opening.opened),
             opening.team
         ));
@@ -1066,7 +1143,7 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
         lines.extend(
             events
                 .into_iter()
-                .map(|(tick, _, text)| format!("{} · {text}", clock(tick))),
+                .map(|(tick, _, text)| format!("{} Â· {text}", clock(tick))),
         );
         if opening.crossings.is_empty() {
             lines.push("Neither team completed a crossing.".into());
@@ -1126,6 +1203,8 @@ mod tests {
         let token = "test-participant-token";
         let game = PublicMatch {
             summary: MatchSummary {
+                map_name: None,
+                hero_name: None,
                 player_won: None,
                 match_id: id.into(),
                 winner: Team::Gale,
@@ -1229,15 +1308,17 @@ mod tests {
             app.update();
             app.world().get::<Text>(label).unwrap().0.clone()
         };
-        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updating…");
+        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updatingâ€¦");
         let transient = Err(RequestError {
             kind: "ladder.network",
             message: "Could not reach the Campaign matchmaker.".into(),
         });
         assert_eq!(result_retry_delay(&transient), Some(5.0));
-        assert_eq!(reply(transient), "Waiting for the matchmaker…");
+        assert_eq!(reply(transient), "Waiting for the matchmakerâ€¦");
         let text = reply(Ok(Payload::Match(PublicMatch {
             summary: MatchSummary {
+                map_name: None,
+                hero_name: None,
                 player_won: None,
                 match_id: id.into(),
                 winner: Team::Gale,
@@ -1245,6 +1326,7 @@ mod tests {
                 recorded_at: String::new(),
             },
             seats: vec![MatchSeat {
+                hero_name: None,
                 player: Some("000001".into()),
                 handle: Some("Stormcrow#000001".into()),
                 team: Team::Gale,
@@ -1253,7 +1335,7 @@ mod tests {
             }],
             bridge_story: None,
         })));
-        assert!(text.starts_with("Campaign score +8 · 945"));
+        assert!(text.starts_with("Campaign score +8 Â· 945"));
         assert_eq!(
             reply(Ok(Payload::Missing)),
             "The score update is unavailable."
@@ -1268,7 +1350,7 @@ mod tests {
     #[test]
     fn search_encodes_handles_and_unicode_without_changing_query_parameters() {
         assert_eq!(
-            encode_query("Tide Finch#000042&β"),
+            encode_query("Tide Finch#000042&Î²"),
             "Tide%20Finch%23000042%26%CE%B2",
         );
     }
@@ -1277,6 +1359,8 @@ mod tests {
     fn bridge_story_orders_same_tick_events_and_keeps_empty_openings_visible() {
         let result = PublicMatch {
             summary: MatchSummary {
+                map_name: None,
+                hero_name: None,
                 player_won: None,
                 match_id: String::new(),
                 winner: Team::Gale,
@@ -1316,11 +1400,11 @@ mod tests {
         assert_eq!(
             bridge_lines(&result),
             [
-                "0:10 · Tide opened the bridge",
-                "0:12 · Tide lost its Low Docks outer tower",
-                "0:12 · The bridge closed",
-                "0:12 · Gale crossed first after closing",
-                "0:20 · Gale opened the bridge",
+                "0:10 Â· Tide opened the bridge",
+                "0:12 Â· Tide lost its Low Docks outer tower",
+                "0:12 Â· The bridge closed",
+                "0:12 Â· Gale crossed first after closing",
+                "0:20 Â· Gale opened the bridge",
                 "Neither team completed a crossing.",
             ]
         );

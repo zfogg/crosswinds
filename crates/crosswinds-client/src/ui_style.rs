@@ -107,7 +107,11 @@ impl Plugin for InterfaceStyle {
         }
         app.add_systems(
             Update,
-            (crate::hero_picker::scroll_panels, sync_interface_scale),
+            (
+                crate::hero_picker::scroll_panels,
+                sync_interface_scale,
+                crate::player_avatar::resolve,
+            ),
         )
         .add_systems(PreUpdate, navigate_menu.after(InputSystems))
         .add_systems(
@@ -254,6 +258,32 @@ pub(crate) fn card() -> Node {
     }
 }
 
+pub(crate) fn bridge_card(
+    parent: &mut ChildSpawnerCommands,
+    layout: Node,
+    contents: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn((layout, BackgroundColor(CARD)))
+        .with_children(|card| {
+            card.spawn((Text::new("Bridge Stories"), heading(23.0), TextColor(CREAM)));
+            scroll_panel(
+                card,
+                Node {
+                    width: Val::Percent(100.0),
+                    max_height: Val::Px(320.0),
+                    overflow: Overflow::scroll_y(),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(7.0),
+                    padding: UiRect::vertical(Val::Px(5.0)),
+                    ..default()
+                },
+                (),
+                contents,
+            );
+        });
+}
+
 /// Add a draggable track beside the clipped content. Reserve its gutter so
 /// showing a scrollbar never changes the measured width of a text row.
 pub(crate) fn scroll_panel(
@@ -269,6 +299,8 @@ pub(crate) fn scroll_panel(
         max_height: node.max_height,
         min_height: Val::Px(0.0),
         border_radius: node.border_radius,
+        flex_grow: node.flex_grow,
+        flex_basis: node.flex_basis,
         flex_direction: FlexDirection::Column,
         ..default()
     };

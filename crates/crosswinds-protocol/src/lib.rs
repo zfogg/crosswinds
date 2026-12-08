@@ -6,6 +6,7 @@ mod handshake;
 mod ids;
 mod input;
 pub mod matchmaking;
+pub mod player_icon;
 mod replication;
 mod room;
 #[cfg(feature = "simulation")]

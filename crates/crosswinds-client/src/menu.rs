@@ -365,7 +365,17 @@ fn show_menu(
                 online.as_ref().and_then(|online| online.round.as_ref()),
             )
         });
-        draw_menu(panel, heading, detail, actions, assets.as_deref(), result)
+        draw_menu(panel, heading, detail, actions, assets.as_deref(), result);
+        if *screen.get() == Screen::Title {
+            panel.spawn((
+                crate::social::HomeFriends,
+                Node {
+                    row_gap: Val::Px(6.0),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+            ));
+        }
     };
     if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
         modal::spawn(&mut commands, Overlay, 430.0, contents);

@@ -99,12 +99,12 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             team: Team::Gale, opened: 300, closed: Some(800), closed_ordinal: Some(0),
             crossings: Vec::new(), towers: Vec::new(),
         }];
-        let mut combat = CampaignCombat { duration_seconds: 925, seats: [CombatRecord::default(); 10] };
+        let mut combat = CampaignCombat { duration_seconds: 925, map_name: Some("Gale Reach".into()), seats: std::array::from_fn(|_| CombatRecord::default()) };
         let ordered: Vec<uuid::Uuid> = sqlx::query_scalar(
             "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
         ).bind(match_id).fetch_all(&pool).await?;
         let seat = ordered.iter().position(|id| *id == players[0].0).unwrap();
-        combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12 };
+        combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12, hero_name: Some("Sable".into()) };
         assert!(storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?);
         assert!(!storage::result(&pool, match_id, 1).await?);
         assert_eq!(get(&endpoint, &website_match, None).await.0, StatusCode::OK);
@@ -127,8 +127,16 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         accounts::rename(&pool, players[0].0, "Sunbird").await?;
         let profile: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
         assert!(profile.handle.starts_with("Sunbird#"));
+        let icon_url = format!("/standings/assets/icon/v1/{}/256", profile.public_tag);
+        let (status, preview) = get(&endpoint, &icon_url, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(u32::from_be_bytes(preview[16..20].try_into().unwrap()), 256);
         assert_eq!(profile.matches[0].match_id, match_id.to_string());
         assert_eq!(profile.matches[0].player_won, Some(seat < 5));
+        assert_eq!(profile.matches[0].hero_name.as_deref(), Some("Sable"));
+        assert_eq!(profile.matches[0].map_name.as_deref(), Some("Gale Reach"));
+        assert_eq!(published.seats[seat].hero_name.as_deref(), Some("Sable"));
         let opponent = published.seats.iter().find(|opponent| opponent.team != published.seats[seat].team).unwrap();
         let opponent: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", opponent.player.as_deref().unwrap()), None).await;
         assert_eq!(opponent.matches[0].player_won, Some(seat >= 5));

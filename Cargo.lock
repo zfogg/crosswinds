@@ -3216,6 +3216,7 @@ dependencies = [
  "dotenvy",
  "gotel",
  "log",
+ "png",
  "serde",
  "serde_json",
  "skillratings",

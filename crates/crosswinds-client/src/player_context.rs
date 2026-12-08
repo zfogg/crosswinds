@@ -318,11 +318,23 @@ fn render(
                     BackgroundColor(style::PANEL),
                 ))
                 .with_children(|panel| {
-                    panel.spawn((
-                        Text::new(&menu.player.handle),
-                        style::heading(16.0),
-                        TextColor(style::MINT),
-                    ));
+                    panel
+                        .spawn(Node {
+                            column_gap: Val::Px(8.0),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|title| {
+                            title.spawn(crate::player_avatar::PlayerAvatar::icon(
+                                &menu.player.tag,
+                                28.0,
+                            ));
+                            title.spawn((
+                                Text::new(&menu.player.handle),
+                                style::heading(16.0),
+                                TextColor(style::MINT),
+                            ));
+                        });
                     if menu.reporting {
                         if menu.request.is_none() {
                             for (label, reason) in [

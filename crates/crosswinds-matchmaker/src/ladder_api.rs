@@ -77,8 +77,34 @@ pub fn router(pool: PgPool) -> Router {
                 )
             }),
         )
+        .route("/standings/assets/icon/v1/{tag}/{size}", get(player_icon))
         .merge(api)
         .with_state(pool)
+}
+
+async fn player_icon(Path((tag, size)): Path<(i64, u32)>) -> Result<Response, StatusCode> {
+    if tag <= 0 || !matches!(size, 128 | 256) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let pixels = crosswinds_protocol::player_icon::generated_rgba(&format!("{tag:06}"), size, size)
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 async fn observe_request(
@@ -321,11 +347,21 @@ async fn player(
         .bind(id)
         .fetch_one(&pool)
         .await?;
-    let matches: Vec<(Uuid, i16, Option<i32>, String, bool)> = sqlx::query_as(
+    type HistoryRow = (
+        Uuid,
+        i16,
+        Option<i32>,
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+    );
+    let matches: Vec<HistoryRow> = sqlx::query_as(
         "SELECT m.match_id,m.winning_team,r.season_id,
                 to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                (array_position(m.seats,$1) <= 5) = (m.winning_team=0)
+                (array_position(m.seats,$1) <= 5) = (m.winning_team=0), m.map_name, c.hero_name
          FROM match_results m JOIN reservations r ON r.id=m.match_id
+         LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=$1
          WHERE m.seats @> ARRAY[$1]::uuid[]
          ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
     )
@@ -350,15 +386,32 @@ async fn player(
         },
         matches: matches
             .into_iter()
-            .map(|(id, winner, season, recorded, won)| MatchSummary {
-                player_won: Some(won),
-                ..summary(id, winner, season, recorded)
-            })
+            .map(
+                |(id, winner, season, recorded, won, map, hero_name)| MatchSummary {
+                    player_won: Some(won),
+                    hero_name,
+                    ..summary(id, winner, season, recorded, map)
+                },
+            )
             .collect(),
     }))
 }
 
-type ResultRow = (i16, Option<i32>, String, Option<PgJson<Vec<BridgeOpening>>>);
+type ResultRow = (
+    i16,
+    Option<i32>,
+    String,
+    Option<PgJson<Vec<BridgeOpening>>>,
+    Option<String>,
+);
+type SeatRow = (
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<String>,
+);
 
 async fn match_result(
     State(pool): State<PgPool>,
@@ -373,30 +426,31 @@ async fn match_result(
     let row: Option<ResultRow> = sqlx::query_as(
         "SELECT m.winning_team,r.season_id,
                 to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                m.bridge_story
+                m.bridge_story,m.map_name
          FROM match_results m JOIN reservations r ON r.id=m.match_id WHERE m.match_id=$1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((winner, season, recorded, story)) = row {
-        let seats: Vec<(i64, Option<i64>, Option<String>, Option<i32>, Option<i32>)> =
+    if let Some((winner, season, recorded, story, map)) = row {
+        let seats: Vec<SeatRow> =
             sqlx::query_as(
-                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after
+                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after,c.hero_name
              FROM match_results m
              CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player_id, position)
              JOIN players p ON p.id=seat.player_id
              LEFT JOIN campaign_score_changes s ON s.match_id=m.match_id AND s.player_id=p.id
+             LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=p.id
              WHERE m.match_id=$1 ORDER BY seat.position",
             )
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
         return Ok(Json(PublicMatch {
-            summary: summary(id, winner, season, recorded),
+            summary: summary(id, winner, season, recorded, map),
             seats: seats
                 .into_iter()
-                .map(|(position, tag, name, before, after)| {
+                .map(|(position, tag, name, before, after, hero_name)| {
                     let player = tag.map(|tag| format!("{tag:06}"));
                     let handle = name
                         .zip(player.as_ref())
@@ -407,6 +461,7 @@ async fn match_result(
                         team: team(i16::from(position > 5)),
                         score_before: before,
                         score_after: after,
+                        hero_name,
                     }
                 })
                 .collect(),
@@ -437,13 +492,22 @@ fn team(winner: i16) -> Team {
     if winner == 0 { Team::Tide } else { Team::Gale }
 }
 
-fn summary(id: Uuid, winner: i16, season: Option<i32>, recorded_at: String) -> MatchSummary {
+fn summary(
+    id: Uuid,
+    winner: i16,
+    season: Option<i32>,
+    recorded_at: String,
+    map_name: Option<String>,
+) -> MatchSummary {
     MatchSummary {
         match_id: id.to_string(),
         winner: team(winner),
         season,
         recorded_at,
         player_won: None,
+        map_name: map_name
+            .or_else(|| Some(crosswinds_protocol::RoomMap::GaleReach.name().to_owned())),
+        hero_name: None,
     }
 }
 

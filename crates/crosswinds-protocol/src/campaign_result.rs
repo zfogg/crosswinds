@@ -16,14 +16,18 @@ pub struct CampaignResult {
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
 pub struct CampaignCombat {
     pub duration_seconds: u32,
+    #[serde(default)]
+    pub map_name: Option<String>,
     pub seats: [CombatRecord; 10],
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub struct CombatRecord {
     pub kills: u32,
     pub deaths: u32,
     pub assists: u32,
+    #[serde(default)]
+    pub hero_name: Option<String>,
 }
 
 impl CampaignResult {
@@ -97,6 +101,10 @@ pub struct MatchSummary {
     /// Outcome for the viewed player when listed in their match history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_won: Option<bool>,
+    #[serde(default)]
+    pub map_name: Option<String>,
+    #[serde(default)]
+    pub hero_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -129,6 +137,8 @@ pub struct MatchSeat {
     pub team: Team,
     pub score_before: Option<i32>,
     pub score_after: Option<i32>,
+    #[serde(default)]
+    pub hero_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

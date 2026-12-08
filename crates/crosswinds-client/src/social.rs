@@ -11,7 +11,7 @@ use bevy::{
 };
 use crosswinds_protocol::{
     matchmaking::QueueEntry,
-    social::{SocialAction, SocialPlayer, SocialState},
+    social::{FRIEND_LIMIT, SocialAction, SocialPlayer, SocialState},
 };
 use gotel::process::Span;
 
@@ -19,6 +19,7 @@ use crate::{
     campaign_api::{matchmaker_endpoint, measure_regions},
     campaign_identity::Identity,
     menu::Screen,
+    player_avatar::PlayerAvatar,
     player_context::{PlayerContext, PlayerTarget},
     ui_style as style,
 };
@@ -34,12 +35,23 @@ impl Plugin for FriendsParty {
             .add_systems(Update, update.after(input))
             .add_systems(
                 Update,
+                (
+                    presence::render_home.run_if(in_state(Screen::Title)),
+                    presence::toasts,
+                )
+                    .after(update),
+            )
+            .add_systems(
+                Update,
                 render.after(update).run_if(in_state(Screen::Social)),
             );
     }
 }
 
 pub(crate) type Reply = Result<SocialState, String>;
+
+mod presence;
+pub(crate) use presence::HomeFriends;
 
 #[derive(Resource, Default)]
 pub(crate) struct Social {
@@ -55,6 +67,7 @@ pub(crate) struct Social {
     editing: bool,
     cap: u16,
     redraw: bool,
+    presence_changes: Vec<(String, bool)>,
 }
 
 impl Social {
@@ -218,6 +231,7 @@ fn update(
         social.notice_after_submit = None;
         social.poll_at = 0.0;
         social.message = None;
+        social.presence_changes.clear();
         social.redraw = true;
     }
     let now = time.elapsed_secs_f64();
@@ -240,6 +254,9 @@ fn update(
         social.poll_at = now + if visible { 2.0 } else { 12.0 };
         match reply {
             Ok(state) => {
+                if let Some(previous) = social.state.as_ref() {
+                    social.presence_changes = presence::changes(previous, &state);
+                }
                 if let Some(notice) = notice {
                     social.message = Some(notice.to_owned());
                     social.redraw = true;
@@ -453,6 +470,7 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
     heading(panel, "Party", 24.0);
     for invite in &state.invites {
         panel.spawn(data_row(invite)).with_children(|row| {
+            row.spawn(PlayerAvatar::icon(&invite.tag, 28.0));
             text(row, format!("{} invited you", invite.handle), style::CREAM);
             if state.party.is_none() {
                 operation(
@@ -511,6 +529,7 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
             slot.spawn(crate::hero_picker::list()).with_children(|row| {
                 text(row, label, style::MUTED);
                 if let Some(member) = member {
+                    row.spawn(PlayerAvatar::icon(&member.player.tag, 28.0));
                     text(row, &member.player.handle, style::CREAM);
                     if member.leader {
                         text(row, "Leader", style::MINT);
@@ -640,7 +659,11 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
 }
 
 fn friends_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialState) {
-    heading(panel, "Friends", 24.0);
+    heading(
+        panel,
+        &format!("Friends · {}/{FRIEND_LIMIT}", state.friends.len()),
+        24.0,
+    );
     panel
         .spawn(crate::hero_picker::list())
         .with_children(|row| {
@@ -689,6 +712,12 @@ fn friends_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &Socia
     });
     for friend in &state.friends {
         friend_row(panel, friend, |row, tag| {
+            let online = state.online_friends.contains(&tag);
+            text(
+                row,
+                if online { "Online" } else { "Offline" },
+                if online { style::MINT } else { style::MUTED },
+            );
             if can_invite {
                 operation(
                     row,
@@ -718,6 +747,7 @@ fn friend_row(
     actions: impl FnOnce(&mut ChildSpawnerCommands, String),
 ) {
     panel.spawn(data_row(player)).with_children(|row| {
+        row.spawn(PlayerAvatar::icon(&player.tag, 28.0));
         text(row, &player.handle, style::CREAM);
         actions(row, player.tag.clone());
     });

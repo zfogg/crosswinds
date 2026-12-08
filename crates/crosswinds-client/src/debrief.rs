@@ -91,25 +91,16 @@ pub(crate) fn draw(panel: &mut ChildSpawnerCommands, game: &MatchState, online: 
                             });
                     }
                 });
-            contents
-                .spawn((
-                    BackgroundColor(style::CARD),
-                    Node {
-                        flex_grow: 1.0,
-                        flex_basis: Val::Px(250.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(7.0),
-                        padding: UiRect::all(Val::Px(13.0)),
-                        border_radius: BorderRadius::all(Val::Px(12.0)),
-                        ..default()
-                    },
-                ))
-                .with_children(|story| {
-                    story.spawn((
-                        Text::new("Bridge Stories"),
-                        style::heading(22.0),
-                        TextColor(style::PINK),
-                    ));
+            style::bridge_card(
+                contents,
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(250.0),
+                    min_width: Val::Px(0.0),
+                    padding: UiRect::all(Val::Px(18.0)),
+                    ..style::card()
+                },
+                |story| {
                     let events = game.objective_events();
                     let key_events = story_events(events);
                     if key_events.is_empty() {
@@ -147,7 +138,8 @@ pub(crate) fn draw(panel: &mut ChildSpawnerCommands, game: &MatchState, online: 
                                 ));
                             });
                     }
-                });
+                },
+            );
         });
 }
 

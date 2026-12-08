@@ -37,6 +37,7 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod player_avatar;
 mod player_context;
 mod practice;
 mod recording;

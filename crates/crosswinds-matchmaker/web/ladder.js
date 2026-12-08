@@ -48,6 +48,14 @@ const matchPath = (id, season = selected) => pageLink('/matches/' + encodeURICom
 const date = (time) => new Date(time).toLocaleString();
 const seasonName = (id) => String(id).slice(0, -1) + ' · Season ' + String(id).slice(-1);
 
+function avatar(parent, tag, large = false) {
+  const path = '/standings/assets/icon/v1/' + encodeURIComponent(tag);
+  return add(parent, 'img', null, {
+    class: large ? 'avatar avatar-profile' : 'avatar', alt: '',
+    src: path + '/128', srcset: path + '/128 1x, ' + path + '/256 2x',
+  });
+}
+
 function clock(tick) {
   const seconds = Math.floor(tick / 60);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
@@ -82,7 +90,9 @@ async function standings() {
     for (const row of page.rows) {
       const tr = add(body, 'tr');
       add(tr, 'td', row.rank ?? (row.wins + row.losses) + '/' + page.placement_matches, { class: 'rank' });
-      link(add(tr, 'td'), row.handle, pageLink('/players/' + encodeURIComponent(row.public_tag), { season: page.season }));
+      const entry = add(add(tr, 'td'), 'div', null, { class: 'player-cell' });
+      avatar(entry, row.public_tag);
+      link(entry, row.handle, pageLink('/players/' + encodeURIComponent(row.public_tag), { season: page.season }));
       add(tr, 'td', row.score);
       add(tr, 'td', row.wins + '–' + row.losses);
     }
@@ -97,6 +107,12 @@ async function standings() {
 async function player() {
   const profile = await get(pageLink('/v1/players/' + encodeURIComponent(parts[1]), { season: selected }));
   section(profile.handle);
+  const title = root.querySelector('h1');
+  const identity = document.createElement('div');
+  identity.className = 'profile-title';
+  title.before(identity);
+  avatar(identity, profile.public_tag, true);
+  identity.append(title);
   const recent = profile.recent ?? {};
   const matchCount = (recent.wins ?? 0) + (recent.losses ?? 0);
   const tracked = recent.tracked_matches ?? 0;
@@ -124,7 +140,9 @@ async function player() {
     const item = link(add(list, 'li'), null, matchPath(match.match_id, selected ?? match.season));
     const outcome = match.player_won === true ? 'Victory' : match.player_won === false ? 'Defeat' : match.winner + ' won';
     const color = match.player_won === true ? 'victory' : match.player_won === false ? 'defeat' : 'muted';
-    add(item, 'span', outcome, { class: color });
+    const info = add(item, 'span', null, { class: 'history-entry' });
+    add(info, 'strong', outcome, { class: color });
+    add(info, 'span', (match.map_name ?? 'Map unavailable') + ' · ' + (match.hero_name ?? 'Hero unavailable'), { class: 'muted' });
     add(item, 'time', date(match.recorded_at), { class: 'muted', datetime: match.recorded_at });
   }
 }
@@ -141,14 +159,16 @@ function metrics(section, values) {
 async function match() {
   const match = await get('/v1/matches/' + encodeURIComponent(parts[1]));
   section(match.summary.winner + ' won');
-  add(root, 'p', date(match.summary.recorded_at), { class: 'muted' });
-  add(root, 'h2', 'Bridge Stories');
+  add(root, 'p', [match.summary.map_name, date(match.summary.recorded_at)].filter(Boolean).join(' · '), { class: 'muted' });
+  const card = add(root, 'section', null, { class: 'data-card bridge-card', 'aria-labelledby': 'bridge-title' });
+  add(card, 'h2', 'Bridge Stories', { id: 'bridge-title' });
   if (!match.bridge_story) {
-    add(root, 'p', 'Bridge details are unavailable for this match.');
+    add(card, 'p', 'Bridge details are unavailable for this match.');
   } else if (!match.bridge_story.length) {
-    add(root, 'p', 'The bridge stayed closed.');
+    add(card, 'p', 'The bridge stayed closed.');
   } else {
-    const list = add(root, 'ol', null, { class: 'openings', role: 'list' });
+    const pane = add(card, 'div', null, { class: 'bridge-scroll', tabindex: '0', role: 'region', 'aria-label': 'Bridge timeline' });
+    const list = add(pane, 'ol', null, { class: 'openings', role: 'list' });
     for (const opening of match.bridge_story) {
       const article = add(add(list, 'li'), 'article');
       add(article, 'h3', clock(opening.opened) + ' · ' + opening.team + ' opened the bridge');
@@ -178,7 +198,13 @@ async function match() {
     const tr = add(body, 'tr');
     add(tr, 'td', seat.team);
     const cell = add(tr, 'td');
-    if (seat.player) link(cell, seat.handle, playerPath(seat.player));
+    if (seat.player) {
+      const entry = add(cell, 'div', null, { class: 'player-cell' });
+      avatar(entry, seat.player);
+      const identity = add(entry, 'div');
+      link(identity, seat.handle, playerPath(seat.player));
+      add(identity, 'div', seat.hero_name ?? 'Hero unavailable', { class: 'muted' });
+    }
     else cell.textContent = 'Unclaimed player';
     const delta = seat.score_after == null ? null : seat.score_after - seat.score_before;
     add(tr, 'td', delta == null ? '—' : (delta > 0 ? '+' : '') + delta);
