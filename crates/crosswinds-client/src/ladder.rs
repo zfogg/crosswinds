@@ -311,8 +311,16 @@ fn collect(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>, time: Re
     }
 }
 
+const PASTE_MODIFIERS: [KeyCode; 4] = [
+    KeyCode::ControlLeft,
+    KeyCode::ControlRight,
+    KeyCode::SuperLeft,
+    KeyCode::SuperRight,
+];
+
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
+    mut modifiers: Local<ButtonInput<KeyCode>>,
     mut events: MessageReader<KeyboardInput>,
     buttons: Query<(&Control, &Pressed), Added<Pressed>>,
     mut ladder: ResMut<Ladder>,
@@ -323,6 +331,7 @@ fn controls(
 ) {
     if transition.as_ref().is_some_and(|fade| fade.blocks_input()) {
         events.clear();
+        sync_search_modifiers(&mut modifiers, &keys);
         return;
     }
     let action = buttons
@@ -333,24 +342,26 @@ fn controls(
         .or_else(|| {
             (ladder.editing && keys.just_pressed(KeyCode::Enter)).then_some(Control::Search)
         });
-    for event in events
-        .read()
-        .filter(|event| event.state == ButtonState::Pressed)
-    {
-        if ladder.editing {
-            if event.key_code == KeyCode::Backspace {
-                ladder.search.pop();
-            } else if event.key_code == KeyCode::KeyV
-                && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::SuperLeft))
-                && let Ok(text) =
-                    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
+    for event in events.read() {
+        if track_search_modifier(&mut modifiers, event.key_code, event.state) {
+            continue;
+        }
+        if !ladder.editing || event.state != ButtonState::Pressed {
+            continue;
+        }
+        if event.key_code == KeyCode::Backspace {
+            ladder.search.pop();
+        } else if event.key_code == KeyCode::KeyV && modifiers.any_pressed(PASTE_MODIFIERS) {
+            if let Ok(text) =
+                arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text())
             {
                 append_search(&mut ladder.search, &text);
-            } else if let Some(text) = &event.text {
-                append_search(&mut ladder.search, text);
             }
+        } else if let Some(text) = &event.text {
+            append_search(&mut ladder.search, text);
         }
     }
+    sync_search_modifiers(&mut modifiers, &keys);
     let identity = identity.as_deref();
     match action {
         Some(Control::Edit) => ladder.editing = true,
@@ -385,6 +396,30 @@ fn controls(
             }
         }
         None => {}
+    }
+}
+
+fn track_search_modifier(
+    modifiers: &mut ButtonInput<KeyCode>,
+    key: KeyCode,
+    state: ButtonState,
+) -> bool {
+    if !PASTE_MODIFIERS.contains(&key) {
+        return false;
+    }
+    match state {
+        ButtonState::Pressed => modifiers.press(key),
+        ButtonState::Released => modifiers.release(key),
+    }
+    true
+}
+
+fn sync_search_modifiers(modifiers: &mut ButtonInput<KeyCode>, keys: &ButtonInput<KeyCode>) {
+    modifiers.reset_all();
+    for modifier in PASTE_MODIFIERS {
+        if keys.pressed(modifier) {
+            modifiers.press(modifier);
+        }
     }
 }
 
@@ -839,8 +874,91 @@ mod tests {
     use super::*;
     use crosswinds_protocol::{
         Team,
-        campaign_result::{BridgeCrossing, BridgeOpening, BridgeTowerFall, MatchSummary},
+        accounts::{AccountSession, PlayerProfile},
+        campaign_result::{
+            BridgeCrossing, BridgeOpening, BridgeTowerFall, MatchSeat, MatchSummary,
+        },
     };
+
+    #[test]
+    fn search_tracks_paste_modifier_events_within_one_frame() {
+        let mut modifiers = ButtonInput::default();
+        let frame_state = ButtonInput::default();
+        for key in [KeyCode::ControlRight, KeyCode::SuperLeft] {
+            assert!(track_search_modifier(
+                &mut modifiers,
+                key,
+                ButtonState::Pressed
+            ));
+            assert!(!track_search_modifier(
+                &mut modifiers,
+                KeyCode::KeyV,
+                ButtonState::Pressed
+            ));
+            assert!(modifiers.any_pressed(PASTE_MODIFIERS));
+            assert!(track_search_modifier(
+                &mut modifiers,
+                key,
+                ButtonState::Released
+            ));
+            assert!(!modifiers.any_pressed(PASTE_MODIFIERS));
+        }
+        modifiers.press(KeyCode::ControlLeft);
+        sync_search_modifiers(&mut modifiers, &frame_state);
+        assert!(!modifiers.any_pressed(PASTE_MODIFIERS));
+    }
+
+    #[test]
+    fn results_show_pending_then_published_and_stop_when_unavailable() {
+        let mut app = App::new();
+        app.init_resource::<Published>()
+            .init_resource::<Time<Real>>()
+            .add_systems(Update, (prepare_result, poll_result, result_label).chain());
+        let id = "af804256-e788-42a6-a632-e02650688bc4";
+        let mut online = Online::new(None);
+        online.assign(id.into(), Vec::new(), "Assigned".into());
+        app.insert_resource(online);
+        app.insert_resource(Identity::with_test_session(AccountSession {
+            access_token: String::new(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("account".into(), "Stormcrow".into(), 1),
+        }));
+        let label = app.world_mut().spawn((Text::default(), ResultLabel)).id();
+        app.world_mut().run_system_cached(prepare_result).unwrap();
+        assert_eq!(app.world().resource::<Published>().id.as_deref(), Some(id));
+        let mut reply = |payload| {
+            let (send, receive) = mpsc::channel();
+            send.send(Ok(payload))
+                .unwrap_or_else(|_| panic!("results receiver closed"));
+            app.world_mut().resource_mut::<Published>().request = Some(Mutex::new(receive));
+            app.update();
+            app.world().get::<Text>(label).unwrap().0.clone()
+        };
+        assert_eq!(reply(Payload::Pending), "Standings are updating…");
+        let text = reply(Payload::Match(PublicMatch {
+            summary: MatchSummary {
+                match_id: id.into(),
+                winner: Team::Gale,
+                season: Some(20264),
+                recorded_at: String::new(),
+            },
+            seats: vec![MatchSeat {
+                player: Some("000001".into()),
+                handle: Some("Stormcrow#000001".into()),
+                team: Team::Gale,
+                score_before: Some(937),
+                score_after: Some(945),
+            }],
+            bridge_story: None,
+        }));
+        assert!(text.starts_with("Campaign score +8 · 945"));
+        assert_eq!(reply(Payload::Missing), "The score update is unavailable.");
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_secs(5));
+        app.update();
+        assert!(app.world().resource::<Published>().request.is_none());
+    }
 
     #[test]
     fn search_encodes_handles_and_unicode_without_changing_query_parameters() {

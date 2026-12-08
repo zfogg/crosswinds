@@ -623,6 +623,45 @@ mod tests {
     use crosswinds_protocol::Seat;
 
     #[test]
+    fn campaign_assignment_is_distinct_from_round_state_through_results() {
+        let id = "af804256-e788-42a6-a632-e02650688bc4";
+        let round = MatchId(17);
+        let mut online = Online::new(None);
+        online.assign(id.into(), vec![42], "Assigned".into());
+        let roster = |phase| RoomRoster {
+            phase,
+            rules: Default::default(),
+            profiles: Default::default(),
+            seats: std::array::from_fn(|i| Seat {
+                player: PlayerId(i as u8),
+                team: Team::Tide,
+                connected: true,
+                hero: None,
+                ready: false,
+                loaded: false,
+                bot: false,
+            }),
+        };
+        online.update_roster(
+            roster(RoomPhase::Playing { match_id: round }),
+            Screen::OnlineRoom,
+        );
+        online.loading = Some(round);
+        assert!(online.expects_baseline(round));
+        assert!(!online.expects_baseline(MatchId(18)));
+        online.update_roster(
+            roster(RoomPhase::Results {
+                match_id: round,
+                winner: Team::Gale,
+            }),
+            Screen::OnlineLoading,
+        );
+        assert_eq!(online.rated_match_id(), Some(id));
+        online.leave();
+        assert_eq!(online.rated_match_id(), None);
+    }
+
+    #[test]
     fn ready_up_invalidates_a_baseline_that_arrives_in_the_same_update() {
         let mut online = Online::new(None);
         let roster = |phase| RoomRoster {
