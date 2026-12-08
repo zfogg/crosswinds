@@ -28,6 +28,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         .map(|point| Vec3::from_array(*point));
     waypoints.splice(shrine_entry + 1..shrine_entry + 1, detour);
     let shrine = shrine_entry + shrine_path.len() - 1;
+    let base_entry = waypoints.len() - 1;
     let mut waypoint = 0;
     let mut game = MatchState::new(HeroId::Sable);
     let spawn = game.hero.position;
@@ -91,7 +92,25 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         let exposed_core = (!game.core_is_protected(Team::Gale) && visible(core)).then_some(core);
         let threatening_minion =
             minion.filter(|point| position.distance_squared(*point) < 9.0_f32.powi(2));
+        let core_guard = (waypoint >= base_entry)
+            .then(|| {
+                defenses
+                    .iter()
+                    .filter_map(|&index| {
+                        let tower = &game.towers()[index];
+                        (tower.line == TowerLine::CoreGuard && tower.health > 0.0)
+                            .then_some(tower.position)
+                    })
+                    .min_by(|a, b| {
+                        a.distance_squared(position)
+                            .total_cmp(&b.distance_squared(position))
+                    })
+            })
+            .flatten();
+        // At the base, focus the guards and approach them from the side of the pedestal.
+        let guard_target = core_guard.filter(|&guard| visible(guard));
         let target = exposed_core
+            .or(guard_target)
             .or(enemy)
             .or(threatening_minion)
             .or(tower)
@@ -133,19 +152,23 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             && defenses
                 .iter()
                 .all(|&index| game.towers()[index].health <= 0.0);
-        let advance = enemy.is_none()
-            && threatening_minion.is_none()
-            && tower.is_none()
-            && exposed_core.is_none();
+        let guard_flank = core_guard
+            .filter(|_| guard_target.is_none())
+            .map(|guard| guard + Vec3::new(-9.0, 0.0, (guard.z - core.z).signum() * 6.0));
+        let advance = guard_flank.is_some()
+            || (enemy.is_none()
+                && threatening_minion.is_none()
+                && tower.is_none()
+                && exposed_core.is_none());
         if dodge.is_none()
             && (advance || open_base_approach)
-            && let Some(&point) = waypoints.get(waypoint)
+            && let Some(point) = guard_flank.or_else(|| waypoints.get(waypoint).copied())
         {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
                 commands.push(MatchCommand::Move {
                     direction: (point - position).to_array(),
                 });
-            } else if waypoint != shrine || saw_bridge_open {
+            } else if guard_flank.is_none() && (waypoint != shrine || saw_bridge_open) {
                 waypoint += 1;
             }
         }

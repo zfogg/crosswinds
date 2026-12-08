@@ -22,6 +22,7 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
+mod horizontal_boundary;
 mod locomotion;
 pub use locomotion::{
     BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
@@ -54,6 +55,7 @@ mod vitals;
 mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
+pub use horizontal_boundary::{HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine};
 use minions::Waves;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion, MinionKind};
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
@@ -663,6 +665,7 @@ impl MatchState {
             &mut self.events,
             &mut self.towers,
             &self.pushable_walls,
+            self.anchor.is_open(),
         );
         if !self.core_is_protected(Team::Tide) {
             self.tide_core = (self.tide_core - wave.tide_core).max(0.0);

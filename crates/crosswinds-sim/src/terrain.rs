@@ -469,6 +469,7 @@ impl Terrain {
             slide,
             bridge_open,
             body,
+            false,
             std::iter::empty(),
         )
     }
@@ -492,6 +493,7 @@ impl Terrain {
                 slide,
                 bridge_open,
                 body,
+                false,
                 blockers.clone().filter(|other| !other.phaseable()),
             );
             let landing = footprint.at(end);
@@ -503,7 +505,18 @@ impl Terrain {
                 return end;
             }
         }
-        self.solve_grounded(footprint, step, slide, bridge_open, body, blockers)
+        self.solve_grounded(footprint, step, slide, bridge_open, body, false, blockers)
+    }
+
+    pub(crate) fn slide_walking_body(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        bridge_open: bool,
+        body: GroundedBody,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        self.solve_grounded(footprint, step, true, bridge_open, body, true, blockers)
     }
 
     fn solve_grounded(
@@ -513,6 +526,7 @@ impl Terrain {
         slide: bool,
         bridge_open: bool,
         body: GroundedBody,
+        walking: bool,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
         let start = footprint.position;
@@ -584,17 +598,25 @@ impl Terrain {
                 .into_iter()
                 .chain(cover_hit)
                 .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
-                .map(|hit| (hit, SKIN));
+                .map(|hit| (hit, SKIN, 1.0));
             let body_hit = blockers
                 .clone()
                 .chain(self.core_blockers())
-                .filter_map(|other| moving.sweep(delta, other))
-                .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
-                .map(|hit| (hit, 0.0005));
-            let Some((hit, skin)) = terrain_hit
+                .filter_map(|other| {
+                    let hit = moving.sweep(delta, other)?;
+                    // Walking against another body loses some tangential travel to friction.
+                    let retention = if walking && other.phaseable() {
+                        0.78
+                    } else {
+                        1.0
+                    };
+                    Some((hit, 0.0005, retention))
+                })
+                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
+            let Some((hit, skin, retention)) = terrain_hit
                 .into_iter()
                 .chain(body_hit)
-                .min_by(|(a, _), (b, _)| a.fraction.total_cmp(&b.fraction))
+                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction))
             else {
                 return supported;
             };
@@ -602,7 +624,7 @@ impl Terrain {
             let normal = hit.normal.with_y(0.0).normalize_or_zero();
             let remaining = delta * (1.0 - hit.fraction);
             let tangent = remaining - normal * remaining.dot(normal).min(0.0);
-            target = clip(position + tangent);
+            target = clip(position + tangent * retention);
         }
         position
     }

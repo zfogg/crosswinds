@@ -1,24 +1,33 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team};
+use crosswinds_sim::{
+    AbilityId, CombatBody, Combatant, HeroId, MatchCommand, MatchState, SimEvent, Team,
+};
 use glam::Vec3;
 
 #[test]
-fn passing_an_enemy_wave_does_not_draw_minion_aggro() {
+fn an_idle_wave_attacks_an_enemy_hero_in_reach() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
-    game.hero.position = Vec3::new(14.0, 1.0, 0.0);
-    for _ in 0..175 {
+    // Intercept the middle lane on the field side of the core's collision footprint.
+    game.hero.position = Vec3::new(12.0, 1.0, 0.0);
+    let attacked = (0..175).any(|_| {
         game.tick(1.0 / 60.0);
-        assert!(!game.events.iter().any(|event| {
+        game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
-                if matches!(hit.source, Combatant::Minion { .. })
-                && matches!(hit.target, Combatant::Hero { .. }))
-        }));
-    }
+                if matches!(hit.source, Combatant::Minion { team: Team::Gale, .. })
+                && hit.target == game.hero.combatant())
+        })
+    });
+    assert!(attacked);
+    assert!(
+        game.minions()
+            .iter()
+            .all(|minion| minion.focused_hero().is_none())
+    );
 }
 
 #[test]
-fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
+fn a_player_can_hit_back_and_an_idle_minion_hit_consumes_shield() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     for _ in 0..148 {
         game.tick(1.0 / 60.0);
@@ -48,16 +57,17 @@ fn a_player_can_hit_back_and_a_minion_hit_consumes_shield() {
         game.minion(minion_id)
             .is_some_and(|unit| unit.health < 90.0)
     );
-    let mut retaliation = false;
+    let mut minion_hit = false;
     for _ in 0..55 {
         game.tick(1.0 / 60.0);
-        retaliation |= game.events.iter().any(|event| {
+        minion_hit |= game.events.iter().any(|event| {
             matches!(event, SimEvent::Damage(hit)
                 if matches!(hit.source, Combatant::Minion { team: Team::Gale, .. })
                 && matches!(hit.target, Combatant::Hero { team: Team::Tide, .. }))
         });
     }
-    assert!(retaliation);
+    assert!(minion_hit);
+    assert!(game.minion(minion_id).unwrap().focused_hero().is_none());
     assert!(game.hero.shield_amount() < before);
     game.tick(2.5);
     assert_eq!(game.hero.shield_amount(), 0.0);
