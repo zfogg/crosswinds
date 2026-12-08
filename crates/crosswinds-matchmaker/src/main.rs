@@ -16,7 +16,11 @@ use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use gotel::{
     metrics::WindowGauge,
-    opentelemetry::{Context, trace::SpanKind},
+    opentelemetry::{
+        Context,
+        logs::{LogRecord, Logger, LoggerProvider, Severity},
+        trace::{SpanKind, TraceContextExt},
+    },
     process::Span as Operation,
     propagation::TraceHeaders,
     tracers::axum as otel_axum,
@@ -57,9 +61,34 @@ enum Command {
         /// Temporary compatibility for legacy installation bearers during rollout.
         #[arg(long, env = "CROSSWINDS_ALLOW_LEGACY_CREDENTIALS")]
         allow_legacy_credentials: bool,
+        /// Choose which rating policy reserves matches. Shadow observes both policies.
+        #[arg(
+            long,
+            env = "CROSSWINDS_PAIRING_MODE",
+            value_enum,
+            default_value = "role"
+        )]
+        pairing_mode: PairingMode,
     },
     /// Replay timestamped tickets from a JSON array and print one JSON record per match.
     Replay { input: PathBuf },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PairingMode {
+    Role,
+    Overall,
+    Shadow,
+}
+
+impl PairingMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Overall => "overall",
+            Self::Shadow => "shadow",
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -78,6 +107,7 @@ struct Service {
     server: PathBuf,
     room_dir: PathBuf,
     allow_legacy_credentials: bool,
+    pairing_mode: PairingMode,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
@@ -111,6 +141,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             room_dir,
             playfab_title_id,
             allow_legacy_credentials,
+            pairing_mode,
         } => {
             let playfab_secret_key = match std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY") {
                 Ok(secret) => Some(secret),
@@ -143,6 +174,47 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             if !owns_worker {
                 return Err("Another matchmaker is already running against this database".into());
             }
+            let backfill = Operation::start("rating.roles.backfill");
+            let report = storage::backfill_role_ratings(&pool).await;
+            match &report {
+                Ok(report) if report.matches > 0 => {
+                    let count = report.matches as f64;
+                    let overall_brier = report.overall_squared_error / count;
+                    let role_brier = report.role_squared_error / count;
+                    backfill.attribute("rating.matches", report.matches as i64);
+                    backfill.attribute("rating.overall_brier", overall_brier);
+                    backfill.attribute("rating.role_brier", role_brier);
+                    let message = format!(
+                        "Replayed {} Campaign results for role ratings (overall Brier {:.4}, role Brier {:.4})",
+                        report.matches, overall_brier, role_brier
+                    );
+                    eprintln!("{message}");
+                    if let Some(app) = gotel::process::application() {
+                        let logger = app.logger_provider().logger("crosswinds");
+                        let mut record = logger.create_log_record();
+                        let context = backfill.context();
+                        let span = context.span();
+                        let trace = span.span_context();
+                        record.set_event_name("rating.roles.backfill");
+                        record.set_severity_number(Severity::Info);
+                        record.set_timestamp(std::time::SystemTime::now());
+                        record.set_body(message.into());
+                        record.add_attribute("rating.matches", report.matches as i64);
+                        record.add_attribute("rating.overall_brier", overall_brier);
+                        record.add_attribute("rating.role_brier", role_brier);
+                        record.set_trace_context(
+                            trace.trace_id(),
+                            trace.span_id(),
+                            Some(trace.trace_flags()),
+                        );
+                        logger.emit(record);
+                    }
+                    backfill.finish("rebuilt", None);
+                }
+                Ok(_) => backfill.finish("current", None),
+                Err(_) => backfill.finish("failed", Some("rating.roles.backfill")),
+            }
+            report?;
             std::fs::create_dir_all(&room_dir)?;
             let state = Arc::new(Service {
                 pool,
@@ -150,6 +222,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
+                pairing_mode,
             });
             let mut app = campaign_router(state.clone(), playfab);
             if let Some(otel) = gotel::process::application() {
@@ -520,6 +593,7 @@ struct QueueMetrics {
     players: gotel::opentelemetry::metrics::Gauge<u64>,
     oldest: WindowGauge,
     search: gotel::opentelemetry::metrics::Histogram<f64>,
+    role_gap: gotel::opentelemetry::metrics::Histogram<f64>,
     lag: gotel::opentelemetry::metrics::Histogram<f64>,
     cycle: gotel::opentelemetry::metrics::Histogram<f64>,
     pool_size: gotel::opentelemetry::metrics::Gauge<u64>,
@@ -553,6 +627,7 @@ impl QueueMetrics {
                 .with_unit("{connection}")
                 .build(),
             conflicts: meter.u64_counter("queue.reserve_conflicts").build(),
+            role_gap: meter.f64_histogram("queue.pairing.role_gap").build(),
             search: meter
                 .f64_histogram("queue.pairing.duration")
                 .with_unit("s")
@@ -575,6 +650,61 @@ impl QueueMetrics {
             self.oldest.clear();
         }
     }
+}
+
+fn compare_pairing(
+    tickets: &[pairing::Ticket],
+    now: i64,
+    mode: PairingMode,
+    role_gap: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
+) -> Option<pairing::Pairing> {
+    if matches!(mode, PairingMode::Role) {
+        return pairing::find(tickets, now);
+    }
+    let overall = pairing::find_overall(tickets, now);
+    if matches!(mode, PairingMode::Shadow)
+        && let Some(role_gap) = role_gap
+        && tickets
+            .iter()
+            .map(|ticket| ticket.players.len())
+            .sum::<usize>()
+            >= crosswinds_matchmaker::ratings::MATCH_SIZE
+    {
+        let operation = Operation::start("queue.pairing.shadow");
+        let _guard = operation.context().attach();
+        let role = pairing::find(tickets, now);
+        for (policy, pair) in [("overall", &overall), ("role", &role)] {
+            let evaluation = Operation::start("queue.pairing.evaluation");
+            evaluation.attribute("queue.policy", policy);
+            if let Some(pair) = pair {
+                let (odds, gap) = pairing::role_quality(pair, tickets);
+                evaluation.attribute("queue.win_odds_gap", (odds - 0.5).abs());
+                evaluation.attribute("queue.role_gap", gap / (pair.seats.len() / 2) as f64);
+                evaluation.attribute("queue.primary_roles", pair.primary_roles as i64);
+                evaluation.attribute("queue.secondary_roles", pair.secondary_roles as i64);
+                evaluation.attribute("queue.max_ping_ms", i64::from(pair.max_ping_ms));
+                evaluation.attribute(
+                    "queue.mean_wait_secs",
+                    pair.waits_secs.iter().map(|&wait| wait as f64).sum::<f64>()
+                        / pair.seats.len() as f64,
+                );
+                role_gap.record(
+                    gap / (pair.seats.len() / 2) as f64,
+                    &[gotel::opentelemetry::KeyValue::new("policy", policy)],
+                );
+            }
+            evaluation.finish(
+                if pair.is_some() {
+                    "matched"
+                } else {
+                    "unmatched"
+                },
+                None,
+            );
+        }
+        operation.finish("compared", None);
+    }
+    overall
 }
 
 async fn match_waiting(
@@ -601,8 +731,14 @@ async fn match_waiting(
             .map(|ticket| ticket.players.len())
             .sum::<usize>();
         let started = std::time::Instant::now();
-        let pair =
-            tokio::task::spawn_blocking(move || pairing::find(&waiting, storage::now())).await?;
+        let mode = service.pairing_mode;
+        let context = Context::current();
+        let role_gap = metrics.map(|metrics| metrics.role_gap.clone());
+        let pair = tokio::task::spawn_blocking(move || {
+            let _guard = context.attach();
+            compare_pairing(&waiting, storage::now(), mode, role_gap)
+        })
+        .await?;
         if let Some(metrics) = metrics {
             let outcome = if pair.is_some() {
                 "matched"
@@ -613,7 +749,10 @@ async fn match_waiting(
             };
             metrics.search.record(
                 started.elapsed().as_secs_f64(),
-                &[gotel::opentelemetry::KeyValue::new("outcome", outcome)],
+                &[
+                    gotel::opentelemetry::KeyValue::new("outcome", outcome),
+                    gotel::opentelemetry::KeyValue::new("policy", mode.name()),
+                ],
             );
         }
         let Some(pair) = pair else { break };

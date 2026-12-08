@@ -306,3 +306,36 @@ panels:
       w: 6
       h: 1
     position: 7
+  - title: Shadow pairing by policy
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."queue.policy"') AS policy,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS searches,
+        avg(try_cast(json_extract_string(attributes, '$."queue.role_gap"') AS DOUBLE)) AS avg_role_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_gap"') AS DOUBLE)) AS avg_win_odds_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.primary_roles"') AS DOUBLE)) AS avg_primary_roles,
+        avg(try_cast(json_extract_string(attributes, '$."queue.secondary_roles"') AS DOUBLE)) AS avg_secondary_roles,
+        avg(try_cast(json_extract_string(attributes, '$."queue.mean_wait_secs"') AS DOUBLE)) AS avg_wait_secs,
+        avg(try_cast(json_extract_string(attributes, '$."queue.max_ping_ms"') AS DOUBLE)) AS avg_max_ping_ms
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name = 'crosswinds-matchmaker'
+        ) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'queue.pairing.evaluation'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 12
+      h: 1
+    position: 8

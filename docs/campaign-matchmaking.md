@@ -35,7 +35,11 @@ Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and lau
 
 For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database with permission to create its schema. Put HTTPS in front of the matchmaking API and set `CROSSWINDS_MATCHMAKER` to its HTTPS URL. Players need UDP access to the configured room ports. Each probe URL should terminate in its room's region. The client measures HTTP round-trip times to the probes as an estimate of game latency. The matchmaker enforces each player's cap against those measurements. The worker launches Campaign servers on local interfaces. Keep the database and the room directory across restarts, and limit write access to the matchmaker and its Campaign server processes.
 
-The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates both teams' hidden ratings in the same transaction.
+The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates each player's hidden overall rating and assigned-role rating in the same transaction. The matchmaker uses assigned-role ratings for team win odds and opposing-role skill gaps. An unfamiliar role inherits the player's overall rating with higher uncertainty. With more games in that role, its own history has more influence.
+
+At startup after migration, the matchmaker replays existing results in chronological order using the recorded team and role seat order. It preserves live overall ratings and logs both models' pre-match Brier scores (mean squared probability error) if there was history to replay. Lower scores indicate better historical predictions. This measures predictions for games already played.
+
+The default `--pairing-mode role` reserves role-aware matches. Use `--pairing-mode shadow` (or `CROSSWINDS_PAIRING_MODE=shadow`) to reserve matches using overall ratings while evaluating both policies against the same queue snapshot. The matchmaking dashboard shows candidate availability, role skill gaps, predicted win odds, preference fulfillment, and elapsed wait for each policy. Use `overall` to run the overall-rating policy alone. All modes keep collecting role history.
 
 ## Campaign accounts
 
@@ -146,7 +150,7 @@ accounts and a test matchmaker:
 
 `crosswinds-matchmaker replay arrivals.json` accepts an array of tickets. Each ticket has an `id` UUID, a `queued_at` timestamp in seconds, and a `players` array. A single player is a solo ticket. Two to five players in one ticket are a party.
 
-Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profiles start at 25 and 25/3), and an `entry` containing their preferences. This player prefers Mid, has Support as a fallback, and accepts regions within 80 ms.
+Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profiles start at 25 and 25/3), and an `entry` containing their preferences. Optional `role_ratings` is an array of five entries in role order, each either `null` or an object with `rating`, `uncertainty`, and `games`. This player prefers Mid, has Support as a fallback, and accepts regions within 80 ms.
 
 ```json
 {

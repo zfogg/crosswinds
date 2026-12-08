@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_teams};
 use uuid::Uuid;
 
-const MATCH_SIZE: usize = TEAM_SIZE * 2;
+use crate::ratings::{self, MATCH_SIZE, RoleRating};
+
+const ROLE_SHORTLIST: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Player {
@@ -13,6 +15,9 @@ pub struct Player {
     pub rating: f64,
     pub uncertainty: f64,
     pub entry: QueueEntry,
+    /// Historical ticket exports can omit this field.
+    #[serde(default)]
+    pub role_ratings: [Option<RoleRating>; TEAM_SIZE],
 }
 
 impl Player {
@@ -20,6 +25,14 @@ impl Player {
         WengLinRating {
             rating: self.rating,
             uncertainty: self.uncertainty,
+        }
+    }
+
+    fn rating_for(&self, role: usize, role_aware: bool) -> WengLinRating {
+        if role_aware {
+            ratings::effective(self.rating(), self.role_ratings[role])
+        } else {
+            self.rating()
         }
     }
 }
@@ -48,24 +61,35 @@ pub struct Pairing {
 /// Try the oldest ticket first. Move on when its party, skill window or regions
 /// cannot produce a match, so a single incompatible ticket cannot stop the queue.
 pub fn find(tickets: &[Ticket], now: i64) -> Option<Pairing> {
+    find_match(tickets, now, true)
+}
+
+pub fn find_overall(tickets: &[Ticket], now: i64) -> Option<Pairing> {
+    find_match(tickets, now, false)
+}
+
+fn find_match(tickets: &[Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
     let mut ordered: Vec<_> = tickets
         .iter()
         .filter(|ticket| (1..=TEAM_SIZE).contains(&ticket.players.len()))
+        .map(|ticket| (ticket, skill_range(ticket, role_aware)))
         .collect();
-    ordered.sort_by_key(|ticket| (ticket.queued_at, ticket.id));
-    for (index, oldest) in ordered.iter().enumerate() {
+    ordered.sort_by_key(|(ticket, _)| (ticket.queued_at, ticket.id));
+    for (index, &(oldest, (low, high))) in ordered.iter().enumerate() {
         let age = now.saturating_sub(oldest.queued_at).max(0);
         let skill_window = 12.0 + (age as f64 * 0.20).min(48.0);
-        let average = average_rating(oldest);
         let mut nearby: Vec<_> = ordered[index + 1..]
             .iter()
-            .copied()
-            .filter(|candidate| (average_rating(candidate) - average).abs() <= skill_window)
+            .filter(|(_, (candidate_low, candidate_high))| {
+                *candidate_low <= high + skill_window && low <= *candidate_high + skill_window
+            })
+            .map(|&(ticket, _)| ticket)
             .filter(|candidate| compatible_region(&[oldest, candidate]).is_some())
             .collect();
         nearby.truncate(20);
         let mut search = CohortSearch {
             now,
+            role_aware,
             examined: 0,
             visits: 0,
             best: None,
@@ -80,6 +104,7 @@ pub fn find(tickets: &[Ticket], now: i64) -> Option<Pairing> {
 
 struct CohortSearch {
     now: i64,
+    role_aware: bool,
     examined: usize,
     visits: usize,
     best: Option<Pairing>,
@@ -93,7 +118,7 @@ impl CohortSearch {
         }
         if count == MATCH_SIZE {
             self.examined += 1;
-            if let Some(candidate) = balance(cohort, self.now)
+            if let Some(candidate) = balance(cohort, self.now, self.role_aware)
                 && self
                     .best
                     .as_ref()
@@ -119,13 +144,26 @@ impl CohortSearch {
     }
 }
 
-fn average_rating(ticket: &Ticket) -> f64 {
-    ticket
+// Soft preferences allow any role. The range conservatively covers every
+// assignment (and the overall baseline) without enumerating party seats here.
+fn skill_range(ticket: &Ticket, role_aware: bool) -> (f64, f64) {
+    let (low, high) = ticket
         .players
         .iter()
-        .map(|player| player.rating)
-        .sum::<f64>()
-        / ticket.players.len() as f64
+        .fold((0.0, 0.0), |(low, high), player| {
+            let mut min = player.rating;
+            let mut max = player.rating;
+            if role_aware {
+                for role in 0..TEAM_SIZE {
+                    let rating = player.rating_for(role, true).rating;
+                    min = min.min(rating);
+                    max = max.max(rating);
+                }
+            }
+            (low + min, high + max)
+        });
+    let count = ticket.players.len() as f64;
+    (low / count, high / count)
 }
 
 fn compatible_region(tickets: &[&Ticket]) -> Option<(String, u16)> {
@@ -165,26 +203,88 @@ fn compatible_region(tickets: &[&Ticket]) -> Option<(String, u16)> {
 struct Candidate<'a> {
     player: &'a Player,
     age: i64,
+    ratings: [WengLinRating; TEAM_SIZE],
+    strongest: f64,
 }
 
+impl<'a> Candidate<'a> {
+    fn new(player: &'a Player, age: i64, role_aware: bool) -> Self {
+        let ratings = std::array::from_fn(|role| player.rating_for(role, role_aware));
+        let strongest = ratings
+            .iter()
+            .map(|rating| rating.rating)
+            .fold(f64::NEG_INFINITY, f64::max);
+        Self {
+            player,
+            age,
+            ratings,
+            strongest,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Roles<'a> {
-    seats: [Candidate<'a>; TEAM_SIZE],
+    seats: [&'a Candidate<'a>; TEAM_SIZE],
     preference_cost: f64,
     primary: usize,
     secondary: usize,
 }
 
-fn roles<'a>(team: &[Candidate<'a>]) -> Roles<'a> {
-    let mut team: [Candidate<'a>; TEAM_SIZE] = team.try_into().expect("five players per team");
-    team.sort_by(|left, right| left.player.rating.total_cmp(&right.player.rating));
-    let mut best = role_score(team);
+impl Roles<'_> {
+    fn ratings(&self) -> [WengLinRating; TEAM_SIZE] {
+        std::array::from_fn(|role| self.seats[role].ratings[role])
+    }
+
+    fn shortlist_cost(&self) -> f64 {
+        let off_role_cost: f64 = self
+            .seats
+            .iter()
+            .enumerate()
+            .map(|(role, seat)| seat.strongest - seat.ratings[role].rating)
+            .sum();
+        self.preference_cost + 0.35 * off_role_cost
+    }
+}
+
+fn roles<'a>(team: &[&'a Candidate<'a>], shortlist: bool) -> Vec<Roles<'a>> {
+    let mut team: [&Candidate<'a>; TEAM_SIZE] = team.try_into().expect("five players per team");
+    team.sort_by(|left, right| {
+        left.player
+            .rating
+            .total_cmp(&right.player.rating)
+            .then_with(|| left.player.id.cmp(&right.player.id))
+    });
+    let mut preferred = role_score(team);
+    let mut alternatives = Vec::with_capacity(ROLE_SHORTLIST);
     permutations(&mut team, 0, &mut |seats| {
         let candidate = role_score(*seats);
-        if candidate.preference_cost < best.preference_cost {
-            best = candidate;
+        if candidate.preference_cost < preferred.preference_cost {
+            preferred = candidate;
+        }
+        if shortlist {
+            let cost = candidate.shortlist_cost();
+            let position = alternatives.partition_point(|(other, _)| *other <= cost);
+            if position < ROLE_SHORTLIST {
+                if alternatives.len() == ROLE_SHORTLIST {
+                    alternatives.pop();
+                }
+                alternatives.insert(position, (cost, candidate));
+            }
         }
     });
-    best
+    let mut choices = vec![preferred];
+    choices.extend(
+        alternatives
+            .into_iter()
+            .filter_map(|(_, candidate)| {
+                (candidate.seats.map(|seat| seat.player.id)
+                    != preferred.seats.map(|seat| seat.player.id))
+                .then_some(candidate)
+            })
+            .take(ROLE_SHORTLIST - 1),
+    );
+    choices
 }
 
 fn permutations<T>(
@@ -203,7 +303,7 @@ fn permutations<T>(
     }
 }
 
-fn role_score(seats: [Candidate<'_>; TEAM_SIZE]) -> Roles<'_> {
+fn role_score<'a>(seats: [&'a Candidate<'a>; TEAM_SIZE]) -> Roles<'a> {
     let mut preference_cost = 0.0;
     let mut primary = 0;
     let mut secondary = 0;
@@ -230,8 +330,24 @@ fn role_score(seats: [Candidate<'_>; TEAM_SIZE]) -> Roles<'_> {
     }
 }
 
-fn balance(tickets: &[&Ticket], now: i64) -> Option<Pairing> {
+fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
     let (region, max_ping_ms) = compatible_region(tickets)?;
+    let candidates: Vec<Vec<_>> = tickets
+        .iter()
+        .map(|ticket| {
+            let age = now.saturating_sub(ticket.queued_at).max(0);
+            ticket
+                .players
+                .iter()
+                .map(|player| Candidate::new(player, age, role_aware))
+                .collect()
+        })
+        .collect();
+    let shortlist = role_aware
+        && candidates
+            .iter()
+            .flatten()
+            .any(|seat| seat.player.role_ratings.iter().any(Option::is_some));
     let mut best: Option<Pairing> = None;
     for mask in 0..(1 << (tickets.len() - 1)) {
         let mut teams = [Vec::with_capacity(TEAM_SIZE), Vec::with_capacity(TEAM_SIZE)];
@@ -244,56 +360,71 @@ fn balance(tickets: &[&Ticket], now: i64) -> Option<Pairing> {
                 (mask >> (index - 1)) & 1
             };
             party_sizes[team][ticket.players.len()] += 1;
-            teams[team].extend(ticket.players.iter().map(|player| Candidate {
-                player,
-                age: now.saturating_sub(ticket.queued_at).max(0),
-            }));
+            teams[team].extend(&candidates[index]);
         }
         if teams[0].len() != TEAM_SIZE || teams[1].len() != TEAM_SIZE {
             continue;
         }
-        let tide = roles(&teams[0]);
-        let gale = roles(&teams[1]);
-        let (tide_win_odds, _) = expected_score_two_teams(
-            &tide.seats.map(|seat| seat.player.rating()),
-            &gale.seats.map(|seat| seat.player.rating()),
-            &WengLinConfig::default(),
-        );
-        let mirrored_gaps: f64 = tide
-            .seats
-            .iter()
-            .zip(gale.seats)
-            .map(|(a, b)| (a.player.rating - b.player.rating).abs())
-            .sum();
+        let tide_choices = roles(&teams[0], shortlist);
+        let gale_choices = roles(&teams[1], shortlist);
         let premade_gap: i32 = (2..=TEAM_SIZE)
             .map(|size| (party_sizes[0][size] - party_sizes[1][size]).abs() * size as i32)
             .sum();
-        let score = (tide_win_odds - 0.5).abs() * 95.0
-            + mirrored_gaps * 0.35
-            + f64::from(premade_gap) * 2.0
-            + tide.preference_cost
-            + gale.preference_cost
-            + f64::from(max_ping_ms) / 15.0;
-        if best.as_ref().is_none_or(|result| score < result.score) {
-            let seats = std::array::from_fn(|i| {
-                if i < TEAM_SIZE {
-                    tide.seats[i]
-                } else {
-                    gale.seats[i - TEAM_SIZE]
+        let fixed_cost = f64::from(premade_gap) * 2.0 + f64::from(max_ping_ms) / 15.0;
+        for tide in tide_choices {
+            let tide_ratings = tide.ratings();
+            for gale in &gale_choices {
+                let (tide_win_odds, mirrored_gaps) = quality(&tide_ratings, &gale.ratings());
+                let score = (tide_win_odds - 0.5).abs() * 95.0
+                    + mirrored_gaps * 0.35
+                    + fixed_cost
+                    + tide.preference_cost
+                    + gale.preference_cost;
+                if best.as_ref().is_none_or(|result| score < result.score) {
+                    let seats = std::array::from_fn(|i| {
+                        if i < TEAM_SIZE {
+                            tide.seats[i]
+                        } else {
+                            gale.seats[i - TEAM_SIZE]
+                        }
+                    });
+                    best = Some(Pairing {
+                        tickets: tickets.iter().map(|ticket| ticket.id).collect(),
+                        region: region.clone(),
+                        seats: seats.map(|seat| seat.player.id),
+                        tide_win_odds,
+                        max_ping_ms,
+                        primary_roles: tide.primary + gale.primary,
+                        secondary_roles: tide.secondary + gale.secondary,
+                        waits_secs: seats.map(|seat| seat.age),
+                        score,
+                    });
                 }
-            });
-            best = Some(Pairing {
-                tickets: tickets.iter().map(|ticket| ticket.id).collect(),
-                region: region.clone(),
-                seats: seats.map(|seat| seat.player.id),
-                tide_win_odds,
-                max_ping_ms,
-                primary_roles: tide.primary + gale.primary,
-                secondary_roles: tide.secondary + gale.secondary,
-                waits_secs: seats.map(|seat| seat.age),
-                score,
-            });
+            }
         }
     }
     best
+}
+
+fn quality(tide: &[WengLinRating], gale: &[WengLinRating]) -> (f64, f64) {
+    let (odds, _) = expected_score_two_teams(tide, gale, &WengLinConfig::default());
+    let mirrored_gaps = tide
+        .iter()
+        .zip(gale)
+        .map(|(a, b)| (a.rating - b.rating).abs())
+        .sum();
+    (odds, mirrored_gaps)
+}
+
+/// Evaluate either policy's assignment using the same role ratings.
+pub fn role_quality(pair: &Pairing, tickets: &[Ticket]) -> (f64, f64) {
+    let players: BTreeMap<_, _> = tickets
+        .iter()
+        .flat_map(|ticket| &ticket.players)
+        .map(|player| (player.id, player))
+        .collect();
+    let inputs = std::array::from_fn::<_, MATCH_SIZE, _>(|i| {
+        players[&pair.seats[i]].rating_for(i % TEAM_SIZE, true)
+    });
+    quality(&inputs[..TEAM_SIZE], &inputs[TEAM_SIZE..])
 }

@@ -112,7 +112,13 @@ impl Rooms {
                     .with_context(operation.context())
                     .await;
                     match &saved {
-                        Ok(true) => operation.finish("committed", None),
+                        Ok(true) => {
+                            operation.attribute(
+                                "rating.role_updates",
+                                crosswinds_matchmaker::ratings::MATCH_SIZE as i64,
+                            );
+                            operation.finish("committed", None);
+                        }
                         Ok(false) => operation.finish("already_applied", None),
                         Err(_) => operation.finish("failed", Some("db.result")),
                     }
