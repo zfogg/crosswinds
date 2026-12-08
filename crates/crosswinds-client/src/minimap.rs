@@ -21,7 +21,9 @@ use crate::{
     hud_input::{self, CursorMode, HudPointer},
     menu::{LiveMatch, Screen},
     net::Online,
-    present_camera, sample_input,
+    present_camera,
+    role_camera::CameraView,
+    sample_input,
     script::{self, ScriptDevice, ScriptSeats},
     settings::ClientSettings,
     team_hud::{TeamSignals, map_ping_kind},
@@ -390,7 +392,7 @@ fn refresh(
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
     camera: Single<(&Transform, &Projection), With<CameraRig>>,
-    seats: Option<Res<ScriptSeats>>,
+    camera_view: CameraView,
     mut prior_cone: Local<Option<(Vec2, f32)>>,
     view: Res<MapView>,
     surface: Single<&ComputedNode, With<MapSurface>>,
@@ -406,9 +408,7 @@ fn refresh(
     }));
     let (transform, lens) = *camera;
     let cone = if game.0.hero.health > 0.0
-        && seats
-            .as_ref()
-            .is_none_or(|seats| seats.viewed(&game.0).instance == game.0.hero.instance)
+        && camera_view.subject(&game.0).instance == game.0.hero.instance
         && let Projection::Perspective(lens) = lens
     {
         let forward = transform.forward().xz();
