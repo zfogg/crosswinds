@@ -24,7 +24,7 @@ use crosswinds_sim::{MatchState, TeamRole};
 
 use crate::{
     Game, PlayerInput, PreviousPositions,
-    menu::{Screen, reset_bot_match},
+    menu::{Screen, reset_arena_match, reset_bot_match},
     screenshots,
     shoulder::ShoulderLook,
 };
@@ -55,6 +55,8 @@ enum Instruction {
     Sleep(f64),
     Speed(speed::Speed),
     Screenshot,
+    RecordStart(crate::recording::RecordingSpec),
+    RecordStop,
     Assert(checks::Condition),
     Wait(checks::Condition, f32),
     Navigate { point: Vec2, wait: bool },
@@ -231,6 +233,12 @@ impl Script {
         ))
     }
 
+    pub(crate) fn has_recording(&self) -> bool {
+        self.0
+            .iter()
+            .any(|command| matches!(command, Instruction::RecordStart(_)))
+    }
+
     pub(crate) fn has_screenshots(&self) -> bool {
         self.0.contains(&Instruction::Screenshot)
     }
@@ -245,6 +253,9 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             && command.eq_ignore_ascii_case("sleep")
         {
             return parse_sleep(value);
+        }
+        if line.eq_ignore_ascii_case("record stop") {
+            return Ok(Instruction::RecordStop);
         }
         return if line.eq_ignore_ascii_case("screenshot")
             || line.eq_ignore_ascii_case("PrintScreen")
@@ -269,6 +280,9 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
         "mouse delta" => parse_point(value, ["x", "y"]).map(Instruction::MouseDelta),
         "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
+        "record start" => {
+            crate::recording::RecordingSpec::parse_script(value).map(Instruction::RecordStart)
+        }
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
             "game" => Ok(Instruction::QuitGame),
@@ -721,6 +735,8 @@ struct GameSession<'w> {
     online: Option<ResMut<'w, crate::net::Online>>,
     history: Option<ResMut<'w, crate::action_recording::History>>,
     batch: Option<ResMut<'w, batch::LocalScripts>>,
+    captures: Option<ResMut<'w, screenshots::CapturePlan>>,
+    recorder: Option<ResMut<'w, crate::recording::Recorder>>,
 }
 
 fn play_script<const INTERACTIVE: bool>(
@@ -733,7 +749,6 @@ fn play_script<const INTERACTIVE: bool>(
     mut session: GameSession,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
-    mut captures: Option<ResMut<screenshots::CapturePlan>>,
     mut fixed: ResMut<Time<Fixed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
@@ -840,7 +855,8 @@ fn play_script<const INTERACTIVE: bool>(
             }
         }
     }
-    if captures
+    if session
+        .captures
         .as_deref()
         .is_some_and(screenshots::CapturePlan::script_captures_pending)
     {
@@ -856,6 +872,13 @@ fn play_script<const INTERACTIVE: bool>(
         return;
     }
     script.exit_capture_deadline = None;
+    if session
+        .recorder
+        .as_ref()
+        .is_some_and(|recorder| recorder.frame_due())
+    {
+        return;
+    }
     if transition
         .as_ref()
         .is_some_and(|transition| transition.blocks_input())
@@ -892,7 +915,7 @@ fn play_script<const INTERACTIVE: bool>(
         script.fail_as(
             session.game.0.time,
             "script.map_load",
-            "Gale Reach could not load",
+            "A game map could not load",
         );
         return;
     }
@@ -992,7 +1015,7 @@ fn play_script<const INTERACTIVE: bool>(
             if !on_tick {
                 script.fail(
                     session.game.0.time,
-                    "speed requires a local Bot Match during gameplay",
+                    "speed requires an offline match during gameplay",
                 );
                 return;
             }
@@ -1038,8 +1061,26 @@ fn play_script<const INTERACTIVE: bool>(
             }
         }
         Some(Instruction::Screenshot) => {
-            if let Some(captures) = captures.as_deref_mut() {
+            if let Some(captures) = session.captures.as_deref_mut() {
                 captures.request_from_script();
+            }
+            script.end_batch(&mut fixed, on_tick);
+        }
+        Some(Instruction::RecordStart(spec)) => {
+            let result = match (session.recorder.as_deref_mut(), session.captures.as_deref()) {
+                (Some(recorder), Some(captures)) if screen.get().match_is_live() => {
+                    recorder.start_script(spec, captures.directory())
+                }
+                _ => Err("recording requires a rendered local match".into()),
+            };
+            if let Err(error) = result {
+                script.fail(session.game.0.time, error);
+            }
+            script.end_batch(&mut fixed, on_tick);
+        }
+        Some(Instruction::RecordStop) => {
+            if let Some(recorder) = &mut session.recorder {
+                recorder.stop();
             }
             script.end_batch(&mut fixed, on_tick);
         }
@@ -1143,26 +1184,38 @@ fn play_script<const INTERACTIVE: bool>(
             let _script_context = script.run.as_ref().map(|run| run.context().attach());
             crate::menu::mode_selected("bots", "script");
             release_inputs(&mut script, &mut input, entity);
-            reset_bot_match(
-                hero,
-                &mut session.game,
-                &mut session.look,
-                &mut session.previous,
-            );
-            crate::menu::local_game_started("bots");
-            if script
-                .commands
-                .iter()
-                .take_while(|command| !matches!(command, Instruction::QuitGame))
-                .any(|command| match command {
-                    Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) => {
-                        *role != TeamRole::Top
-                    }
-                    Instruction::Assert(condition) | Instruction::Wait(condition, _) => {
-                        condition.needs_squad()
-                    }
-                    _ => false,
-                })
+            let arena = matches!(mode, MatchMode::Arena(_));
+            if let MatchMode::Arena(seed) = mode {
+                reset_arena_match(
+                    hero,
+                    seed,
+                    &mut session.game,
+                    &mut session.look,
+                    &mut session.previous,
+                );
+            } else {
+                reset_bot_match(
+                    hero,
+                    &mut session.game,
+                    &mut session.look,
+                    &mut session.previous,
+                );
+            }
+            crate::menu::local_game_started(if arena { "arena" } else { "bots" });
+            if !arena
+                && script
+                    .commands
+                    .iter()
+                    .take_while(|command| !matches!(command, Instruction::QuitGame))
+                    .any(|command| match command {
+                        Instruction::SelectCamera(role) | Instruction::SelectPlayer(role) => {
+                            *role != TeamRole::Top
+                        }
+                        Instruction::Assert(condition) | Instruction::Wait(condition, _) => {
+                            condition.needs_squad()
+                        }
+                        _ => false,
+                    })
             {
                 session.game.0 = MatchState::squad_practice(hero);
                 *session.previous = crate::positions(&session.game.0);
@@ -1317,12 +1370,18 @@ pub(crate) fn can_tick(
     script: Option<Res<ScriptInput>>,
     online: Option<Res<crate::net::Online>>,
     history: Option<Res<crate::action_recording::History>>,
-    captures: Option<Res<screenshots::CapturePlan>>,
+    (captures, recorder): (
+        Option<Res<screenshots::CapturePlan>>,
+        Option<Res<crate::recording::Recorder>>,
+    ),
     screen: Option<Res<State<Screen>>>,
     batch: Option<Res<batch::LocalScripts>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
     console: Option<Res<console::Interactive>>,
 ) -> bool {
+    if recorder.is_some_and(|recorder| recorder.frame_due()) {
+        return false;
+    }
     if batch.is_some_and(|batch| batch.active())
         && captures
             .as_ref()
@@ -1470,8 +1529,11 @@ mod tests {
 
         let game = MatchState::new(HeroId::Sable);
         let primary_spawn = game.hero.position;
-        let home_camera = ShoulderLook::for_spawn(game.hero.facing.to_array())
-            .camera(Vec3::from_array(primary_spawn.to_array()), false);
+        let home_camera = ShoulderLook::for_spawn(game.hero.facing.to_array()).camera(
+            game.terrain(),
+            Vec3::from_array(primary_spawn.to_array()),
+            false,
+        );
         let mid = TeamRole::Mid.hero(game.hero.team);
         let script = "new game: bot-match|player select: 3|key down: w|sleep: 1.4|key up: w|mouse move: x=160 y=290|sleep: 0.8|screenshot|camera select: 3|sleep: 0.5|camera reset: view|sleep: 0.2|camera reset: player|camera reset: view|sleep: 0.2";
         let mut app = App::new();
@@ -1523,8 +1585,11 @@ mod tests {
                 viewed_mid = true;
                 assert_eq!(seats.controlled(game).instance, mid);
                 assert!(view.translation.distance(home_camera.translation) > 1.0);
-                let neutral = ShoulderLook::for_spawn(hero.facing.to_array())
-                    .camera(Vec3::from_array(hero.position.to_array()), false);
+                let neutral = ShoulderLook::for_spawn(hero.facing.to_array()).camera(
+                    game.terrain(),
+                    Vec3::from_array(hero.position.to_array()),
+                    false,
+                );
                 reset_while_viewing_mid |= view.rotation.dot(neutral.rotation).abs() > 0.99999;
             } else if *world.resource::<State<Screen>>().get() == Screen::Playing {
                 assert!(view.translation.abs_diff_eq(home_camera.translation, 0.001));
@@ -1607,7 +1672,6 @@ mod tests {
             ("Enter|2", "1: scripts launched"),
             ("start game: bot-match", "1: unknown command"),
             ("new game: campaign", "1: campaign is not available"),
-            ("new game: arena", "1: arena is not available"),
             (
                 "new game: bot-match|quit: crosswinds|screenshot",
                 "2: quit: crosswinds must be the final command",

@@ -6,10 +6,22 @@ use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, Sim
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 12;
+const CUE_COUNT: usize = 13;
+const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
+
+impl CombatSounds {
+    pub(crate) fn play_barge_arrival(&self, commands: &mut Commands, master: f32) {
+        if master > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[BARGE_ARRIVAL].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.65)),
+            ));
+        }
+    }
+}
 
 #[derive(Component)]
 pub(crate) struct CoastAmbience;
@@ -33,6 +45,7 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/minion-strike.ogg")),
         cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
         cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
+        cue(include_bytes!("../../../assets/audio/bellring-chime.ogg")),
     ]));
     commands.spawn((
         CoastAmbience,
@@ -113,7 +126,7 @@ pub(crate) fn play(
                     let distance = (death.position - game.0.hero.position).length();
                     (8, 0.32 * (1.0 - distance / 16.0).max(0.0))
                 }
-                Combatant::Tower { .. } => continue,
+                Combatant::Tower { .. } | Combatant::Barge { .. } => continue,
             },
             SimEvent::MinionStrike {
                 position, landed, ..

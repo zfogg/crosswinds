@@ -17,8 +17,68 @@ pub enum HeroPick {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum CampaignMap {
+pub enum RoomMap {
     GaleReach,
+    TheBellring,
+}
+
+impl RoomMap {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::GaleReach => "Gale Reach",
+            Self::TheBellring => "The Bellring",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RoomMode {
+    #[default]
+    Campaign,
+    Arena,
+}
+
+impl RoomMode {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Campaign => "Campaign",
+            Self::Arena => "Arena",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RoomRules {
+    pub mode: RoomMode,
+    pub map: RoomMap,
+}
+
+impl Default for RoomRules {
+    fn default() -> Self {
+        Self::for_mode(RoomMode::Campaign)
+    }
+}
+
+impl RoomRules {
+    pub const fn for_mode(mode: RoomMode) -> Self {
+        match mode {
+            RoomMode::Campaign => Self {
+                mode,
+                map: RoomMap::GaleReach,
+            },
+            RoomMode::Arena => Self {
+                mode,
+                map: RoomMap::TheBellring,
+            },
+        }
+    }
+
+    pub const fn is_valid(self) -> bool {
+        matches!(
+            (self.mode, self.map),
+            (RoomMode::Campaign, RoomMap::GaleReach) | (RoomMode::Arena, RoomMap::TheBellring)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,6 +114,7 @@ pub struct Seat {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RoomRoster {
     pub phase: RoomPhase,
+    pub rules: RoomRules,
     pub seats: [Seat; TEAM_SIZE * 2],
     pub profiles: RoomProfiles,
 }
@@ -113,7 +174,7 @@ pub enum PingKind {
     Attention,
 }
 
-/// An optional Gale Reach ground position in whole world meters (X, Z).
+/// An optional ground position in whole world meters (X, Z).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TeamPing {
     pub kind: PingKind,
@@ -191,7 +252,7 @@ pub enum ServerRoomMessage {
     Roster(RoomRoster),
     Load {
         match_id: MatchId,
-        map: CampaignMap,
+        rules: RoomRules,
         seed: u64,
     },
     Ping {

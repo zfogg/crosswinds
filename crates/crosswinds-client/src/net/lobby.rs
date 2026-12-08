@@ -4,7 +4,7 @@ use bevy::{
     picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button,
     window::FileDragAndDrop,
 };
-use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomPhase, Team};
+use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomMode, RoomPhase, Team};
 use crosswinds_sim::{HeroDefinition, TeamRole};
 
 use super::Online;
@@ -30,6 +30,7 @@ enum RoomStage {
 
 #[derive(Component)]
 pub(super) enum RoomLabel {
+    Heading,
     Status,
     Ready,
     Roster(Team, usize, RosterField),
@@ -86,7 +87,7 @@ pub(super) fn update(
         return;
     }
     if roots.is_empty() {
-        spawn(&mut commands, online.managed, assets.as_deref());
+        spawn(&mut commands, assets.as_deref());
     }
     let local = online
         .roster
@@ -126,6 +127,16 @@ pub(super) fn update(
     };
     for (label, mut text, mut color) in &mut text {
         let value = match *label {
+            RoomLabel::Heading => match (
+                online.managed,
+                online.roster.as_ref().map(|room| room.rules.mode),
+            ) {
+                (true, _) => "Choose a hero",
+                (false, Some(RoomMode::Arena)) => "Arena at The Bellring",
+                (false, Some(RoomMode::Campaign)) => "Private Campaign",
+                (false, None) => "Join private room",
+            }
+            .into(),
             RoomLabel::Status => status.clone(),
             RoomLabel::Ready if local.is_some_and(|seat| seat.ready) => "Unready".into(),
             RoomLabel::Ready => "Ready".into(),
@@ -262,7 +273,7 @@ fn hero_name(pick: HeroPick) -> &'static str {
         })
 }
 
-fn spawn(commands: &mut Commands, managed: bool, assets: Option<&AssetServer>) {
+fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
     commands
         .spawn((
             RoomOverlay,
@@ -299,11 +310,8 @@ fn spawn(commands: &mut Commands, managed: bool, assets: Option<&AssetServer>) {
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new(if managed {
-                        "Choose a hero"
-                    } else {
-                        "Private Campaign"
-                    }),
+                    RoomLabel::Heading,
+                    Text::default(),
                     style::heading(32.0),
                     TextColor(style::CREAM),
                 ));

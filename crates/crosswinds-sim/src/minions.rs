@@ -9,6 +9,7 @@ use crate::{
 };
 
 const WAVE_INTERVAL: f32 = 12.0;
+const ARENA_SPAWN_SPACING: f32 = 0.75;
 const ROW_DELAY: f32 = 1.0;
 const FORMATION_RUNOUT: f32 = 11.0;
 const ROW_WIDTH: u8 = 3;
@@ -404,12 +405,27 @@ impl Waves {
     ) -> WaveDamage {
         self.until_next -= dt;
         let count = map.minions_per_wave.get();
-        let rows = count.div_ceil(ROW_WIDTH);
-        let spacing = ROW_DELAY.min(WAVE_INTERVAL * 0.5 / f32::from(rows));
+        let arena = map.arena_site();
+        let interval = arena.map_or(WAVE_INTERVAL, |site| site.wave_interval);
+        let row_width = if arena.is_some() { 1 } else { ROW_WIDTH };
+        let rows = count.div_ceil(row_width);
+        let spacing = if arena.is_some() {
+            ARENA_SPAWN_SPACING
+        } else {
+            ROW_DELAY
+        }
+        .min(interval * 0.5 / f32::from(rows));
         if self.until_next <= 0.0 {
-            let end = self.spawned_in_wave.saturating_add(ROW_WIDTH).min(count);
+            let end = self.spawned_in_wave.saturating_add(row_width).min(count);
             for index in self.spawned_in_wave..end {
-                let slot = WaveSlot::new(index, self.mage_majority);
+                let slot = if arena.is_some() {
+                    WaveSlot {
+                        kind: MinionKind::Melee,
+                        column: 0.0,
+                    }
+                } else {
+                    WaveSlot::new(index, self.mage_majority)
+                };
                 for lane in 0..map.lanes.len() {
                     for team in [Team::Tide, Team::Gale] {
                         self.pending_spawns.push((lane, team, slot));
@@ -418,7 +434,7 @@ impl Waves {
             }
             self.spawned_in_wave = end;
             if end == count {
-                self.until_next += WAVE_INTERVAL - spacing * f32::from(rows - 1);
+                self.until_next += interval - spacing * f32::from(rows - 1);
                 self.spawned_in_wave = 0;
                 self.mage_majority = !self.mage_majority;
             } else {
@@ -426,7 +442,7 @@ impl Waves {
             }
         }
         self.pending_spawns.retain(|&(lane, team, slot)| {
-            let origin = map.core_position(team) + Vec3::Y * MINION_RADIUS;
+            let origin = map.wave_endpoint(team) + Vec3::Y * MINION_RADIUS;
             let blockers = heroes
                 .iter()
                 .filter_map(|hero| hero.collision_footprint())
@@ -438,22 +454,26 @@ impl Waves {
                         .filter_map(HorizontalCollider::collision_footprint),
                 );
             let entry = map.lane_route(lane, team).nth(1).unwrap_or(origin);
-            let approach = (entry - origin).with_y(0.0);
-            let outward = approach.normalize_or_zero();
-            // Give neighboring lanes room to separate before spawning an entire row abreast.
-            let core_clearance = CORE_RADIUS + MINION_RADIUS + 0.2;
-            let runout = if count >= ROW_WIDTH {
-                FORMATION_RUNOUT
-                    .min(approach.length() * 0.5)
-                    .max(core_clearance)
+            let preferred = if arena.is_some() {
+                origin
             } else {
-                core_clearance
+                let approach = (entry - origin).with_y(0.0);
+                let outward = approach.normalize_or_zero();
+                // Give neighboring lanes room to separate before spawning an entire row abreast.
+                let core_clearance = CORE_RADIUS + MINION_RADIUS + 0.2;
+                let runout = if count >= ROW_WIDTH {
+                    FORMATION_RUNOUT
+                        .min(approach.length() * 0.5)
+                        .max(core_clearance)
+                } else {
+                    core_clearance
+                };
+                map.move_minion(
+                    origin,
+                    outward * runout + Vec3::Y.cross(outward) * slot.column,
+                    false,
+                )
             };
-            let preferred = map.move_minion(
-                origin,
-                outward * runout + Vec3::Y.cross(outward) * slot.column,
-                false,
-            );
             let Some(position) = map.clear_spawn(
                 CollisionFootprint::minion(preferred),
                 GroundedBody::Minion,
@@ -583,8 +603,7 @@ impl Waves {
                     let center = point + Vec3::Y * MINION_RADIUS;
                     Some(map.move_minion(center, Vec3::Y.cross(forward) * unit.column, false))
                 });
-            let nearest_guard = waypoint
-                .is_none()
+            let nearest_guard = (arena.is_none() && waypoint.is_none())
                 .then(|| {
                     towers
                         .iter()
@@ -641,13 +660,14 @@ impl Waves {
                     .or_else(|| {
                         towers
                             .iter()
-                            .position(|tower| tower.is_alive() && in_reach(tower.hurtbox()))
+                            .position(|tower| {
+                                !tower.spawn_guard && tower.is_alive() && in_reach(tower.hurtbox())
+                            })
                             .map(WaveTarget::Tower)
                     })
                     .or_else(|| nearest_guard.map(|(index, _)| WaveTarget::Tower(index)))
                     .or_else(|| {
-                        waypoint
-                            .is_none()
+                        (arena.is_none() && waypoint.is_none())
                             .then_some(WaveTarget::Core(unit.team.opponent()))
                     })
             };

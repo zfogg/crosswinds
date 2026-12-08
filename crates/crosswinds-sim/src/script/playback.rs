@@ -251,8 +251,8 @@ impl ObjectiveView for EngineView {
     fn heading(&self) -> Quat {
         self.angles.heading()
     }
-    fn aim_pose(&self, position: Vec3, bridge: bool) -> AimPose {
-        self.angles.aim_pose(position, bridge, self.zoom)
+    fn aim_pose(&self, map: &crate::Terrain, position: Vec3, bridge: bool) -> AimPose {
+        self.angles.aim_pose(map, position, bridge, self.zoom)
     }
     fn orbiting(&self) -> bool {
         false
@@ -562,7 +562,9 @@ impl ScriptPlayback {
             Key::Attack if pressed => MatchCommand::BasicAttack,
             _ => return,
         };
-        let pose = self.look.aim_pose(hero.position, game.shortcut_active());
+        let pose = self
+            .look
+            .aim_pose(game.terrain(), hero.position, game.shortcut_active());
         let point = game
             .aim_contact(
                 pose.translation.to_array(),

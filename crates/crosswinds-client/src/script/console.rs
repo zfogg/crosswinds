@@ -434,6 +434,7 @@ fn route(
     mut windows: Query<(Entity, &Window, &mut CursorOptions), With<PrimaryWindow>>,
     screen: Res<State<Screen>>,
     game: Res<Game>,
+    mut player_input: ResMut<crate::PlayerInput>,
 ) {
     let Ok((window, viewport, mut cursor)) = windows.single_mut() else {
         return;
@@ -497,6 +498,12 @@ fn route(
         physical.cursors.clear();
     }
     if toggled {
+        if console.open && !console.needs_device() && !playback.file.is_dispatching() {
+            // Opening the editor cancels a physical ability preview, as releasing its
+            // key through ButtonInput would otherwise commit the ground-target cast.
+            player_input.held_ground_slots = [false; 4];
+            player_input.placement = None;
+        }
         for key in physical.pressed.get_pressed().copied().collect::<Vec<_>>() {
             let button = Button::Key(key);
             if !console.runner.held.contains(&button)

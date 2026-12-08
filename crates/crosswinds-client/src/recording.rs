@@ -1,0 +1,699 @@
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+use clap::{Arg, ArgMatches, error::ErrorKind};
+use crosswinds_sim::MATCH_TICK_HZ;
+
+use crate::{menu::Screen, net::Online, script};
+
+mod buffer;
+mod encode;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Format {
+    Gif,
+    Mp4,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RecordingSpec {
+    path: PathBuf,
+    format: Format,
+    fps: u32,
+}
+
+impl RecordingSpec {
+    fn new(path: PathBuf, fps: Option<u32>) -> Result<Self, String> {
+        let format = match path.extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("gif") => Format::Gif,
+            Some(ext) if ext.eq_ignore_ascii_case("mp4") => Format::Mp4,
+            _ => return Err("recording filename must end in .gif or .mp4".into()),
+        };
+        let fps = fps.unwrap_or(match format {
+            Format::Gif => 20,
+            Format::Mp4 => 30,
+        });
+        let max = if format == Format::Gif {
+            30
+        } else {
+            MATCH_TICK_HZ
+        };
+        if fps == 0 || fps > max || !MATCH_TICK_HZ.is_multiple_of(fps) {
+            return Err(format!(
+                "fps must divide {MATCH_TICK_HZ} and be between 1 and {max}"
+            ));
+        }
+        Ok(Self { path, format, fps })
+    }
+
+    pub(crate) fn parse_script(value: &str) -> Result<Self, String> {
+        let value = value.trim();
+        let (path, options) = if let Some(quoted) = value.strip_prefix('"') {
+            quoted
+                .split_once('"')
+                .ok_or("unclosed recording filename quote")?
+        } else {
+            value.split_once(char::is_whitespace).unwrap_or((value, ""))
+        };
+        let fps = match options.trim() {
+            "" => None,
+            option => Some(
+                option
+                    .strip_prefix("fps=")
+                    .ok_or("expected fps=NUMBER")?
+                    .parse()
+                    .map_err(|_| "expected fps=NUMBER")?,
+            ),
+        };
+        Self::new(PathBuf::from(path), fps)
+    }
+}
+
+pub(crate) fn arg() -> Arg {
+    Arg::new("record")
+        .long("record")
+        .value_names(["FILE", "START", "STOP"])
+        .num_args(1..=3)
+        .allow_negative_numbers(true)
+        .value_parser(clap::builder::OsStringValueParser::new())
+        .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+        .help("Record a local match to a GIF or MP4. Times are seconds from the first match frame.")
+}
+
+#[derive(Clone)]
+struct Scheduled {
+    spec: RecordingSpec,
+    start: u64,
+    stop: Option<u64>,
+}
+
+pub(crate) struct Recordings(Option<Scheduled>);
+
+impl Recordings {
+    pub(crate) fn from_args(args: &ArgMatches) -> Result<Self, clap::Error> {
+        let Some(values) = args.get_many::<OsString>("record") else {
+            return Ok(Self(None));
+        };
+        let mut values = values.cloned();
+        let invalid =
+            |message: String| crate::screenshots::cli().error(ErrorKind::InvalidValue, message);
+        let spec =
+            RecordingSpec::new(PathBuf::from(values.next().unwrap()), None).map_err(invalid)?;
+        let start = values
+            .next()
+            .map(seconds_to_tick)
+            .transpose()
+            .map_err(invalid)?
+            .unwrap_or(0);
+        let stop = values
+            .next()
+            .map(seconds_to_tick)
+            .transpose()
+            .map_err(invalid)?;
+        if stop.is_some_and(|stop| stop <= start) {
+            return Err(invalid(
+                "--record STOP must be at least one tick after START".into(),
+            ));
+        }
+        Ok(Self(Some(Scheduled { spec, start, stop })))
+    }
+}
+
+fn seconds_to_tick(value: OsString) -> Result<u64, String> {
+    let time = value
+        .to_str()
+        .and_then(|value| value.parse::<f64>().ok())
+        .and_then(|value| Duration::try_from_secs_f64(value).ok())
+        .ok_or("--record times must be finite, non-negative seconds")?;
+    let ticks = (time.as_nanos() * u128::from(MATCH_TICK_HZ)).div_ceil(1_000_000_000);
+    u64::try_from(ticks).map_err(|_| "--record time is too large".into())
+}
+
+impl Plugin for Recordings {
+    fn build(&self, app: &mut App) {
+        app.insert_resource(Recorder {
+            scheduled: self.0.clone(),
+            ..default()
+        });
+    }
+}
+
+const MAX_CLIPS: usize = 4;
+const MAX_READBACKS: usize = 12;
+
+struct Readback {
+    index: u64,
+    deadline: Instant,
+    reservation: buffer::Reservation,
+}
+
+struct Worker {
+    sender: Option<Sender<encode::Input>>,
+    thread: JoinHandle<Result<(), String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn spawn(spec: RecordingSpec) -> Result<Self, String> {
+        let (sender, input) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
+        let thread = thread::Builder::new()
+            .name("crosswinds-recording".into())
+            .spawn(move || {
+                encode::write_recording(&spec, input, &cancel)
+                    .map_err(|error| format!("{}: {error}", spec.path.display()))
+            })
+            .map_err(|error| format!("could not start recording worker: {error}"))?;
+        Ok(Self {
+            sender: Some(sender),
+            thread,
+            cancelled,
+        })
+    }
+
+    fn finish(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(encode::Input::Finish);
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.sender.take();
+    }
+
+    fn result(self) -> Result<(), String> {
+        let result = self
+            .thread
+            .join()
+            .map_err(|_| "recording worker panicked")?;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        result
+    }
+}
+
+struct Clip {
+    id: u64,
+    spec: RecordingSpec,
+    stop: Option<u64>,
+    next_frame: u64,
+    frame_ticks: u64,
+    planned_frames: Option<u64>,
+    byte_limit: Option<u64>,
+    due: bool,
+    submitted: u64,
+    handed_off: u64,
+    pending: HashMap<Entity, Readback>,
+    completed: BTreeMap<u64, encode::Input>,
+    worker: Option<Worker>,
+    cancelled: bool,
+}
+
+impl Clip {
+    fn receive(&mut self, entity: Entity, image: Image) -> Result<(), String> {
+        let Some(readback) = self.pending.remove(&entity) else {
+            return Ok(());
+        };
+        if image
+            .data
+            .as_ref()
+            .is_none_or(|data| data.capacity() as u64 > readback.reservation.bytes)
+        {
+            return Err("recording frame exceeded its reserved size".into());
+        }
+        self.completed.insert(
+            readback.index,
+            encode::Input::Image(Box::new(image), readback.reservation),
+        );
+        while let Some(frame) = self.completed.remove(&self.handed_off) {
+            if self.worker.is_none() {
+                self.worker = Some(Worker::spawn(self.spec.clone())?);
+            }
+            if let Some(sender) = self
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.sender.as_ref())
+            {
+                // A worker that has exited reports its original error during polling.
+                let _ = sender.send(frame);
+            }
+            self.handed_off += 1;
+        }
+        Ok(())
+    }
+
+    fn cancel(&mut self, commands: &mut Commands) {
+        self.cancelled = true;
+        for entity in self.pending.drain().map(|(entity, _)| entity) {
+            commands.entity(entity).try_despawn();
+        }
+        self.completed.clear();
+        if let Some(worker) = &mut self.worker {
+            worker.cancel();
+        }
+    }
+
+    fn poll(&mut self, stopped: bool) -> Option<Result<(), String>> {
+        let now = Instant::now();
+        if self.pending.values().any(|frame| now >= frame.deadline) {
+            return Some(Err(format!(
+                "{}: timed out waiting for a recording frame",
+                self.spec.path.display(),
+            )));
+        }
+        if self.cancelled && self.worker.is_none() {
+            return Some(Ok(()));
+        }
+        if stopped && !self.cancelled && self.pending.is_empty() {
+            if let Some(worker) = &mut self.worker {
+                worker.finish();
+            } else {
+                return Some(Err(format!(
+                    "{}: recording ended before the first frame",
+                    self.spec.path.display(),
+                )));
+            }
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.thread.is_finished())
+        {
+            let worker = self.worker.take().unwrap();
+            let cancelled = worker.cancelled.load(Ordering::Relaxed);
+            let result = worker.result();
+            if !cancelled && result.is_ok() {
+                info!("Recording saved to {}", self.spec.path.display());
+            }
+            return Some(result);
+        }
+        None
+    }
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct Recorder {
+    tick: u64,
+    match_started: bool,
+    scheduled: Option<Scheduled>,
+    scripted_match: bool,
+    active: Option<Clip>,
+    draining: Vec<Clip>,
+    next_clip: u64,
+    budget: buffer::Budget,
+    failure: Option<String>,
+    exit_requested: Option<AppExit>,
+}
+
+impl Recorder {
+    // The fixed loop only yields until the current sample is submitted to Bevy.
+    // GPU readbacks and the encoder can remain in flight across subsequent updates.
+    pub(crate) fn frame_due(&self) -> bool {
+        self.active.as_ref().is_some_and(|clip| clip.due)
+    }
+
+    pub(crate) fn start_script(
+        &mut self,
+        mut spec: RecordingSpec,
+        directory: &Path,
+    ) -> Result<(), String> {
+        spec.path = directory.join(spec.path);
+        self.start(spec, None)?;
+        self.scripted_match = true;
+        Ok(())
+    }
+
+    fn start(&mut self, spec: RecordingSpec, stop: Option<u64>) -> Result<(), String> {
+        if self.active.is_some() {
+            return Err("a recording is already running".into());
+        }
+        if self.draining.len() >= MAX_CLIPS {
+            return Err("too many recordings are still encoding".into());
+        }
+        let path = &spec.path;
+        if self.draining.iter().any(|clip| clip.spec.path == *path)
+            || path
+                .try_exists()
+                .map_err(|error| format!("{}: {error}", path.display()))?
+        {
+            return Err(format!(
+                "recording output already exists or is being written: {}",
+                path.display()
+            ));
+        }
+        let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
+        let planned_frames = stop.map(|stop| stop.saturating_sub(self.tick).div_ceil(frame_ticks));
+        self.active = Some(Clip {
+            id: self.next_clip,
+            spec,
+            stop,
+            next_frame: self.tick.saturating_add(frame_ticks),
+            frame_ticks,
+            planned_frames,
+            byte_limit: None,
+            due: true,
+            submitted: 0,
+            handed_off: 0,
+            pending: HashMap::new(),
+            completed: BTreeMap::new(),
+            worker: None,
+            cancelled: false,
+        });
+        self.next_clip += 1;
+        Ok(())
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if let Some(clip) = self.active.take() {
+            self.draining.push(clip);
+        }
+    }
+
+    // Called only after the local simulation actually advanced.
+    pub(crate) fn after_tick(&mut self, first: bool, scripted: bool) -> bool {
+        if first {
+            self.tick = 0;
+            self.match_started = true;
+            self.scripted_match = scripted;
+        } else {
+            self.tick += 1;
+        }
+        if self
+            .scheduled
+            .as_ref()
+            .is_some_and(|plan| self.tick == plan.start)
+            && let Some(plan) = self.scheduled.take()
+            && let Err(error) = self.start(plan.spec, plan.stop)
+        {
+            self.failure = Some(error);
+            return true;
+        }
+        if let Some(clip) = &mut self.active {
+            if clip.stop == Some(self.tick) {
+                self.stop();
+                return false;
+            }
+            if self.tick == clip.next_frame {
+                clip.due = true;
+                clip.next_frame = self.tick.saturating_add(clip.frame_ticks);
+            }
+        }
+        self.frame_due()
+    }
+
+    pub(crate) fn submit(&mut self, commands: &mut Commands, window: Option<&Window>) -> bool {
+        let Some(clip) = &mut self.active else {
+            return false;
+        };
+        if !std::mem::take(&mut clip.due) {
+            return false;
+        }
+        let in_flight = clip.pending.len()
+            + self
+                .draining
+                .iter()
+                .map(|clip| clip.pending.len())
+                .sum::<usize>();
+        if in_flight >= MAX_READBACKS {
+            self.failure = Some("the GPU could not keep up with recording readbacks".into());
+            return false;
+        }
+        let Some(window) = window else {
+            self.failure = Some("recording requires a primary window".into());
+            return false;
+        };
+
+        // Bevy reads back an 8-bit, four-channel image. Include the GPU row padding.
+        let row_bytes = (u64::from(window.physical_width()) * 4).next_multiple_of(256);
+        let bytes = row_bytes * u64::from(window.physical_height());
+        if bytes == 0 {
+            self.failure = Some("recording window has zero dimensions".into());
+            return false;
+        }
+        let limit = *clip.byte_limit.get_or_insert_with(|| {
+            self.budget.limit_for(
+                clip.planned_frames
+                    .map(|frames| frames.saturating_mul(bytes)),
+            )
+        });
+        let reservation = match self.budget.reserve(bytes, limit) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let path = clip.spec.path.display();
+                if clip.submitted == 0 {
+                    self.failure = Some(format!("{path}: {error}"));
+                } else {
+                    warn!("{path}: {error}; saving the captured portion");
+                    self.stop();
+                }
+                return false;
+            }
+        };
+        let id = clip.id;
+        let entity = commands
+            .spawn(Screenshot::primary_window())
+            .observe(
+                move |mut image: On<ScreenshotCaptured>, mut recorder: ResMut<Recorder>| {
+                    let entity = image.entity;
+                    let image = std::mem::take(&mut image.event_mut().image);
+                    recorder.receive_frame(id, entity, image);
+                },
+            )
+            .id();
+        clip.pending.insert(
+            entity,
+            Readback {
+                index: clip.submitted,
+                deadline: Instant::now() + Duration::from_secs(5),
+                reservation,
+            },
+        );
+        clip.submitted += 1;
+        true
+    }
+
+    fn receive_frame(&mut self, id: u64, entity: Entity, image: Image) {
+        let clip = self
+            .active
+            .as_mut()
+            .filter(|clip| clip.id == id)
+            .or_else(|| self.draining.iter_mut().find(|clip| clip.id == id));
+        if let Some(clip) = clip
+            && let Err(error) = clip.receive(entity, image)
+        {
+            self.failure = Some(error);
+        }
+    }
+
+    fn update_workers(&mut self, commands: &mut Commands) {
+        if let Some(result) = self.active.as_mut().and_then(|clip| clip.poll(false)) {
+            if let Err(error) = result {
+                self.failure = Some(error);
+            }
+        }
+        self.draining.retain_mut(|clip| match clip.poll(true) {
+            None => true,
+            Some(Ok(())) => false,
+            Some(Err(error)) => {
+                self.failure = Some(error);
+                clip.cancel(commands);
+                clip.worker.is_some()
+            }
+        });
+    }
+}
+
+pub(crate) fn finish(
+    mut commands: Commands,
+    mut recorder: ResMut<Recorder>,
+    (screen, online): (Res<State<Screen>>, Option<Res<Online>>),
+    script: Option<Res<script::ScriptInput>>,
+    batch: Option<Res<script::batch::LocalScripts>>,
+    history: Option<Res<crate::action_recording::History>>,
+    mut exits: ResMut<Messages<AppExit>>,
+) {
+    for exit in exits.drain() {
+        if recorder
+            .exit_requested
+            .as_ref()
+            .is_none_or(AppExit::is_success)
+        {
+            recorder.exit_requested = Some(exit);
+        }
+    }
+    let online = online.is_some_and(|online| online.round.is_some());
+    if online && (recorder.scheduled.is_some() || recorder.active.is_some()) {
+        recorder.scheduled.take();
+        recorder.failure = Some("recording requires a local match".into());
+    }
+    let scripted = script.is_some_and(|script| script.active)
+        || batch.is_some_and(|batch| batch.pending())
+        || history.is_some_and(|history| history.playing_tape());
+    let ended = recorder.match_started
+        && (!screen.get().match_is_live() || (recorder.scripted_match && !scripted));
+
+    recorder.update_workers(&mut commands);
+    if ended && recorder.scheduled.take().is_some() {
+        recorder.failure =
+            Some("the match or script ended before the scheduled recording start".into());
+    }
+    if let Some(error) = recorder.failure.take() {
+        error!("Recording failed: {error}");
+        recorder.exit_requested = Some(AppExit::error());
+    }
+    if recorder
+        .exit_requested
+        .as_ref()
+        .is_some_and(AppExit::is_error)
+    {
+        if let Some(clip) = &mut recorder.active {
+            clip.cancel(&mut commands);
+        }
+        for clip in &mut recorder.draining {
+            clip.cancel(&mut commands);
+        }
+    }
+    if ended || recorder.exit_requested.is_some() {
+        recorder.stop();
+        recorder.match_started = screen.get().match_is_live();
+        recorder.scripted_match = false;
+    }
+    if recorder.draining.is_empty()
+        && let Some(exit) = recorder.exit_requested.take()
+    {
+        exits.write(exit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(values: &[&str]) -> Result<Option<Scheduled>, clap::Error> {
+        let args = crate::screenshots::cli().try_get_matches_from(
+            ["crosswinds", "--record"]
+                .into_iter()
+                .chain(values.iter().copied()),
+        )?;
+        Recordings::from_args(&args).map(|recordings| recordings.0)
+    }
+
+    #[test]
+    fn record_cli_defaults_and_tick_boundaries() {
+        let plan = parse(&["match.MP4"]).unwrap().unwrap();
+        assert_eq!(plan.spec.fps, 30);
+        assert_eq!((plan.start, plan.stop), (0, None));
+
+        let plan = parse(&["opening.gif", "8.05", "13.05", "--screenshot"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.spec.fps, 20);
+        assert_eq!((plan.start, plan.stop), (483, Some(783)));
+
+        let plan = parse(&["opening.gif", "0.001"]).unwrap().unwrap();
+        assert_eq!(plan.start, 1);
+        for arguments in [
+            &[][..],
+            &["opening.png"],
+            &["opening.gif", "-1"],
+            &["opening.gif", "1", "NaN"],
+            &["opening.gif", "1", "1"],
+            &["opening.gif", "0.001", "0.002"],
+            &["opening.gif", "--headless"],
+        ] {
+            assert!(parse(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn record_script_options_and_command_order() {
+        let spec = RecordingSpec::parse_script(r#""fight clip.gif" fps=15"#).unwrap();
+        assert_eq!(spec.path, PathBuf::from("fight clip.gif"));
+        assert_eq!(spec.fps, 15);
+        for value in [
+            "fight.gif fps=60",
+            "fight.mp4 fps=24",
+            "fight.gif fps=0",
+            "fight.gif fps=invalid",
+        ] {
+            assert!(RecordingSpec::parse_script(value).is_err(), "{value}");
+        }
+        let parse = |body| script::Script::parse_at(body, true, Screen::Title);
+        assert!(parse("new game: bot-match|record start: duel.mp4|sleep: 1|record stop").is_ok());
+        assert!(parse("new game: bot-match|record stop").is_err());
+        assert!(parse("new game: bot-match|record start: a.gif|record start: b.mp4").is_err());
+    }
+
+    #[test]
+    fn encoding_drains_without_blocking_stop_or_the_app_loop() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut recorder = Recorder::default();
+        let spec = RecordingSpec::new(directory.path().join("slow.gif"), None).unwrap();
+        recorder.start(spec, None).unwrap();
+        let clip = recorder.active.as_mut().unwrap();
+        assert!(
+            clip.worker.is_none(),
+            "worker should start on the first frame"
+        );
+        let (sender, input) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        clip.worker = Some(Worker {
+            sender: Some(sender),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            thread: thread::spawn(move || {
+                gate.recv_timeout(Duration::from_secs(3))
+                    .map_err(|error| error.to_string())?;
+                assert!(matches!(input.recv().unwrap(), encode::Input::Finish));
+                Ok(())
+            }),
+        });
+        recorder.stop();
+        assert!(recorder.active.is_none());
+        assert_eq!(recorder.draining.len(), 1);
+
+        let mut app = App::new();
+        app.insert_resource(recorder)
+            .insert_resource(State::new(Screen::Title))
+            .add_systems(Last, finish);
+        app.world_mut()
+            .resource_mut::<Messages<AppExit>>()
+            .write(AppExit::Success);
+        app.update();
+        assert!(
+            app.should_exit().is_none(),
+            "keep pumping frames while the worker drains"
+        );
+        release.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                assert!(exit.is_success());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "finished worker should release the pending exit"
+            );
+            thread::yield_now();
+        }
+    }
+}

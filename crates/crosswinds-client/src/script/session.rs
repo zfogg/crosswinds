@@ -9,24 +9,33 @@ use super::{Button, Gesture, Instruction};
 pub(super) enum MatchMode {
     BotMatch,
     Campaign,
-    Arena,
+    Arena(Option<u64>),
 }
 
 impl MatchMode {
     pub(super) fn parse(value: &str) -> Result<Self, String> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "bot-match" => Ok(Self::BotMatch),
-            "campaign" => Ok(Self::Campaign),
-            "arena" => Ok(Self::Arena),
-            _ => Err("expected bot-match, campaign, or arena".into()),
+        let mut words = value.split_whitespace();
+        match (
+            words.next().map(str::to_ascii_lowercase).as_deref(),
+            words.next(),
+            words.next(),
+        ) {
+            (Some("bot-match"), None, None) => Ok(Self::BotMatch),
+            (Some("campaign"), None, None) => Ok(Self::Campaign),
+            (Some("arena"), None, None) => Ok(Self::Arena(None)),
+            (Some("arena"), Some(option), None) => option
+                .strip_prefix("seed=")
+                .and_then(|seed| seed.parse().ok())
+                .map(|seed| Self::Arena(Some(seed)))
+                .ok_or_else(|| "Arena seed must be an unsigned integer".into()),
+            _ => Err("expected bot-match, campaign, or arena with an optional seed".into()),
         }
     }
 
     pub(super) fn starting_hero(self) -> Result<HeroId, &'static str> {
         match self {
-            Self::BotMatch => Ok(HeroId::Sable),
+            Self::BotMatch | Self::Arena(_) => Ok(HeroId::Sable),
             Self::Campaign => Err("campaign is not available yet"),
-            Self::Arena => Err("arena is not available yet"),
         }
     }
 }
@@ -39,12 +48,13 @@ pub(super) fn validate(
     let (first_line, first) = &commands[0];
     if require_new_game && initial == Screen::Title && !matches!(first, Instruction::NewGame(_)) {
         return Err(format!(
-            "{first_line}: scripts launched at the title screen must begin with new game: bot-match"
+            "{first_line}: scripts launched at the title screen must begin with a new game command"
         ));
     }
     let mut screens = vec![initial];
     let mut held = Vec::new();
     let mut rebind_possible = false;
+    let mut recording = false;
     for (index, (line, instruction)) in commands.iter().cloned().enumerate() {
         let invalid = |reason| format!("{line}: {reason}");
         match instruction {
@@ -59,6 +69,7 @@ pub(super) fn validate(
             }
             Instruction::QuitGame => {
                 screens = vec![Screen::Title];
+                recording = false;
                 held.clear();
                 rebind_possible = false;
             }
@@ -86,8 +97,23 @@ pub(super) fn validate(
                     held.retain(|&key| key != button);
                 }
             }
+            Instruction::RecordStart(_) => {
+                if recording {
+                    return Err(invalid("a recording is already running"));
+                }
+                if !screens.iter().any(|screen| screen.match_is_live()) {
+                    return Err(invalid("recording requires an active match"));
+                }
+                recording = true;
+            }
+            Instruction::RecordStop => {
+                if !recording {
+                    return Err(invalid("record stop requires an earlier record start"));
+                }
+                recording = false;
+            }
             Instruction::Speed(_) if !screens.contains(&Screen::Playing) => {
-                return Err(invalid("speed requires a local Bot Match during gameplay"));
+                return Err(invalid("speed requires an offline match during gameplay"));
             }
             Instruction::Assert(_) | Instruction::Wait(_, _)
                 if !screens

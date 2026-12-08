@@ -1,0 +1,21 @@
+# Seed 24 raises the block at (-8, 34) first, at match time 48.
+new game: arena seed=24
+speed: 8x
+navigate: x=-8 y=34
+mouse delta: x=625 y=150
+sleep: 39.35
+speed: 1x
+screenshot
+sleep: 0.85
+screenshot
+sleep: 0.35
+screenshot
+sleep: 0.30
+screenshot
+sleep: 0.30
+screenshot
+sleep: 0.35
+screenshot
+sleep: 3
+screenshot
+quit: crosswinds

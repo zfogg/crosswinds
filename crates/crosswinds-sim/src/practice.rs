@@ -13,7 +13,7 @@ pub enum PracticeDrill {
 impl MatchState {
     pub fn practice(hero: HeroId, drill: PracticeDrill) -> Self {
         let mut game = Self::new(hero);
-        let map = game.map;
+        let map = &game.map;
         if drill == PracticeDrill::Kit {
             game.hero.level = 12;
             game.hero.skill_points = 0;

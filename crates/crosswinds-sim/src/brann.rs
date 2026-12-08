@@ -4,7 +4,7 @@ use crate::{
     AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant,
     HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, SimEvent, Terrain, Tower,
     collision::GroundedBody, combat_body::Hurtbox, locomotion::BodyInteraction,
-    terrain::cast_fraction,
+    modes::arena::Barge, terrain::cast_fraction,
 };
 use parry3d::shape::Ball;
 
@@ -18,6 +18,7 @@ pub struct Shockwave {
     caster: Combatant,
     hit_heroes: Vec<HeroInstanceId>,
     hit_minions: Vec<u32>,
+    hit_barge: Option<u32>,
 }
 
 impl Shockwave {
@@ -31,6 +32,7 @@ impl Shockwave {
             caster,
             hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
+            hit_barge: None,
         }
     }
 
@@ -47,6 +49,7 @@ impl Shockwave {
         minions: &mut [crate::Minion],
         towers: &[Tower],
         walls: &[crate::PushableWall],
+        barge: Option<&mut Barge>,
         events: &mut Vec<SimEvent>,
     ) {
         let previous = self.radius;
@@ -134,6 +137,19 @@ impl Shockwave {
                 ));
             }
         }
+        if let Some(body) = barge
+            && body.is_alive()
+            && self.hit_barge != Some(body.id)
+            && can_reach(body.hurtbox())
+        {
+            body.receive_hit(self.caster, 90.0 * self.power, events);
+            self.hit_barge = Some(body.id);
+            events.push(AttackResolution::event(
+                self.caster,
+                AttackOutcome::Hit,
+                body.position,
+            ));
+        }
     }
 }
 
@@ -193,6 +209,7 @@ mod tests {
             &mut game.waves.units,
             &[],
             &[],
+            None,
             &mut game.events,
         );
         let mut minions = game

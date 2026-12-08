@@ -76,13 +76,13 @@ impl LookAngles {
         Quat::from_rotation_y(self.yaw)
     }
 
-    pub fn aim_pose(self, hero: Vec3, bridge: bool, zoom: f32) -> AimPose {
+    pub fn aim_pose(self, map: &Terrain, hero: Vec3, bridge: bool, zoom: f32) -> AimPose {
         let rotation = self.rotation();
         let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
         let offset = shoulder_offset(zoom);
         let boom = self.heading() * Vec3::X * offset + rotation * Vec3::Z * camera_distance(zoom);
         AimPose {
-            translation: clip_boom(focus, boom, bridge),
+            translation: clip_boom(map, focus, boom, bridge),
             rotation,
         }
     }
@@ -112,9 +112,9 @@ pub fn scroll_zoom(zoom: f32, lines: f32) -> f32 {
     }
 }
 
-pub fn clip_boom(focus: Vec3, boom: Vec3, shortcut_active: bool) -> Vec3 {
+pub fn clip_boom(map: &Terrain, focus: Vec3, boom: Vec3, shortcut_active: bool) -> Vec3 {
     let desired = focus + boom;
-    let clearance = Terrain::gale_reach()
+    let clearance = map
         .sphere_cast_in_match(focus.to_array(), desired.to_array(), 0.25, shortcut_active)
         .map_or(1.0, |hit| (hit - 0.01).max(0.0));
     focus + boom * clearance

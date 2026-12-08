@@ -101,7 +101,11 @@ impl MatchState {
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         if command == MatchCommand::Rematch {
-            *self = Self::on_map(self.hero.definition.id, self.map);
+            *self = if self.arena.is_some() && self.map.arena_site().is_some() {
+                Self::arena_practice(self.hero.definition.id)
+            } else {
+                Self::on_match_terrain(self.hero.definition.id, self.map.clone())
+            };
             return true;
         }
         self.apply_hero_command(
@@ -156,7 +160,7 @@ impl MatchState {
             let Some(heading) = offset.try_normalize() else {
                 return false;
             };
-            if !hero.is_alive() {
+            if !hero.is_alive() || hero.cover_ride.is_some() {
                 return false;
             }
             let limit = max_step * hero.speed_multiplier();

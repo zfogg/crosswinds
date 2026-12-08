@@ -140,8 +140,118 @@ mod tests {
     }
 
     #[test]
+    fn arena_scripts_use_the_circular_map_in_both_source_formats() {
+        for (separator, inline) in [("\n", false), ("|", true)] {
+            let source = format!("new game: arena{separator}navigate: x=-12 y=35");
+            let game = run(Script::parse(&source, inline).unwrap()).unwrap();
+            assert_eq!(game.heroes().count(), 10);
+            assert_eq!(game.terrain().arena_site().unwrap().floor_radius, 57.0);
+            assert!(game.arena_barge().is_some());
+            assert!(!game.shortcut_active());
+            assert!(game.hero.position.distance(Vec3::new(-12.0, 1.0, 35.0)) < 0.5);
+        }
+    }
+
+    #[test]
+    fn offline_arena_reaches_results_at_zero_tickets() {
+        use bevy::input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        };
+
+        let mut app = make_app(Script::empty());
+        let window = {
+            let world = app.world_mut();
+            world
+                .query_filtered::<Entity, With<PrimaryWindow>>()
+                .single(world)
+                .unwrap()
+        };
+        for (key_code, label, expected) in [
+            (KeyCode::KeyA, "a", Screen::Heroes),
+            (KeyCode::Digit2, "2", Screen::Playing),
+        ] {
+            for _ in 0..45 {
+                app.update();
+            }
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(label.into()),
+                state: ButtonState::Pressed,
+                text: Some(label.into()),
+                repeat: false,
+                window,
+            });
+            for _ in 0..45 {
+                app.update();
+            }
+            assert_eq!(*app.world().resource::<State<Screen>>().get(), expected);
+        }
+        use crosswinds_sim::{Team, modes::arena::BargeStatus};
+
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            let map = crosswinds_sim::Terrain::the_bellring();
+            let site = game
+                .0
+                .terrain()
+                .arena_site()
+                .expect("Arena picker loads The Bellring");
+            assert!(game.0.arena_barge().is_some());
+            let mut tuning = site.tickets;
+            tuning.starting_tickets = std::num::NonZeroU16::new(tuning.barge_cost).unwrap();
+            let tow_point = site.tow_point;
+            game.0 = MatchState::arena_on_map_with_seed(
+                [HeroId::Sable; 5],
+                [HeroId::Sable; 5],
+                map,
+                tuning,
+                1,
+            );
+            game.0.hero.position = Vec3::from_array(tow_point) + Vec3::Y;
+        }
+        // The actual barge rules score one completed escort against the short ticket pool.
+        for _ in 0..MATCH_TICK_HZ * 180 {
+            {
+                let mut game = app.world_mut().resource_mut::<Game>();
+                game.0.hero.position = match game.0.arena_barge() {
+                    Some(BargeStatus::UnderTow {
+                        position,
+                        team: Team::Tide,
+                        ..
+                    }) => Vec3::from_array(position) + Vec3::Z,
+                    _ => {
+                        Vec3::from_array(game.0.terrain().arena_site().unwrap().tow_point) + Vec3::Y
+                    }
+                };
+            }
+            app.update();
+            let world = app.world();
+            let input = world.resource::<ScriptInput>();
+            assert!(input.failure.is_none(), "{:?}", input.failure);
+            if *world.resource::<State<Screen>>().get() != Screen::Results {
+                continue;
+            }
+            let game = &world.resource::<Game>().0;
+            let tickets = game.arena_tickets().expect("Arena scoreboard");
+            assert_eq!(game.heroes().count(), 10);
+            assert_eq!(tickets.tide.min(tickets.gale), 0);
+            assert_ne!(game.outcome, crosswinds_sim::MatchOutcome::InProgress);
+            return;
+        }
+        let game = &app.world().resource::<Game>().0;
+        panic!(
+            "offline Arena did not reach Results at {:.1}s with {:?}; barge {:?}, hero {:?}",
+            game.time,
+            game.arena_tickets(),
+            game.arena_barge(),
+            game.hero.position
+        );
+    }
+
+    #[test]
     fn scripted_wheel_zoom_keeps_moving_shots_on_the_reticle() {
-        use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent, Terrain};
+        use crosswinds_sim::{CombatBody, PROJECTILE_RADIUS, SimEvent};
 
         let mut distances = Vec::new();
         for steps in [0, 3, 99] {
@@ -164,7 +274,8 @@ mod tests {
                             if source == game.hero.combatant() =>
                         {
                             let origin = game.hero.position;
-                            let camera = look.camera(origin, game.shortcut_active());
+                            let camera =
+                                look.camera(game.terrain(), origin, game.shortcut_active());
                             let focus = origin + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
                             distances.push(camera.forward().dot(focus - camera.translation));
                             let contact = crate::aim_at_position(game, origin, look);
@@ -192,7 +303,8 @@ mod tests {
                             let direction = Vec3::from_array(bolt.direction);
                             assert!((point - position).cross(direction).length() < 0.002);
                             assert!((point - position).dot(direction) > 0.0);
-                            let fraction = Terrain::gale_reach()
+                            let fraction = game
+                                .terrain()
                                 .sphere_cast_in_match(
                                     position.to_array(),
                                     point.to_array(),

@@ -1,7 +1,7 @@
 use glam::{Mat3, Quat, Vec2, Vec3};
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct DeckSpec {
     pub start: [f32; 3],
     pub end: [f32; 3],

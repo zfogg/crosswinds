@@ -25,6 +25,7 @@ mod debrief;
 mod debug_menu;
 mod debug_view;
 mod fireball;
+mod frame_pacing;
 mod hero_picker;
 mod hud;
 mod hud_input;
@@ -36,6 +37,7 @@ mod minion_visual;
 mod modal;
 mod net;
 mod practice;
+mod recording;
 mod renderer;
 mod reticle;
 mod role_camera;
@@ -50,6 +52,7 @@ mod sound;
 mod status_visual;
 mod storm_bridge;
 mod team_hud;
+mod ui;
 mod ui_style;
 mod view_transition;
 mod water;
@@ -88,7 +91,7 @@ struct CameraRig;
 #[derive(Component)]
 struct MatchHud;
 #[derive(Component)]
-struct TowerVisual(usize);
+struct TowerVisual(usize, scenery::MapLayer);
 
 #[path = "../../play_telemetry.rs"]
 mod play_telemetry;
@@ -146,7 +149,16 @@ fn run() -> Result<AppExit, clap::Error> {
     } else {
         Vec::new()
     };
+    let recordings = recording::Recordings::from_args(&args).unwrap_or_else(|error| error.exit());
     if args.get_flag("headless") {
+        if script.has_recording() {
+            screenshots::cli()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "recording commands require a rendered match",
+                )
+                .exit();
+        }
         let result = if local_scripts.is_empty() {
             script::run_headless(script)
         } else {
@@ -186,7 +198,7 @@ fn run() -> Result<AppExit, clap::Error> {
                 },
                 ..default()
             }),
-        scenery::GaleReachArt,
+        scenery::MapArt,
         storm_bridge::StormBridge,
         water::GaleWater,
         avatar::HeroArt,
@@ -210,7 +222,9 @@ fn run() -> Result<AppExit, clap::Error> {
         practice::Practice,
     ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
-    .add_plugins(screenshots)
+    .add_plugins(ui::arena_hud::ArenaHud)
+    .add_plugins(frame_pacing::FramePacing)
+    .add_plugins((screenshots, recordings))
     .add_plugins(script)
     .add_plugins(script::console::ScriptConsole)
     .add_plugins(script::console::ScriptConsole)
@@ -335,12 +349,21 @@ fn setup(
         },
         Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    let campaign_props = scenery::map_props(&mut commands, scenery::MapLayer::Campaign);
+    let arena_props = scenery::map_props(&mut commands, scenery::MapLayer::Arena);
     spawn_towers(
         &mut commands,
         &mut meshes,
         &mut materials,
         &textures,
-        terrain,
+        [
+            (terrain, campaign_props, scenery::MapLayer::Campaign),
+            (
+                Terrain::the_bellring(),
+                arena_props,
+                scenery::MapLayer::Arena,
+            ),
+        ],
     );
     scenery::build_coast(
         &mut commands,
@@ -348,6 +371,7 @@ fn setup(
         &mut materials,
         &textures,
         terrain,
+        campaign_props,
     );
 }
 
@@ -461,7 +485,7 @@ fn aim_at_position(
     origin: Vec3,
     look: &ShoulderLook,
 ) -> crosswinds_sim::AimContact {
-    let camera = look.aim_camera(origin, game.shortcut_active());
+    let camera = look.aim_camera(game.terrain(), origin, game.shortcut_active());
     game.aim_contact(
         camera.translation.to_array(),
         (camera.translation + *camera.forward() * 55.0).to_array(),
@@ -496,6 +520,7 @@ type TickReplay<'w> = (
 type TickAutomation<'w> = (
     Option<ResMut<'w, script::batch::LocalScripts>>,
     Option<ResMut<'w, screenshots::CapturePlan>>,
+    Option<ResMut<'w, recording::Recorder>>,
     Option<ResMut<'w, Time<Fixed>>>,
     MessageWriter<'w, AppExit>,
 );
@@ -510,7 +535,7 @@ fn tick(
     online: Option<Res<net::Online>>,
     seats: Option<Res<script::ScriptSeats>>,
     (mut history, mut look, mut script): TickReplay,
-    (mut batch, mut captures, mut fixed, mut exit): TickAutomation,
+    (mut batch, mut captures, mut recorder, mut fixed, mut exit): TickAutomation,
     mut transcript: Option<ResMut<script::console::Transcript>>,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
@@ -519,6 +544,7 @@ fn tick(
     if let Some(script) = &mut script {
         script.consume_step();
     }
+    let time_before = game.0.time;
     *previous = positions(&game.0);
     let replay = history.as_mut().and_then(|history| {
         let frame = history.next_frame();
@@ -634,6 +660,22 @@ fn tick(
             );
         }
         game.0.step([]);
+    }
+    if game.0.time > time_before
+        && let Some(recorder) = &mut recorder
+        && recorder.after_tick(
+            time_before == 0.0,
+            replaying
+                || script.as_ref().is_some_and(|script| script.active)
+                || batch.as_ref().is_some_and(|batch| batch.pending()),
+        )
+        && let Some(fixed) = &mut fixed
+    {
+        let overstep = fixed.overstep();
+        // Preserve the fractional tick so capture doesn't lose clock time when
+        // rendering keeps up. Whole catch-up ticks need their own render pass.
+        let remainder = overstep.as_nanos() % fixed.timestep().as_nanos();
+        fixed.discard_overstep(overstep - std::time::Duration::from_nanos(remainder as u64));
     }
     if !replaying && let Some(history) = &mut history {
         history.observe(&game.0);
@@ -903,10 +945,11 @@ fn present_camera(
                     (viewed.instance != game.0.hero.instance)
                         .then(|| ShoulderLook::for_spawn(viewed.facing.to_array()))
                 });
-            *transform = viewed_look
-                .as_ref()
-                .unwrap_or(&look)
-                .camera(position, game.0.shortcut_active());
+            *transform = viewed_look.as_ref().unwrap_or(&look).camera(
+                game.0.terrain(),
+                position,
+                game.0.shortcut_active(),
+            );
         }
     }
 }
@@ -916,7 +959,7 @@ fn spawn_towers(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     textures: &art_textures::PropTextures,
-    terrain: &Terrain,
+    maps: [(&Terrain, Entity, scenery::MapLayer); 2],
 ) {
     let stone = materials.add(StandardMaterial {
         base_color_texture: Some(textures.stone.clone()),
@@ -946,7 +989,13 @@ fn spawn_towers(
     let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
     let rim = meshes.add(Cylinder::new(0.58, 0.12));
     let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
-    for (index, site) in terrain.towers.iter().enumerate() {
+    for (index, (site, parent, layer)) in maps.into_iter().flat_map(|(terrain, parent, layer)| {
+        terrain
+            .towers
+            .iter()
+            .enumerate()
+            .map(move |(index, site)| (index, (site, parent, layer)))
+    }) {
         let color = if site.team == Team::Tide {
             &tide
         } else {
@@ -954,7 +1003,8 @@ fn spawn_towers(
         };
         commands
             .spawn((
-                TowerVisual(index),
+                TowerVisual(index, layer),
+                ChildOf(parent),
                 Transform::from_translation(Vec3::from_array(site.position)),
                 Visibility::Inherited,
             ))
@@ -991,8 +1041,19 @@ fn present_towers(
     mut visuals: Query<(&TowerVisual, &mut Visibility)>,
     mut gizmos: Gizmos,
 ) {
+    let active = scenery::MapLayer::current(&game, *screen.get());
+    let simulated = scenery::MapLayer::for_game(&game);
     for (index, mut visibility) in &mut visuals {
-        let tower = &game.0.towers()[index.0];
+        if index.1 != active {
+            continue;
+        }
+        if active != simulated {
+            visibility.set_if_neq(Visibility::Inherited);
+            continue;
+        }
+        let Some(tower) = game.0.towers().get(index.0) else {
+            continue;
+        };
         let alive = tower.health > 0.0;
         visibility.set_if_neq(if alive {
             Visibility::Inherited
@@ -1017,6 +1078,7 @@ fn present_towers(
             let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
             cast_visual::ground_ring(
                 &mut gizmos,
+                game.0.terrain(),
                 center,
                 range,
                 Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
@@ -1036,6 +1098,7 @@ fn present_shockwaves(game: Res<Game>, mut gizmos: Gizmos) {
             if radius > 0.0 {
                 cast_visual::ground_ring(
                     &mut gizmos,
+                    game.0.terrain(),
                     center,
                     radius,
                     color,
@@ -1192,8 +1255,11 @@ mod input_tests {
                 let expected = if role == TeamRole::Top {
                     local
                 } else {
-                    ShoulderLook::for_spawn(hero.facing.to_array())
-                        .camera(render_hero_position(hero, 0.0), game.shortcut_active())
+                    ShoulderLook::for_spawn(hero.facing.to_array()).camera(
+                        game.terrain(),
+                        render_hero_position(hero, 0.0),
+                        game.shortcut_active(),
+                    )
                 };
                 assert_eq!(
                     *app.world().get::<Transform>(camera).unwrap(),

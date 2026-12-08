@@ -11,7 +11,7 @@ use bevy::{
     ui::UiGlobalTransform,
 };
 use crosswinds_protocol::{PingKind, PlayerId, TeamPing};
-use crosswinds_sim::{AnchorState, Team, Terrain};
+use crosswinds_sim::{AnchorState, Team, Terrain, modes::arena::BargeStatus};
 
 mod raster;
 use raster::{Raster, downsample};
@@ -97,10 +97,22 @@ impl Plugin for Minimap {
 #[derive(Resource)]
 struct MapImage {
     texture: Handle<Image>,
-    projection: MapProjection,
+    projections: [MapProjection; 2],
     source: Vec<u8>,
     sampled: Vec<u8>,
-    sampling: Option<(Vec2, f32, UVec2)>,
+    sampling: Option<(Vec2, f32, UVec2, bool)>,
+}
+
+#[derive(Component)]
+struct CampaignLegend;
+
+#[derive(Component)]
+struct PingHint;
+
+impl MapImage {
+    fn base(&self, map: &Terrain) -> &MapProjection {
+        &self.projections[usize::from(map.arena_site().is_some())]
+    }
 }
 
 #[derive(Component)]
@@ -173,7 +185,6 @@ fn extent(size: UVec2) -> Extent3d {
 }
 
 fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let projection = MapProjection::for_terrain(Terrain::gale_reach());
     let mut image = Image::new_fill(
         extent(UVec2::new(WIDTH, HEIGHT)),
         TextureDimension::D2,
@@ -234,10 +245,13 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             ))
             .with_children(|footer| {
                 footer
-                    .spawn(Node {
-                        justify_content: JustifyContent::SpaceEvenly,
-                        ..default()
-                    })
+                    .spawn((
+                        CampaignLegend,
+                        Node {
+                            justify_content: JustifyContent::SpaceEvenly,
+                            ..default()
+                        },
+                    ))
                     .with_children(|legend| {
                         for (name, ink) in ["High", "Storm", "Docks"].into_iter().zip(LANES) {
                             let [r, g, b, _] = muted(ink, 0.62);
@@ -251,9 +265,8 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                     });
                 footer.spawn((
                     MapOpacity,
-                    Text::new(
-                        "Alt + click to ping · Z / X / V\nScroll to zoom · Middle drag to pan",
-                    ),
+                    PingHint,
+                    Text::default(),
                     style::text(11.0),
                     TextColor(style::MUTED),
                 ));
@@ -261,7 +274,10 @@ fn spawn(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         });
     commands.insert_resource(MapImage {
         texture,
-        projection,
+        projections: [
+            MapProjection::for_terrain(Terrain::gale_reach()),
+            MapProjection::for_terrain(Terrain::the_bellring()),
+        ],
         source: vec![0; (SOURCE_SIZE.x * SOURCE_SIZE.y * 4) as usize],
         sampled: Vec::new(),
         sampling: None,
@@ -312,7 +328,8 @@ fn interact(
     let hero = seats
         .as_ref()
         .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
-    let base = &map_image.projection;
+    let map = game.0.terrain();
+    let base = map_image.base(map);
     let limit = base.zoom_limit();
     if over && scroll.is_finite() && scroll != 0.0 {
         let player = view
@@ -338,13 +355,16 @@ fn interact(
         view.drag = None;
     }
     if over && !mouse.pressed(MouseButton::Middle) && mouse.just_pressed(MouseButton::Left) {
-        let projection = view.projection(&map_image.projection);
+        let projection = view.projection(base);
         let world = projection.center + (at - 0.5) * FRAME / projection.scale;
         let ping = TeamPing {
             position: Some(world.round().to_array().map(|axis| axis as i16)),
-            kind: map_ping_kind(keys),
+            kind: match map_ping_kind(keys) {
+                PingKind::Cross if map.arena_site().is_some() => PingKind::Attention,
+                kind => kind,
+            },
         };
-        if ping.valid_for(Terrain::gale_reach().bounds) {
+        if ping.valid_for(map.bounds) {
             signals.send(
                 &mut online,
                 PlayerId(hero.instance.0),
@@ -388,16 +408,29 @@ fn refresh(
     mut map_image: ResMut<MapImage>,
     mut images: ResMut<Assets<Image>>,
     mut last: Local<Option<f32>>,
-    mut label: Single<&mut Text, With<BridgeReadout>>,
+    mut label: Single<&mut Text, (With<BridgeReadout>, Without<PingHint>)>,
+    mut legend: Single<&mut Node, With<CampaignLegend>>,
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
     camera: Single<(&Transform, &Projection), With<CameraRig>>,
     camera_view: CameraView,
     mut prior_cone: Local<Option<(Vec2, f32)>>,
+    mut hint: Single<&mut Text, (With<PingHint>, Without<BridgeReadout>)>,
     view: Res<MapView>,
     surface: Single<&ComputedNode, With<MapSurface>>,
 ) {
+    let map = game.0.terrain();
+    let arena = map.arena_site();
+    let display = if arena.is_some() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if legend.display != display {
+        legend.display = display;
+    }
     label.set_if_neq(Text::new(match game.0.anchor {
+        _ if arena.is_some() => "The Bellring".into(),
         AnchorState::Ready => "Storm anchor ready".into(),
         AnchorState::Capturing { remaining, .. } => {
             format!("Anchor capture · {:.0}s", remaining.ceil())
@@ -405,6 +438,11 @@ fn refresh(
         AnchorState::Scheduled { .. } => "Bridge opening · High ↔ Docks".into(),
         AnchorState::Open { remaining } => format!("Bridge closes in {:.0}s", remaining.ceil()),
         AnchorState::Cooling { remaining } => format!("Anchor returns in {:.0}s", remaining.ceil()),
+    }));
+    hint.set_if_neq(Text::new(if arena.is_some() {
+        "Alt + click to ping · Z / V\nScroll to zoom · Middle drag to pan"
+    } else {
+        "Alt + click to ping · Z / X / V\nScroll to zoom · Middle drag to pan"
     }));
     let (transform, lens) = *camera;
     let cone = if game.0.hero.health > 0.0
@@ -420,23 +458,22 @@ fn refresh(
     } else {
         None
     };
-    let now = game.0.time;
+    let now = time.elapsed_secs();
     let size = surface.size().round().as_uvec2().min(SOURCE_SIZE);
     if !size.cmpgt(UVec2::ONE).all() {
         return;
     }
-    let sampling = (view.center, view.zoom, size);
+    let sampling = (view.center, view.zoom, size, arena.is_some());
+    let interval = if *prior_cone == cone { 0.085 } else { 0.05 };
     if map_image.sampling == Some(sampling)
         && !signals.is_changed()
-        && *prior_cone == cone
-        && last.is_some_and(|previous| now >= previous && now - previous < 0.085)
+        && last.is_some_and(|previous| now - previous < interval)
     {
         return;
     }
     *prior_cone = cone;
     *last = Some(now);
-    let map = Terrain::gale_reach();
-    let projection = view.projection(&map_image.projection);
+    let projection = view.projection(map_image.base(map));
     if map_image.sampling != Some(sampling) {
         let MapImage {
             source, sampled, ..
@@ -459,26 +496,37 @@ fn refresh(
     };
     pixels.copy_from_slice(&map_image.sampled);
     let mut canvas = Raster::new(pixels, size);
-    let [a, b] = map
-        .shortcut_endpoints()
-        .map(|point| projection.point(point.to_array()));
-    if game.0.shortcut_active() {
-        canvas.line(a, b, 1.0, [92, 226, 232, 255]);
+    if let Some(tops) = map.cover_heights() {
+        for (cover, top) in map.cover().iter().zip(tops) {
+            if top > 0.20 {
+                canvas.dot(projection.point(cover.center), 2.0, [93, 113, 122, 255]);
+            }
+        }
     }
-    let landing = match game.0.anchor {
-        AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
-        AnchorState::Open { .. } => [172, 239, 222, 255],
-        _ => [129, 100, 145, 255],
-    };
-    for endpoint in [a, b] {
-        canvas.dot(endpoint, 4.0, landing);
-        canvas.dot(endpoint, 2.0, [24, 21, 40, 255]);
+    let landings = arena.is_none().then(|| {
+        map.shortcut_endpoints()
+            .map(|point| projection.point(point.to_array()))
+    });
+    if let Some([a, b]) = landings {
+        if game.0.shortcut_active() {
+            canvas.line(a, b, 1.0, [92, 226, 232, 255]);
+        }
+        let landing = match game.0.anchor {
+            AnchorState::Capturing { .. } | AnchorState::Scheduled { .. } => [255, 188, 212, 255],
+            AnchorState::Open { .. } => [172, 239, 222, 255],
+            _ => [129, 100, 145, 255],
+        };
+        for endpoint in [a, b] {
+            canvas.dot(endpoint, 4.0, landing);
+            canvas.dot(endpoint, 2.0, [24, 21, 40, 255]);
+        }
     }
-    for site in &map.cores {
+    for team in [Team::Tide, Team::Gale] {
+        let site = arena.map_or_else(|| map.core_position(team), |site| site.gate(team));
         canvas.dot(
-            projection.point(site.position),
+            projection.point(site.to_array()),
             5.0,
-            muted(team_ink(site.team), 0.38),
+            muted(team_ink(team), 0.38),
         );
     }
     for tower in game.0.towers().iter().filter(|tower| tower.health > 0.0) {
@@ -495,16 +543,24 @@ fn refresh(
             muted(team_ink(unit.team), 0.70),
         );
     }
-    let anchor = projection.point(map.anchor().position);
-    canvas.dot(
-        anchor,
-        3.0,
-        if game.0.anchor.is_open() {
-            [109, 233, 217, 255]
-        } else {
-            [246, 177, 82, 255]
-        },
-    );
+    let anchor =
+        projection.point(arena.map_or_else(|| map.anchor().position, |site| site.tow_point));
+    match game.0.arena_barge() {
+        Some(BargeStatus::Available { .. }) => canvas.ring(anchor, [246, 177, 82, 255]),
+        Some(BargeStatus::UnderTow { position, team, .. }) => {
+            canvas.dot(projection.point(position), 5.0, team_ink(team));
+        }
+        None if arena.is_none() => canvas.dot(
+            anchor,
+            3.0,
+            if game.0.anchor.is_open() {
+                [109, 233, 217, 255]
+            } else {
+                [246, 177, 82, 255]
+            },
+        ),
+        _ => {}
+    }
     for hero in game
         .0
         .heroes()
@@ -528,25 +584,36 @@ fn refresh(
             PingKind::Contest => [255, 188, 212, 255],
             PingKind::Cross => [172, 239, 222, 255],
             PingKind::Retreat => [255, 155, 132, 255],
-            PingKind::Attention => [250, 234, 126, 255],
+            PingKind::Attention => [249, 241, 163, 255],
         };
-        let location = ping
-            .position
-            .map(|[x, z]| projection.point([x.into(), 0.0, z.into()]));
-        let points: &[_] = if let Some(location) = &location {
-            std::slice::from_ref(location)
+        if let Some([x, z]) = ping.position {
+            canvas.ring(projection.point([f32::from(x), 0.0, f32::from(z)]), color);
         } else if ping.kind == PingKind::Contest {
-            std::slice::from_ref(&anchor)
-        } else {
-            &[a, b]
-        };
-        for &point in points {
-            canvas.ring(point, color);
+            canvas.ring(anchor, color);
+        } else if let Some(site) = arena {
+            if ping.kind == PingKind::Retreat {
+                canvas.ring(
+                    projection.point(site.gate(game.0.hero.team).to_array()),
+                    color,
+                );
+            }
+        } else if let Some(points) = landings {
+            for point in points {
+                canvas.ring(point, color);
+            }
         }
     }
 }
 
 fn draw_terrain(canvas: &mut Raster, map: &Terrain, projection: &MapProjection) {
+    if let Some(arena) = map.arena_site() {
+        let center = projection.point([0.0; 3]);
+        let rim = arena.floor_radius * projection.scale;
+        canvas.dot(center, rim, [104, 150, 159, 255]);
+        canvas.dot(center, rim - 2.0, [48, 75, 88, 255]);
+        canvas.dot(center, rim * 0.75, [53, 84, 93, 255]);
+        return;
+    }
     for connection in &map.connections {
         for edge in connection.windows(2) {
             canvas.line(
@@ -591,6 +658,13 @@ struct MapProjection {
 
 impl MapProjection {
     fn for_terrain(map: &Terrain) -> Self {
+        if let Some(arena) = map.arena_site() {
+            let diameter = arena.floor_radius * 2.0;
+            return Self {
+                center: Vec2::ZERO,
+                scale: ((WIDTH.min(HEIGHT) - 1) as f32 - 2.0 * INSET) / diameter,
+            };
+        }
         let points = map
             .lanes
             .iter()

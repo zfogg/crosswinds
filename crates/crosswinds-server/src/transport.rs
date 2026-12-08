@@ -4,8 +4,8 @@ use bevy_app::{
 use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
-    Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit,
+    Baseline, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID, PlayerId,
+    ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles, ScriptExit,
     ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
@@ -26,6 +26,7 @@ use std::{
     fs,
     io::{self, Write},
     net::SocketAddr,
+    num::NonZeroU16,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -62,6 +63,7 @@ struct Room {
     snapshot_hz: u32,
     metrics: Option<super::metrics::CampaignMetrics>,
     managed: bool,
+    arena_tickets: Option<NonZeroU16>,
     telemetry: Option<super::metrics::RoomMetrics>,
     trace_parent: Context,
     room_id: Option<String>,
@@ -165,7 +167,14 @@ fn prepare_room(config: Config, parent: Context, room_id: Option<String>) -> io:
             .write_all(&ticket(public, key, PlayerId(i as u8), false)?)?;
     }
     println!(
-        "Campaign room listening on {bound}. Seat invitations saved in {}.",
+        "{} room listening on {bound}. Seat invitations saved in {}.",
+        app.world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .rules
+            .mode
+            .name(),
         config.invites.display()
     );
     if let Some(path) = config.managed_room {
@@ -191,6 +200,7 @@ fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
 }
 
 fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
+    let rules = config.room_rules()?;
     let seed = u64::from_le_bytes(fresh_key()?[..8].try_into().expect("slice length"));
     let public = config.public_address.unwrap_or(config.bind);
     if public.ip().is_unspecified() {
@@ -221,6 +231,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         public,
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
+            .with_rules(rules)
             .with_profiles(profiles),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
@@ -230,6 +241,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
         managed: config.managed_room.is_some(),
+        arena_tickets: config.room.arena_tickets,
         telemetry: super::metrics::RoomMetrics::new(config.managed_room.is_some()),
         trace_parent: Context::new(),
         room_id: None,
@@ -423,8 +435,13 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     None
                 }
                 ClientRoomMessage::Ping { match_id, ping } => {
-                    if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
-                        && ping.valid_for(crosswinds_sim::Terrain::gale_reach().bounds)
+                    let roster = room.lobby.roster();
+                    let terrain = match roster.rules.mode {
+                        RoomMode::Campaign => crosswinds_sim::Terrain::gale_reach(),
+                        RoomMode::Arena => crosswinds_sim::Terrain::the_bellring(),
+                    };
+                    if matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping.valid_for(terrain.bounds)
                         && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
                     {
                         team_pings.push((player, match_id, ping));
@@ -743,7 +760,7 @@ impl Room {
         match transition {
             Some(Transition::Load(id)) => {
                 self.load = Some(self.operation("room.load"));
-                self.round = Some(LiveRound::new(id, self.lobby.roster()));
+                self.round = Some(LiveRound::new(id, self.lobby.roster(), self.arena_tickets));
             }
             Some(Transition::Start(_)) => {
                 if let Some(load) = self.load.take() {
@@ -808,7 +825,7 @@ fn broadcast(
         {
             sender.send::<RoomChannel>(ServerRoomMessage::Load {
                 match_id: snapshot.match_id,
-                map: CampaignMap::GaleReach,
+                rules: room.lobby.roster().rules,
                 seed: room.seed ^ snapshot.match_id.0,
             });
             baselines.send::<RoomChannel>(Baseline(snapshot));

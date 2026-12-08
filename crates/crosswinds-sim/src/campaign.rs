@@ -18,7 +18,7 @@ mod tests {
                 HeroId::Sable,
             ],
         );
-        game.map = crate::test_arena();
+        game.map = crate::MatchTerrain::Static(crate::test_arena());
         let target = TeamRole::Jungler.hero(Team::Gale);
         let hero = game.hero_instance_mut(target).unwrap();
         hero.position = Vec3::new(-6.0, 1.0, -2.6);
@@ -123,7 +123,7 @@ mod tests {
     #[test]
     fn ranged_damage_identifies_the_exact_victim_among_duplicate_picks() {
         let mut state = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
-        state.map = crate::test_arena();
+        state.map = crate::MatchTerrain::Static(crate::test_arena());
         let attacker = HeroInstanceId(2);
         let first = HeroInstanceId(7);
         let second = HeroInstanceId(8);

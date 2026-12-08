@@ -44,6 +44,12 @@ pub(crate) struct PlayerSettings {
     pub(crate) window_height: u32,
     pub(crate) window_mode: DisplayMode,
     pub(crate) vsync: bool,
+    #[serde(
+        default,
+        with = "frame_limit_setting",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) max_fps: Option<u32>,
 }
 
 impl Default for PlayerSettings {
@@ -68,7 +74,25 @@ impl Default for PlayerSettings {
             window_height: 720,
             window_mode: DisplayMode::Windowed,
             vsync: false,
+            max_fps: None,
         }
+    }
+}
+
+mod frame_limit_setting {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        limit: &Option<u32>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(limit.unwrap_or_default())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u32>, D::Error> {
+        u32::deserialize(deserializer).map(Some)
     }
 }
 
@@ -174,7 +198,7 @@ impl ClientSettings {
 
     pub(crate) fn window(&self) -> Window {
         Window {
-            title: "Crosswinds - Gale Reach".into(),
+            title: "Crosswinds".into(),
             position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
             present_mode: if self.values.vsync {
@@ -442,6 +466,23 @@ mod tests {
         ];
         assert_eq!(exact_mode(&modes, size), Some(fast));
         assert_eq!(exact_mode(&modes, UVec2::new(1280, 720)), None);
+    }
+
+    #[test]
+    fn frame_limit_setting_uses_the_build_default_until_overridden() {
+        let automatic = ron::from_str::<PlayerSettings>("()").unwrap();
+        assert_eq!(automatic.max_fps, None);
+        assert!(!ron::to_string(&automatic).unwrap().contains("max_fps"));
+        for limit in [0, 73, 144] {
+            let settings = ron::from_str::<PlayerSettings>(&format!("(max_fps: {limit})")).unwrap();
+            assert_eq!(settings.max_fps, Some(limit));
+            assert_eq!(
+                ron::from_str::<PlayerSettings>(&ron::to_string(&settings).unwrap())
+                    .unwrap()
+                    .max_fps,
+                Some(limit)
+            );
+        }
     }
 
     #[test]

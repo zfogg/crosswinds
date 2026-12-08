@@ -73,7 +73,7 @@ impl MatchState {
                 || hero.definition.id != frame.kit
                 || hero.team != frame.team
             {
-                *hero = HeroState::at_spawn(frame.id, frame.kit, frame.team, self.map);
+                *hero = HeroState::at_spawn(frame.id, frame.kit, frame.team, &self.map);
             }
             hero.previous_position = hero.position;
             hero.position = frame.position;
@@ -114,7 +114,7 @@ impl MatchState {
         for frame in remotes {
             if count == self.other_heroes.len() {
                 self.other_heroes.push(HeroState::at_spawn(
-                    frame.id, frame.kit, frame.team, self.map,
+                    frame.id, frame.kit, frame.team, &self.map,
                 ));
             }
             apply(&mut self.other_heroes[count], frame);
