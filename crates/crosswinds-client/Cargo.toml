@@ -31,6 +31,7 @@ gif = "0.14.2"
 openh264 = "0.9.10"
 mp4 = "0.14.0"
 tempfile = "3.27.0"
+sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 png = "0.18"
@@ -39,6 +40,7 @@ png = "0.18"
 wgpu = { version = "30.0.2", default-features = false, features = ["dx12"] }
 windows-sys = { version = "0.61", features = [
   "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }

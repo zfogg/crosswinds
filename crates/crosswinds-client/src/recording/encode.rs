@@ -2,9 +2,13 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Write},
     path::Path,
-    sync::mpsc::Receiver,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
+    },
 };
 
+use bevy::prelude::Image;
 use mp4::{AvcConfig, MediaConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
 use openh264::{
     OpenH264API,
@@ -12,7 +16,7 @@ use openh264::{
     formats::{RgbSliceU8, YUVBuffer},
 };
 
-use super::{Format, RecordingSpec};
+use super::{Format, RecordingSpec, buffer::Reservation};
 
 pub(super) type EncodeError = Box<dyn std::error::Error>;
 
@@ -20,20 +24,52 @@ pub(super) struct Frame {
     pub width: u16,
     pub height: u16,
     pub rgb: Vec<u8>,
+    _reservation: Option<Reservation>,
 }
 
 pub(super) enum Input {
+    #[cfg(test)]
     Frame(Frame),
+    Image(Box<Image>, Reservation),
     Finish,
+}
+
+struct Frames<'a> {
+    input: Receiver<Input>,
+    cancelled: &'a AtomicBool,
+}
+
+impl Frames<'_> {
+    fn next(&self) -> Result<Option<Frame>, EncodeError> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err("recording cancelled".into());
+        }
+        match self.input.recv()? {
+            Input::Finish => Ok(None),
+            #[cfg(test)]
+            Input::Frame(frame) => Ok(Some(frame)),
+            Input::Image(image, reservation) => {
+                let rgb = image.try_into_dynamic()?.into_rgb8();
+                Ok(Some(Frame {
+                    width: u16::try_from(rgb.width())?,
+                    height: u16::try_from(rgb.height())?,
+                    rgb: rgb.into_raw(),
+                    _reservation: Some(reservation),
+                }))
+            }
+        }
+    }
 }
 
 pub(super) fn write_recording(
     spec: &RecordingSpec,
     input: Receiver<Input>,
+    cancelled: &AtomicBool,
 ) -> Result<(), EncodeError> {
-    let Ok(Input::Frame(first)) = input.recv() else {
-        return Err("recording ended before the first frame".into());
-    };
+    let input = Frames { input, cancelled };
+    let first = input
+        .next()?
+        .ok_or("recording ended before the first frame")?;
     let parent = spec
         .path
         .parent()
@@ -49,6 +85,9 @@ pub(super) fn write_recording(
         }
         file.flush()?;
     }
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("recording cancelled".into());
+    }
     output.persist_noclobber(&spec.path)?;
     Ok(())
 }
@@ -57,7 +96,7 @@ fn write_gif(
     file: &mut BufWriter<&mut File>,
     fps: u32,
     first: Frame,
-    input: Receiver<Input>,
+    input: Frames<'_>,
 ) -> Result<(), EncodeError> {
     let size = (first.width, first.height);
     let mut encoder = gif::Encoder::new(file, first.width, first.height, &[])?;
@@ -77,7 +116,7 @@ fn write_mp4(
     file: &mut BufWriter<&mut File>,
     fps: u32,
     first: Frame,
-    input: Receiver<Input>,
+    input: Frames<'_>,
 ) -> Result<(), EncodeError> {
     let size = (first.width, first.height);
     // I420 uses 2x2 chroma blocks. Crop at most one pixel at each trailing edge.
@@ -172,7 +211,7 @@ fn write_mp4(
 
 fn each_frame(
     mut frame: Frame,
-    input: Receiver<Input>,
+    input: Frames<'_>,
     size: (u16, u16),
     mut encode: impl FnMut(Frame, u64) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
@@ -183,9 +222,9 @@ fn each_frame(
         }
         encode(frame, index)?;
         index += 1;
-        match input.recv()? {
-            Input::Frame(next) => frame = next,
-            Input::Finish => return Ok(()),
+        match input.next()? {
+            Some(next) => frame = next,
+            None => return Ok(()),
         }
     }
 }
@@ -201,6 +240,7 @@ mod tests {
             width,
             height: 49,
             rgb: vec![tone; usize::from(width) * 49 * 3],
+            _reservation: None,
         })
     }
 
@@ -213,7 +253,7 @@ mod tests {
             sender.send(frame).unwrap();
         }
         sender.send(Input::Finish).unwrap();
-        write_recording(spec, receiver)
+        write_recording(spec, receiver, &AtomicBool::new(false))
     }
 
     #[test]

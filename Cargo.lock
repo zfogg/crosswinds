@@ -3160,6 +3160,7 @@ dependencies = [
  "serde",
  "serde_json",
  "steamworks",
+ "sysinfo",
  "tempfile",
  "ureq",
  "uuid",

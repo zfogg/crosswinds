@@ -400,6 +400,7 @@ fn request_screenshot(
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
     mut recorder: Option<ResMut<crate::recording::Recorder>>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
     if let Some((deadline, entity)) = plan.script_deadline
@@ -413,7 +414,7 @@ fn request_screenshot(
     }
     if recorder
         .as_mut()
-        .is_some_and(|recorder| recorder.submit(&mut commands))
+        .is_some_and(|recorder| recorder.submit(&mut commands, window.single().ok()))
     {
         return;
     }

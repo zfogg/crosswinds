@@ -617,7 +617,10 @@ fn tick(
         && let Some(fixed) = &mut fixed
     {
         let overstep = fixed.overstep();
-        fixed.discard_overstep(overstep);
+        // Preserve the fractional tick so capture doesn't lose clock time when
+        // rendering keeps up. Whole catch-up ticks need their own render pass.
+        let remainder = overstep.as_nanos() % fixed.timestep().as_nanos();
+        fixed.discard_overstep(overstep - std::time::Duration::from_nanos(remainder as u64));
     }
     if !replaying && let Some(history) = &mut history {
         history.observe(&game.0);

@@ -20,7 +20,6 @@ pub(super) fn configure(
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
     batch: Option<Res<LocalScripts>>,
-    recorder: Option<Res<crate::recording::Recorder>>,
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let capture_pending = captures.is_some_and(|plan| plan.script_captures_pending());
@@ -30,7 +29,6 @@ pub(super) fn configure(
         .map(|batch| batch.speed)
         .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
     let ratio = match speed {
-        _ if recorder.is_some_and(|recorder| recorder.waiting_for_frame()) => 0.0,
         Some(_) if script.paused || capture_pending => 0.0,
         Some(Speed::Uncapped) => 0.0,
         Some(Speed::Timed(ratio)) => ratio,
@@ -45,12 +43,9 @@ pub(super) fn supply_batch(
     online: Option<Res<Online>>,
     captures: Option<Res<CapturePlan>>,
     batch: Option<Res<LocalScripts>>,
-    recorder: Option<Res<crate::recording::Recorder>>,
     mut fixed: ResMut<Time<Fixed>>,
 ) {
-    if captures.is_some_and(|plan| plan.script_captures_pending())
-        || recorder.is_some_and(|recorder| recorder.waiting_for_frame())
-    {
+    if captures.is_some_and(|plan| plan.script_captures_pending()) {
         return;
     }
     let speed = batch

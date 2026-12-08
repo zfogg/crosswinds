@@ -1,7 +1,12 @@
 use std::{
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::mpsc::{self, SyncSender, TrySendError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Sender},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -15,6 +20,7 @@ use crosswinds_sim::MATCH_TICK_HZ;
 
 use crate::{menu::Screen, net::Online, script};
 
+mod buffer;
 mod encode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,38 +152,159 @@ impl Plugin for Recordings {
     }
 }
 
-enum Pending {
-    Due,
-    Reading { entity: Entity, deadline: Instant },
-    Ready(encode::Frame),
+const MAX_CLIPS: usize = 4;
+const MAX_READBACKS: usize = 12;
+
+struct Readback {
+    index: u64,
+    deadline: Instant,
+    reservation: buffer::Reservation,
+}
+
+struct Worker {
+    sender: Option<Sender<encode::Input>>,
+    thread: JoinHandle<Result<(), String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn spawn(spec: RecordingSpec) -> Result<Self, String> {
+        let (sender, input) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel = cancelled.clone();
+        let thread = thread::Builder::new()
+            .name("crosswinds-recording".into())
+            .spawn(move || {
+                encode::write_recording(&spec, input, &cancel)
+                    .map_err(|error| format!("{}: {error}", spec.path.display()))
+            })
+            .map_err(|error| format!("could not start recording worker: {error}"))?;
+        Ok(Self {
+            sender: Some(sender),
+            thread,
+            cancelled,
+        })
+    }
+
+    fn finish(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            let _ = sender.send(encode::Input::Finish);
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.sender.take();
+    }
+
+    fn result(self) -> Result<(), String> {
+        let result = self
+            .thread
+            .join()
+            .map_err(|_| "recording worker panicked")?;
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        result
+    }
 }
 
 struct Clip {
-    path: PathBuf,
+    id: u64,
+    spec: RecordingSpec,
     stop: Option<u64>,
     next_frame: u64,
     frame_ticks: u64,
-    input: SyncSender<encode::Input>,
-    worker: JoinHandle<Result<(), String>>,
-    pending: Option<Pending>,
+    planned_frames: Option<u64>,
+    byte_limit: Option<u64>,
+    due: bool,
+    submitted: u64,
+    handed_off: u64,
+    pending: HashMap<Entity, Readback>,
+    completed: BTreeMap<u64, encode::Input>,
+    worker: Option<Worker>,
+    cancelled: bool,
 }
 
 impl Clip {
-    fn cancel(self) {
-        drop(self.input);
-        let _ = self.worker.join();
+    fn receive(&mut self, entity: Entity, image: Image) -> Result<(), String> {
+        let Some(readback) = self.pending.remove(&entity) else {
+            return Ok(());
+        };
+        if image
+            .data
+            .as_ref()
+            .is_none_or(|data| data.capacity() as u64 > readback.reservation.bytes)
+        {
+            return Err("recording frame exceeded its reserved size".into());
+        }
+        self.completed.insert(
+            readback.index,
+            encode::Input::Image(Box::new(image), readback.reservation),
+        );
+        while let Some(frame) = self.completed.remove(&self.handed_off) {
+            if self.worker.is_none() {
+                self.worker = Some(Worker::spawn(self.spec.clone())?);
+            }
+            if let Some(sender) = self
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.sender.as_ref())
+            {
+                // A worker that has exited reports its original error during polling.
+                let _ = sender.send(frame);
+            }
+            self.handed_off += 1;
+        }
+        Ok(())
     }
 
-    fn finish(self) -> Result<(), String> {
-        if let Some(Pending::Ready(frame)) = self.pending {
-            let _ = self.input.send(encode::Input::Frame(frame));
+    fn cancel(&mut self, commands: &mut Commands) {
+        self.cancelled = true;
+        for entity in self.pending.drain().map(|(entity, _)| entity) {
+            commands.entity(entity).try_despawn();
         }
-        let _ = self.input.send(encode::Input::Finish);
-        self.worker
-            .join()
-            .map_err(|_| "recording worker panicked")??;
-        info!("Recording saved to {}", self.path.display());
-        Ok(())
+        self.completed.clear();
+        if let Some(worker) = &mut self.worker {
+            worker.cancel();
+        }
+    }
+
+    fn poll(&mut self, stopped: bool) -> Option<Result<(), String>> {
+        let now = Instant::now();
+        if self.pending.values().any(|frame| now >= frame.deadline) {
+            return Some(Err(format!(
+                "{}: timed out waiting for a recording frame",
+                self.spec.path.display(),
+            )));
+        }
+        if self.cancelled && self.worker.is_none() {
+            return Some(Ok(()));
+        }
+        if stopped && !self.cancelled && self.pending.is_empty() {
+            if let Some(worker) = &mut self.worker {
+                worker.finish();
+            } else {
+                return Some(Err(format!(
+                    "{}: recording ended before the first frame",
+                    self.spec.path.display(),
+                )));
+            }
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.thread.is_finished())
+        {
+            let worker = self.worker.take().unwrap();
+            let cancelled = worker.cancelled.load(Ordering::Relaxed);
+            let result = worker.result();
+            if !cancelled && result.is_ok() {
+                info!("Recording saved to {}", self.spec.path.display());
+            }
+            return Some(result);
+        }
+        None
     }
 }
 
@@ -188,14 +315,18 @@ pub(crate) struct Recorder {
     scheduled: Option<Scheduled>,
     scripted_match: bool,
     active: Option<Clip>,
+    draining: Vec<Clip>,
+    next_clip: u64,
+    budget: buffer::Budget,
     failure: Option<String>,
+    exit_requested: Option<AppExit>,
 }
 
 impl Recorder {
-    pub(crate) fn waiting_for_frame(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|clip| clip.pending.is_some())
+    // The fixed loop only yields until the current sample is submitted to Bevy.
+    // GPU readbacks and the encoder can remain in flight across subsequent updates.
+    pub(crate) fn frame_due(&self) -> bool {
+        self.active.as_ref().is_some_and(|clip| clip.due)
     }
 
     pub(crate) fn start_script(
@@ -213,42 +344,46 @@ impl Recorder {
         if self.active.is_some() {
             return Err("a recording is already running".into());
         }
-        let path = spec.path.clone();
-        if path
-            .try_exists()
-            .map_err(|error| format!("{}: {error}", path.display()))?
+        if self.draining.len() >= MAX_CLIPS {
+            return Err("too many recordings are still encoding".into());
+        }
+        let path = &spec.path;
+        if self.draining.iter().any(|clip| clip.spec.path == *path)
+            || path
+                .try_exists()
+                .map_err(|error| format!("{}: {error}", path.display()))?
         {
             return Err(format!(
-                "recording output already exists: {}",
+                "recording output already exists or is being written: {}",
                 path.display()
             ));
         }
         let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
-        let (input, frames) = mpsc::sync_channel(2);
-        let worker = thread::Builder::new()
-            .name("crosswinds-recording".into())
-            .spawn(move || {
-                encode::write_recording(&spec, frames)
-                    .map_err(|error| format!("{}: {error}", spec.path.display()))
-            })
-            .map_err(|error| format!("could not start recording worker: {error}"))?;
+        let planned_frames = stop.map(|stop| stop.saturating_sub(self.tick).div_ceil(frame_ticks));
         self.active = Some(Clip {
-            path,
+            id: self.next_clip,
+            spec,
             stop,
             next_frame: self.tick.saturating_add(frame_ticks),
             frame_ticks,
-            input,
-            worker,
-            pending: Some(Pending::Due),
+            planned_frames,
+            byte_limit: None,
+            due: true,
+            submitted: 0,
+            handed_off: 0,
+            pending: HashMap::new(),
+            completed: BTreeMap::new(),
+            worker: None,
+            cancelled: false,
         });
+        self.next_clip += 1;
         Ok(())
     }
 
-    pub(crate) fn stop(&mut self) -> Result<(), String> {
+    pub(crate) fn stop(&mut self) {
         if let Some(clip) = self.active.take() {
-            clip.finish()?;
+            self.draining.push(clip);
         }
-        Ok(())
     }
 
     // Called only after the local simulation actually advanced.
@@ -272,92 +407,136 @@ impl Recorder {
         }
         if let Some(clip) = &mut self.active {
             if clip.stop == Some(self.tick) {
-                if let Err(error) = self.stop() {
-                    self.failure = Some(error);
-                }
-                return true;
+                self.stop();
+                return false;
             }
             if self.tick == clip.next_frame {
-                clip.pending = Some(Pending::Due);
+                clip.due = true;
                 clip.next_frame = self.tick.saturating_add(clip.frame_ticks);
             }
         }
-        self.waiting_for_frame()
+        self.frame_due()
     }
 
-    pub(crate) fn submit(&mut self, commands: &mut Commands) -> bool {
+    pub(crate) fn submit(&mut self, commands: &mut Commands, window: Option<&Window>) -> bool {
         let Some(clip) = &mut self.active else {
             return false;
         };
-        if clip.worker.is_finished() {
-            self.failure = self.stop().err();
+        if !std::mem::take(&mut clip.due) {
             return false;
         }
-        match clip.pending.take() {
-            Some(Pending::Due) => {
-                let entity = commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(receive_frame)
-                    .id();
-                clip.pending = Some(Pending::Reading {
-                    entity,
-                    deadline: Instant::now() + Duration::from_secs(5),
-                });
-                return true;
-            }
-            Some(Pending::Reading { entity, deadline }) if Instant::now() >= deadline => {
-                commands.entity(entity).try_despawn();
-                self.failure = Some("timed out waiting for a rendered recording frame".into());
-            }
-            Some(Pending::Ready(frame)) => {
-                if let Err(TrySendError::Full(encode::Input::Frame(frame))) =
-                    clip.input.try_send(encode::Input::Frame(frame))
-                {
-                    clip.pending = Some(Pending::Ready(frame));
-                }
-            }
-            pending => clip.pending = pending,
+        let in_flight = clip.pending.len()
+            + self
+                .draining
+                .iter()
+                .map(|clip| clip.pending.len())
+                .sum::<usize>();
+        if in_flight >= MAX_READBACKS {
+            self.failure = Some("the GPU could not keep up with recording readbacks".into());
+            return false;
         }
-        false
-    }
-}
+        let Some(window) = window else {
+            self.failure = Some("recording requires a primary window".into());
+            return false;
+        };
 
-fn receive_frame(image: On<ScreenshotCaptured>, mut recorder: ResMut<Recorder>) {
-    let Some(clip) = &mut recorder.active else {
-        return;
-    };
-    if !matches!(clip.pending, Some(Pending::Reading { entity, .. }) if image.entity == entity) {
-        return;
+        // Bevy reads back an 8-bit, four-channel image. Include the GPU row padding.
+        let row_bytes = (u64::from(window.physical_width()) * 4).next_multiple_of(256);
+        let bytes = row_bytes * u64::from(window.physical_height());
+        if bytes == 0 {
+            self.failure = Some("recording window has zero dimensions".into());
+            return false;
+        }
+        let limit = *clip.byte_limit.get_or_insert_with(|| {
+            self.budget.limit_for(
+                clip.planned_frames
+                    .map(|frames| frames.saturating_mul(bytes)),
+            )
+        });
+        let reservation = match self.budget.reserve(bytes, limit) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let path = clip.spec.path.display();
+                if clip.submitted == 0 {
+                    self.failure = Some(format!("{path}: {error}"));
+                } else {
+                    warn!("{path}: {error}; saving the captured portion");
+                    self.stop();
+                }
+                return false;
+            }
+        };
+        let id = clip.id;
+        let entity = commands
+            .spawn(Screenshot::primary_window())
+            .observe(
+                move |mut image: On<ScreenshotCaptured>, mut recorder: ResMut<Recorder>| {
+                    let entity = image.entity;
+                    let image = std::mem::take(&mut image.event_mut().image);
+                    recorder.receive_frame(id, entity, image);
+                },
+            )
+            .id();
+        clip.pending.insert(
+            entity,
+            Readback {
+                index: clip.submitted,
+                deadline: Instant::now() + Duration::from_secs(5),
+                reservation,
+            },
+        );
+        clip.submitted += 1;
+        true
     }
-    let frame = (|| -> Result<_, encode::EncodeError> {
-        let rgb = image.image.clone().try_into_dynamic()?.into_rgb8();
-        Ok(encode::Frame {
-            width: u16::try_from(rgb.width())?,
-            height: u16::try_from(rgb.height())?,
-            rgb: rgb.into_raw(),
-        })
-    })();
-    match frame {
-        Ok(frame) => clip.pending = Some(Pending::Ready(frame)),
-        Err(error) => recorder.failure = Some(error.to_string()),
+
+    fn receive_frame(&mut self, id: u64, entity: Entity, image: Image) {
+        let clip = self
+            .active
+            .as_mut()
+            .filter(|clip| clip.id == id)
+            .or_else(|| self.draining.iter_mut().find(|clip| clip.id == id));
+        if let Some(clip) = clip
+            && let Err(error) = clip.receive(entity, image)
+        {
+            self.failure = Some(error);
+        }
+    }
+
+    fn update_workers(&mut self, commands: &mut Commands) {
+        if let Some(result) = self.active.as_mut().and_then(|clip| clip.poll(false)) {
+            if let Err(error) = result {
+                self.failure = Some(error);
+            }
+        }
+        self.draining.retain_mut(|clip| match clip.poll(true) {
+            None => true,
+            Some(Ok(())) => false,
+            Some(Err(error)) => {
+                self.failure = Some(error);
+                clip.cancel(commands);
+                clip.worker.is_some()
+            }
+        });
     }
 }
 
 pub(crate) fn finish(
+    mut commands: Commands,
     mut recorder: ResMut<Recorder>,
-    screen: Res<State<Screen>>,
-    online: Option<Res<Online>>,
+    (screen, online): (Res<State<Screen>>, Option<Res<Online>>),
     script: Option<Res<script::ScriptInput>>,
     batch: Option<Res<script::batch::LocalScripts>>,
     history: Option<Res<crate::action_recording::History>>,
-    mut exits: ParamSet<(MessageReader<AppExit>, MessageWriter<AppExit>)>,
+    mut exits: ResMut<Messages<AppExit>>,
 ) {
-    let exiting = exits.p0().read().map(AppExit::is_error).max();
-    if exiting == Some(true) {
-        if let Some(clip) = recorder.active.take() {
-            clip.cancel();
+    for exit in exits.drain() {
+        if recorder
+            .exit_requested
+            .as_ref()
+            .is_none_or(AppExit::is_success)
+        {
+            recorder.exit_requested = Some(exit);
         }
-        return;
     }
     let online = online.is_some_and(|online| online.round.is_some());
     if online && (recorder.scheduled.is_some() || recorder.active.is_some()) {
@@ -369,23 +548,37 @@ pub(crate) fn finish(
         || history.is_some_and(|history| history.playing_tape());
     let ended = recorder.match_started
         && (!screen.get().match_is_live() || (recorder.scripted_match && !scripted));
-    if exiting.is_some() || (ended && !recorder.waiting_for_frame()) {
-        if ended && recorder.scheduled.take().is_some() {
-            recorder.failure =
-                Some("the match or script ended before the scheduled recording start".into());
+
+    recorder.update_workers(&mut commands);
+    if ended && recorder.scheduled.take().is_some() {
+        recorder.failure =
+            Some("the match or script ended before the scheduled recording start".into());
+    }
+    if let Some(error) = recorder.failure.take() {
+        error!("Recording failed: {error}");
+        recorder.exit_requested = Some(AppExit::error());
+    }
+    if recorder
+        .exit_requested
+        .as_ref()
+        .is_some_and(AppExit::is_error)
+    {
+        if let Some(clip) = &mut recorder.active {
+            clip.cancel(&mut commands);
         }
-        if recorder.failure.is_none() {
-            recorder.failure = recorder.stop().err();
+        for clip in &mut recorder.draining {
+            clip.cancel(&mut commands);
         }
+    }
+    if ended || recorder.exit_requested.is_some() {
+        recorder.stop();
         recorder.match_started = screen.get().match_is_live();
         recorder.scripted_match = false;
     }
-    if let Some(error) = recorder.failure.take() {
-        if let Some(clip) = recorder.active.take() {
-            clip.cancel();
-        }
-        error!("Recording failed: {error}");
-        exits.p1().write(AppExit::error());
+    if recorder.draining.is_empty()
+        && let Some(exit) = recorder.exit_requested.take()
+    {
+        exits.write(exit);
     }
 }
 
@@ -446,5 +639,61 @@ mod tests {
         assert!(parse("new game: bot-match|record start: duel.mp4|sleep: 1|record stop").is_ok());
         assert!(parse("new game: bot-match|record stop").is_err());
         assert!(parse("new game: bot-match|record start: a.gif|record start: b.mp4").is_err());
+    }
+
+    #[test]
+    fn encoding_drains_without_blocking_stop_or_the_app_loop() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut recorder = Recorder::default();
+        let spec = RecordingSpec::new(directory.path().join("slow.gif"), None).unwrap();
+        recorder.start(spec, None).unwrap();
+        let clip = recorder.active.as_mut().unwrap();
+        assert!(
+            clip.worker.is_none(),
+            "worker should start on the first frame"
+        );
+        let (sender, input) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        clip.worker = Some(Worker {
+            sender: Some(sender),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            thread: thread::spawn(move || {
+                gate.recv_timeout(Duration::from_secs(3))
+                    .map_err(|error| error.to_string())?;
+                assert!(matches!(input.recv().unwrap(), encode::Input::Finish));
+                Ok(())
+            }),
+        });
+        recorder.stop();
+        assert!(recorder.active.is_none());
+        assert_eq!(recorder.draining.len(), 1);
+
+        let mut app = App::new();
+        app.insert_resource(recorder)
+            .insert_resource(State::new(Screen::Title))
+            .add_systems(Last, finish);
+        app.world_mut()
+            .resource_mut::<Messages<AppExit>>()
+            .write(AppExit::Success);
+        app.update();
+        assert!(
+            app.should_exit().is_none(),
+            "keep pumping frames while the worker drains"
+        );
+        release.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            app.update();
+            if let Some(exit) = app.should_exit() {
+                assert!(exit.is_success());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "finished worker should release the pending exit"
+            );
+            thread::yield_now();
+        }
     }
 }

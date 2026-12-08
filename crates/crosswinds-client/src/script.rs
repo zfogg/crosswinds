@@ -686,7 +686,7 @@ fn play_script(
     if session
         .recorder
         .as_ref()
-        .is_some_and(|recorder| recorder.waiting_for_frame())
+        .is_some_and(|recorder| recorder.frame_due())
     {
         return;
     }
@@ -874,10 +874,8 @@ fn play_script(
             script.end_batch(&mut fixed, on_tick);
         }
         Some(Instruction::RecordStop) => {
-            if let Some(recorder) = &mut session.recorder
-                && let Err(error) = recorder.stop()
-            {
-                script.fail(session.game.0.time, error);
+            if let Some(recorder) = &mut session.recorder {
+                recorder.stop();
             }
             script.end_batch(&mut fixed, on_tick);
         }
@@ -1086,7 +1084,7 @@ pub(crate) fn can_tick(
     batch: Option<Res<batch::LocalScripts>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) -> bool {
-    if recorder.is_some_and(|recorder| recorder.waiting_for_frame()) {
+    if recorder.is_some_and(|recorder| recorder.frame_due()) {
         return false;
     }
     if batch.is_some_and(|batch| batch.active())
