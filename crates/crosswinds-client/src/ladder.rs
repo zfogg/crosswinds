@@ -32,8 +32,14 @@ impl Plugin for CampaignLadder {
             .add_systems(OnExit(Screen::Results), cancel_result_request)
             .add_systems(OnEnter(Screen::Leaderboard(false)), open_top)
             .add_systems(OnEnter(Screen::Leaderboard(true)), open_match)
-            .add_systems(OnExit(Screen::Leaderboard(false)), clear)
-            .add_systems(OnExit(Screen::Leaderboard(true)), clear)
+            .add_systems(
+                OnExit(Screen::Leaderboard(false)),
+                (clear, cancel_ladder_request),
+            )
+            .add_systems(
+                OnExit(Screen::Leaderboard(true)),
+                (clear, cancel_ladder_request),
+            )
             .add_systems(
                 Update,
                 (controls, collect, render, update_search, update_buttons)
@@ -280,12 +286,11 @@ fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<
     ladder.show(page, identity.as_deref());
 }
 
-fn clear(
-    mut commands: Commands,
-    panels: Query<Entity, With<LadderPanel>>,
-    mut ladder: ResMut<Ladder>,
-) {
+fn cancel_ladder_request(mut ladder: ResMut<Ladder>) {
     ladder.request = None;
+}
+
+fn clear(mut commands: Commands, panels: Query<Entity, With<LadderPanel>>) {
     for entity in &panels {
         commands.entity(entity).despawn();
     }
