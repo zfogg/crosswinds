@@ -19,6 +19,18 @@ pub struct CampaignCombat {
     #[serde(default)]
     pub map_name: Option<String>,
     pub seats: [CombatRecord; 10],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<CombatLink>,
+}
+
+/// Seat indices follow the reservation order. Kill counts are directional.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CombatLink {
+    pub first: u8,
+    pub second: u8,
+    pub shared_assists: u32,
+    pub first_kills: u32,
+    pub second_kills: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -117,6 +129,25 @@ pub struct PublicPlayer {
     pub matches: Vec<MatchSummary>,
     #[serde(default)]
     pub recent: RecentCampaign,
+    #[serde(default)]
+    pub relationships: Relationships,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Relationships {
+    pub besties: Vec<PlayerRelationship>,
+    pub haters: Vec<PlayerRelationship>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PlayerRelationship {
+    pub public_tag: String,
+    pub handle: String,
+    pub shared_assists: u32,
+    pub party_occasions: u32,
+    pub opposing_matches: u32,
+    pub kills: u32,
+    pub deaths: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -139,6 +170,17 @@ pub struct MatchSeat {
     pub score_after: Option<i32>,
     #[serde(default)]
     pub hero_name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub kda: Option<MatchKda>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MatchKda {
+    pub kills: i64,
+    pub deaths: i64,
+    pub assists: i64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

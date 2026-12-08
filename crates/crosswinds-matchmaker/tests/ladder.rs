@@ -5,7 +5,8 @@ use crosswinds_matchmaker::{accounts, ladder_api, pairing, storage};
 use crosswinds_protocol::{
     Team,
     campaign_result::{
-        BridgeOpening, CampaignCombat, CombatRecord, PublicMatch, PublicPlayer, StandingsPage,
+        BridgeOpening, CampaignCombat, CombatLink, CombatRecord, PublicMatch, PublicPlayer,
+        StandingsPage,
     },
     matchmaking::QueueEntry,
 };
@@ -99,11 +100,29 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             team: Team::Gale, opened: 300, closed: Some(800), closed_ordinal: Some(0),
             crossings: Vec::new(), towers: Vec::new(),
         }];
-        let mut combat = CampaignCombat { duration_seconds: 925, map_name: Some("Gale Reach".into()), seats: std::array::from_fn(|_| CombatRecord::default()) };
+        let mut combat = CampaignCombat { duration_seconds: 925, map_name: Some("Gale Reach".into()), seats: std::array::from_fn(|_| CombatRecord::default()), pairs: Vec::new() };
         let ordered: Vec<uuid::Uuid> = sqlx::query_scalar(
             "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
         ).bind(match_id).fetch_all(&pool).await?;
         let seat = ordered.iter().position(|id| *id == players[0].0).unwrap();
+        let ally = seat / 5 * 5 + (seat + 1) % 5;
+        let rival = (1 - seat / 5) * 5;
+        combat.pairs = vec![
+            CombatLink {
+                first: seat.min(ally) as u8, second: seat.max(ally) as u8,
+                shared_assists: 3, first_kills: 0, second_kills: 0,
+            },
+            CombatLink {
+                first: seat.min(rival) as u8, second: seat.max(rival) as u8,
+                shared_assists: 0, first_kills: if seat < rival { 2 } else { 1 },
+                second_kills: if seat < rival { 1 } else { 2 },
+            },
+        ];
+        for _ in 0..3 {
+            sqlx::query("INSERT INTO party_occasions VALUES ($1,least($2::uuid,$3::uuid),greatest($2::uuid,$3::uuid),$4)")
+                .bind(uuid::Uuid::new_v4()).bind(ordered[seat]).bind(ordered[ally])
+                .bind(storage::now()).execute(&pool).await?;
+        }
         combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12, hero_name: Some("Sable".into()) };
         assert!(storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?);
         assert!(!storage::result(&pool, match_id, 1).await?);
@@ -113,6 +132,9 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(published.summary.season, Some(season));
         assert_eq!(published.bridge_story.unwrap(), story);
         assert_eq!(published.seats.len(), 10);
+        assert_eq!(published.seats[0].role.as_deref(), Some("Top"));
+        assert_eq!(published.seats[9].role.as_deref(), Some("ADC"));
+        assert_eq!(published.seats[seat].kda.as_ref().unwrap().assists, 12);
         assert!(published.seats.iter().all(|seat| seat.score_before == Some(1000) && seat.score_after.is_some()));
 
         let ranked: StandingsPage = json(&endpoint, "/v1/standings", None).await;
@@ -136,6 +158,12 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(profile.matches[0].player_won, Some(seat < 5));
         assert_eq!(profile.matches[0].hero_name.as_deref(), Some("Sable"));
         assert_eq!(profile.matches[0].map_name.as_deref(), Some("Gale Reach"));
+        let bestie = &profile.relationships.besties[0];
+        let hater = &profile.relationships.haters[0];
+        assert_eq!((&bestie.public_tag, bestie.shared_assists, bestie.party_occasions),
+            (published.seats[ally].player.as_ref().unwrap(), 3, 3));
+        assert_eq!((&hater.public_tag, hater.opposing_matches, hater.kills, hater.deaths),
+            (published.seats[rival].player.as_ref().unwrap(), 1, 2, 1));
         assert_eq!(published.seats[seat].hero_name.as_deref(), Some("Sable"));
         let opponent = published.seats.iter().find(|opponent| opponent.team != published.seats[seat].team).unwrap();
         let opponent: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", opponent.player.as_deref().unwrap()), None).await;

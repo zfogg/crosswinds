@@ -17,6 +17,7 @@ mod campaign;
 mod casting;
 use casting::AbilityAction;
 pub use casting::CastView;
+pub mod bodies;
 mod collision;
 mod combat_body;
 mod commands;
@@ -295,6 +296,7 @@ pub struct MatchState {
     campaign_bots: Vec<(HeroInstanceId, bot::Bot)>,
     pub anchor: AnchorState,
     pub events: Vec<SimEvent>,
+    pub combat_relationships: bodies::CombatRelationships,
     recent_actions: Vec<(HeroInstanceId, MatchCommand)>,
     pub tide_core: f32,
     pub gale_core: f32,
@@ -405,6 +407,7 @@ impl MatchState {
             campaign_bots: Vec::new(),
             anchor: AnchorState::Ready,
             events: Vec::new(),
+            combat_relationships: bodies::CombatRelationships::default(),
             recent_actions: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
@@ -844,8 +847,12 @@ impl MatchState {
             Combatant::Minion { .. } => hero.stats.minion_kills += 1,
             _ => {}
         }
-        if let Some(contributions) = recent_attackers {
+        if let Combatant::Hero { id: victim, .. } = death.victim
+            && let Some(contributions) = recent_attackers
+        {
             let earliest = self.time - ASSIST_WINDOW_SECONDS;
+            let mut participants = [killer; CAMPAIGN_TEAM_SIZE];
+            let mut count = 1;
             for role in TeamRole::ALL {
                 let contributor = role.hero(team);
                 if contributor != killer
@@ -853,8 +860,12 @@ impl MatchState {
                     && let Some(hero) = self.hero_instance_mut(contributor)
                 {
                     hero.stats.assists += 1;
+                    participants[count] = contributor;
+                    count += 1;
                 }
             }
+            self.combat_relationships
+                .record_takedown(killer, victim, &participants[..count]);
         }
     }
 

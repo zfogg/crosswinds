@@ -242,6 +242,10 @@ async fn postgres_party_requires_mutual_friends_and_launches_the_ready_roster_on
         social::apply(&pool, bob_id, A::AcceptInvite { tag: alice_tag }, None)
             .await
             .unwrap();
+        let occasions: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM party_occasions WHERE low_player=least($1::uuid,$2::uuid) AND high_player=greatest($1::uuid,$2::uuid)",
+        ).bind(alice_id).bind(bob_id).fetch_one(&pool).await?;
+        assert_eq!(occasions, 1);
 
         social::apply(&pool, alice_id, A::StartCheck, None)
             .await

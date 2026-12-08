@@ -133,6 +133,7 @@ async function player() {
     metrics(record, [['Season rank', season.rank ?? 'Placing'], ['Score', season.score], ['Season win–loss', season.wins + '–' + season.losses]]);
   } else add(record, 'p', 'No standings for this season.');
   add(record, 'p', profile.wins + ' wins · ' + profile.losses + ' losses overall');
+  relationships(profile.relationships);
   add(root, 'h2', 'Match history');
   if (!profile.matches.length) { add(root, 'p', 'No published matches yet.'); return; }
   const list = add(root, 'ul', null, { class: 'match-list', role: 'list' });
@@ -144,6 +145,60 @@ async function player() {
     add(info, 'strong', outcome, { class: color });
     add(info, 'span', (match.map_name ?? 'Map unavailable') + ' · ' + (match.hero_name ?? 'Hero unavailable'), { class: 'muted' });
     add(item, 'time', date(match.recorded_at), { class: 'muted', datetime: match.recorded_at });
+  }
+}
+
+function relationships(data) {
+  const section = add(root, 'section', null, { 'aria-labelledby': 'connections-title' });
+  add(section, 'h2', 'Connections', { id: 'connections-title' });
+  add(section, 'p', 'Campaign and parties from the last 180 days. Recent play counts more.', { class: 'muted' });
+  const columns = add(section, 'div', null, { class: 'paired-cards' });
+  for (const [key, title, empty] of [
+    ['besties', 'Besties', 'No shared assists or parties yet.'],
+    ['haters', 'Haters', 'No recent opponents yet.'],
+  ]) {
+    const card = add(columns, 'section', null, { class: 'data-card connections ' + key });
+    add(card, 'h3', title);
+    const rows = data?.[key] ?? [];
+    if (!rows.length) add(card, 'p', empty, { class: 'muted' });
+    const list = add(card, 'ul', null, { class: 'player-list', role: 'list' });
+    for (const row of rows) {
+      const detail = key === 'besties'
+        ? row.shared_assists + ' shared assists · ' + row.party_occasions + ' parties'
+        : row.opposing_matches + ' matches against · ' + row.kills + ' kills / ' + row.deaths + ' deaths';
+      playerRow(list, row.public_tag, row.handle, detail);
+    }
+  }
+}
+
+function playerRow(list, tag, handle, detail) {
+  const row = add(list, 'li');
+  const entry = tag ? link(row, null, playerPath(tag)) : add(row, 'div');
+  entry.className = 'player-cell';
+  if (tag) avatar(entry, tag);
+  const identity = add(entry, 'span');
+  add(identity, 'strong', handle ?? 'Unclaimed player');
+  add(identity, 'span', detail, { class: 'muted' });
+}
+
+function matchRoster(match) {
+  const section = add(root, 'section', null, { 'aria-labelledby': 'roster-title' });
+  add(section, 'h2', 'Players', { id: 'roster-title' });
+  const columns = add(section, 'div', null, { class: 'paired-cards' });
+  for (const team of ['Tide', 'Gale']) {
+    const won = team === match.summary.winner;
+    const card = add(columns, 'section', null, { class: 'data-card' });
+    add(card, 'h3', team + (won ? ' · Victory' : ' · Defeat'), { class: won ? 'victory' : 'defeat' });
+    const seats = match.seats.filter((seat) => seat.team === team);
+    if (!seats.length) add(card, 'p', 'No roster available.', { class: 'muted' });
+    const list = add(card, 'ul', null, { class: 'player-list', role: 'list' });
+    for (const seat of seats) {
+      const delta = seat.score_after == null || seat.score_before == null ? null : seat.score_after - seat.score_before;
+      const record = seat.kda && [seat.kda.kills, seat.kda.deaths, seat.kda.assists].join('/') + ' K/D/A';
+      const detail = [seat.role, seat.hero_name ?? 'Hero unavailable', record,
+        delta != null && (delta >= 0 ? '+' : '') + delta + ' score'].filter(Boolean).join(' · ');
+      playerRow(list, seat.player, seat.handle, detail);
+    }
   }
 }
 
@@ -160,6 +215,7 @@ async function match() {
   const match = await get('/v1/matches/' + encodeURIComponent(parts[1]));
   section(match.summary.winner + ' won');
   add(root, 'p', [match.summary.map_name, date(match.summary.recorded_at)].filter(Boolean).join(' · '), { class: 'muted' });
+  matchRoster(match);
   const card = add(root, 'section', null, { class: 'data-card bridge-card', 'aria-labelledby': 'bridge-title' });
   add(card, 'h2', 'Bridge Stories', { id: 'bridge-title' });
   if (!match.bridge_story) {
@@ -191,23 +247,6 @@ async function match() {
       }
       if (!opening.crossings.length) add(article, 'p', 'Neither team completed a crossing.', { class: 'muted' });
     }
-  }
-  add(root, 'h2', 'Score changes');
-  const body = table(['Team', 'Player', 'Change'], 'score-table');
-  for (const seat of match.seats) {
-    const tr = add(body, 'tr');
-    add(tr, 'td', seat.team);
-    const cell = add(tr, 'td');
-    if (seat.player) {
-      const entry = add(cell, 'div', null, { class: 'player-cell' });
-      avatar(entry, seat.player);
-      const identity = add(entry, 'div');
-      link(identity, seat.handle, playerPath(seat.player));
-      add(identity, 'div', seat.hero_name ?? 'Hero unavailable', { class: 'muted' });
-    }
-    else cell.textContent = 'Unclaimed player';
-    const delta = seat.score_after == null ? null : seat.score_after - seat.score_before;
-    add(tr, 'td', delta == null ? '—' : (delta > 0 ? '+' : '') + delta);
   }
 }
 

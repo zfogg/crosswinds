@@ -60,6 +60,18 @@ td:nth-child(2) { overflow-wrap: anywhere; }
 .standings-table th:nth-child(n+3) { width: 6rem; }
 .score-table th:first-child, .score-table th:last-child { width: 6rem; }
 .data-card { background: var(--card); border-radius: .875rem; padding: clamp(1rem, 3vw, 1.75rem); }
+.paired-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem; margin-block: 1rem; }
+.paired-cards > .data-card + .data-card { margin: 0; }
+.paired-cards h3 { margin: 0 0 .7rem; font-size: 1.2rem; }
+.connections.besties { background: #122631; }
+.connections.besties h3 { color: #57e0d9; }
+.connections.haters { background: #301730; }
+.connections.haters h3 { color: #eb7ac2; }
+.player-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
+.player-list .player-cell { gap: .6rem; padding: .45rem; border: 1px solid transparent; border-radius: .5rem; color: var(--ink); text-decoration: none; }
+.player-list a:hover, .player-list a:focus-visible { background: var(--card-hover); border-color: var(--rule); }
+.player-list .player-cell > span { display: grid; gap: .1rem; overflow-wrap: anywhere; }
+.player-list .player-cell .muted { font-size: .85rem; }
 .data-card + .data-card { margin-top: 1rem; }
 .data-card h2 { margin-top: 0; }
 .avatar { display: block; width: 2rem; height: 2rem; flex: none; border-radius: .45rem; image-rendering: pixelated; }

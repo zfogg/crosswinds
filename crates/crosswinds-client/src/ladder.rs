@@ -25,6 +25,8 @@ use crate::{
     ui_style as style,
 };
 
+mod matches;
+
 pub(crate) struct CampaignLadder;
 
 impl Plugin for CampaignLadder {
@@ -665,48 +667,14 @@ fn render(
                             }
                         }
                         Some(Ok(Payload::Player(profile))) => profile_cards(panel, profile),
-                        Some(Ok(Payload::Match(game))) => {
-                            if let Some(map) = &game.summary.map_name {
-                                line(panel, map);
-                            }
-                            style::bridge_card(
-                                panel,
-                                Node {
-                                    padding: UiRect::all(Val::Px(20.0)),
-                                    ..style::card()
-                                },
-                                |card| {
-                                    for text in bridge_lines(game) {
-                                        line(card, text);
-                                    }
-                                },
-                            );
-                            section_heading(panel, "Score changes");
-                            for seat in &game.seats {
-                                let delta = seat
-                                    .score_after
-                                    .zip(seat.score_before)
-                                    .map(|(after, before)| format!("{:+}", after - before))
-                                    .unwrap_or_else(|| "—".into());
-                                let handle = seat.handle.as_deref().unwrap_or("Unclaimed player");
-                                let label = format!(
-                                    "{:?} · {handle} · {} · {delta}",
-                                    seat.team,
-                                    seat.hero_name.as_deref().unwrap_or("Hero unavailable")
-                                );
-                                if let Some(tag) = &seat.player {
-                                    data_link(
-                                        panel,
-                                        Control::Open(Page::Player(tag.clone())),
-                                        &label,
-                                        style::MINT,
-                                    )
-                                    .insert(PlayerTarget::new(tag, handle));
-                                } else {
-                                    line(panel, label);
-                                }
-                            }
-                        }
+                        Some(Ok(Payload::Match(game))) => matches::details(
+                            panel,
+                            game,
+                            identity
+                                .as_deref()
+                                .and_then(Identity::profile)
+                                .map(|p| p.public_tag.as_str()),
+                        ),
                         Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
                         Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
                         Some(Err(error)) => line(panel, error.message.as_str()),
@@ -902,33 +870,13 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
                 format!("{} wins · {} losses overall", profile.wins, profile.losses),
             );
         });
+    matches::relationship_cards(panel, &profile.relationships);
     section_heading(panel, "Match history");
     if profile.matches.is_empty() {
         line(panel, "No Campaign matches yet.");
     }
     for game in &profile.matches {
-        let (outcome, color) = match game.player_won {
-            Some(true) => ("Victory".to_owned(), style::MINT),
-            Some(false) => ("Defeat".to_owned(), style::LOSS),
-            None => (format!("{:?} won", game.winner), style::MUTED),
-        };
-        let metadata = format!(
-            "{} · {} · {}",
-            game.map_name.as_deref().unwrap_or("Map unavailable"),
-            game.hero_name.as_deref().unwrap_or("Hero unavailable"),
-            game.recorded_at
-        );
-        data_link(
-            panel,
-            Control::Open(Page::Match(game.match_id.clone())),
-            &outcome,
-            color,
-        )
-        .with_child((
-            Text::new(metadata),
-            style::text(14.0),
-            TextColor(style::MUTED),
-        ));
+        matches::history_row(panel, game);
     }
 }
 
@@ -1329,6 +1277,8 @@ mod tests {
             },
             seats: vec![MatchSeat {
                 hero_name: None,
+                role: None,
+                kda: None,
                 player: Some("000001".into()),
                 handle: Some("Stormcrow#000001".into()),
                 team: Team::Gale,
@@ -1352,7 +1302,7 @@ mod tests {
     #[test]
     fn search_encodes_handles_and_unicode_without_changing_query_parameters() {
         assert_eq!(
-            encode_query("Tide Finch#000042&Î²"),
+            encode_query("Tide Finch#000042&\u{03b2}"),
             "Tide%20Finch%23000042%26%CE%B2",
         );
     }

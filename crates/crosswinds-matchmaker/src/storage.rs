@@ -789,6 +789,25 @@ pub async fn result_with_details(
         .bind(names.as_slice())
         .execute(&mut *tx)
         .await?;
+        if !combat.pairs.is_empty() {
+            sqlx::query(
+                "INSERT INTO campaign_relationships
+                 (match_id,first_player,second_player,shared_assists,first_kills,second_kills)
+                 SELECT $1, ($2::uuid[])[pair.first+1], ($2::uuid[])[pair.second+1],
+                     pair.shared_assists,pair.first_kills,pair.second_kills
+                 FROM jsonb_to_recordset($3) AS pair(
+                     first int,second int,shared_assists bigint,first_kills bigint,second_kills bigint)
+                 WHERE pair.first >= 0 AND pair.first < pair.second AND pair.second < 10
+                   AND ((pair.first/5 = pair.second/5 AND pair.first_kills=0 AND pair.second_kills=0)
+                       OR (pair.first/5 <> pair.second/5 AND pair.shared_assists=0))
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(room)
+            .bind(&seats)
+            .bind(Json(&combat.pairs))
+            .execute(&mut *tx)
+            .await?;
+        }
     }
     crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
     for (id, rating) in seats.into_iter().zip(tide.into_iter().chain(gale)) {

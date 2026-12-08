@@ -9,8 +9,8 @@ use axum::{
 use crosswinds_protocol::{
     Team,
     campaign_result::{
-        BridgeOpening, MatchSeat, MatchSummary, PublicMatch, PublicPlayer, RecentCampaign, Season,
-        Standing, StandingsPage,
+        BridgeOpening, MatchKda, MatchSeat, MatchSummary, PublicMatch, PublicPlayer,
+        RecentCampaign, Season, Standing, StandingsPage,
     },
 };
 use gotel::{
@@ -22,6 +22,8 @@ use sqlx::{AssertSqlSafe, PgPool, types::Json as PgJson};
 use uuid::Uuid;
 
 use crate::{accounts, auth_api, ladder, storage};
+
+mod relationships;
 
 const PAGE_SIZE: i64 = 25;
 
@@ -369,12 +371,14 @@ async fn player(
     .fetch_all(&pool)
     .await?;
     let public_tag = format!("{tag:06}");
+    let relationships = relationships::for_player(&pool, id).await?;
     Ok(Json(PublicPlayer {
         handle: format!("{name}#{public_tag}"),
         public_tag,
         standing: standing.map(Standing::from),
         wins,
         losses,
+        relationships,
         recent: RecentCampaign {
             wins: recent_wins,
             losses: recent_losses,
@@ -411,6 +415,9 @@ type SeatRow = (
     Option<i32>,
     Option<i32>,
     Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
 );
 
 async fn match_result(
@@ -435,7 +442,8 @@ async fn match_result(
     if let Some((winner, season, recorded, story, map)) = row {
         let seats: Vec<SeatRow> =
             sqlx::query_as(
-                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after,c.hero_name
+                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after,c.hero_name,
+                        c.kills,c.deaths,c.assists
              FROM match_results m
              CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player_id, position)
              JOIN players p ON p.id=seat.player_id
@@ -450,20 +458,33 @@ async fn match_result(
             summary: summary(id, winner, season, recorded, map),
             seats: seats
                 .into_iter()
-                .map(|(position, tag, name, before, after, hero_name)| {
-                    let player = tag.map(|tag| format!("{tag:06}"));
-                    let handle = name
-                        .zip(player.as_ref())
-                        .map(|(name, tag)| format!("{name}#{tag}"));
-                    MatchSeat {
-                        player,
-                        handle,
-                        team: team(i16::from(position > 5)),
-                        score_before: before,
-                        score_after: after,
-                        hero_name,
-                    }
-                })
+                .map(
+                    |(position, tag, name, before, after, hero_name, kills, deaths, assists)| {
+                        let player = tag.map(|tag| format!("{tag:06}"));
+                        let handle = name
+                            .zip(player.as_ref())
+                            .map(|(name, tag)| format!("{name}#{tag}"));
+                        MatchSeat {
+                            player,
+                            handle,
+                            team: team(i16::from(position > 5)),
+                            score_before: before,
+                            score_after: after,
+                            hero_name,
+                            role: crosswinds_sim::TeamRole::from_number(
+                                ((position - 1) % 5 + 1) as u8,
+                            )
+                            .map(|role| role.label().to_owned()),
+                            kda: kills.zip(deaths).zip(assists).map(
+                                |((kills, deaths), assists)| MatchKda {
+                                    kills,
+                                    deaths,
+                                    assists,
+                                },
+                            ),
+                        }
+                    },
+                )
                 .collect(),
             bridge_story: story.map(|story| story.0),
         })

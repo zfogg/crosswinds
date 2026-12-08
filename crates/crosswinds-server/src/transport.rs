@@ -859,7 +859,9 @@ fn managed_room(
     if managed.result_written.is_none()
         && let RoomPhase::Results { winner, .. } = phase
     {
-        use crosswinds_protocol::campaign_result::{CampaignCombat, CampaignResult, CombatRecord};
+        use crosswinds_protocol::campaign_result::{
+            CampaignCombat, CampaignResult, CombatLink, CombatRecord,
+        };
 
         let result = CampaignResult {
             version: CampaignResult::VERSION,
@@ -885,10 +887,29 @@ fn managed_room(
                         hero_name: Some(hero.definition.name.clone()),
                     }
                 }),
+                pairs: round
+                    .sim
+                    .combat_relationships
+                    .pairs()
+                    .map(|(first, second, stats)| CombatLink {
+                        first,
+                        second,
+                        shared_assists: stats.shared_assists,
+                        first_kills: stats.first_kills,
+                        second_kills: stats.second_kills,
+                    })
+                    .collect(),
             }),
         };
         let write = room.operation("result.write");
         write.attribute("bridge.openings", result.bridge_story.len() as i64);
+        write.attribute(
+            "combat.relationship_pairs",
+            result
+                .combat
+                .as_ref()
+                .map_or(0, |combat| combat.pairs.len()) as i64,
+        );
         let result = serde_json::to_vec(&result).expect("Campaign result has no fallible fields");
         match atomic_write(&managed.path.join("result"), &result) {
             Ok(()) => {
