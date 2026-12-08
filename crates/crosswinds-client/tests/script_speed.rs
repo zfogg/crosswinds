@@ -8,6 +8,23 @@ fn run(source: &str) -> Output {
 }
 
 #[test]
+fn minion_wave_screenshot_fixtures_pass_in_headless_playback() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scripts/features");
+    for file in [
+        "minion-wave-composition.crosswinds-script",
+        "minion-wave-clash.crosswinds-script",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_crosswinds-client"))
+            .args(["--headless", "--script-file"])
+            .arg(fixtures.join(file))
+            .output()
+            .expect("run minion wave fixture");
+        assert!(output.status.success(), "{file}: {output:?}");
+    }
+}
+
+#[test]
 fn accelerated_cli_finishes_the_same_duel_at_the_same_tick() {
     let duel =
         include_str!("../../../share/scripts/builtins/defeat-stormway-bot.crosswinds-script");

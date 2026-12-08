@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
     text::{FontSize, FontWeight},
     ui::{InteractionDisabled, Pressed, UiScale, UiStack},
-    ui_widgets::Button,
+    ui_widgets::{Button, Slider},
 };
 use std::path::{Path, PathBuf};
 
@@ -86,8 +86,11 @@ fn navigate_menu(
     screen: Res<State<crate::menu::Screen>>,
     stack: Res<UiStack>,
     buttons: Query<
-        (&ComputedNode, &InheritedVisibility),
-        (With<Button>, Without<InteractionDisabled>),
+        (&ComputedNode, &InheritedVisibility, Has<Button>),
+        (
+            Or<(With<Button>, With<Slider>)>,
+            Without<InteractionDisabled>,
+        ),
     >,
     (scopes, parents): (Query<(), With<FocusScope>>, Query<&ChildOf>),
     (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
@@ -112,7 +115,7 @@ fn navigate_menu(
     let eligible = |entity| {
         buttons
             .get(entity)
-            .is_ok_and(|(node, visible)| visible.get() && node.size().cmpgt(Vec2::ZERO).all())
+            .is_ok_and(|(node, visible, _)| visible.get() && node.size().cmpgt(Vec2::ZERO).all())
             && parents
                 .iter_ancestors(entity)
                 .any(|parent| scopes.contains(parent))
@@ -151,6 +154,7 @@ fn navigate_menu(
     }
     if keys.just_pressed(KeyCode::Space)
         && let Some(button) = keyboard.selected.filter(|&button| eligible(button))
+        && buttons.get(button).is_ok_and(|(_, _, is_button)| is_button)
     {
         commands.entity(button).insert(Pressed);
         keyboard.pressed = Some(button);

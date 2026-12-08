@@ -248,7 +248,8 @@ fn core_break_ends_match_and_rematch_resets_it() {
 #[test]
 fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
     let mut state = MatchState::on_map(HeroId::Sable, common::arena());
-    for _ in 0..60 * 10 {
+    state.hero.position.z = 4.8;
+    for _ in 0..60 * 12 {
         state.tick(1.0 / 60.0);
         if state.minions().iter().any(|unit| unit.health < 90.0) {
             break;
@@ -272,7 +273,8 @@ fn clearing_the_middle_lane_lets_allied_minions_attack_the_outer_tower() {
         }
     }
     assert!(state.anchor.is_open());
-    state.hero.position = Vec3::new(0.0, 1.0, 0.0);
+    // Attack across the lane while leaving a path for the allied wave.
+    state.hero.position = Vec3::new(0.0, 1.0, 1.35);
     let tower = state
         .towers()
         .iter()

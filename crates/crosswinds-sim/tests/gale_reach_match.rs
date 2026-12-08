@@ -34,6 +34,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
     let mut saw_bridge_open = false;
     let mut hit_a_moving_minion = false;
     let mut ranked = false;
+    let mut ranked_volley = false;
     let defenses: Vec<_> = map
         .towers
         .iter()
@@ -118,6 +119,11 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             commands.push(MatchCommand::AimAt {
                 point: point.to_array(),
             });
+            if threatening_minion.is_some() {
+                commands.push(MatchCommand::Cast {
+                    ability: AbilityId::SableVolley,
+                });
+            }
             commands.push(MatchCommand::Cast {
                 ability: AbilityId::SablePiercingShot,
             });
@@ -127,8 +133,12 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             && defenses
                 .iter()
                 .all(|&index| game.towers()[index].health <= 0.0);
+        let advance = enemy.is_none()
+            && threatening_minion.is_none()
+            && tower.is_none()
+            && exposed_core.is_none();
         if dodge.is_none()
-            && (target.is_none() || open_base_approach)
+            && (advance || open_base_approach)
             && let Some(&point) = waypoints.get(waypoint)
         {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
@@ -144,7 +154,15 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
                 ability: AbilityId::SablePiercingShot,
             });
         }
+        if !ranked_volley {
+            commands.push(MatchCommand::RankUp {
+                ability: AbilityId::SableVolley,
+            });
+        }
         game.step(commands.drain(..));
+        ranked_volley |= game
+            .events
+            .contains(&SimEvent::AbilityRanked(AbilityId::SableVolley));
         ranked |= game
             .events
             .contains(&SimEvent::AbilityRanked(AbilityId::SablePiercingShot));
@@ -174,10 +192,15 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
     assert_eq!(
         game.outcome,
         MatchOutcome::TideVictory,
-        "after {:.1}s at {}, Gale core {}",
+        "after {:.1}s at {}, waypoint {}, Gale core {}, defense health {:?}",
         game.time,
         game.hero.position,
-        game.gale_core
+        waypoint,
+        game.gale_core,
+        defenses
+            .iter()
+            .map(|&index| game.towers()[index].health)
+            .collect::<Vec<_>>()
     );
     assert!(saw_bridge_open, "the storm bridge never opened");
     assert!(hit_a_moving_minion, "no moving minion took a hero shot");
@@ -216,7 +239,19 @@ fn the_bot_can_win_an_unanswered_gale_reach_push() {
     }
     assert!(opened_bridge);
     assert!(damaged_tower);
-    assert_eq!(game.outcome, MatchOutcome::GaleVictory);
+    assert_eq!(
+        game.outcome,
+        MatchOutcome::GaleVictory,
+        "after {:.1}s at {}, Tide core {}, defenses {:?}",
+        game.time,
+        game.enemy.position,
+        game.tide_core,
+        game.towers()
+            .iter()
+            .filter(|tower| tower.team == Team::Tide)
+            .map(|tower| (tower.position, tower.health))
+            .collect::<Vec<_>>(),
+    );
     let map = Terrain::gale_reach();
     assert!(map.towers.iter().zip(game.towers()).all(|(site, tower)| {
         site.team != Team::Tide

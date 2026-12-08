@@ -144,44 +144,39 @@ impl MatchState {
         if self.outcome != MatchOutcome::InProgress {
             return false;
         }
-        let map = self.map;
-        let bridge_open = self.anchor.is_open();
-        let Some(hero) = self.hero_instance_mut(id) else {
+        let Some(hero) = self.hero_instance(id) else {
             return false;
         };
+        if let MatchCommand::Move { direction } = command {
+            let offset = Vec3::from_array(direction);
+            if !offset.is_finite() {
+                return false;
+            }
+            let offset = offset.with_y(0.0);
+            let Some(heading) = offset.try_normalize() else {
+                return false;
+            };
+            if !hero.is_alive() {
+                return false;
+            }
+            let limit = max_step * hero.speed_multiplier();
+            // Respect the remaining distance to the bot's waypoint.
+            let step = if bot {
+                offset.clamp_length_max(limit)
+            } else {
+                heading * limit
+            };
+            self.walk_hero(id, step);
+            return true;
+        }
+        if let MatchCommand::Face { direction } = command {
+            self.turn_hero(id, Vec3::from_array(direction));
+            return true;
+        }
+        let hero = self.hero_instance_mut(id).expect("active seat");
         match command {
-            MatchCommand::Move { direction } => {
-                if !hero.is_alive() {
-                    return false;
-                }
-                let offset = Vec3::from_array(direction);
-                if !offset.is_finite() || offset.with_y(0.0) == Vec3::ZERO {
-                    return false;
-                }
-                let limit = max_step * hero.speed_multiplier();
-                if !bot {
-                    hero.position = map.predict_hero_movement(
-                        hero.position,
-                        offset,
-                        max_step / PLAYER_SPEED,
-                        hero.speed_multiplier(),
-                        bridge_open,
-                    );
-                } else {
-                    // Respect the remaining distance to the bot's waypoint.
-                    hero.position = map.move_capsule(
-                        hero.position,
-                        offset.clamp_length_max(limit),
-                        true,
-                        bridge_open,
-                    );
-                }
-                true
-            }
-            MatchCommand::Face { direction } => {
-                hero.face(Vec3::from_array(direction));
-                true
-            }
+            MatchCommand::Move { .. } => unreachable!(),
+            MatchCommand::Face { .. } => unreachable!(),
             MatchCommand::Aim { direction } => {
                 let Some(direction) = Vec3::from_array(direction).try_normalize() else {
                     return false;

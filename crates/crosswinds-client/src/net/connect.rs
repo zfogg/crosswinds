@@ -7,8 +7,8 @@ use std::{
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
-    Baseline, ClientRoomMessage, Compatibility, MatchId, PingKind, PlayerId, RoomChannel,
-    RoomPhase, RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team,
+    Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
+    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team, TeamPing,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -33,7 +33,7 @@ pub(crate) struct Online {
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
-    pub(crate) team_pings: Vec<(PlayerId, PingKind)>,
+    pub(crate) team_pings: Vec<(PlayerId, TeamPing)>,
     pub(crate) pending_script: Option<Vec<(i8, String)>>,
     pub(crate) link: Option<Entity>,
     rejoin: Option<Rejoin>,
@@ -473,14 +473,14 @@ pub(super) fn exchange(
             ServerRoomMessage::Ping {
                 match_id,
                 player,
-                kind,
+                ping,
             } => {
                 if online
                     .round
                     .as_ref()
                     .is_some_and(|round| round.id == match_id)
                 {
-                    online.team_pings.push((player, kind));
+                    online.team_pings.push((player, ping));
                 }
             }
         }
@@ -612,6 +612,7 @@ mod tests {
         let mut online = Online::new(None);
         let roster = |phase| RoomRoster {
             phase,
+            profiles: Default::default(),
             seats: std::array::from_fn(|i| Seat {
                 player: PlayerId(i as u8),
                 team: Team::Tide,

@@ -5,8 +5,8 @@ use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignMap, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID,
-    PlayerId, RoomChannel, RoomPhase, ScriptExit, ServerRoomMessage, ServerTick, Snapshot,
-    SnapshotChannel,
+    PlayerId, ROOM_PROFILES_FILE, RoomChannel, RoomPhase, RoomProfiles, ScriptExit,
+    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use gotel::{
@@ -182,6 +182,14 @@ fn prepare_room(config: Config, parent: Context, room_id: Option<String>) -> io:
     Ok(app)
 }
 
+fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
+    match directory {
+        Some(path) => serde_json::from_slice(&fs::read(path.join(ROOM_PROFILES_FILE))?)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        None => Ok(RoomProfiles::default()),
+    }
+}
+
 fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let seed = u64::from_le_bytes(fresh_key()?[..8].try_into().expect("slice length"));
     let public = config.public_address.unwrap_or(config.bind);
@@ -192,6 +200,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         ));
     }
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
+    let profiles = read_profiles(config.managed_room.as_deref())?;
     let mut app = App::new();
     app.add_plugins(bevy_log::LogPlugin {
         custom_layer: |_| {
@@ -211,7 +220,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     .insert_resource(Room {
         public,
         key,
-        lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ)),
+        lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
+            .with_profiles(profiles),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
@@ -382,11 +392,12 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     });
                     None
                 }
-                ClientRoomMessage::Ping { match_id, kind } => {
+                ClientRoomMessage::Ping { match_id, ping } => {
                     if matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+                        && ping.valid_for(crosswinds_sim::Terrain::gale_reach().bounds)
                         && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
                     {
-                        team_pings.push((player, match_id, kind));
+                        team_pings.push((player, match_id, ping));
                     }
                     None
                 }
@@ -415,7 +426,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
     }
     room.apply_transition(transition);
-    for (player, match_id, kind) in team_pings {
+    for (player, match_id, ping) in team_pings {
         if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
         {
             continue;
@@ -434,7 +445,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 sender.send::<RoomChannel>(ServerRoomMessage::Ping {
                     match_id,
                     player,
-                    kind,
+                    ping,
                 });
             }
         }

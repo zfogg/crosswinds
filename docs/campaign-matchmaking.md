@@ -31,11 +31,116 @@ Start the local PostgreSQL service with `docker compose up -d --wait postgres`. 
 crosswinds-matchmaker serve --database-url postgres://crosswinds:crosswinds-local@127.0.0.1:55432/crosswinds --regions regions.json --server /path/to/crosswinds-server --room-dir /path/to/rooms
 ```
 
-Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. For a local playtest with multiple clients under one OS account, give each process a different `CROSSWINDS_QUEUE_IDENTITY` file path. In regular play the client creates a credential in its Crosswinds app-data directory.
+Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. Sign in with a distinct Crosswinds account for each seat. During the legacy compatibility window, clients using installation credentials can set `CROSSWINDS_QUEUE_IDENTITY` to a distinct file path for each process on the same OS account.
 
 For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database with permission to create its schema. Put HTTPS in front of the matchmaking API and set `CROSSWINDS_MATCHMAKER` to its HTTPS URL. Players need UDP access to the configured room ports. Each probe URL should terminate in its room's region. The client measures HTTP round-trip times to the probes as an estimate of game latency. The matchmaker enforces each player's cap against those measurements. The worker launches Campaign servers on local interfaces. Keep the database and the room directory across restarts, and limit write access to the matchmaker and its Campaign server processes.
 
 The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates both teams' hidden ratings in the same transaction.
+
+## Campaign accounts
+
+Set `CROSSWINDS_PLAYFAB_TITLE_ID` on both the client and the matchmaker. Set
+`CROSSWINDS_PLAYFAB_SECRET_KEY` only on the matchmaker. The standalone build can
+register, sign in, and request a password reset with PlayFab. In Campaign, use
+**Keep existing Campaign progress** on the first sign-in to claim the profile on
+that installation. A claimed profile keeps its rating and match history. You
+can change the display name from the account panel. The numeric part of the
+handle stays the same.
+
+If you keep the key in 1Password, run `scripts/update-dotenv.sh --title-id YOUR_TITLE_ID`
+to save both settings to the checkout's ignored `.env`. The updater defaults to
+**PlayFab → Secret Keys → Default Key**. Run it with `--help` for a different
+item, vault, secret reference, or output file. Load the key into the matchmaker
+process environment when you start it.
+
+The matchmaker requires both PlayFab settings at startup by default. During a
+staged deployment, run it with `--allow-legacy-credentials` to let older clients
+into the queue while players move to accounts. Turn the flag off at cutover.
+Players can still claim their original profile after cutover while its
+installation credential is retained. Private room invitations and offline Bot
+Match work without a Campaign account.
+
+Ship the default client build for standalone PlayFab sign-in. Steam support is
+opt-in through the `steam` Cargo feature and needs a Crosswinds Steam App ID
+and the PlayFab Steam add-on before distribution. See [the Steam follow-up][steam].
+
+The matchmaker uses the same Crosswinds player UUID for both sign-in methods.
+Campaign invite codes, ready checks, room seats, and ratings use that identity
+regardless of the client build. [Friends & Party][social] will use the same UUID
+for mutual friendships and private party membership so those relationships
+survive a rename or a switch to a linked sign-in method.
+
+[steam]: https://github.com/zfogg/crosswinds/issues/15
+[social]: https://github.com/zfogg/crosswinds/issues/9
+
+For local Campaign development without PlayFab or Steam, build the matchmaker
+without `--release` and pass `--allow-legacy-credentials` to `serve`. Leave
+both PlayFab variables unset in the matchmaker process and leave
+`CROSSWINDS_PLAYFAB_TITLE_ID` unset in the desktop client. The client queues
+with its installation credential. A release matchmaker always requires the
+PlayFab settings, even with the flag.
+
+### Standalone sign-in smoke test
+
+Use a disposable player in a PlayFab test title. Put its registration and email
+sign-in session tickets in `CROSSWINDS_PLAYFAB_TEST_REGISTRATION_TICKET` and
+`CROSSWINDS_PLAYFAB_TEST_SIGN_IN_TICKET` in the test process environment. Set
+the title ID and server key for that title, and run this against the Compose test
+database:
+
+```sh
+CROSSWINDS_DATABASE_NAME=crosswinds_test cargo test -p crosswinds-matchmaker --test accounts postgres_live_playfab_tickets_issue_sessions_for_one_profile -- --ignored
+```
+
+The test sends both tickets through the matchmaker's account API and confirms
+they map to the same profile. It also checks that revoking one Crosswinds
+session leaves the other usable. The database schema is temporary.
+
+### Managed room smoke test
+
+Once the matchmaker assigns a room, its directory contains `invites/` and
+`profiles.json`. The UDP smoke test checks the roster delivered to its clients
+against that profile snapshot. It plays through a core defeat so the matchmaker
+can record the result. Substitute the actual room address and paths below.
+
+```sh
+CROSSWINDS_SMOKE_ADDRESS=127.0.0.1:6000 \
+	CROSSWINDS_SMOKE_INVITES=/path/to/room/invites \
+	CROSSWINDS_SMOKE_PROFILES=/path/to/room/profiles.json \
+	CROSSWINDS_SMOKE_SEATS=1,2,3,4,5,6,7,8,9,10 \
+	CROSSWINDS_SMOKE_FINISH=1 \
+	cargo test --locked -p crosswinds-server desktop_smoke_peers -- --ignored --nocapture
+```
+
+### Steam test build
+
+Build the client with `cargo build --release -p crosswinds-client --features steam`.
+Bundle the Steam API redistributable from the `steamworks-sys` build output
+with the executable. On 64-bit Windows, put `steam_api64.dll` beside
+`crosswinds-client.exe`. On Linux or macOS, make `libsteam_api.so` or
+`libsteam_api.dylib` available on the launcher's library search path.
+Configure the Steam add-on for the same PlayFab title with the game's Steam App
+ID and publisher key, and launch the build through Steam. The Steam client and
+PlayFab configuration must both refer to the same app. The publisher key
+belongs in PlayFab's configuration.
+
+Before enabling Steam sign-in for players, run through these flows with test
+accounts and a test matchmaker:
+
+1. Choose **Sign in with Steam** on an unlinked account. Confirm the client asks
+   whether to link or create. Create a profile, add an email sign-in from the
+   account panel, then sign out and verify the email retrieves the same handle.
+2. Use a second unlinked Steam account to link an existing standalone profile.
+   Sign out and back in first with Steam and then with email. Check that both
+   methods show the same handle, rating, and history. To test a conflict, get
+   the link prompt in two test clients with the same unlinked Steam user. Link
+   to one email account in the first client, then try a different email account
+   in the second. The first link and both Crosswinds profiles should survive.
+3. Join the same Campaign party from a standalone client and a Steam client
+   with identical display names. Check that the handles differ in hero select
+   and on the scoreboard. Accept, reconnect to the same seat, and finish the
+   match. Verify one result was recorded and that two sessions for one account
+   cannot claim separate seats.
 
 ## Replay queue arrivals
 

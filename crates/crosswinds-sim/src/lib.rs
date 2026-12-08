@@ -19,6 +19,10 @@ mod combat_body;
 mod commands;
 mod decks;
 mod hit_geometry;
+mod locomotion;
+pub use locomotion::{
+    BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
+};
 mod objectives;
 mod practice;
 pub use combat_body::{
@@ -43,7 +47,7 @@ mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 use minions::Waves;
-pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion};
+pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion, MinionKind};
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use practice::PracticeDrill;
 pub use projectiles::BOLT_RADIUS as PROJECTILE_RADIUS;
@@ -279,6 +283,7 @@ pub struct MatchState {
     bot: bot::Bot,
     waves: Waves,
     towers: Vec<Tower>,
+    pushable_walls: Vec<PushableWall>,
 }
 
 #[derive(Clone, Debug)]
@@ -378,6 +383,7 @@ impl MatchState {
             objective_log: objectives::ObjectiveLog::default(),
             bot: bot::Bot::default(),
             waves: Waves::default(),
+            pushable_walls: Vec::new(),
             towers: map
                 .towers
                 .iter()
@@ -424,7 +430,7 @@ impl MatchState {
         game
     }
 
-    pub fn heroes(&self) -> impl Iterator<Item = &HeroState> {
+    pub fn heroes(&self) -> impl Iterator<Item = &HeroState> + Clone {
         [&self.hero, &self.enemy]
             .into_iter()
             .chain(&self.other_heroes)
@@ -448,6 +454,7 @@ impl MatchState {
         {
             hero.previous_position = hero.position;
         }
+        self.waves.remember_positions();
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -476,7 +483,7 @@ impl MatchState {
                 .chain(&self.other_heroes),
             &mut self.events,
         );
-        let wave = self.waves.tick(
+        let wave = self.waves.advance(
             dt,
             self.map,
             &mut [&mut self.hero, &mut self.enemy]
@@ -485,6 +492,7 @@ impl MatchState {
                 .collect::<Vec<_>>(),
             &mut self.events,
             &mut self.towers,
+            &self.pushable_walls,
         );
         if !self.core_is_protected(Team::Tide) {
             self.tide_core = (self.tide_core - wave.tide_core).max(0.0);
@@ -522,18 +530,19 @@ impl MatchState {
         self.defend_attacked_heroes(0);
         self.waves.units.retain(|unit| unit.health > 0.0);
         let map = self.map;
-        if self.enemy.update_respawn(self.time, self.enemy.spawn) {
+        if self.respawn_hero(self.enemy.instance) {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.enemy.aim_direction = self.enemy.facing;
             self.enemy.aim_position = None;
             self.bot = bot::Bot::default();
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
-        if self.hero.update_respawn(self.time, self.hero.spawn) {
+        if self.respawn_hero(self.hero.instance) {
             self.events.push(SimEvent::HeroRespawned(self.hero.team));
         }
-        for hero in &mut self.other_heroes {
-            if hero.update_respawn(self.time, hero.spawn) {
+        for i in 0..self.other_heroes.len() {
+            if self.respawn_hero(self.other_heroes[i].instance) {
+                let hero = &mut self.other_heroes[i];
                 hero.face(map.spawn_heading(hero.team));
                 hero.aim_direction = hero.facing;
                 hero.aim_position = None;
@@ -835,6 +844,8 @@ impl MatchState {
                 self.anchor.is_open(),
                 &mut heroes,
                 &mut self.waves.units,
+                &self.towers,
+                &self.pushable_walls,
                 &mut self.events,
             );
             wave.radius < wave.max_radius
@@ -1407,7 +1418,7 @@ impl HeroState {
         }
     }
 
-    fn update_respawn(&mut self, now: f32, spawn: Vec3) -> bool {
+    fn update_respawn(&mut self, now: f32, spawn: Option<Vec3>) -> bool {
         if self.is_alive() {
             return false;
         }
@@ -1415,10 +1426,14 @@ impl HeroState {
         if now < deadline {
             return false;
         }
+        let Some(spawn) = spawn else {
+            return false;
+        };
         self.respawn_at = None;
         self.health = self.definition.health;
         self.mana = self.definition.mana;
         self.position = spawn;
+        self.previous_position = spawn;
         self.statuses.clear();
         true
     }

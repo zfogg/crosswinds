@@ -3181,8 +3181,12 @@ dependencies = [
  "dirs",
  "gotel",
  "lightyear",
+ "log",
+ "png",
  "ron",
  "serde",
+ "serde_json",
+ "steamworks",
  "ureq",
  "uuid",
  "wgpu",
@@ -3195,15 +3199,19 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
+ "chrono",
  "clap",
  "crosswinds-protocol",
  "dotenvy",
  "gotel",
+ "log",
  "serde",
  "serde_json",
  "skillratings",
  "sqlx",
  "tokio",
+ "tower",
+ "ureq",
  "uuid",
 ]
 
@@ -3232,6 +3240,7 @@ dependencies = [
  "glam",
  "gotel",
  "lightyear",
+ "serde_json",
  "subtle",
  "uuid",
 ]
@@ -7478,7 +7487,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8113,7 +8122,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

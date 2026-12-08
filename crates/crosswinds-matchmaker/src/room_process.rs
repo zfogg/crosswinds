@@ -5,7 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crosswinds_matchmaker::storage::{self, Room};
+use crosswinds_matchmaker::{
+    accounts,
+    storage::{self, Room},
+};
+use crosswinds_protocol::ROOM_PROFILES_FILE;
 use gotel::opentelemetry::trace::FutureExt;
 use gotel::{
     opentelemetry::{Context, trace::SpanKind},
@@ -248,7 +252,13 @@ impl Rooms {
         let Some(port) = port else {
             return Ok(());
         };
+        let profiles = accounts::room_profiles(&service.pool, room.id).await?;
         fs::create_dir(&directory).await?;
+        fs::write(
+            directory.join(ROOM_PROFILES_FILE),
+            serde_json::to_vec(&profiles)?,
+        )
+        .await?;
         let bind = SocketAddr::new(region.bind_ip, port);
         let public = SocketAddr::new(region.public_ip, port);
         let mut child = Command::new(&service.server);
@@ -268,6 +278,7 @@ impl Rooms {
             std::time::SystemTime::now(),
         );
         let spawned = child
+            .env_remove("CROSSWINDS_PLAYFAB_SECRET_KEY")
             .arg("--bind")
             .arg(bind.to_string())
             .arg("--public-address")

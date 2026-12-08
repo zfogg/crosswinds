@@ -22,39 +22,50 @@ pub(super) enum Request {
     Answer(ReadyAnswer),
 }
 
-type QueueResponse = (Result<QueueStatus, String>, Context);
+type QueueResponse = (Result<QueueStatus, QueueFailure>, Context);
 type Completed = (Instant, QueueResponse);
 
 pub(super) struct Connection {
     endpoint: String,
-    credential: Uuid,
+    credential: String,
     agent: ureq::Agent,
     pending: Option<Mutex<mpsc::Receiver<Completed>>>,
     apply_lag: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
     changing_queue: bool,
 }
 
+pub(super) enum QueueFailure {
+    Unauthorized,
+    Message(String),
+}
+
+impl From<String> for QueueFailure {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for QueueFailure {
+    fn from(message: &str) -> Self {
+        Self::Message(message.into())
+    }
+}
+
 impl Connection {
-    pub(super) fn configured() -> Result<Option<Self>, String> {
-        let Ok(endpoint) = std::env::var("CROSSWINDS_MATCHMAKER") else {
+    pub(super) fn configured(
+        token: Option<&str>,
+        accounts_required: bool,
+    ) -> Result<Option<Self>, String> {
+        let Some(endpoint) = matchmaker_endpoint()? else {
             return Ok(None);
         };
-        let endpoint = endpoint.trim_end_matches('/').to_owned();
-        let uri: ureq::http::Uri = endpoint
-            .parse()
-            .map_err(|_| "Campaign matchmaking address is invalid.".to_owned())?;
-        let loopback = matches!(uri.host(), Some("127.0.0.1" | "[::1]"));
-        if uri
-            .authority()
-            .is_none_or(|authority| authority.as_str().contains('@'))
-            || !(uri.scheme_str() == Some("https")
-                || (loopback && uri.scheme_str() == Some("http")))
-            || uri.query().is_some()
-        {
-            return Err("Campaign needs an HTTPS matchmaking address.".into());
-        }
-        let credential = credential()
-            .map_err(|error| format!("Could not open your Campaign profile. {error}"))?;
+        let credential = match token {
+            Some(token) => token.to_owned(),
+            None if accounts_required => return Ok(None),
+            None => credential()
+                .map_err(|error| format!("Could not open your Campaign profile. {error}"))?
+                .to_string(),
+        };
         Ok(Some(Self {
             endpoint,
             credential,
@@ -78,6 +89,10 @@ impl Connection {
         self.pending.is_some()
     }
 
+    pub(super) fn uses_token(&self, token: &str) -> bool {
+        self.credential == token
+    }
+
     pub(super) fn changing_queue(&self) -> bool {
         self.changing_queue
     }
@@ -87,14 +102,14 @@ impl Connection {
             return;
         }
         let endpoint = self.endpoint.clone();
-        let credential = self.credential;
+        let credential = self.credential.clone();
         let agent = self.agent.clone();
         self.changing_queue = !matches!(request, Request::Status);
         let (sender, receiver) = mpsc::channel();
         let parent = Context::current();
         let started = std::time::SystemTime::now();
         std::thread::spawn(move || {
-            let result = exchange(&agent, &endpoint, credential, request, &parent, started);
+            let result = exchange(&agent, &endpoint, &credential, request, &parent, started);
             let _ = sender.send((Instant::now(), result));
         });
         self.pending = Some(Mutex::new(receiver));
@@ -136,10 +151,30 @@ pub(super) fn queue_state(status: &QueueStatus) -> &'static str {
     }
 }
 
+pub(super) fn matchmaker_endpoint() -> Result<Option<String>, String> {
+    let Ok(endpoint) = std::env::var("CROSSWINDS_MATCHMAKER") else {
+        return Ok(None);
+    };
+    let endpoint = endpoint.trim_end_matches('/').to_owned();
+    let uri: ureq::http::Uri = endpoint
+        .parse()
+        .map_err(|_| "Campaign matchmaking address is invalid.".to_owned())?;
+    let loopback = matches!(uri.host(), Some("127.0.0.1" | "[::1]"));
+    if uri
+        .authority()
+        .is_none_or(|authority| authority.as_str().contains('@'))
+        || !(uri.scheme_str() == Some("https") || (loopback && uri.scheme_str() == Some("http")))
+        || uri.query().is_some()
+    {
+        return Err("Campaign needs an HTTPS matchmaking address.".into());
+    }
+    Ok(Some(endpoint))
+}
+
 fn exchange(
     agent: &ureq::Agent,
     endpoint: &str,
-    credential: Uuid,
+    credential: &str,
     request: Request,
     parent: &Context,
     started: std::time::SystemTime,
@@ -198,12 +233,12 @@ fn exchange(
     )
 }
 
-type QueueError = (Option<u16>, String, Option<&'static str>);
+type QueueError = (Option<u16>, QueueFailure, Option<&'static str>);
 
 fn request_queue(
     agent: &ureq::Agent,
     endpoint: &str,
-    credential: Uuid,
+    credential: &str,
     request: Request,
     context: &Context,
 ) -> Result<(u16, QueueStatus), QueueError> {
@@ -256,6 +291,7 @@ fn request_queue(
             "That party is full or its invite is invalid.".into(),
             None,
         )),
+        Err(ureq::Error::StatusCode(401)) => Err((Some(401), QueueFailure::Unauthorized, None)),
         Err(ureq::Error::StatusCode(400)) => Err((
             Some(400),
             "Check your role choices, party invite, and ping limit.".into(),
@@ -322,13 +358,28 @@ fn measure_regions(
     }
 }
 
-fn credential() -> io::Result<Uuid> {
-    let path = std::env::var_os("CROSSWINDS_QUEUE_IDENTITY")
+fn credential_path() -> io::Result<PathBuf> {
+    std::env::var_os("CROSSWINDS_QUEUE_IDENTITY")
         .map(PathBuf::from)
         .or_else(|| {
             dirs::data_local_dir().map(|dir| dir.join("crosswinds").join("campaign-player"))
         })
-        .ok_or_else(|| io::Error::other("App data directory unavailable"))?;
+        .ok_or_else(|| io::Error::other("App data directory unavailable"))
+}
+
+pub(super) fn existing_credential() -> io::Result<Option<Uuid>> {
+    let path = credential_path()?;
+    match fs::read_to_string(path) {
+        Ok(value) => Uuid::parse_str(value.trim())
+            .map(Some)
+            .map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn credential() -> io::Result<Uuid> {
+    let path = credential_path()?;
     if path.try_exists()? {
         return read_credential(path);
     }

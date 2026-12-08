@@ -99,7 +99,12 @@ fn wounded_bot_retreats_to_its_core_and_recovers() {
     for _ in 0..60 * 7 {
         game.tick(DT);
     }
-    assert!(game.enemy.position.x > start.x + 5.0);
+    assert!(
+        game.enemy.position.x > start.x + 5.0,
+        "bot stopped at {} with {} HP",
+        game.enemy.position,
+        game.enemy.health
+    );
     assert!(game.enemy.health > 60.0);
 }
 

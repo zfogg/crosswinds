@@ -1,8 +1,10 @@
-use glam::Vec3;
+use std::f32::consts::FRAC_PI_4;
+
+use glam::{Quat, Vec3};
 
 use crate::{
-    AnchorState, CORE_RADIUS, HeroInstanceId, HeroState, Minion, TOWER_RADIUS, Terrain, Tower,
-    TowerLine,
+    AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, Minion, TOWER_RADIUS,
+    Team, Terrain, Tower, TowerLine,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -50,8 +52,9 @@ impl Bot {
         } else if health >= 0.7 {
             self.retreating = false;
         }
-        let home = map.core_position(bot.team) + Vec3::Y;
         if self.retreating {
+            // Leave the lane entrance open for outgoing minions while healing.
+            let home = core_approach(map, bot.team, FRAC_PI_4);
             return Order::Move(
                 self.navigation
                     .heading(map, bot.position, home, anchor.is_open()),
@@ -89,6 +92,7 @@ impl Bot {
         };
         let secure_anchor = !self.opening_finished
             && matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. });
+        let mut farm_targets = 0;
         let farm = minions
             .iter()
             .filter(|unit| {
@@ -98,6 +102,7 @@ impl Bot {
                     && bot.position.distance_squared(unit.position) <= 13.0_f32.powi(2)
                     && visible(unit.position)
             })
+            .inspect(|_| farm_targets += 1)
             .min_by(|a, b| {
                 bot.position
                     .distance_squared(a.position)
@@ -153,8 +158,9 @@ impl Bot {
             let delta = previous.map_or(Vec3::ZERO, |(_, _, last)| player.position - last);
             (player.position, tracked_velocity(delta, dt))
         })
-        .or(siege_target)
-        .or_else(|| {
+        .or(siege_target);
+        let advancing_through_wave = target.is_none() && farm_targets >= 4;
+        let target = target.or_else(|| {
             farm.map(|unit| {
                 let delta = unit.position - unit.previous_position();
                 (unit.position, tracked_velocity(delta, dt))
@@ -180,10 +186,16 @@ impl Bot {
                 };
                 return Order::Shoot(aim - bot.position);
             }
-            return Order::Wait;
+            // A full wave can take longer to clear than the interval between waves.
+            // Keep moving toward the siege objective between shots at minions.
+            if !advancing_through_wave || bot.pending_attack.is_some() {
+                return Order::Wait;
+            }
         }
         let destination = if secure_anchor {
             shrine
+        } else if next_tower.is_none() {
+            core_approach(map, defending_team, 0.0)
         } else {
             siege + Vec3::Y * (1.0 - ground_height)
         };
@@ -192,4 +204,20 @@ impl Bot {
                 .heading(map, bot.position, destination, anchor.is_open()),
         )
     }
+}
+
+fn core_approach(map: &Terrain, team: Team, angle: f32) -> Vec3 {
+    let core = map.core_position(team);
+    let entrance = map
+        .lanes
+        .get(map.lanes.len() / 2)
+        .and_then(|lane| match team {
+            Team::Tide => lane.waypoints.first(),
+            Team::Gale => lane.waypoints.last(),
+        })
+        .map(|point| Vec3::from_array(*point))
+        .unwrap_or_else(|| map.hero_spawn(team));
+    let outward = Quat::from_rotation_y(angle) * (entrance - core).with_y(0.0).normalize_or_zero();
+    // The healing radius extends beyond the pedestal and the widest hero.
+    core + Vec3::Y + outward * (CORE_RADIUS + HERO_CAPSULE_RADIUS + 0.05)
 }

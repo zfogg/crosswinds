@@ -16,7 +16,11 @@ fn charge_hits_along_the_dash_but_cannot_reach_through_cover() {
     covered.enemy.position = Vec3::new(-3.2, 1.0, -2.6);
     common::release(&mut covered, AbilityId::BrannShoulderCharge);
     assert_eq!(covered.enemy.health, health);
-    assert!(covered.hero.position.x < -5.1);
+    assert!(
+        (-4.84..=-4.81).contains(&covered.hero.position.x),
+        "Brann stopped at {}",
+        covered.hero.position
+    );
 }
 
 #[test]
@@ -47,7 +51,11 @@ fn shockwave_travels_hits_once_and_cannot_push_a_target_through_a_wall() {
     assert_eq!(game.enemy.health, health);
     game.tick(0.2);
     assert_eq!(game.enemy.health, health - 90.0);
-    assert!(game.enemy.position.x > -5.4 && game.enemy.position.x < -5.1);
+    assert!(
+        (-4.76..=-4.73).contains(&game.enemy.position.x),
+        "Sable stopped at {}",
+        game.enemy.position
+    );
     game.tick(0.2);
     assert_eq!(game.enemy.health, health - 90.0);
 }

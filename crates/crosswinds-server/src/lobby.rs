@@ -1,5 +1,6 @@
 use crosswinds_protocol::{
-    HeroPick, MatchId, PlayerId, RoomPhase, RoomRoster, Seat, ServerTick, TEAM_SIZE, Team,
+    HeroPick, MatchId, PlayerId, RoomPhase, RoomProfiles, RoomRoster, Seat, ServerTick, TEAM_SIZE,
+    Team,
 };
 
 pub const SEAT_COUNT: usize = TEAM_SIZE * 2;
@@ -27,6 +28,7 @@ impl Lobby {
         Self {
             roster: RoomRoster {
                 phase: RoomPhase::ReadyUp,
+                profiles: RoomProfiles::default(),
                 seats: std::array::from_fn(|i| Seat {
                     player: PlayerId(i as u8),
                     team: crosswinds_sim::HeroInstanceId(i as u8)
@@ -50,6 +52,11 @@ impl Lobby {
 
     pub fn roster(&self) -> &RoomRoster {
         &self.roster
+    }
+
+    pub(crate) fn with_profiles(mut self, profiles: RoomProfiles) -> Self {
+        self.roster.profiles = profiles;
+        self
     }
 
     pub fn connect(&mut self, player: PlayerId) -> bool {
@@ -214,6 +221,25 @@ impl Lobby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_keeps_the_matchmakers_profile_on_its_original_seat() {
+        let seat = PlayerId(8);
+        let mut profiles = RoomProfiles::default();
+        profiles[8] = Some(crosswinds_protocol::RoomProfile {
+            display_name: "Gale".into(),
+            public_tag: "004821".into(),
+        });
+        let mut lobby = Lobby::new(300).with_profiles(profiles);
+        assert!(lobby.connect(seat));
+        lobby.disconnect(seat);
+        assert!(lobby.connect(seat));
+        assert_eq!(
+            lobby.roster().profile(seat).unwrap().handle(),
+            "Gale#004821"
+        );
+        assert!(lobby.roster().profile(PlayerId(0)).is_none());
+    }
 
     const LAST: PlayerId = PlayerId((SEAT_COUNT - 1) as u8);
 

@@ -3,7 +3,9 @@ use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus, ReadyAnswer};
 use crosswinds_sim::TeamRole;
 
 use crate::{
-    campaign_api::{Connection, Request},
+    campaign_account_ui as account_ui,
+    campaign_api::{Connection, QueueFailure, Request},
+    campaign_identity::Identity,
     menu::Screen,
     net::Online,
     ui_style as style,
@@ -15,11 +17,22 @@ pub(crate) struct CampaignQueueMenu;
 impl Plugin for CampaignQueueMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<Queue>()
-            .add_systems(OnEnter(Screen::CampaignQueue), spawn)
-            .add_systems(OnExit(Screen::CampaignQueue), despawn)
+            .init_resource::<Identity>()
+            .init_resource::<account_ui::Form>()
+            .add_systems(OnEnter(Screen::CampaignQueue), (spawn, account_ui::spawn))
+            .add_systems(
+                OnExit(Screen::CampaignQueue),
+                (despawn, account_ui::despawn),
+            )
             .add_systems(
                 Update,
-                (update, controls, refresh_labels)
+                (
+                    account_ui::input,
+                    update,
+                    controls,
+                    refresh_labels,
+                    account_ui::render,
+                )
                     .chain()
                     .run_if(in_state(Screen::CampaignQueue)),
             );
@@ -107,6 +120,7 @@ enum QueueControl {
     Cancel,
     Accept,
     Decline,
+    Account,
     PrivateRoom,
     Back,
 }
@@ -132,6 +146,7 @@ impl QueueControl {
             Self::Cancel => "Leave queue".into(),
             Self::Accept => "Accept".into(),
             Self::Decline => "Decline".into(),
+            Self::Account => "Account".into(),
             Self::PrivateRoom => "Join a private room".into(),
             Self::Back => "Back".into(),
         }
@@ -176,6 +191,16 @@ impl QueueControl {
                 }
             ),
             Self::Decline => matches!(queue.status, QueueStatus::Ready { .. }),
+            Self::Account => {
+                Identity::required()
+                    && queue.known
+                    && matches!(queue.status, QueueStatus::Idle)
+                    && queue.action.is_none()
+                    && !queue
+                        .connection
+                        .as_ref()
+                        .is_some_and(Connection::changing_queue)
+            }
         }
     }
 
@@ -189,13 +214,13 @@ fn role_name(role: Option<u8>, empty: &'static str) -> &'static str {
         .map_or(empty, TeamRole::label)
 }
 
-fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
+fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identity>) {
     queue.known = false;
     queue.next_poll = 0.0;
     queue.status = QueueStatus::Idle;
     queue.error = None;
     queue.action = None;
-    match Connection::configured() {
+    match Connection::configured(identity.token(), Identity::required()) {
         Ok(connection) => queue.connection = connection,
         Err(error) => {
             queue.connection = None;
@@ -263,7 +288,11 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>) {
                         QueueControl::Accept,
                         QueueControl::Decline,
                     ],
-                    &[QueueControl::PrivateRoom, QueueControl::Back],
+                    &[
+                        QueueControl::Account,
+                        QueueControl::PrivateRoom,
+                        QueueControl::Back,
+                    ],
                 ] {
                     panel
                         .spawn(Node {
@@ -323,10 +352,34 @@ fn update(
     time: Res<Time<Real>>,
     mut queue: ResMut<Queue>,
     mut online: ResMut<Online>,
+    mut identity: ResMut<Identity>,
     transition: Res<ViewTransition>,
     mut next: ResMut<NextState<Screen>>,
 ) {
     let now = time.elapsed_secs_f64();
+    if Identity::required() {
+        let Some(token) = identity.token() else {
+            queue.connection = None;
+            queue.known = false;
+            queue.action = None;
+            return;
+        };
+        if !queue
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.uses_token(token))
+        {
+            match Connection::configured(Some(token), true) {
+                Ok(connection) => {
+                    queue.connection = connection;
+                    queue.known = false;
+                    queue.next_poll = 0.0;
+                    queue.error = None;
+                }
+                Err(error) => queue.error = Some(error),
+            }
+        }
+    }
     if let Some((result, parent)) = queue.connection.as_mut().and_then(Connection::receive) {
         match result {
             Ok(status) => {
@@ -360,7 +413,16 @@ fn update(
                 queue.status = status;
                 queue.observed_at = now;
             }
-            Err(error) => queue.error = Some(error),
+            Err(QueueFailure::Message(error)) => queue.error = Some(error),
+            Err(QueueFailure::Unauthorized) if Identity::required() => {
+                identity.expire();
+                queue.connection = None;
+                queue.known = false;
+                return;
+            }
+            Err(QueueFailure::Unauthorized) => {
+                queue.error = Some("Campaign sign-in requires a configured PlayFab title.".into());
+            }
         }
         queue.next_poll = now + 1.0;
     }
@@ -425,7 +487,19 @@ fn controls(
     mut next: ResMut<NextState<Screen>>,
     mut buttons: QueueButtons,
     mut queue: ResMut<Queue>,
+    mut identity: ResMut<Identity>,
+    mut panel: Query<&mut Visibility, With<QueuePanel>>,
 ) {
+    if let Ok(mut panel) = panel.single_mut() {
+        *panel = if identity.visible() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+    if identity.visible() {
+        return;
+    }
     let allow_input = !transition.blocks_input();
     let mut selected = None;
     for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
@@ -464,6 +538,10 @@ fn controls(
         QueueControl::PrivateRoom => {
             crate::menu::mode_selected("private_room", "menu");
             next.set(Screen::OnlineRoom);
+        }
+        QueueControl::Account => {
+            identity.opened = true;
+            identity.notice.clear();
         }
         QueueControl::Primary => {
             queue.entry.primary = next_role(queue.entry.primary, queue.entry.secondary)
