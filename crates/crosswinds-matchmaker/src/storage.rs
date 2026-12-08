@@ -549,7 +549,8 @@ pub struct Room {
 pub async fn rooms(pool: &PgPool) -> sqlx::Result<Vec<Room>> {
     sqlx::query_as(
         "SELECT id,region,state,port,expires_at FROM reservations
-         WHERE state IN ('starting','assigned') ORDER BY deadline,id",
+         WHERE state IN ('starting','assigned') OR (state='canceled' AND port IS NOT NULL)
+         ORDER BY deadline,id",
     )
     .fetch_all(pool)
     .await
@@ -570,7 +571,7 @@ pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Res
     let mut tx = edit(pool).await?;
     let occupied: Vec<i32> = sqlx::query_scalar(
         "SELECT port FROM reservations WHERE region=$1 AND port IS NOT NULL
-         AND (state IN ('starting','assigned') OR (state='finished' AND expires_at > $2))",
+         AND (state IN ('starting','assigned','canceled') OR (state='finished' AND expires_at > $2))",
     )
     .bind(&room.region)
     .bind(now())
@@ -583,13 +584,23 @@ pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Res
     else {
         return Ok(None);
     };
-    sqlx::query("UPDATE reservations SET port=$2 WHERE id=$1 AND state='starting'")
+    let leased = sqlx::query("UPDATE reservations SET port=$2 WHERE id=$1 AND state='starting'")
         .bind(room.id)
         .bind(i32::from(port))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Some(port))
+    Ok((leased.rows_affected() != 0).then_some(port))
+}
+
+/// Release the port of a canceled reservation after its room process has stopped.
+pub async fn clear_canceled_port(pool: &PgPool, room: Uuid) -> sqlx::Result<()> {
+    let mut tx = edit(pool).await?;
+    sqlx::query("UPDATE reservations SET port=NULL WHERE id=$1 AND state='canceled'")
+        .bind(room)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 pub async fn publish(pool: &PgPool, room: Uuid, invitations: &[Vec<u8>]) -> sqlx::Result<()> {

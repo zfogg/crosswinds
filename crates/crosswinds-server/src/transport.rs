@@ -5,8 +5,8 @@ use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID, PlayerId,
-    ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles, ScriptExit,
-    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
+    ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles,
+    ScriptExit, ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use gotel::{
@@ -91,6 +91,13 @@ fn fresh_key() -> io::Result<Key> {
 }
 
 pub fn serve(config: Config) -> io::Result<()> {
+    if config
+        .managed_room
+        .as_ref()
+        .is_some_and(|path| path.join(ROOM_CANCEL_FILE).is_file())
+    {
+        return Ok(());
+    }
     let (parent, room_id) = room_context();
     let startup = room_operation(&parent, room_id.as_deref(), "room.start");
     let result = prepare_room(config, parent, room_id);
@@ -809,6 +816,10 @@ fn managed_room(
         return;
     }
     managed.heartbeat = Instant::now();
+    if managed.path.join(ROOM_CANCEL_FILE).is_file() {
+        exit.write(AppExit::Success);
+        return;
+    }
     let phase = room.lobby.roster().phase;
     managed.started |= matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. });
     if !managed.started {

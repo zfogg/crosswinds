@@ -121,6 +121,7 @@ pub struct RoomRoster {
 
 pub type RoomProfiles = [Option<RoomProfile>; TEAM_SIZE * 2];
 pub const ROOM_PROFILES_FILE: &str = "profiles.json";
+pub const ROOM_CANCEL_FILE: &str = "canceled";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RoomProfile {
