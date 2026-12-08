@@ -282,9 +282,10 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .await?;
     assert_eq!(count, 0);
     for table in ["campaign_standings", "campaign_score_changes"] {
-        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await?;
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(count, 0);
     }
     let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating=25")

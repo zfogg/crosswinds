@@ -13,7 +13,7 @@ use crosswinds_protocol::{
     },
 };
 use serde::Deserialize;
-use sqlx::{PgPool, types::Json as PgJson};
+use sqlx::{AssertSqlSafe, PgPool, types::Json as PgJson};
 use uuid::Uuid;
 
 use crate::{accounts, auth_api, ladder, storage};
@@ -179,10 +179,10 @@ async fn standings(
         let id = viewer(&pool, &headers)
             .await?
             .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        me = sqlx::query_as::<_, Ranked>(&format!(
+        me = sqlx::query_as::<_, Ranked>(AssertSqlSafe(format!(
             "{RANKED}
             SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
-        ))
+        )))
         .bind(season)
         .bind(placement)
         .bind(id)
@@ -202,7 +202,7 @@ async fn standings(
             ))
         ORDER BY rank NULLS LAST, public_tag
         LIMIT $4 OFFSET $5");
-    let mut rows = sqlx::query_as::<_, Ranked>(&query)
+    let mut rows = sqlx::query_as::<_, Ranked>(AssertSqlSafe(query))
         .bind(season)
         .bind(placement)
         .bind(search)
@@ -236,10 +236,10 @@ async fn player(
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let season = current_season(&pool, query.season).await?;
-    let standing = sqlx::query_as::<_, Ranked>(&format!(
+    let standing = sqlx::query_as::<_, Ranked>(AssertSqlSafe(format!(
         "{RANKED}
             SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
-    ))
+    )))
     .bind(season)
     .bind(ladder::PLACEMENT_MATCHES)
     .bind(id)
