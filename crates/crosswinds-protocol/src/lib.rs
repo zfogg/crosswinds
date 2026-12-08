@@ -10,6 +10,7 @@ mod replication;
 mod room;
 #[cfg(feature = "simulation")]
 pub mod sim;
+pub mod social;
 #[cfg(any(feature = "client", feature = "server"))]
 mod transport;
 

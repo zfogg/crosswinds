@@ -430,6 +430,7 @@ fn render(
     commands
         .spawn((
             LadderPanel,
+            style::FocusScope,
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
@@ -496,12 +497,19 @@ fn render(
                         if page.rows.is_empty() {
                             line(panel, "No standings match this view.");
                         }
+                        if !page.rows.is_empty() {
+                            panel.spawn(standing_columns()).with_children(|header| {
+                                for title in ["Rank", "Player", "Score", "W–L"] {
+                                    header.spawn((
+                                        Text::new(title),
+                                        style::heading(13.0),
+                                        TextColor(style::MUTED),
+                                    ));
+                                }
+                            });
+                        }
                         for row in &page.rows {
-                            button(
-                                panel,
-                                Control::Open(Page::Player(row.public_tag.clone())),
-                                &standing(row, page.placement_matches),
-                            );
+                            standing_row(panel, row, page.placement_matches);
                         }
                         let search = match &ladder.page {
                             Some(Page::Top { search, .. }) => search.clone(),
@@ -578,6 +586,50 @@ fn render(
                     None => line(panel, "Loading…"),
                 }
             });
+        });
+}
+
+fn standing_columns() -> Node {
+    Node {
+        display: Display::Grid,
+        grid_template_columns: vec![
+            GridTrack::px(76.0),
+            GridTrack::flex(1.0),
+            GridTrack::px(58.0),
+            GridTrack::px(62.0),
+        ],
+        column_gap: Val::Px(8.0),
+        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+        border_radius: BorderRadius::all(Val::Px(6.0)),
+        ..default()
+    }
+}
+
+fn standing_row(
+    panel: &mut ChildSpawnerCommands,
+    row: &crosswinds_protocol::campaign_result::Standing,
+    threshold: i32,
+) {
+    let rank = row.rank.map_or_else(
+        || format!("{}/{threshold} placed", row.wins + row.losses),
+        |rank| format!("#{rank}"),
+    );
+    panel
+        .spawn((
+            Button,
+            Control::Open(Page::Player(row.public_tag.clone())),
+            standing_columns(),
+            BackgroundColor(style::SURFACE),
+        ))
+        .with_children(|cells| {
+            for (text, color) in [
+                (rank, style::MUTED),
+                (row.handle.clone(), style::MINT),
+                (row.score.to_string(), style::CREAM),
+                (format!("{}–{}", row.wins, row.losses), style::CREAM),
+            ] {
+                cells.spawn((Text::new(text), style::text(16.0), TextColor(color)));
+            }
         });
 }
 

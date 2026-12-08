@@ -306,3 +306,25 @@ panels:
       w: 6
       h: 1
     position: 7
+  - title: Party actions
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."social.action"') AS action,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS events,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'social.action'
+      GROUP BY 1, 2
+      ORDER BY events DESC, action, outcome
+      LIMIT 40
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 12
+      h: 1
+    position: 8

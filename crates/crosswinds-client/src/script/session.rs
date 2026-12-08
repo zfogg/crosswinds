@@ -232,6 +232,7 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
         Screen::Loading => vec![Screen::Loading],
         Screen::LoadFailed => vec![Screen::LoadFailed],
         Screen::Exiting => vec![Screen::Exiting],
+        Screen::Social => vec![Screen::Social, Screen::Title, Screen::CampaignQueue],
         Screen::CampaignQueue => vec![Screen::CampaignQueue, Screen::Title, Screen::OnlineRoom],
         Screen::OnlineRoom => vec![Screen::OnlineRoom, Screen::Title],
         Screen::OnlineLoading => vec![Screen::OnlineLoading, Screen::OnlineRoom, Screen::Title],

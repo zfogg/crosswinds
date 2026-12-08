@@ -319,7 +319,7 @@ fn request_queue(
     }
 }
 
-fn measure_regions(
+pub(super) fn measure_regions(
     agent: &ureq::Agent,
     endpoint: &str,
     cap: u16,

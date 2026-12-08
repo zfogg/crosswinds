@@ -13,6 +13,8 @@ pub struct Player {
     pub rating: f64,
     pub uncertainty: f64,
     pub entry: QueueEntry,
+    #[serde(default)]
+    pub locked_role: Option<u8>,
 }
 
 impl Player {
@@ -210,6 +212,13 @@ fn role_score(seats: [Candidate<'_>; TEAM_SIZE]) -> Roles<'_> {
     for (index, member) in seats.iter().enumerate() {
         let role = index as u8 + 1;
         let entry = &member.player.entry;
+        if member
+            .player
+            .locked_role
+            .is_some_and(|locked| locked != role)
+        {
+            preference_cost = f64::INFINITY;
+        }
         if entry.primary.is_none() && entry.secondary.is_none() {
             continue;
         }
@@ -254,6 +263,9 @@ fn balance(tickets: &[&Ticket], now: i64) -> Option<Pairing> {
         }
         let tide = roles(&teams[0]);
         let gale = roles(&teams[1]);
+        if !tide.preference_cost.is_finite() || !gale.preference_cost.is_finite() {
+            continue;
+        }
         let (tide_win_odds, _) = expected_score_two_teams(
             &tide.seats.map(|seat| seat.player.rating()),
             &gale.seats.map(|seat| seat.player.rating()),

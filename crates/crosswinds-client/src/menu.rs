@@ -23,6 +23,7 @@ pub(crate) enum Screen {
     Heroes,
     CampaignQueue,
     Leaderboard(bool),
+    Social,
     OnlineRoom,
     OnlineLoading,
     Playing,
@@ -111,6 +112,7 @@ enum Action {
     Rematch,
     QueueAgain,
     Standings,
+    Social,
     Settings,
     ExitCrosswinds,
     CancelLeave,
@@ -125,6 +127,7 @@ impl Action {
             Self::Online => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
             Self::Standings => Screen::Leaderboard(screen == Screen::Results),
+            Self::Social => Screen::Social,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -249,6 +252,7 @@ fn show_menu(
     assets: Option<Res<AssetServer>>,
     leave: Res<LeaveRequest>,
     arena: Res<ArenaSelection>,
+    social: Option<Res<crate::social::Social>>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -261,6 +265,7 @@ fn show_menu(
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
             actions.push((Action::Online, "C", "Campaign".into()));
             actions.push((Action::Standings, "", "Leaderboard".into()));
+            actions.push((Action::Social, "", "Friends & Party".into()));
             actions.push((Action::ArenaHeroes, "A", "Arena".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
@@ -318,7 +323,14 @@ fn show_menu(
                 .is_some_and(|session| session.round.is_some())
             {
                 if online.as_ref().is_some_and(|session| session.managed) {
-                    actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                    if social
+                        .as_deref()
+                        .is_some_and(crate::social::Social::in_party)
+                    {
+                        actions.push((Action::Social, "", "Return to party".into()));
+                    } else {
+                        actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                    }
                     actions.push((Action::Standings, "", "View standings".into()));
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
@@ -338,6 +350,7 @@ fn show_menu(
         }
         Screen::Playing
         | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::OnlineLoading
@@ -658,7 +671,7 @@ fn menu_input(
             local_match.0 = Some(LocalMatch::Practice(hero));
         }
         Action::Online => mode_selected("campaign", "menu"),
-        Action::Title | Action::QueueAgain => {
+        Action::Title | Action::QueueAgain | Action::Social => {
             if matches!(action, Action::QueueAgain) {
                 mode_selected("campaign", "menu");
             }
@@ -793,6 +806,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::TitleSettings(_)
         | Screen::MatchSettings(_)
         | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::Debug(..)
         | Screen::OnlineRoom

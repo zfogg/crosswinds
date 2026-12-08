@@ -170,6 +170,8 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
     Ok(())
 }
 
+mod social_api;
+
 fn campaign_router(
     state: Arc<Service>,
     verifier: impl auth_api::TicketVerifier + 'static,
@@ -179,6 +181,10 @@ fn campaign_router(
     Router::new()
         .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
         .route("/v1/regions", get(regions_list))
+        .route(
+            "/v1/social",
+            get(social_api::status).post(social_api::update),
+        )
         .route("/v1/queue", get(status).post(join).delete(cancel))
         .route("/v1/ready", post(ready))
         .route("/v1/queue/{match_id}/leave", post(leave_assignment))
@@ -336,6 +342,17 @@ async fn identify(
     Err(unauthorized)
 }
 
+fn valid_regions(service: &Service, entry: &mut QueueEntry) -> bool {
+    entry.region_ping_ms.retain(|name, ping| {
+        *ping != 0 && service.regions.iter().any(|region| region.name == *name)
+    });
+    (20..=500).contains(&entry.max_ping_ms)
+        && entry
+            .region_ping_ms
+            .values()
+            .any(|&ping| ping <= entry.max_ping_ms)
+}
+
 async fn join(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
@@ -343,17 +360,11 @@ async fn join(
 ) -> ApiResult<QueueStatus> {
     let player = identify(&service, &headers).await?;
     let valid_role = |role| (1..=5).contains(&role);
-    entry.region_ping_ms.retain(|name, ping| {
-        *ping != 0 && service.regions.iter().any(|region| region.name == *name)
-    });
+    let valid_regions = valid_regions(&service, &mut entry);
     if entry.primary.is_some_and(|role| !valid_role(role))
         || entry.secondary.is_some_and(|role| !valid_role(role))
         || (entry.primary.is_some() && entry.primary == entry.secondary)
-        || !(20..=500).contains(&entry.max_ping_ms)
-        || !entry
-            .region_ping_ms
-            .values()
-            .any(|&ping| ping <= entry.max_ping_ms)
+        || !valid_regions
         || entry
             .party
             .as_deref()

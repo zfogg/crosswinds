@@ -20,6 +20,9 @@ async function get(path) {
 function section(title) {
   document.title = title + ' · Crosswinds';
   root.replaceChildren();
+  if (['players', 'matches'].includes(parts[0])) {
+    add(root, 'a', 'Back to standings', { class: 'back', href: pageLink('/standings', { season: selected }) });
+  }
   add(root, 'h1', title);
 }
 
@@ -30,7 +33,7 @@ function pageLink(path, values = {}) {
 
 const link = (parent, text, href) => add(parent, 'a', text, { href });
 const playerPath = (tag) => pageLink('/players/' + encodeURIComponent(tag), { season: selected });
-const matchPath = (id) => '/matches/' + encodeURIComponent(id);
+const matchPath = (id, season = selected) => pageLink('/matches/' + encodeURIComponent(id), { season });
 const date = (time) => new Date(time).toLocaleString();
 const seasonName = (id) => String(id).slice(0, -1) + ' · Season ' + String(id).slice(-1);
 
@@ -60,17 +63,20 @@ async function standings() {
   search.value = params.get('search') || '';
   add(form, 'button', 'Search', { type: 'submit' });
   if (!page.rows.length) {
-    add(root, 'p', search.value ? 'No players matched that search.' : 'Nobody has placed in this season yet.');
+    const empty = add(root, 'div', null, { class: 'empty' });
+    add(empty, 'p', search.value ? 'No players matched that search.' : 'Nobody has placed in this season yet.');
+    if (search.value) add(empty, 'a', 'Clear search', { class: 'clear', href: pageLink('/standings', { season: page.season }) });
   } else {
     const body = table(['Rank', 'Player', 'Score', 'W–L']);
     for (const row of page.rows) {
       const tr = add(body, 'tr');
-      add(tr, 'td', row.rank ?? (row.wins + row.losses) + '/' + page.placement_matches);
-      link(add(tr, 'td'), row.handle, playerPath(row.public_tag));
+      add(tr, 'td', row.rank ?? (row.wins + row.losses) + '/' + page.placement_matches, { class: 'rank' });
+      link(add(tr, 'td'), row.handle, pageLink('/players/' + encodeURIComponent(row.public_tag), { season: page.season }));
       add(tr, 'td', row.score);
       add(tr, 'td', row.wins + '–' + row.losses);
     }
   }
+  if (page.offset === 0 && !page.has_more) return;
   const nav = add(root, 'nav', null, { 'aria-label': 'Standings pages' });
   const target = (offset) => pageLink('/standings', { season: page.season, search: search.value, offset });
   if (page.offset > 0) link(nav, 'Previous page', target(Math.max(0, page.offset - 25)));
@@ -82,15 +88,21 @@ async function player() {
   section(profile.handle);
   const season = profile.standing;
   if (season) {
-    const placement = season.rank == null ? 'Placing · ' + (season.wins + season.losses) + '/10' : 'Rank ' + season.rank;
-    add(root, 'p', placement + ' · Score ' + season.score + ' · ' + season.wins + '–' + season.losses + ' this season');
+    const stats = add(root, 'dl', null, { class: 'profile-stats' });
+    for (const [label, value] of [['Season rank', season.rank ?? 'Placing'], ['Score', season.score], ['Wins–losses', season.wins + '–' + season.losses]]) {
+      const group = add(stats, 'div');
+      add(group, 'dt', label);
+      add(group, 'dd', value);
+    }
   } else add(root, 'p', 'No standings for this season.');
   add(root, 'p', profile.wins + ' wins · ' + profile.losses + ' losses across Campaign');
   add(root, 'h2', 'Recent matches');
   if (!profile.matches.length) { add(root, 'p', 'No published matches yet.'); return; }
-  const list = add(root, 'ul');
+  const list = add(root, 'ul', null, { class: 'match-list', role: 'list' });
   for (const match of profile.matches) {
-    link(add(list, 'li'), date(match.recorded_at) + ' · ' + match.winner + ' won', matchPath(match.match_id));
+    const item = link(add(list, 'li'), null, matchPath(match.match_id, selected ?? match.season));
+    add(item, 'span', match.winner + ' won', { class: match.winner.toLowerCase() });
+    add(item, 'time', date(match.recorded_at), { class: 'muted', datetime: match.recorded_at });
   }
 }
 
@@ -104,7 +116,7 @@ async function match() {
   } else if (!match.bridge_story.length) {
     add(root, 'p', 'The bridge stayed closed.');
   } else {
-    const list = add(root, 'ol', null, { class: 'openings' });
+    const list = add(root, 'ol', null, { class: 'openings', role: 'list' });
     for (const opening of match.bridge_story) {
       const article = add(add(list, 'li'), 'article');
       add(article, 'h3', clock(opening.opened) + ' · ' + opening.team + ' opened the bridge');
@@ -117,7 +129,14 @@ async function match() {
       })));
       if (opening.closed != null) events.push({ tick: opening.closed, ordinal: opening.closed_ordinal ?? -1, text: 'The bridge closed' });
       events.sort((a, b) => a.tick - b.tick || a.ordinal - b.ordinal);
-      for (const event of events) add(article, 'p', clock(event.tick) + ' · ' + event.text);
+      if (events.length) {
+        const timeline = add(article, 'ul', null, { class: 'events', role: 'list' });
+        for (const event of events) {
+          const row = add(timeline, 'li', null, { class: 'event' });
+          add(row, 'time', clock(event.tick), { datetime: 'PT' + Math.floor(event.tick / 60) + 'S' });
+          add(row, 'span', event.text);
+        }
+      }
       if (!opening.crossings.length) add(article, 'p', 'Neither team completed a crossing.', { class: 'muted' });
     }
   }
@@ -138,5 +157,5 @@ const load = parts[0] === 'players' ? player : parts[0] === 'matches' ? match : 
 try { await load(); }
 catch (error) {
   section(error.message);
-  link(root, 'Return to the leaderboard', '/standings');
+  if (!root.querySelector('.back')) link(root, 'Reload standings', '/standings');
 } finally { root.removeAttribute('aria-busy'); }

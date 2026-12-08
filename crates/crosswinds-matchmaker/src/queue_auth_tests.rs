@@ -382,3 +382,39 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_social_http_requires_account_and_reports_ready_check_conflicts() {
+    let _telemetry = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .map(|_| telemetry_config::Telemetry::start("crosswinds-matchmaker"));
+    test_database::run(|pool| async move {
+        use crosswinds_protocol::social::SocialState;
+
+        let app = app(pool, true);
+        let unauthenticated = request(&app, Method::GET, "/v1/social", None, None).await;
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let session = sign_in(&app, "standalone").await;
+        let token = Some(session.access_token.as_str());
+        let post = |body| request(&app, Method::POST, "/v1/social", token, Some(body));
+        assert_eq!(
+            post(json!({"action":"start_check"})).await.status(),
+            StatusCode::CONFLICT
+        );
+        let created: SocialState = decode(post(json!({"action":"create_party"})).await).await;
+        assert_eq!(created.party.unwrap().members[0].role, 1);
+        let running: SocialState = decode(post(json!({"action":"start_check"})).await).await;
+        let check = running.party.unwrap().check.unwrap();
+        let cancelled: SocialState =
+            decode(post(json!({"action":"cancel_check","check":check})).await).await;
+        assert!(cancelled.party.unwrap().check.is_none());
+        assert_eq!(
+            post(json!({"action":"launch","check":check}))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

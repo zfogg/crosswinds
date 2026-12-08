@@ -49,6 +49,7 @@ mod script;
 mod settings;
 mod settings_menu;
 mod shoulder;
+mod social;
 mod sound;
 mod status_visual;
 mod storm_bridge;
@@ -225,6 +226,7 @@ fn run() -> Result<AppExit, clap::Error> {
     .add_plugins((
         campaign_queue::CampaignQueueMenu,
         ladder::CampaignLadder,
+        social::FriendsParty,
         ui_style::InterfaceStyle,
     ))
     .add_plugins(ui::arena_hud::ArenaHud)
@@ -909,6 +911,7 @@ fn present_camera(
         | Screen::TitleSettings(_)
         | Screen::Debug(menu::DebugOrigin::Title, _)
         | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {

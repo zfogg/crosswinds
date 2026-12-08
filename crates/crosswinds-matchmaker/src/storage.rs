@@ -63,7 +63,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 
 // A transaction holds this lock only while it updates queue membership, never
 // while Rust scores matches or while a room process starts.
-async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
+pub(crate) async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
     let acquire = gotel::process::Span::start("db.begin");
     let begun = pool.begin().await;
     acquire.finish(
@@ -255,7 +255,10 @@ async fn release(
 ) -> sqlx::Result<()> {
     if !remove.is_empty() {
         let affected: Vec<Uuid> = sqlx::query_scalar(
-            "DELETE FROM queue_players WHERE reservation_id=$1 AND player_id=ANY($2)
+            "DELETE FROM queue_players WHERE reservation_id=$1 AND (player_id=ANY($2)
+                OR ticket_id IN (SELECT party.queue_ticket FROM social_parties party
+                    JOIN queue_players declined ON declined.ticket_id=party.queue_ticket
+                    WHERE declined.reservation_id=$1 AND declined.player_id=ANY($2)))
              RETURNING ticket_id",
         )
         .bind(reservation)
@@ -289,6 +292,35 @@ async fn release(
     .await?;
     sqlx::query("UPDATE reservations SET state='canceled' WHERE id=$1")
         .bind(reservation)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn cancel_social_ticket(
+    tx: &mut Transaction<'_, Postgres>,
+    ticket: Uuid,
+) -> sqlx::Result<()> {
+    let assignment: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT q.reservation_id,r.state FROM queue_players q
+         LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.ticket_id=$1 LIMIT 1",
+    )
+    .bind(ticket)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if matches!(&assignment, Some((Some(_), Some(state))) if state == "assigned") {
+        return Ok(());
+    }
+    if let Some((Some(reservation), _)) = assignment {
+        let players: Vec<Uuid> =
+            sqlx::query_scalar("SELECT player_id FROM queue_players WHERE ticket_id=$1")
+                .bind(ticket)
+                .fetch_all(&mut **tx)
+                .await?;
+        release(tx, reservation, &players).await?;
+    }
+    sqlx::query("DELETE FROM tickets WHERE id=$1")
+        .bind(ticket)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -434,6 +466,7 @@ struct QueueRow {
     rating: f64,
     uncertainty: f64,
     preferences: Json<QueueEntry>,
+    locked_role: Option<i16>,
 }
 
 pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
@@ -442,7 +475,7 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             SELECT t.id,t.queued_at FROM tickets t JOIN queue_players q ON q.ticket_id=t.id
             GROUP BY t.id HAVING count(*)=t.expected_size AND bool_and(q.reservation_id IS NULL)
          )
-         SELECT q.ticket_id,e.queued_at,q.player_id,p.rating,p.uncertainty,q.preferences
+         SELECT q.ticket_id,e.queued_at,q.player_id,p.rating,p.uncertainty,q.preferences,q.locked_role
          FROM eligible e JOIN queue_players q ON q.ticket_id=e.id JOIN players p ON p.id=q.player_id
          ORDER BY q.player_id",
     )
@@ -460,6 +493,7 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             rating: row.rating,
             uncertainty: row.uncertainty,
             entry: row.preferences.0,
+            locked_role: row.locked_role.map(|role| role as u8),
         });
     }
     Ok(tickets.into_values().collect())

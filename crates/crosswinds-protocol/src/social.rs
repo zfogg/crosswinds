@@ -1,0 +1,82 @@
+use serde::{Deserialize, Serialize};
+
+use crate::matchmaking::QueueEntry;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SocialPlayer {
+    pub tag: String,
+    pub handle: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PartyMember {
+    pub player: SocialPlayer,
+    pub role: u8,
+    pub leader: bool,
+    pub ready: bool,
+    pub queued: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Party {
+    pub members: Vec<PartyMember>,
+    pub check: Option<String>,
+    pub queued: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SocialState {
+    pub friends: Vec<SocialPlayer>,
+    pub incoming_requests: Vec<SocialPlayer>,
+    pub outgoing_requests: Vec<SocialPlayer>,
+    pub invites: Vec<SocialPlayer>,
+    pub party: Option<Party>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum SocialAction {
+    RequestFriend {
+        handle: String,
+    },
+    AcceptFriend {
+        tag: String,
+    },
+    RemoveFriend {
+        tag: String,
+    },
+    CreateParty,
+    Invite {
+        tag: String,
+    },
+    AcceptInvite {
+        tag: String,
+    },
+    DeclineInvite {
+        tag: String,
+    },
+    Leave,
+    RemoveMember {
+        tag: String,
+    },
+    Promote {
+        tag: String,
+    },
+    Claim {
+        role: u8,
+    },
+    SwapWithBench {
+        role: u8,
+    },
+    StartCheck,
+    Ready {
+        check: String,
+        preferences: QueueEntry,
+    },
+    CancelCheck {
+        check: String,
+    },
+    Launch {
+        check: String,
+    },
+}

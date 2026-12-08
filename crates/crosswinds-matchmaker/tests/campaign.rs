@@ -26,6 +26,7 @@ fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
         rating: 25.0,
         uncertainty: 25.0 / 3.0,
         entry,
+        locked_role: None,
     }
 }
 
