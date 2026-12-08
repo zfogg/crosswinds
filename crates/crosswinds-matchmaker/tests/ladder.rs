@@ -75,6 +75,13 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
 
         let path = format!("/v1/matches/{match_id}");
         assert_eq!(get(&app, &path, None).await.0, StatusCode::NOT_FOUND);
+        let outsider = accounts::issue_session(&pool, "test-outsider", None, storage::now())
+            .await?
+            .unwrap();
+        assert_eq!(get(&app, &path, Some(&outsider.token)).await.0, StatusCode::NOT_FOUND);
+        let website_match = format!("/matches/{match_id}");
+        assert_eq!(get(&app, &website_match, None).await.0, StatusCode::NOT_FOUND);
+
         assert_eq!(get(&app, &path, Some(&players[0].2)).await.0, StatusCode::ACCEPTED);
         let placing: StandingsPage = json(&app, "/v1/standings?around_me=true", Some(&players[0].2)).await;
         assert_eq!(placing.rows[0].rank, None);
@@ -86,6 +93,7 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         }];
         assert!(storage::result_with_story(&pool, match_id, 0, Some(&story)).await?);
         assert!(!storage::result(&pool, match_id, 1).await?);
+        assert_eq!(get(&app, &website_match, None).await.0, StatusCode::OK);
         let published: PublicMatch = json(&app, &path, None).await;
         assert_eq!(published.summary.winner, Team::Tide);
         assert_eq!(published.summary.season, Some(season));

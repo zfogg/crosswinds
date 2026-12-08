@@ -10,7 +10,7 @@ pub const PLACEMENT_MATCHES: i32 = 10;
 pub(crate) async fn current_season(conn: &mut PgConnection) -> sqlx::Result<i32> {
     sqlx::query_scalar(
         "WITH season AS (
-            SELECT date_trunc('quarter', now() AT TIME ZONE 'UTC') AS starts
+            SELECT date_trunc('quarter', statement_timestamp() AT TIME ZONE 'UTC') AS starts
          )
          INSERT INTO campaign_seasons (id, starts_at, ends_at)
          SELECT (extract(year FROM starts) * 10 + extract(quarter FROM starts))::integer,
