@@ -219,6 +219,23 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     }
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
     let profiles = read_profiles(config.managed_room.as_deref())?;
+    let bots = if rules.mode == RoomMode::Coop {
+        if profiles[..crosswinds_protocol::TEAM_SIZE]
+            .iter()
+            .all(Option::is_none)
+            || profiles[crosswinds_protocol::TEAM_SIZE..]
+                .iter()
+                .any(Option::is_some)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid co-op roster",
+            ));
+        }
+        std::array::from_fn(|seat| profiles[seat].is_none())
+    } else {
+        [false; SEAT_COUNT]
+    };
     let mut app = App::new();
     app.add_plugins((
         TimePlugin,
@@ -231,7 +248,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
             .with_rules(rules)
-            .with_profiles(profiles),
+            .with_profiles(profiles)
+            .with_bots(bots),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
@@ -406,7 +424,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 ClientRoomMessage::Ping { match_id, ping } => {
                     let roster = room.lobby.roster();
                     let terrain = match roster.rules.mode {
-                        RoomMode::Campaign => crosswinds_sim::Terrain::gale_reach(),
+                        RoomMode::Campaign | RoomMode::Coop => {
+                            crosswinds_sim::Terrain::gale_reach()
+                        }
                         RoomMode::Arena => crosswinds_sim::Terrain::the_bellring(),
                     };
                     if matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id)

@@ -81,6 +81,7 @@ struct Service {
     server: PathBuf,
     room_dir: PathBuf,
     allow_legacy_credentials: bool,
+    voice: voice::VoiceHub,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
@@ -156,6 +157,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
+                voice: voice::VoiceHub::default(),
             });
             let mut app = campaign_router(state.clone(), playfab);
             if let Some(otel) = gotel::process::application() {
@@ -178,6 +180,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
 }
 
 mod social_api;
+mod voice;
 
 fn campaign_router(
     state: Arc<Service>,
@@ -192,6 +195,7 @@ fn campaign_router(
             "/v1/social",
             get(social_api::status).post(social_api::update),
         )
+        .route("/v1/social/voice", get(voice::upgrade))
         .route("/v1/queue", get(status).post(join).delete(cancel))
         .route("/v1/ready", post(ready))
         .route("/v1/queue/{match_id}/leave", post(leave_assignment))

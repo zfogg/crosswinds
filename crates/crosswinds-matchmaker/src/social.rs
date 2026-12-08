@@ -1,6 +1,6 @@
 use crosswinds_protocol::{
     matchmaking::QueueEntry,
-    social::{FRIEND_LIMIT, Party, PartyMember, SocialAction, SocialPlayer, SocialState},
+    social::{FRIEND_LIMIT, Party, PartyMember, PartyMessage, SocialAction, SocialPlayer, SocialState},
 };
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
@@ -28,6 +28,7 @@ struct Lobby {
     id: Uuid,
     leader: Uuid,
     active_check: Option<Uuid>,
+    coop_check: bool,
     check_expires: Option<i64>,
     last_launch: Option<Uuid>,
     queue_ticket: Option<Uuid>,
@@ -151,7 +152,10 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         .into_iter()
         .map(|(name, tag)| profile(name, tag))
         .collect();
+    state.blocked = sqlx::query_scalar::<_, i64>("SELECT p.public_tag FROM party_chat_blocks b JOIN players p ON p.id=b.blocked_player WHERE b.player_id=$1")
+        .bind(player).fetch_all(&mut *tx).await?.into_iter().map(|tag| format!("{tag:06}")).collect();
     if let Some(lobby) = lobby(&mut tx, player).await? {
+        state.messages = chat_history(&mut tx, lobby.id, player).await?;
         let check = lobby.check();
         let members: Vec<(String, i64, i16, bool, bool, bool)> = sqlx::query_as(
             "SELECT p.display_name,p.public_tag,m.slot,m.player_id=$2,m.preferences IS NOT NULL,
@@ -165,6 +169,7 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         .fetch_all(&mut *tx)
         .await?;
         state.party = Some(Party {
+            id: lobby.id.to_string(),
             members: members
                 .into_iter()
                 .map(|(name, tag, slot, leader, ready, queued)| PartyMember {
@@ -176,11 +181,83 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
                 })
                 .collect(),
             check: check.map(|check| check.to_string()),
+            coop_check: check.is_some() && lobby.coop_check,
             queued: lobby.queue_ticket.is_some(),
         });
     }
     tx.commit().await?;
     Ok(state)
+}
+
+async fn chat_history(
+    tx: &mut Tx<'_>,
+    party: Uuid,
+    viewer: Uuid,
+) -> sqlx::Result<Vec<PartyMessage>> {
+    let rows: Vec<(i64, String, i64, String)> = sqlx::query_as(
+        "SELECT c.id,p.display_name,p.public_tag,c.body
+         FROM party_messages c JOIN players p ON p.id=c.sender JOIN social_members me ON me.player_id=$2
+         WHERE c.party_id=$1 AND c.id>me.chat_after AND NOT EXISTS (
+           SELECT 1 FROM party_chat_blocks b WHERE
+           (b.player_id=$2 AND b.blocked_player=c.sender) OR (b.player_id=c.sender AND b.blocked_player=$2))
+         ORDER BY c.id DESC LIMIT 24",
+    ).bind(party).bind(viewer).fetch_all(&mut **tx).await?;
+    Ok(rows
+        .into_iter()
+        .rev()
+        .map(|(id, name, tag, body)| PartyMessage {
+            id,
+            sender: profile(name, tag),
+            body,
+        })
+        .collect())
+}
+
+async fn send_chat(tx: &mut Tx<'_>, party: Uuid, player: Uuid, body: &str) -> Result<(), Error> {
+    let body = body.trim();
+    if !(1..=240).contains(&body.chars().count()) || body.chars().any(char::is_control) {
+        return Err(Error::Conflict);
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO party_messages (party_id,sender,body)
+         SELECT $1,$2,$3 WHERE NOT EXISTS (SELECT 1 FROM party_messages WHERE
+             party_id=$1 AND sender=$2 AND sent_at>now()-interval '500 milliseconds')",
+    )
+    .bind(party)
+    .bind(player)
+    .bind(body)
+    .execute(&mut **tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(Error::Conflict);
+    }
+    sqlx::query(
+        "DELETE FROM party_messages WHERE party_id=$1 AND id < (
+        SELECT id FROM party_messages WHERE party_id=$1 ORDER BY id DESC OFFSET 63 LIMIT 1
+    )",
+    )
+    .bind(party)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn report_chat(
+    tx: &mut Tx<'_>,
+    party: Uuid,
+    player: Uuid,
+    message: i64,
+) -> Result<(), Error> {
+    let report = sqlx::query(
+        "INSERT INTO party_chat_reports (reporter,message_id,sender,body)
+         SELECT $2,c.id,c.sender,c.body FROM party_messages c JOIN social_members me ON me.player_id=$2
+         WHERE c.party_id=$1 AND c.id=$3 AND c.id>me.chat_after AND c.sender<>$2
+         ON CONFLICT DO NOTHING",
+    ).bind(party).bind(player).bind(message).execute(&mut **tx).await?;
+    if report.rows_affected() == 0 {
+        return Err(Error::Conflict);
+    }
+    Ok(())
 }
 
 async fn target(tx: &mut Tx<'_>, tag: &str) -> Result<Uuid, Error> {
@@ -395,6 +472,25 @@ async fn swap_with_bench(
     Ok(())
 }
 
+type ReadyPlayer = (Uuid, i16, Option<Json<QueueEntry>>);
+
+fn coop_region(players: &[ReadyPlayer]) -> Option<&str> {
+    let first = players.first()?.2.as_ref()?;
+    first
+        .region_ping_ms
+        .keys()
+        .filter_map(|region| {
+            let worst = players.iter().try_fold(0, |worst, (_, _, entry)| {
+                let entry = entry.as_ref()?;
+                let ping = *entry.region_ping_ms.get(region)?;
+                (ping <= entry.max_ping_ms).then_some(worst.max(ping))
+            })?;
+            Some((worst, region.as_str()))
+        })
+        .min()
+        .map(|(_, region)| region)
+}
+
 async fn launch(
     tx: &mut Tx<'_>,
     party: &Lobby,
@@ -407,7 +503,7 @@ async fn launch(
     if party.check() != Some(check) || party.queue_ticket.is_some() {
         return Err(Error::Conflict);
     }
-    let players: Vec<(Uuid, i16, Option<Json<QueueEntry>>)> = sqlx::query_as(
+    let players: Vec<ReadyPlayer> = sqlx::query_as(
         "SELECT player_id,slot,preferences FROM social_members WHERE party_id=$1 AND slot>0 ORDER BY slot",
     ).bind(party.id).fetch_all(&mut **tx).await?;
     let Some(mode) = players
@@ -433,6 +529,15 @@ async fn launch(
         return Err(Error::Conflict);
     }
     let now = storage::now();
+    let region = if party.coop_check {
+        Some(coop_region(&players).ok_or(Error::Conflict)?.to_owned())
+    } else {
+        None
+    };
+    if let Some(region) = &region {
+        sqlx::query("INSERT INTO reservations (id,region,deadline,state,expires_at,coop) VALUES ($1,$2,$3,'starting',$4,true)")
+            .bind(check).bind(region).bind(now).bind(storage::startup_deadline(now)).execute(&mut **tx).await?;
+    }
     sqlx::query("INSERT INTO tickets (id,expected_size,queued_at) VALUES ($1,$2,$3)")
         .bind(check)
         .bind(players.len() as i16)
@@ -440,9 +545,10 @@ async fn launch(
         .execute(&mut **tx)
         .await?;
     for (player, slot, preferences) in players {
-        sqlx::query("INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at,locked_role,admission_traceparent)
-                     VALUES ($1,$2,$3,$4,$5,$6)")
+        sqlx::query("INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at,locked_role,admission_traceparent,reservation_id,seat,accepted)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(player).bind(check).bind(preferences).bind(now).bind(slot).bind(traceparent)
+            .bind(region.as_ref().map(|_| check)).bind(region.as_ref().map(|_| slot-1)).bind(region.is_some())
             .execute(&mut **tx).await?;
     }
     invalidate_check(tx, party.id).await?;
@@ -522,6 +628,24 @@ pub async fn apply(
         SocialAction::RequestFriend { handle } => request_friend(&mut tx, player, &handle).await?,
         SocialAction::AcceptFriend { tag } => change_friend(&mut tx, player, &tag, true).await?,
         SocialAction::RemoveFriend { tag } => change_friend(&mut tx, player, &tag, false).await?,
+        SocialAction::SetChatBlock { tag, blocked } => {
+            let other = target(&mut tx, &tag).await?;
+            if player == other {
+                return Err(Error::Conflict);
+            }
+            if blocked {
+                sqlx::query("INSERT INTO party_chat_blocks (player_id,blocked_player) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(player).bind(other).execute(&mut *tx).await?;
+            } else {
+                sqlx::query(
+                    "DELETE FROM party_chat_blocks WHERE player_id=$1 AND blocked_player=$2",
+                )
+                .bind(player)
+                .bind(other)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         SocialAction::CreateParty if found.is_none() => {
             let party = Uuid::new_v4();
             sqlx::query("INSERT INTO social_parties (id,leader) VALUES ($1,$2)")
@@ -577,6 +701,12 @@ async fn party_action(
 ) -> Result<(), Error> {
     let leader = player == party.leader;
     match action {
+        SocialAction::SendMessage { party_id, body }
+            if Uuid::parse_str(&party_id).ok() == Some(party.id) =>
+        {
+            send_chat(tx, party.id, player, &body).await?;
+        }
+        SocialAction::ReportMessage { id } => report_chat(tx, party.id, player, id).await?,
         SocialAction::Leave => remove_member(tx, &party, player).await?,
         SocialAction::RemoveMember { tag } if leader => {
             let other = target(tx, &tag).await?;
@@ -653,14 +783,15 @@ async fn party_action(
         SocialAction::SwapWithBench { role } if (1..=5).contains(&role) => {
             swap_with_bench(tx, &party, player, i16::from(role)).await?;
         }
-        SocialAction::StartCheck
+        SocialAction::StartCheck | SocialAction::StartCoop
             if leader && party.queue_ticket.is_none() && party.check().is_none() =>
         {
             invalidate_check(tx, party.id).await?;
-            sqlx::query("UPDATE social_parties SET active_check=$2,check_expires=$3 WHERE id=$1")
+            sqlx::query("UPDATE social_parties SET active_check=$2,check_expires=$3,coop_check=$4 WHERE id=$1")
                 .bind(party.id)
                 .bind(Uuid::new_v4())
                 .bind(storage::now() + 60)
+                .bind(matches!(action, SocialAction::StartCoop))
                 .execute(&mut **tx)
                 .await?;
         }

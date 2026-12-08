@@ -42,7 +42,7 @@ impl LiveRound {
         };
         let [tide, gale] = [picks(0), picks(TEAM_SIZE)];
         let sim = match roster.rules.mode {
-            RoomMode::Campaign => MatchState::campaign(tide, gale),
+            RoomMode::Campaign | RoomMode::Coop => MatchState::campaign(tide, gale),
             RoomMode::Arena => {
                 let map = Terrain::the_bellring();
                 let mut tuning = map

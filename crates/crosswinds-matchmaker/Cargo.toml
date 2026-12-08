@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 gotel = { workspace = true, features = ["http-axum", "db-sqlx-09", "tracing"] }
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 bevy_app.workspace = true
 bevy_log = "0.20.1"
 blake3 = "1.8.9"
@@ -42,5 +42,7 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 ureq = { version = "3.6.0", features = ["json"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.30.0"
 dotenvy = "0.15.7"
 tower = { version = "0.5", features = ["util"] }

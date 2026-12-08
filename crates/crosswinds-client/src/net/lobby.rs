@@ -127,6 +127,7 @@ pub(super) fn update(
                 online.managed,
                 online.roster.as_ref().map(|room| room.rules.mode),
             ) {
+                (_, Some(RoomMode::Coop)) => "Co-op Bot Match · Choose a hero",
                 (true, _) => "Choose a hero",
                 (false, Some(RoomMode::Arena)) => "Arena at The Bellring",
                 (false, Some(RoomMode::Campaign)) => "Private Campaign",

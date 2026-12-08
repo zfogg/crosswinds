@@ -408,3 +408,177 @@ async fn postgres_party_requires_mutual_friends_and_launches_the_ready_roster_on
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_coop_launch_is_unrated_and_chat_is_party_scoped() {
+    test_database::run(|pool| async move {
+        let alice = accounts::issue_session(&pool, "coop-alice", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let bob = accounts::issue_session(&pool, "coop-bob", None, storage::now())
+            .await?
+            .unwrap()
+            .account;
+        let alice_id = alice.id;
+        let bob_id = bob.id;
+        let alice_tag = alice.profile().public_tag;
+        let bob_profile = bob.profile();
+        social::apply(&pool, alice_id, A::CreateParty, None)
+            .await
+            .unwrap();
+        let party_id = social::view(&pool, alice_id).await?.party.unwrap().id;
+        social::apply(
+            &pool,
+            alice_id,
+            A::SendMessage {
+                party_id: party_id.clone(),
+                body: "Before joining".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(
+            &pool,
+            alice_id,
+            A::RequestFriend {
+                handle: bob_profile.handle,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(
+            &pool,
+            bob_id,
+            A::AcceptFriend {
+                tag: alice_tag.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(
+            &pool,
+            alice_id,
+            A::Invite {
+                tag: bob_profile.public_tag.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(
+            &pool,
+            bob_id,
+            A::AcceptInvite {
+                tag: alice_tag.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(social::view(&pool, bob_id).await?.messages.is_empty());
+        social::apply(
+            &pool,
+            bob_id,
+            A::SendMessage {
+                party_id,
+                body: "Ready for bots".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let messages = social::view(&pool, alice_id).await?.messages;
+        assert_eq!(messages.last().unwrap().body, "Ready for bots");
+        social::apply(
+            &pool,
+            alice_id,
+            A::ReportMessage {
+                id: messages.last().unwrap().id,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(
+            &pool,
+            alice_id,
+            A::SetChatBlock {
+                tag: bob_profile.public_tag,
+                blocked: true,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(social::view(&pool, alice_id).await?.messages.len(), 1);
+
+        social::apply(&pool, alice_id, A::StartCoop, None)
+            .await
+            .unwrap();
+        let party = social::view(&pool, alice_id).await?.party.unwrap();
+        assert!(party.coop_check);
+        let check = party.check.unwrap();
+        for player in [alice_id, bob_id] {
+            let preferences = QueueEntry {
+                max_ping_ms: 100,
+                region_ping_ms: BTreeMap::from([("local".into(), 25)]),
+                ..Default::default()
+            };
+            social::apply(
+                &pool,
+                player,
+                A::Ready {
+                    check: check.clone(),
+                    preferences,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        social::apply(
+            &pool,
+            alice_id,
+            A::Launch {
+                check: check.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        social::apply(&pool, alice_id, A::Launch { check }, None)
+            .await
+            .unwrap();
+        assert!(storage::waiting(&pool).await?.is_empty());
+        let room = storage::rooms(&pool).await?.pop().unwrap();
+        assert!(room.coop);
+        storage::publish(&pool, room.id, &vec![vec![7]; 10]).await?;
+        assert_eq!(
+            storage::assigned_seat(&pool, room.id, alice_id).await?,
+            Some(0)
+        );
+        assert!(!storage::result(&pool, room.id, 0).await?);
+        assert!(storage::finish_coop(&pool, room.id).await?);
+        assert!(!storage::finish_coop(&pool, room.id).await?);
+        assert!(!social::view(&pool, alice_id).await?.party.unwrap().queued);
+        let results: i64 = sqlx::query_scalar("SELECT count(*) FROM match_results")
+            .fetch_one(&pool)
+            .await?;
+        let standings: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_standings")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!((results, standings), (0, 0));
+        let rating: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id=$1")
+            .bind(alice_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(rating, 25.0);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

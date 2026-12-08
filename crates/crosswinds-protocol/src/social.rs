@@ -21,9 +21,20 @@ pub struct PartyMember {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Party {
+    #[serde(default)]
+    pub id: String,
     pub members: Vec<PartyMember>,
     pub check: Option<String>,
+    #[serde(default)]
+    pub coop_check: bool,
     pub queued: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PartyMessage {
+    pub id: i64,
+    pub sender: SocialPlayer,
+    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -36,6 +47,10 @@ pub struct SocialState {
     pub outgoing_requests: Vec<SocialPlayer>,
     pub invites: Vec<SocialPlayer>,
     pub party: Option<Party>,
+    #[serde(default)]
+    pub messages: Vec<PartyMessage>,
+    #[serde(default)]
+    pub blocked: Vec<String>,
     #[serde(default)]
     pub mutes: Vec<PlayerMute>,
 }
@@ -108,6 +123,18 @@ pub enum SocialAction {
         role: u8,
     },
     StartCheck,
+    StartCoop,
+    SendMessage {
+        party_id: String,
+        body: String,
+    },
+    SetChatBlock {
+        tag: String,
+        blocked: bool,
+    },
+    ReportMessage {
+        id: i64,
+    },
     Ready {
         check: String,
         preferences: QueueEntry,

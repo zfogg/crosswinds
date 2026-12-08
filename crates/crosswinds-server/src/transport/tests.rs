@@ -1441,3 +1441,51 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         );
     }
 }
+
+#[test]
+fn managed_coop_admits_its_human_role_and_denies_bot_seats() {
+    use clap::Parser;
+    use crosswinds_protocol::RoomProfile;
+
+    let key = fresh_key().unwrap();
+    let nonce = u64::from_le_bytes(key[..8].try_into().unwrap());
+    let directory = std::env::temp_dir().join(format!("crosswinds-coop-{nonce:016x}"));
+    fs::create_dir(&directory).unwrap();
+    let mut profiles = RoomProfiles::default();
+    let role = PlayerId(3);
+    profiles[usize::from(role.0)] = Some(RoomProfile {
+        display_name: "Fixture".into(),
+        public_tag: "000001".into(),
+    });
+    let file = directory.join(ROOM_PROFILES_FILE);
+    fs::write(&file, serde_json::to_vec(&profiles).unwrap()).unwrap();
+    let config = Config::parse_from([
+        "crosswinds-server",
+        "--bind",
+        "127.0.0.1:0",
+        "--invites",
+        "unused",
+        "--managed-room",
+        directory.to_str().unwrap(),
+        "--mode",
+        "coop",
+    ]);
+    let room = build_room(&config, key);
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(directory).unwrap();
+    let (mut server, address) = room.unwrap();
+    let roster = server.world().resource::<Room>().lobby.roster();
+    assert_eq!(roster.rules.mode, RoomMode::Coop);
+    assert_eq!(roster.seats.iter().filter(|seat| seat.bot).count(), 9);
+    assert!(roster.seats[5..].iter().all(|seat| seat.bot));
+    let mut bot = TestClient::connect(address, &ticket(address, key, PlayerId(0), false).unwrap());
+    assert_eq!(
+        bot.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::JoinDenied
+    );
+    let mut human = TestClient::connect(address, &ticket(address, key, role, false).unwrap());
+    assert!(
+        matches!(human.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::Welcome { player, .. } if player == role)
+    );
+}

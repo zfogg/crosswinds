@@ -38,6 +38,8 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod party_voice;
+mod party_voice_audio;
 mod player_avatar;
 mod player_context;
 mod practice;

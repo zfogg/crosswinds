@@ -23,6 +23,10 @@ const ROOM_LEASE_SECONDS: i64 = 4 * 3600;
 // Leave time for the server to deliver the result and exit on its own.
 const RESULTS_PORT_LEASE_SECONDS: i64 = 40;
 
+pub(crate) fn startup_deadline(now: i64) -> i64 {
+    now + STARTUP_LEASE_SECONDS
+}
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -634,11 +638,14 @@ pub struct Room {
     pub port: Option<i32>,
     pub expires_at: i64,
     pub arena: bool,
+    pub coop: bool,
 }
 
 impl Room {
     pub fn mode(&self) -> RoomMode {
-        if self.arena {
+        if self.coop {
+            RoomMode::Coop
+        } else if self.arena {
             RoomMode::Arena
         } else {
             RoomMode::Campaign
@@ -648,7 +655,7 @@ impl Room {
 
 pub async fn rooms(pool: &PgPool) -> sqlx::Result<Vec<Room>> {
     sqlx::query_as(
-        "SELECT id,region,state,port,expires_at,arena FROM reservations
+        "SELECT id,region,state,port,expires_at,arena,coop FROM reservations
          WHERE state IN ('starting','assigned') OR (state='canceled' AND port IS NOT NULL)
          ORDER BY deadline,id",
     )
@@ -746,6 +753,12 @@ pub async fn published_ticket_times(pool: &PgPool, room: Uuid) -> sqlx::Result<V
 
 pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Result<()> {
     let mut tx = edit(pool).await?;
+    let coop: bool = sqlx::query_scalar("SELECT coop FROM reservations WHERE id=$1")
+        .bind(room)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or(false);
+    let requeue = requeue && !coop;
     let remove = if requeue {
         Vec::new()
     } else {
@@ -792,6 +805,18 @@ pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Res
     tx.commit().await
 }
 
+pub async fn finish_coop(pool: &PgPool, room: Uuid) -> sqlx::Result<bool> {
+    let mut tx = edit(pool).await?;
+    let changed = sqlx::query("UPDATE reservations SET state='finished',expires_at=$2 WHERE id=$1 AND coop AND state='assigned'")
+        .bind(room).bind(now()+RESULTS_PORT_LEASE_SECONDS).execute(&mut *tx).await?.rows_affected() != 0;
+    if changed {
+        sqlx::query("DELETE FROM tickets WHERE id IN (SELECT ticket_id FROM queue_players WHERE reservation_id=$1)")
+            .bind(room).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
+}
+
 pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool> {
     result_with_story(pool, room, winner, None).await
 }
@@ -835,7 +860,7 @@ pub async fn result_with_details(
     };
     let players: Vec<(Uuid, f64, f64)> = sqlx::query_as(
         "SELECT p.id,p.rating,p.uncertainty FROM queue_players q JOIN players p ON q.player_id=p.id
-         JOIN reservations r ON r.id=q.reservation_id WHERE r.id=$1 AND r.state='assigned'
+         JOIN reservations r ON r.id=q.reservation_id WHERE r.id=$1 AND r.state='assigned' AND NOT r.coop
          ORDER BY q.seat",
     )
     .bind(room)

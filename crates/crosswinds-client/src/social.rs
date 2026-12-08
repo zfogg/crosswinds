@@ -19,6 +19,7 @@ use crate::{
     campaign_api::{matchmaker_endpoint, measure_regions},
     campaign_identity::Identity,
     menu::Screen,
+    party_voice::Voice,
     player_avatar::PlayerAvatar,
     player_context::{PlayerContext, PlayerTarget},
     ui_style as style,
@@ -65,6 +66,11 @@ pub(crate) struct Social {
     message: Option<String>,
     handle: String,
     editing: bool,
+    chat_editing: bool,
+    draft: String,
+    sent_chat: bool,
+    muted: std::collections::BTreeSet<String>,
+    voice: Voice,
     cap: u16,
     redraw: bool,
     presence_changes: Vec<(String, String, bool)>,
@@ -122,12 +128,19 @@ struct Panel;
 #[derive(Component)]
 struct HandleLabel;
 
+#[derive(Component)]
+struct ChatLabel;
+
 #[derive(Clone, Component)]
 enum Control {
     Back,
     Campaign,
     Edit,
     RequestFriend,
+    EditChat,
+    SendChat,
+    ToggleMute(String),
+    ToggleVoice,
     PingCap,
     Apply(SocialAction),
 }
@@ -135,6 +148,7 @@ enum Control {
 fn enter(mut social: ResMut<Social>) {
     social.request = None;
     social.submitting = false;
+    social.sent_chat = false;
     social.notice_after_submit = None;
     social.poll_at = 0.0;
     social.redraw = true;
@@ -214,6 +228,8 @@ fn update(
     identity: Option<Res<Identity>>,
     time: Res<Time<Real>>,
     screen: Res<State<Screen>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut next: ResMut<NextState<Screen>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
@@ -222,6 +238,9 @@ fn update(
         .and_then(Identity::profile)
         .map(|profile| profile.public_tag.clone());
     if social.viewer != viewer {
+        social.voice.stop();
+        social.muted.clear();
+        social.draft.clear();
         social.viewer = viewer;
         social.queue_handoff = false;
         social.state = None;
@@ -250,6 +269,7 @@ fn update(
         social.request = None;
         social.submitting = false;
         let notice = social.notice_after_submit.take();
+        let was_chat = std::mem::take(&mut social.sent_chat);
         social.poll_at = now
             + match screen.get() {
                 Screen::Social => 2.0,
@@ -266,6 +286,21 @@ fn update(
                             .retain(|(pending, ..)| pending != &tag);
                         social.presence_changes.push((tag, name, online));
                     }
+                }
+                let previous_party = social
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.party.as_ref())
+                    .map(|party| party.id.as_str());
+                let party_changed =
+                    previous_party != state.party.as_ref().map(|party| party.id.as_str());
+                if party_changed {
+                    social.voice.stop();
+                    social.chat_editing = false;
+                }
+                if was_chat || party_changed {
+                    social.draft.clear();
+                    social.redraw = true;
                 }
                 if let Some(notice) = notice {
                     social.message = Some(notice.to_owned());
@@ -301,6 +336,19 @@ fn update(
             }
         }
     }
+    if social.voice.active() {
+        let status = social.voice.status();
+        let can_talk = windows.single().is_ok_and(|window| window.focused)
+            && (*screen.get() == Screen::Playing
+                || (visible && !social.chat_editing && !social.editing));
+        let talking = can_talk && keys.pressed(KeyCode::KeyB);
+        let mut muted = social.muted.clone();
+        if let Some(state) = &social.state {
+            muted.extend(state.blocked.iter().cloned());
+        }
+        social.voice.update(talking, &muted);
+        social.redraw |= status != social.voice.status();
+    }
     if *screen.get() == Screen::CampaignQueue {
         social.queue_handoff = false;
     } else if social.queue_handoff
@@ -325,7 +373,8 @@ fn input(
     mut social: ResMut<Social>,
     context: Option<Res<PlayerContext>>,
     mut keys: MessageReader<KeyboardInput>,
-    mut labels: Query<&mut Text, With<HandleLabel>>,
+    mut labels: Query<&mut Text, (With<HandleLabel>, Without<ChatLabel>)>,
+    mut chat_labels: Query<&mut Text, (With<ChatLabel>, Without<HandleLabel>)>,
     buttons: Query<(Ref<Pressed>, &Control)>,
     identity: Option<Res<Identity>>,
     mut next: ResMut<NextState<Screen>>,
@@ -337,12 +386,25 @@ fn input(
     let clicked = buttons
         .iter()
         .find_map(|(pressed, control)| pressed.is_added().then(|| control.clone()));
-    let mut submitted = false;
+    let mut submitted = None;
     for key in keys.read().filter(|key| key.state == ButtonState::Pressed) {
         match key.key_code {
+            KeyCode::Escape if social.chat_editing => social.chat_editing = false,
+            KeyCode::Enter if social.chat_editing => submitted = Some(Control::SendChat),
+            KeyCode::Backspace if social.chat_editing => {
+                social.draft.pop();
+            }
+            _ if social.chat_editing => {
+                let remaining = 240_usize.saturating_sub(social.draft.chars().count());
+                if let Some(text) = &key.text {
+                    social
+                        .draft
+                        .extend(text.chars().filter(|ch| !ch.is_control()).take(remaining));
+                }
+            }
             KeyCode::Escape if social.editing => social.editing = false,
             KeyCode::Escape => next.set(Screen::Title),
-            KeyCode::Enter if social.editing => submitted = true,
+            KeyCode::Enter if social.editing => submitted = Some(Control::RequestFriend),
             KeyCode::Backspace if social.editing => {
                 social.handle.pop();
             }
@@ -357,12 +419,39 @@ fn input(
             _ => {}
         }
     }
-    let control = clicked.or_else(|| submitted.then_some(Control::RequestFriend));
+    let control = clicked.or(submitted);
     let mut action = None;
     match control {
         Some(Control::Back) => next.set(Screen::Title),
         Some(Control::Campaign) => next.set(Screen::CampaignQueue),
-        Some(Control::Edit) => social.editing = true,
+        Some(Control::Edit) => {
+            social.editing = true;
+            social.chat_editing = false;
+        }
+        Some(Control::EditChat) => {
+            social.chat_editing = true;
+            social.editing = false;
+        }
+        Some(Control::ToggleVoice) => {
+            if let Some(token) = identity.as_deref().and_then(Identity::token) {
+                social.voice.toggle(token);
+                social.redraw = true;
+            }
+        }
+        Some(Control::ToggleMute(tag)) => {
+            if !social.muted.remove(&tag) {
+                social.muted.insert(tag);
+            }
+            social.redraw = true;
+        }
+        Some(Control::SendChat) if !social.submitting && !social.draft.trim().is_empty() => {
+            if let Some(party) = social.state.as_ref().and_then(|state| state.party.as_ref()) {
+                action = Some(SocialAction::SendMessage {
+                    party_id: party.id.clone(),
+                    body: social.draft.trim().to_owned(),
+                });
+            }
+        }
         Some(Control::RequestFriend) if !social.handle.trim().is_empty() => {
             social.editing = false;
             action = Some(SocialAction::RequestFriend {
@@ -393,14 +482,19 @@ fn input(
             social.handle.clone()
         }));
     }
+    for mut label in &mut chat_labels {
+        label.set_if_neq(Text::new(chat_label(&social)));
+    }
     if let Some(action) = action
         && !social.submitting
         && let Some(token) = identity.as_deref().and_then(Identity::token)
     {
         social.message = None;
         social.submitting = true;
+        social.sent_chat = matches!(action, SocialAction::SendMessage { .. });
         social.notice_after_submit = match &action {
             SocialAction::Invite { .. } => Some("Party invite sent."),
+            SocialAction::ReportMessage { .. } => Some("Message reported."),
             SocialAction::CancelCheck { .. } => Some("Ready check cancelled."),
             _ => None,
         };
@@ -472,11 +566,117 @@ fn render(mut commands: Commands, mut social: ResMut<Social>, panels: Query<Enti
                                 .with_children(|party| party_view(party, &social, state));
                             columns
                                 .spawn(column(330.0))
-                                .with_children(|friends| friends_view(friends, &social, state));
+                                .with_children(|friends| { friends_view(friends, &social, state); if state.party.is_some() { chat_view(friends, &social, state); } });
                         });
                 },
             );
         });
+}
+
+fn chat_label(social: &Social) -> String {
+    if social.chat_editing {
+        format!("{} |", social.draft)
+    } else if social.draft.is_empty() {
+        "Message your party".into()
+    } else {
+        social.draft.clone()
+    }
+}
+
+fn chat_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialState) {
+    heading(panel, "Party chat", 24.0);
+    panel
+        .spawn(crate::hero_picker::list())
+        .with_children(|row| {
+            control(
+                row,
+                if social.voice.active() {
+                    "Leave voice"
+                } else {
+                    "Join voice"
+                },
+                Control::ToggleVoice,
+                false,
+            );
+            if let Some(status) = social.voice.status() {
+                text(row, status, style::MUTED);
+            }
+        });
+    let mut visible = state
+        .messages
+        .iter()
+        .filter(|message| !social.muted.contains(&message.sender.tag))
+        .rev()
+        .take(8)
+        .collect::<Vec<_>>();
+    if visible.is_empty() {
+        text(panel, "No messages yet.", style::MUTED);
+    }
+    visible.reverse();
+    for message in visible {
+        panel.spawn(column(0.0)).with_children(|entry| {
+            text(entry, &message.sender.handle, style::MINT);
+            text(entry, &message.body, style::CREAM);
+            if Some(&message.sender.tag) != social.viewer.as_ref() {
+                operation(
+                    entry,
+                    "Report message",
+                    SocialAction::ReportMessage { id: message.id },
+                    false,
+                );
+            }
+        });
+    }
+    panel
+        .spawn(crate::hero_picker::list())
+        .with_children(|row| {
+            row.spawn((
+                Button,
+                Control::EditChat,
+                control_node(),
+                BackgroundColor(style::SURFACE),
+            ))
+            .with_child((
+                ChatLabel,
+                Text::new(chat_label(social)),
+                style::text(15.0),
+                TextColor(style::MUTED),
+            ));
+            control(row, "Send", Control::SendChat, true);
+        });
+    let Some(party) = &state.party else {
+        return;
+    };
+    for member in &party.members {
+        let player = &member.player;
+        if Some(&player.tag) == social.viewer.as_ref() {
+            continue;
+        }
+        let blocked = state.blocked.contains(&player.tag);
+        friend_row(panel, player, |row, tag| {
+            if !blocked {
+                control(
+                    row,
+                    if social.muted.contains(&tag) {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    },
+                    Control::ToggleMute(tag.clone()),
+                    false,
+                );
+            }
+            operation(
+                row,
+                if blocked { "Unblock" } else { "Block chat" },
+                SocialAction::SetChatBlock {
+                    tag,
+                    blocked: !blocked,
+                },
+                false,
+            );
+        });
+    }
 }
 
 fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialState) {
@@ -619,6 +819,15 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
                     );
                 }
             } else if let Some(check) = &party.check {
+                text(
+                    row,
+                    if party.coop_check {
+                        "Co-op Bot Match"
+                    } else {
+                        "Campaign"
+                    },
+                    style::MUTED,
+                );
                 if me.is_some_and(|member| member.role > 0 && !member.ready) {
                     operation(
                         row,
@@ -639,7 +848,11 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
                 {
                     operation(
                         row,
-                        "Join queue",
+                        if party.coop_check {
+                            "Start Bot Match"
+                        } else {
+                            "Join queue"
+                        },
                         SocialAction::Launch {
                             check: check.clone(),
                         },
@@ -659,6 +872,7 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
             } else {
                 if leader {
                     operation(row, "Find Campaign match", SocialAction::StartCheck, true);
+                    operation(row, "Play Co-op Bot Match", SocialAction::StartCoop, false);
                 }
                 control(
                     row,

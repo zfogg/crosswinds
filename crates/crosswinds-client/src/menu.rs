@@ -331,11 +331,21 @@ fn show_menu(
                         .as_deref()
                         .is_some_and(crate::social::Social::in_party)
                     {
-                        actions.push((Action::Social, "", "Return to party".into()));
-                    } else {
+                        actions.push((Action::Social, "R", "Return to party".into()));
+                    } else if online
+                        .as_deref()
+                        .and_then(crate::net::Online::managed_match_id)
+                        .is_some()
+                    {
                         actions.push((Action::QueueAgain, "R", "Queue again".into()));
                     }
-                    actions.push((Action::Standings, "", "View match".into()));
+                    if online
+                        .as_deref()
+                        .and_then(crate::net::Online::managed_match_id)
+                        .is_some()
+                    {
+                        actions.push((Action::Standings, "", "View match".into()));
+                    }
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
@@ -633,7 +643,15 @@ fn menu_input(
             .as_ref()
             .is_some_and(|session| session.managed && session.round.is_some());
     if managed_result && matches!(action, Action::Rematch) {
-        action = Action::QueueAgain;
+        action = if online
+            .as_deref()
+            .and_then(crate::net::Online::managed_match_id)
+            .is_none()
+        {
+            Action::Social
+        } else {
+            Action::QueueAgain
+        };
     }
     if needs_leave_confirmation(
         *screen.get(),

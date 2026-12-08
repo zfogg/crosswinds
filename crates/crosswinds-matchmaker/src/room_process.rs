@@ -121,6 +121,17 @@ impl Rooms {
                             operation.finish("failed", Some("result.invalid"));
                             return Err("invalid managed Campaign result".into());
                         };
+                    if room.coop {
+                        operation.attribute("room.mode", "coop");
+                        let saved = storage::finish_coop(&service.pool, room.id).await;
+                        match &saved {
+                            Ok(true) => operation.finish("committed", None),
+                            Ok(false) => operation.finish("already_applied", None),
+                            Err(_) => operation.finish("failed", Some("db.result")),
+                        }
+                        saved?;
+                        return Ok(());
+                    }
                     operation.attribute(
                         "result.format",
                         if story.is_some() {
@@ -323,7 +334,7 @@ impl Rooms {
             .arg("--managed-room")
             .arg(&directory)
             .arg("--mode")
-            .arg(room.mode().name().to_ascii_lowercase())
+            .arg(if room.coop { "coop".into() } else { room.mode().name().to_ascii_lowercase() })
             .arg("--load-timeout")
             .arg("120")
             .spawn();

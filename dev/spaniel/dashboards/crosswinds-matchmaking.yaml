@@ -346,6 +346,26 @@ panels:
     settings: {}
     layout:
       x: 1
+      y: 7
+      w: 12
+      h: 1
+    position: 10
+  - title: Party voice relay outcomes
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS sessions,
+        quantile_cont(duration_ns / 1000000000.0, 0.95) AS p95_seconds
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'party.voice'
+      GROUP BY 1
+      ORDER BY sessions DESC
+    settings: {}
+    layout:
+      x: 1
       y: 6
       w: 12
       h: 1

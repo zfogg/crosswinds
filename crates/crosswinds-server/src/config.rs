@@ -35,7 +35,7 @@ pub struct Config {
 
 #[derive(Args, Debug, Default)]
 pub struct RoomOptions {
-    /// Ruleset for this room: campaign or arena.
+    /// Ruleset for this room: campaign, arena, or managed co-op.
     #[arg(long, default_value = "campaign", value_parser = parse_mode)]
     mode: RoomMode,
     /// Override the default map with gale-reach or the-bellring.
@@ -64,6 +64,12 @@ impl Config {
                 "Campaign requires Gale Reach and Arena requires The Bellring",
             ));
         }
+        if rules.mode == RoomMode::Coop && self.managed_room.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Co-op requires a matchmaker room",
+            ));
+        }
         Ok(rules)
     }
 }
@@ -72,7 +78,8 @@ fn parse_mode(value: &str) -> Result<RoomMode, &'static str> {
     match value {
         "campaign" => Ok(RoomMode::Campaign),
         "arena" => Ok(RoomMode::Arena),
-        _ => Err("expected campaign or arena"),
+        "coop" => Ok(RoomMode::Coop),
+        _ => Err("expected campaign, arena, or coop"),
     }
 }
 

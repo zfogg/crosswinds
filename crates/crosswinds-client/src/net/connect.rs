@@ -132,6 +132,13 @@ impl Online {
     }
 
     pub(crate) fn managed_match_id(&self) -> Option<&str> {
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|room| room.rules.mode == crosswinds_protocol::RoomMode::Coop)
+        {
+            return None;
+        }
         self.room_id.as_deref()
     }
 

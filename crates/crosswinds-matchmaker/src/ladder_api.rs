@@ -543,7 +543,7 @@ async fn match_result(
     if let Some(player) = participant {
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
-             WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned')",
+             WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned' AND NOT r.coop)",
         ).bind(id).bind(player).fetch_one(&mut *tx).await?;
         if pending {
             return Ok((

@@ -98,6 +98,10 @@ pub(super) async fn update(
         | SocialAction::DeclineInvite { .. } => "invitation",
         SocialAction::Claim { .. } | SocialAction::SwapWithBench { .. } => "role",
         SocialAction::StartCheck => "check",
+        SocialAction::StartCoop => "coop_check",
+        SocialAction::SendMessage { .. } => "chat_send",
+        SocialAction::ReportMessage { .. } => "chat_report",
+        SocialAction::SetChatBlock { .. } => "chat_block",
         SocialAction::Ready { .. } => "ready",
         SocialAction::CancelCheck { .. } => "cancel",
         SocialAction::Launch { .. } => "launch",
@@ -130,6 +134,9 @@ pub(super) async fn update(
             } else {
                 "ok"
             };
+            if matches!(action_name, "membership" | "invitation" | "chat_block") {
+                service.voice.membership_changed();
+            }
             finish(operation, started, action_name, outcome, None);
         }
         Err(social::Error::FriendLimit) => {
