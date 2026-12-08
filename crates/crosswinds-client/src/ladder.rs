@@ -116,6 +116,7 @@ pub(crate) struct ResultLabel;
 #[derive(Clone, Component)]
 enum Control {
     Open(Page),
+    Connections(matches::ConnectionMode),
     Edit,
     Search,
     Back,
@@ -395,6 +396,10 @@ fn controls(
         Option<Res<crate::view_transition::ViewTransition>>,
         Option<Res<PlayerContext>>,
     ),
+    (mut connection_tabs, mut connection_panes): (
+        Query<(&matches::ConnectionTab, &mut style::HoverMotion)>,
+        Query<(&matches::ConnectionPane, &mut Node)>,
+    ),
 ) {
     if transition.as_ref().is_some_and(|fade| fade.blocks_input())
         || context.is_some_and(|context| context.is_open())
@@ -433,6 +438,27 @@ fn controls(
     sync_search_modifiers(&mut modifiers, &keys);
     let identity = identity.as_deref();
     match action {
+        Some(Control::Connections(mode)) => {
+            let span = Operation::start("ladder.connections_tab");
+            span.attribute(
+                "mode",
+                match mode {
+                    matches::ConnectionMode::Campaign => "campaign",
+                    matches::ConnectionMode::Arena => "arena",
+                },
+            );
+            for (tab, mut motion) in &mut connection_tabs {
+                motion.select(tab.0 == mode);
+            }
+            for (pane, mut node) in &mut connection_panes {
+                node.display = if pane.0 == mode {
+                    Display::Flex
+                } else {
+                    Display::None
+                };
+            }
+            span.finish("shown", None);
+        }
         Some(Control::Edit) => ladder.editing = true,
         Some(Control::Search) => {
             let search = ladder.search.trim().to_owned();
@@ -870,7 +896,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
                 format!("{} wins · {} losses overall", profile.wins, profile.losses),
             );
         });
-    matches::relationship_cards(panel, &profile.relationships);
+    matches::relationship_cards(panel, profile);
     section_heading(panel, "Match history");
     if profile.matches.is_empty() {
         line(panel, "No Campaign matches yet.");

@@ -9,6 +9,18 @@ const HATERS: Color = Color::srgb(0.92, 0.48, 0.76);
 const BESTIES_PANEL: Color = Color::srgb(0.07, 0.15, 0.19);
 const HATERS_PANEL: Color = Color::srgb(0.19, 0.09, 0.19);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConnectionMode {
+    Campaign,
+    Arena,
+}
+
+#[derive(Component)]
+pub(super) struct ConnectionTab(pub ConnectionMode);
+
+#[derive(Component)]
+pub(super) struct ConnectionPane(pub ConnectionMode);
+
 fn columns() -> Node {
     Node {
         flex_wrap: FlexWrap::Wrap,
@@ -32,6 +44,7 @@ fn player_line(
     public_tag: Option<&str>,
     handle: &str,
     detail: String,
+    rank: Option<(usize, Color)>,
 ) {
     let mut row = panel.spawn(Node {
         align_items: AlignItems::Center,
@@ -51,6 +64,25 @@ fn player_line(
         ));
     }
     row.with_children(|row| {
+        if let Some((rank, color)) = rank {
+            row.spawn((
+                Node {
+                    width: Val::Px(23.0),
+                    height: Val::Px(23.0),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(color),
+            ))
+            .with_child((
+                Text::new(rank.to_string()),
+                style::heading(13.0),
+                TextColor(style::INK),
+            ));
+        }
         if let Some(tag) = public_tag {
             row.spawn(crate::player_avatar::PlayerAvatar::icon(tag, 30.0));
         }
@@ -75,23 +107,76 @@ fn player_line(
     });
 }
 
-pub(super) fn relationship_cards(panel: &mut ChildSpawnerCommands, relationships: &Relationships) {
+pub(super) fn relationship_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
     section_heading(panel, "Connections");
-    panel.spawn((
-        Text::new("Campaign and parties from the last 180 days. Recent play counts more."),
-        style::text(14.0),
-        TextColor(style::MUTED),
-    ));
+    panel
+        .spawn(crate::hero_picker::list())
+        .with_children(|tabs| {
+            for (mode, label) in [
+                (ConnectionMode::Campaign, "Campaign"),
+                (ConnectionMode::Arena, "Arena"),
+            ] {
+                let mut motion = style::HoverMotion::button(false);
+                motion.select(mode == ConnectionMode::Campaign);
+                tabs.spawn((
+                    Button,
+                    ConnectionTab(mode),
+                    Control::Connections(mode),
+                    motion,
+                    button_node(),
+                    BackgroundColor(style::SURFACE),
+                ))
+                .with_child((
+                    Text::new(label),
+                    style::heading(16.0),
+                    TextColor(style::CREAM),
+                ));
+            }
+        });
+    for (mode, hint, data) in [
+        (
+            ConnectionMode::Campaign,
+            "Campaign and parties from the last 180 days. Recent play counts more.",
+            Some(&profile.relationships),
+        ),
+        (
+            ConnectionMode::Arena,
+            if profile.arena_relationships.is_some() {
+                "Arena connections from the last 180 days. Recent play counts more."
+            } else {
+                "Arena practice and private rooms currently have no account rankings."
+            },
+            profile.arena_relationships.as_ref(),
+        ),
+    ] {
+        panel
+            .spawn((
+                ConnectionPane(mode),
+                Node {
+                    display: if mode == ConnectionMode::Campaign {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    ..default()
+                },
+            ))
+            .with_children(|pane| {
+                pane.spawn((Text::new(hint), style::text(14.0), TextColor(style::MUTED)));
+                connection_lists(pane, data);
+            });
+    }
+}
+
+fn connection_lists(panel: &mut ChildSpawnerCommands, relationships: Option<&Relationships>) {
+    let besties = relationships.map_or(&[][..], |data| data.besties.as_slice());
+    let haters = relationships.map_or(&[][..], |data| data.haters.as_slice());
     panel.spawn(columns()).with_children(|cards| {
         for (title, ink, surface, rows, besties) in [
-            (
-                "Besties",
-                BESTIES,
-                BESTIES_PANEL,
-                &relationships.besties,
-                true,
-            ),
-            ("Haters", HATERS, HATERS_PANEL, &relationships.haters, false),
+            ("Besties", BESTIES, BESTIES_PANEL, besties, true),
+            ("Haters", HATERS, HATERS_PANEL, haters, false),
         ] {
             cards
                 .spawn((column(), BackgroundColor(surface)))
@@ -99,7 +184,9 @@ pub(super) fn relationship_cards(panel: &mut ChildSpawnerCommands, relationships
                     card.spawn((Text::new(title), style::heading(21.0), TextColor(ink)));
                     if rows.is_empty() {
                         card.spawn((
-                            Text::new(if besties {
+                            Text::new(if relationships.is_none() {
+                                "No rankings available."
+                            } else if besties {
                                 "No shared assists or parties yet."
                             } else {
                                 "No recent opponents yet."
@@ -108,12 +195,13 @@ pub(super) fn relationship_cards(panel: &mut ChildSpawnerCommands, relationships
                             TextColor(style::MUTED),
                         ));
                     }
-                    for row in rows {
+                    for (index, row) in rows.iter().enumerate() {
                         player_line(
                             card,
                             Some(&row.public_tag),
                             &row.handle,
                             relationship_detail(row, besties),
+                            Some((index + 1, ink)),
                         );
                     }
                 });
@@ -197,7 +285,7 @@ pub(super) fn details(panel: &mut ChildSpawnerCommands, game: &PublicMatch, view
                         if viewer.is_some() && seat.player.as_deref() == viewer {
                             detail.insert_str(0, "You · ");
                         }
-                        player_line(card, seat.player.as_deref(), handle, detail);
+                        player_line(card, seat.player.as_deref(), handle, detail, None);
                     }
                 });
         }

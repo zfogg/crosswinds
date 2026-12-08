@@ -133,7 +133,7 @@ async function player() {
     metrics(record, [['Season rank', season.rank ?? 'Placing'], ['Score', season.score], ['Season win–loss', season.wins + '–' + season.losses]]);
   } else add(record, 'p', 'No standings for this season.');
   add(record, 'p', profile.wins + ' wins · ' + profile.losses + ' losses overall');
-  relationships(profile.relationships);
+  relationships(profile.relationships, profile.arena_relationships);
   add(root, 'h2', 'Match history');
   if (!profile.matches.length) { add(root, 'p', 'No published matches yet.'); return; }
   const list = add(root, 'ul', null, { class: 'match-list', role: 'list' });
@@ -148,11 +148,52 @@ async function player() {
   }
 }
 
-function relationships(data) {
+function relationships(campaign, arena) {
   const section = add(root, 'section', null, { 'aria-labelledby': 'connections-title' });
   add(section, 'h2', 'Connections', { id: 'connections-title' });
-  add(section, 'p', 'Campaign and parties from the last 180 days. Recent play counts more.', { class: 'muted' });
-  const columns = add(section, 'div', null, { class: 'paired-cards' });
+  const tablist = add(section, 'div', null, { class: 'connection-tabs', role: 'tablist', 'aria-label': 'Connection mode' });
+  const tabs = [];
+  const panes = [];
+  function select(index, focus = false) {
+    for (const [i, tab] of tabs.entries()) {
+      tab.setAttribute('aria-selected', String(i === index));
+      tab.tabIndex = i === index ? 0 : -1;
+      panes[i].hidden = i !== index;
+    }
+    if (focus) tabs[index].focus();
+  }
+  for (const [index, [label, data, hint]] of [
+    ['Campaign', campaign ?? {}, 'Campaign and parties from the last 180 days. Recent play counts more.'],
+    ['Arena', arena, arena ? 'Arena connections from the last 180 days. Recent play counts more.'
+      : 'Arena practice and private rooms currently have no account rankings.'],
+  ].entries()) {
+    const key = label.toLowerCase();
+    const tab = add(tablist, 'button', label, {
+      id: 'connections-tab-' + key, role: 'tab', type: 'button', 'aria-controls': 'connections-panel-' + key,
+    });
+    const pane = add(section, 'div', null, {
+      id: 'connections-panel-' + key, role: 'tabpanel', 'aria-labelledby': tab.id, tabindex: '0',
+    });
+    tabs.push(tab);
+    panes.push(pane);
+    add(pane, 'p', hint, { class: 'muted' });
+    connectionLists(pane, data);
+    tab.addEventListener('click', () => select(index));
+    tab.addEventListener('keydown', (event) => {
+      let next;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      select(next, true);
+    });
+  }
+  select(0);
+}
+
+function connectionLists(pane, data) {
+  const columns = add(pane, 'div', null, { class: 'paired-cards' });
   for (const [key, title, empty] of [
     ['besties', 'Besties', 'No shared assists or parties yet.'],
     ['haters', 'Haters', 'No recent opponents yet.'],
@@ -160,21 +201,22 @@ function relationships(data) {
     const card = add(columns, 'section', null, { class: 'data-card connections ' + key });
     add(card, 'h3', title);
     const rows = data?.[key] ?? [];
-    if (!rows.length) add(card, 'p', empty, { class: 'muted' });
+    if (!rows.length) add(card, 'p', data ? empty : 'No rankings available.', { class: 'muted' });
     const list = add(card, 'ul', null, { class: 'player-list', role: 'list' });
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const detail = key === 'besties'
         ? row.shared_assists + ' shared assists · ' + row.party_occasions + ' parties'
         : row.opposing_matches + ' matches against · ' + row.kills + ' kills / ' + row.deaths + ' deaths';
-      playerRow(list, row.public_tag, row.handle, detail);
+      playerRow(list, row.public_tag, row.handle, detail, index + 1);
     }
   }
 }
 
-function playerRow(list, tag, handle, detail) {
+function playerRow(list, tag, handle, detail, rank) {
   const row = add(list, 'li');
   const entry = tag ? link(row, null, playerPath(tag)) : add(row, 'div');
   entry.className = 'player-cell';
+  if (rank != null) add(entry, 'span', rank, { class: 'connection-rank', 'aria-label': 'Rank ' + rank });
   if (tag) avatar(entry, tag);
   const identity = add(entry, 'span');
   add(identity, 'strong', handle ?? 'Unclaimed player');

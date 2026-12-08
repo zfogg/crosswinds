@@ -131,6 +131,8 @@ pub struct PublicPlayer {
     pub recent: RecentCampaign,
     #[serde(default)]
     pub relationships: Relationships,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arena_relationships: Option<Relationships>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

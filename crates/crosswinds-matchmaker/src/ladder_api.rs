@@ -379,6 +379,7 @@ async fn player(
         wins,
         losses,
         relationships,
+        arena_relationships: None,
         recent: RecentCampaign {
             wins: recent_wins,
             losses: recent_losses,

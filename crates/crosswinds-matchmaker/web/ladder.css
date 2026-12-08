@@ -67,6 +67,13 @@ td:nth-child(2) { overflow-wrap: anywhere; }
 .connections.besties h3 { color: #57e0d9; }
 .connections.haters { background: #301730; }
 .connections.haters h3 { color: #eb7ac2; }
+.connection-tabs { display: flex; flex-wrap: wrap; gap: .45rem; margin-block: .6rem; }
+.connection-tabs button { background: var(--surface); color: var(--muted); }
+.connection-tabs button[aria-selected="true"] { background: var(--accent); color: var(--ground); }
+.connection-tabs button:hover { background: var(--ink); color: var(--ground); }
+.connection-rank { place-items: center; flex: 0 0 1.45rem; height: 1.45rem; border-radius: 50%; color: var(--ground); font-size: .8rem; font-weight: 800; }
+.besties .connection-rank { background: #57e0d9; }
+.haters .connection-rank { background: #eb7ac2; }
 .player-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .3rem; }
 .player-list .player-cell { gap: .6rem; padding: .45rem; border: 1px solid transparent; border-radius: .5rem; color: var(--ink); text-decoration: none; }
 .player-list a:hover, .player-list a:focus-visible { background: var(--card-hover); border-color: var(--rule); }
