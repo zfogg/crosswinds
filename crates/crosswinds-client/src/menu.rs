@@ -22,6 +22,7 @@ pub(crate) enum Screen {
     TitleSettings(SettingsTab),
     Heroes,
     CampaignQueue,
+    Leaderboard(bool),
     OnlineRoom,
     OnlineLoading,
     Playing,
@@ -109,6 +110,7 @@ enum Action {
     Resume,
     Rematch,
     QueueAgain,
+    Standings,
     Settings,
     ExitCrosswinds,
     CancelLeave,
@@ -122,6 +124,7 @@ impl Action {
             Self::JoinPrivate => Screen::OnlineRoom,
             Self::Online => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
+            Self::Standings => Screen::Leaderboard(screen == Screen::Results),
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -257,6 +260,7 @@ fn show_menu(
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
             actions.push((Action::Online, "C", "Campaign".into()));
+            actions.push((Action::Standings, "", "Leaderboard".into()));
             actions.push((Action::ArenaHeroes, "A", "Arena".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
@@ -315,6 +319,7 @@ fn show_menu(
             {
                 if online.as_ref().is_some_and(|session| session.managed) {
                     actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                    actions.push((Action::Standings, "", "View standings".into()));
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
@@ -332,6 +337,7 @@ fn show_menu(
             }
         }
         Screen::Playing
+        | Screen::Leaderboard(_)
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::OnlineLoading
@@ -437,6 +443,17 @@ fn draw_menu(
             ));
         }
         crate::debrief::draw(panel, game, round);
+        if actions
+            .iter()
+            .any(|(action, _, _)| matches!(action, Action::Standings))
+        {
+            panel.spawn((
+                crate::ladder::ResultLabel,
+                Text::new("Standings are updating…"),
+                style::text(15.0),
+                TextColor(style::MINT),
+            ));
+        }
     }
     if actions
         .iter()
@@ -775,6 +792,7 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::LoadFailed
         | Screen::TitleSettings(_)
         | Screen::MatchSettings(_)
+        | Screen::Leaderboard(_)
         | Screen::CampaignQueue
         | Screen::Debug(..)
         | Screen::OnlineRoom

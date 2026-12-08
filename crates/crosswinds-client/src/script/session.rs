@@ -175,6 +175,7 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
             Screen::TITLE_SETTINGS,
             Screen::Heroes,
             Screen::CampaignQueue,
+            Screen::Leaderboard(false),
         ],
         Screen::TitleSettings(_) => vec![
             Screen::Title,
@@ -204,10 +205,19 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
         ],
         Screen::Results => vec![
             Screen::Results,
+            Screen::Leaderboard(true),
             Screen::Heroes,
             Screen::Playing,
             Screen::CampaignQueue,
             Screen::Title,
+        ],
+        Screen::Leaderboard(result) => vec![
+            screen,
+            if result {
+                Screen::Results
+            } else {
+                Screen::Title
+            },
         ],
         Screen::Playing => vec![Screen::Playing],
         Screen::Debug(origin, _) => {

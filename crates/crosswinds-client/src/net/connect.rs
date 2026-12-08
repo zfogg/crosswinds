@@ -131,6 +131,10 @@ impl Online {
         self.status = status;
     }
 
+    pub(crate) fn rated_match_id(&self) -> Option<&str> {
+        self.room_id.as_deref()
+    }
+
     pub(crate) fn leave(&mut self) {
         self.room_id = None;
         self.connection_span = None;

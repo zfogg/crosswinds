@@ -1,0 +1,669 @@
+use std::{
+    sync::{Mutex, mpsc},
+    time::Duration,
+};
+
+use bevy::{
+    input::{ButtonState, keyboard::KeyboardInput},
+    prelude::*,
+    ui::Pressed,
+    ui_widgets::Button,
+};
+use crosswinds_protocol::campaign_result::{PublicMatch, PublicPlayer, StandingsPage};
+use serde::de::DeserializeOwned;
+
+use crate::{
+    campaign_api::matchmaker_endpoint, campaign_identity::Identity, hero_picker::ScrollPanel,
+    menu::Screen, net::Online, ui_style as style,
+};
+
+pub(crate) struct CampaignLadder;
+
+impl Plugin for CampaignLadder {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Ladder>()
+            .init_resource::<Published>()
+            .add_systems(OnEnter(Screen::Results), prepare_result)
+            .add_systems(OnEnter(Screen::Leaderboard(false)), open_top)
+            .add_systems(OnEnter(Screen::Leaderboard(true)), open_match)
+            .add_systems(OnExit(Screen::Leaderboard(false)), clear)
+            .add_systems(OnExit(Screen::Leaderboard(true)), clear)
+            .add_systems(
+                Update,
+                (controls, collect, render, update_search).chain().run_if(
+                    |screen: Res<State<Screen>>| matches!(screen.get(), Screen::Leaderboard(_)),
+                ),
+            )
+            .add_systems(
+                Update,
+                (poll_result, result_label)
+                    .chain()
+                    .run_if(in_state(Screen::Results)),
+            );
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Page {
+    Top {
+        offset: i64,
+        search: String,
+        around_me: bool,
+    },
+    Player(String),
+    Match(String),
+}
+
+enum Payload {
+    Standings(StandingsPage),
+    Player(PublicPlayer),
+    Match(PublicMatch),
+    Pending,
+    Missing,
+}
+
+type Reply = Result<Payload, String>;
+type Fetch = Mutex<mpsc::Receiver<Reply>>;
+
+#[derive(Resource, Default)]
+struct Ladder {
+    page: Option<Page>,
+    history: Vec<Page>,
+    request: Option<Fetch>,
+    payload: Option<Reply>,
+    search: String,
+    editing: bool,
+    redraw: bool,
+    match_request_after: f64,
+}
+
+#[derive(Resource, Default)]
+struct Published {
+    id: Option<String>,
+    request: Option<Fetch>,
+    payload: Option<Reply>,
+    next: f64,
+}
+
+#[derive(Component)]
+struct LadderPanel;
+
+#[derive(Component)]
+struct SearchLabel;
+
+#[derive(Component)]
+pub(crate) struct ResultLabel;
+
+#[derive(Clone, Component)]
+enum Control {
+    Open(Page),
+    Edit,
+    Search,
+    Back,
+}
+
+fn fetch(page: &Page, identity: Option<&Identity>) -> Fetch {
+    let page = page.clone();
+    let token = identity.and_then(Identity::token).map(str::to_owned);
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(request(page, token.as_deref()));
+    });
+    Mutex::new(receiver)
+}
+
+fn request(page: Page, token: Option<&str>) -> Reply {
+    let endpoint = matchmaker_endpoint()?.ok_or("Campaign matchmaking is not configured.")?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let (path, authorize) = match &page {
+        Page::Top {
+            offset,
+            search,
+            around_me,
+        } => (
+            format!(
+                "/v1/standings?offset={offset}&around_me={around_me}&search={}",
+                encode_query(search),
+            ),
+            *around_me,
+        ),
+        Page::Player(tag) => (format!("/v1/players/{tag}"), false),
+        Page::Match(id) => (format!("/v1/matches/{id}"), true),
+    };
+    let mut request = agent.get(format!("{endpoint}{path}"));
+    if authorize && let Some(token) = token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = request
+        .call()
+        .map_err(|_| "Could not reach the Campaign matchmaker.")?;
+    match response.status().as_u16() {
+        200 => match page {
+            Page::Top { .. } => read_json(response).map(Payload::Standings),
+            Page::Player(_) => read_json(response).map(Payload::Player),
+            Page::Match(_) => read_json(response).map(Payload::Match),
+        },
+        202 => Ok(Payload::Pending),
+        404 => Ok(Payload::Missing),
+        401 => Err("Sign in to view standings around your rank.".into()),
+        _ => Err("Could not load Campaign standings.".into()),
+    }
+}
+
+fn read_json<T: DeserializeOwned>(
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<T, String> {
+    response
+        .body_mut()
+        .read_json()
+        .map_err(|_| "The matchmaker response was invalid.".into())
+}
+
+fn encode_query(text: &str) -> String {
+    let mut output = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            output.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(output, "%{byte:02X}");
+        }
+    }
+    output
+}
+
+fn receive(request: &mut Option<Fetch>) -> Option<Reply> {
+    let result = match request
+        .as_mut()?
+        .get_mut()
+        .expect("ladder receiver")
+        .try_recv()
+    {
+        Ok(reply) => reply,
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err("The Campaign request stopped.".into()),
+    };
+    *request = None;
+    Some(result)
+}
+
+fn top() -> Page {
+    Page::Top {
+        offset: 0,
+        search: String::new(),
+        around_me: false,
+    }
+}
+
+impl Ladder {
+    fn show(&mut self, page: Page, identity: Option<&Identity>) {
+        self.request = Some(fetch(&page, identity));
+        self.page = Some(page);
+        self.payload = None;
+        self.editing = false;
+        self.redraw = true;
+    }
+}
+
+fn open_top(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>) {
+    *ladder = Ladder::default();
+    ladder.show(top(), identity.as_deref());
+}
+
+fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<Res<Identity>>) {
+    *ladder = Ladder::default();
+    let page = online
+        .rated_match_id()
+        .map_or_else(top, |id| Page::Match(id.to_owned()));
+    ladder.show(page, identity.as_deref());
+}
+
+fn clear(mut commands: Commands, panels: Query<Entity, With<LadderPanel>>) {
+    for entity in &panels {
+        commands.entity(entity).despawn();
+    }
+}
+
+fn collect(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>, time: Res<Time<Real>>) {
+    let now = time.elapsed_secs_f64();
+    if let Some(reply) = receive(&mut ladder.request) {
+        ladder.payload = Some(reply);
+        ladder.match_request_after = now + 2.0;
+        ladder.redraw = true;
+    } else if ladder.request.is_none()
+        && now >= ladder.match_request_after
+        && matches!(&ladder.payload, Some(Ok(Payload::Pending)))
+        && let Some(page) = &ladder.page
+    {
+        ladder.request = Some(fetch(page, identity.as_deref()));
+    }
+}
+
+fn controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut events: MessageReader<KeyboardInput>,
+    buttons: Query<(&Control, &Pressed), Added<Pressed>>,
+    mut ladder: ResMut<Ladder>,
+    identity: Option<Res<Identity>>,
+    screen: Res<State<Screen>>,
+    mut next: ResMut<NextState<Screen>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
+) {
+    if transition.as_ref().is_some_and(|fade| fade.blocks_input()) {
+        events.clear();
+        return;
+    }
+    let action = buttons
+        .iter()
+        .next()
+        .map(|(control, _)| control.clone())
+        .or_else(|| keys.just_pressed(KeyCode::Escape).then_some(Control::Back))
+        .or_else(|| {
+            (ladder.editing && keys.just_pressed(KeyCode::Enter)).then_some(Control::Search)
+        });
+    for event in events
+        .read()
+        .filter(|event| event.state == ButtonState::Pressed)
+    {
+        if ladder.editing {
+            if event.key_code == KeyCode::Backspace {
+                ladder.search.pop();
+            } else if let Some(text) = &event.text {
+                let room = 64_usize.saturating_sub(ladder.search.chars().count());
+                ladder
+                    .search
+                    .extend(text.chars().filter(|c| !c.is_control()).take(room));
+            }
+        }
+    }
+    let identity = identity.as_deref();
+    match action {
+        Some(Control::Edit) => ladder.editing = true,
+        Some(Control::Search) => {
+            let search = ladder.search.trim().to_owned();
+            ladder.show(
+                Page::Top {
+                    offset: 0,
+                    search,
+                    around_me: false,
+                },
+                identity,
+            );
+        }
+        Some(Control::Open(page)) => {
+            if matches!(&page, Page::Player(_) | Page::Match(_))
+                && let Some(previous) = ladder.page.clone()
+            {
+                ladder.history.push(previous);
+            }
+            ladder.show(page, identity);
+        }
+        Some(Control::Back) => {
+            if let Some(previous) = ladder.history.pop() {
+                ladder.show(previous, identity);
+            } else {
+                next.set(if *screen.get() == Screen::Leaderboard(true) {
+                    Screen::Results
+                } else {
+                    Screen::Title
+                });
+            }
+        }
+        None => {}
+    }
+}
+
+fn update_search(ladder: Res<Ladder>, mut labels: Query<&mut Text, With<SearchLabel>>) {
+    for mut label in &mut labels {
+        let text = if ladder.search.is_empty() {
+            "Display name or full handle"
+        } else {
+            &ladder.search
+        };
+        let caret = if ladder.editing { " |" } else { "" };
+        label.set_if_neq(Text::new(format!("{text}{caret}")));
+    }
+}
+
+fn render(
+    mut commands: Commands,
+    mut ladder: ResMut<Ladder>,
+    panels: Query<Entity, With<LadderPanel>>,
+    identity: Option<Res<Identity>>,
+) {
+    if !std::mem::take(&mut ladder.redraw) {
+        return;
+    }
+    clear(commands.reborrow(), panels);
+    let label = match &ladder.payload {
+        Some(Ok(Payload::Player(player))) => player.handle.as_str(),
+        Some(Ok(Payload::Match(game))) => {
+            if matches!(game.summary.winner, crosswinds_protocol::Team::Tide) {
+                "Tide won"
+            } else {
+                "Gale won"
+            }
+        }
+        _ if matches!(&ladder.page, Some(Page::Match(_))) => "Campaign result",
+        _ => "Campaign leaderboard",
+    };
+    commands
+        .spawn((
+            LadderPanel,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                padding: UiRect::all(Val::Px(26.0)),
+                ..default()
+            },
+            BackgroundColor(style::INK),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                ScrollPanel,
+                Node {
+                    width: Val::Percent(100.0),
+                    max_width: Val::Px(920.0),
+                    flex_direction: FlexDirection::Column,
+                    overflow: Overflow::scroll_y(),
+                    row_gap: Val::Px(9.0),
+                    ..default()
+                },
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Text::new(label),
+                    style::heading(38.0),
+                    TextColor(style::CREAM),
+                ));
+                panel
+                    .spawn(crate::hero_picker::list())
+                    .with_children(|row| {
+                        button(row, Control::Back, "Back");
+                        button(row, Control::Open(top()), "Top");
+                        if identity.as_deref().and_then(Identity::token).is_some() {
+                            button(
+                                row,
+                                Control::Open(Page::Top {
+                                    offset: 0,
+                                    search: String::new(),
+                                    around_me: true,
+                                }),
+                                "Around me",
+                            );
+                        }
+                        row.spawn((
+                            Button,
+                            Control::Edit,
+                            button_node(),
+                            BackgroundColor(style::SURFACE),
+                        ))
+                        .with_child((
+                            SearchLabel,
+                            Text::default(),
+                            style::text(16.0),
+                            TextColor(style::MUTED),
+                        ));
+                        button(row, Control::Search, "Search");
+                    });
+                match &ladder.payload {
+                    Some(Ok(Payload::Standings(page))) => {
+                        let (year, quarter) = (page.season / 10, page.season % 10);
+                        line(panel, format!("{year} · Season {quarter}"));
+                        if page.rows.is_empty() {
+                            line(panel, "No standings match this view.");
+                        }
+                        for row in &page.rows {
+                            button(
+                                panel,
+                                Control::Open(Page::Player(row.public_tag.clone())),
+                                &standing(row, page.placement_matches),
+                            );
+                        }
+                        let search = match &ladder.page {
+                            Some(Page::Top { search, .. }) => search.clone(),
+                            _ => String::new(),
+                        };
+                        if page.offset > 0 {
+                            button(
+                                panel,
+                                Control::Open(Page::Top {
+                                    offset: (page.offset - 25).max(0),
+                                    search: search.clone(),
+                                    around_me: false,
+                                }),
+                                "Previous page",
+                            );
+                        }
+                        if page.has_more {
+                            button(
+                                panel,
+                                Control::Open(Page::Top {
+                                    offset: page.offset + 25,
+                                    search,
+                                    around_me: false,
+                                }),
+                                "Next page",
+                            );
+                        }
+                    }
+                    Some(Ok(Payload::Player(profile))) => {
+                        if let Some(row) = &profile.standing {
+                            line(panel, standing(row, 10));
+                        }
+                        line(
+                            panel,
+                            format!(
+                                "{} wins · {} losses across Campaign",
+                                profile.wins, profile.losses
+                            ),
+                        );
+                        line(panel, "Recent matches");
+                        for game in &profile.matches {
+                            button(
+                                panel,
+                                Control::Open(Page::Match(game.match_id.clone())),
+                                &format!("{:?} won · {}", game.winner, game.recorded_at),
+                            );
+                        }
+                    }
+                    Some(Ok(Payload::Match(game))) => {
+                        line(panel, "Bridge Stories");
+                        for text in bridge_lines(game) {
+                            line(panel, text);
+                        }
+                        line(panel, "Score changes");
+                        for seat in &game.seats {
+                            let delta = seat
+                                .score_after
+                                .zip(seat.score_before)
+                                .map(|(after, before)| format!("{:+}", after - before))
+                                .unwrap_or_else(|| "—".into());
+                            line(
+                                panel,
+                                format!(
+                                    "{:?} · {} · {delta}",
+                                    seat.team,
+                                    seat.handle.as_deref().unwrap_or("Unclaimed player")
+                                ),
+                            );
+                        }
+                    }
+                    Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
+                    Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
+                    Some(Err(error)) => line(panel, error.as_str()),
+                    None => line(panel, "Loading…"),
+                }
+            });
+        });
+}
+
+fn standing(row: &crosswinds_protocol::campaign_result::Standing, threshold: i32) -> String {
+    let rank = row.rank.map_or_else(
+        || format!("Placing {}/{threshold}", row.wins + row.losses),
+        |rank| format!("#{rank}"),
+    );
+    format!(
+        "{rank}   {}   ·   {} score   ·   {}–{}",
+        row.handle, row.score, row.wins, row.losses
+    )
+}
+
+fn line(panel: &mut ChildSpawnerCommands, text: impl Into<String>) {
+    panel.spawn((Text::new(text), style::text(17.0), TextColor(style::CREAM)));
+}
+
+fn button_node() -> Node {
+    Node {
+        padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
+        border_radius: BorderRadius::all(Val::Px(6.0)),
+        ..default()
+    }
+}
+
+fn button(panel: &mut ChildSpawnerCommands, control: Control, text: &str) {
+    panel
+        .spawn((
+            Button,
+            control,
+            button_node(),
+            BackgroundColor(style::SURFACE),
+        ))
+        .with_child((Text::new(text), style::text(16.0), TextColor(style::CREAM)));
+}
+
+fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>) {
+    let id = online.as_deref().and_then(Online::rated_match_id);
+    if published.id.as_deref() != id {
+        *published = Published {
+            id: id.map(str::to_owned),
+            ..default()
+        };
+    }
+}
+
+fn poll_result(
+    mut published: ResMut<Published>,
+    identity: Option<Res<Identity>>,
+    time: Res<Time<Real>>,
+) {
+    let now = time.elapsed_secs_f64();
+    if let Some(reply) = receive(&mut published.request) {
+        published.payload = Some(reply);
+        published.next = now + 2.0;
+    }
+    if published.request.is_none()
+        && now >= published.next
+        && matches!(&published.payload, None | Some(Ok(Payload::Pending)))
+        && let Some(id) = &published.id
+    {
+        published.request = Some(fetch(&Page::Match(id.clone()), identity.as_deref()));
+    }
+}
+
+fn result_label(
+    published: Res<Published>,
+    identity: Option<Res<Identity>>,
+    mut labels: Query<&mut Text, With<ResultLabel>>,
+) {
+    let text = match &published.payload {
+        Some(Ok(Payload::Match(game))) => {
+            let profile = identity.as_deref().and_then(Identity::profile);
+            let delta = profile
+                .and_then(|profile| {
+                    game.seats
+                        .iter()
+                        .find(|seat| seat.player.as_deref() == Some(profile.public_tag.as_str()))
+                })
+                .and_then(|seat| seat.score_after.zip(seat.score_before))
+                .map_or_else(
+                    || "Campaign result published".into(),
+                    |(after, before)| format!("Campaign score {:+} · {after}", after - before),
+                );
+            let lead = bridge_lines(game)
+                .into_iter()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{delta}\n{lead}")
+        }
+        Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
+        _ => "Standings are updating…".into(),
+    };
+    for mut label in &mut labels {
+        label.set_if_neq(Text::new(text.clone()));
+    }
+}
+
+fn bridge_lines(game: &PublicMatch) -> Vec<String> {
+    let Some(story) = &game.bridge_story else {
+        return vec!["Bridge details are unavailable.".into()];
+    };
+    if story.is_empty() {
+        return vec!["The bridge stayed closed.".into()];
+    }
+    let clock = |tick| {
+        let seconds = tick / u64::from(crosswinds_sim::MATCH_TICK_HZ);
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    };
+    let mut lines = Vec::new();
+    for opening in story {
+        lines.push(format!(
+            "{} · {:?} opened the bridge",
+            clock(opening.opened),
+            opening.team
+        ));
+        let mut events = Vec::new();
+        for (index, crossing) in opening.crossings.iter().enumerate() {
+            let action = if index == 0 {
+                "crossed first"
+            } else {
+                "completed its first crossing"
+            };
+            let timing = if opening.closed.is_some_and(|closed| crossing.tick >= closed) {
+                " after closing"
+            } else {
+                ""
+            };
+            events.push((
+                crossing.tick,
+                i32::from(crossing.ordinal),
+                format!("{:?} {action}{timing}", crossing.team),
+            ));
+        }
+        for tower in &opening.towers {
+            events.push((
+                tower.tick,
+                i32::from(tower.ordinal),
+                format!(
+                    "{:?} lost its {} {} tower",
+                    tower.team, tower.lane, tower.line
+                ),
+            ));
+        }
+        if let Some(closed) = opening.closed {
+            events.push((
+                closed,
+                opening.closed_ordinal.map_or(-1, i32::from),
+                "The bridge closed".into(),
+            ));
+        }
+        events.sort_unstable_by_key(|event| (event.0, event.1));
+        lines.extend(
+            events
+                .into_iter()
+                .map(|(tick, _, text)| format!("{} · {text}", clock(tick))),
+        );
+        if opening.crossings.is_empty() {
+            lines.push("Neither team completed a crossing.".into());
+        }
+    }
+    lines
+}

@@ -30,6 +30,7 @@ mod hero_picker;
 mod hud;
 mod hud_input;
 mod impacts;
+mod ladder;
 mod loading;
 mod menu;
 mod minimap;
@@ -221,7 +222,11 @@ fn run() -> Result<AppExit, clap::Error> {
         team_hud::TeamHud,
         practice::Practice,
     ))
-    .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
+    .add_plugins((
+        campaign_queue::CampaignQueueMenu,
+        ladder::CampaignLadder,
+        ui_style::InterfaceStyle,
+    ))
     .add_plugins(ui::arena_hud::ArenaHud)
     .add_plugins(frame_pacing::FramePacing)
     .add_plugins((screenshots, recordings))
@@ -903,6 +908,7 @@ fn present_camera(
         | Screen::Title
         | Screen::TitleSettings(_)
         | Screen::Debug(menu::DebugOrigin::Title, _)
+        | Screen::Leaderboard(_)
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {
