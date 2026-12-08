@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_teams};
 use uuid::Uuid;
 
-use crate::ratings::{self, MATCH_SIZE, RoleRating};
+use crate::{
+    ratings::{self, MATCH_SIZE, RoleRating},
+    teammates::{History, TeamEffect},
+};
 
 const ROLE_SHORTLIST: usize = 4;
 
@@ -61,14 +64,19 @@ pub struct Pairing {
 /// Try the oldest ticket first. Move on when its party, skill window or regions
 /// cannot produce a match, so a single incompatible ticket cannot stop the queue.
 pub fn find(tickets: &[Ticket], now: i64) -> Option<Pairing> {
-    find_match(tickets, now, true)
+    find_with_history(tickets, now, &History::default())
+}
+
+pub fn find_with_history(tickets: &[Ticket], now: i64, history: &History) -> Option<Pairing> {
+    find_match(tickets, now, Some(history))
 }
 
 pub fn find_overall(tickets: &[Ticket], now: i64) -> Option<Pairing> {
-    find_match(tickets, now, false)
+    find_match(tickets, now, None)
 }
 
-fn find_match(tickets: &[Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
+fn find_match(tickets: &[Ticket], now: i64, history: Option<&History>) -> Option<Pairing> {
+    let role_aware = history.is_some();
     let mut ordered: Vec<_> = tickets
         .iter()
         .filter(|ticket| (1..=TEAM_SIZE).contains(&ticket.players.len()))
@@ -89,7 +97,7 @@ fn find_match(tickets: &[Ticket], now: i64, role_aware: bool) -> Option<Pairing>
         nearby.truncate(20);
         let mut search = CohortSearch {
             now,
-            role_aware,
+            history,
             examined: 0,
             visits: 0,
             best: None,
@@ -102,15 +110,15 @@ fn find_match(tickets: &[Ticket], now: i64, role_aware: bool) -> Option<Pairing>
     None
 }
 
-struct CohortSearch {
+struct CohortSearch<'a> {
     now: i64,
-    role_aware: bool,
+    history: Option<&'a History>,
     examined: usize,
     visits: usize,
     best: Option<Pairing>,
 }
 
-impl CohortSearch {
+impl CohortSearch<'_> {
     fn visit<'a>(&mut self, remaining: &[&'a Ticket], cohort: &mut Vec<&'a Ticket>, count: usize) {
         self.visits += 1;
         if self.examined >= 64 || self.visits >= 4096 {
@@ -118,7 +126,7 @@ impl CohortSearch {
         }
         if count == MATCH_SIZE {
             self.examined += 1;
-            if let Some(candidate) = balance(cohort, self.now, self.role_aware)
+            if let Some(candidate) = balance(cohort, self.now, self.history)
                 && self
                     .best
                     .as_ref()
@@ -330,7 +338,8 @@ fn role_score<'a>(seats: [&'a Candidate<'a>; TEAM_SIZE]) -> Roles<'a> {
     }
 }
 
-fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
+fn balance(tickets: &[&Ticket], now: i64, history: Option<&History>) -> Option<Pairing> {
+    let role_aware = history.is_some();
     let (region, max_ping_ms) = compatible_region(tickets)?;
     let candidates: Vec<Vec<_>> = tickets
         .iter()
@@ -350,7 +359,8 @@ fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
             .any(|seat| seat.player.role_ratings.iter().any(Option::is_some));
     let mut best: Option<Pairing> = None;
     for mask in 0..(1 << (tickets.len() - 1)) {
-        let mut teams = [Vec::with_capacity(TEAM_SIZE), Vec::with_capacity(TEAM_SIZE)];
+        let mut teams: [Vec<&Candidate<'_>>; 2] =
+            std::array::from_fn(|_| Vec::with_capacity(TEAM_SIZE));
         let mut party_sizes = [[0i32; TEAM_SIZE + 1]; 2];
         for (index, ticket) in tickets.iter().enumerate() {
             // Keep the oldest ticket on Tide since swapping teams is the same split.
@@ -365,6 +375,11 @@ fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
         if teams[0].len() != TEAM_SIZE || teams[1].len() != TEAM_SIZE {
             continue;
         }
+        let effects = teams.each_ref().map(|team| {
+            history.map_or(TeamEffect::default(), |history| {
+                history.team(std::array::from_fn(|i| team[i].player.id))
+            })
+        });
         let tide_choices = roles(&teams[0], shortlist);
         let gale_choices = roles(&teams[1], shortlist);
         let premade_gap: i32 = (2..=TEAM_SIZE)
@@ -374,7 +389,7 @@ fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
         for tide in tide_choices {
             let tide_ratings = tide.ratings();
             for gale in &gale_choices {
-                let (tide_win_odds, mirrored_gaps) = quality(&tide_ratings, &gale.ratings());
+                let (tide_win_odds, mirrored_gaps) = quality(tide_ratings, gale.ratings(), effects);
                 let score = (tide_win_odds - 0.5).abs() * 95.0
                     + mirrored_gaps * 0.35
                     + fixed_cost
@@ -406,8 +421,16 @@ fn balance(tickets: &[&Ticket], now: i64, role_aware: bool) -> Option<Pairing> {
     best
 }
 
-fn quality(tide: &[WengLinRating], gale: &[WengLinRating]) -> (f64, f64) {
-    let (odds, _) = expected_score_two_teams(tide, gale, &WengLinConfig::default());
+fn quality(
+    tide: [WengLinRating; TEAM_SIZE],
+    gale: [WengLinRating; TEAM_SIZE],
+    effects: [TeamEffect; 2],
+) -> (f64, f64) {
+    let (odds, _) = expected_score_two_teams(
+        &effects[0].adjust(tide),
+        &effects[1].adjust(gale),
+        &WengLinConfig::default(),
+    );
     let mirrored_gaps = tide
         .iter()
         .zip(gale)
@@ -416,15 +439,73 @@ fn quality(tide: &[WengLinRating], gale: &[WengLinRating]) -> (f64, f64) {
     (odds, mirrored_gaps)
 }
 
-/// Evaluate either policy's assignment using the same role ratings.
 pub fn role_quality(pair: &Pairing, tickets: &[Ticket]) -> (f64, f64) {
+    quality_with_history(pair, tickets, &History::default())
+}
+
+/// Evaluate either policy's assignment using the same roles and teammate history.
+pub fn quality_with_history(pair: &Pairing, tickets: &[Ticket], history: &History) -> (f64, f64) {
     let players: BTreeMap<_, _> = tickets
         .iter()
         .flat_map(|ticket| &ticket.players)
         .map(|player| (player.id, player))
         .collect();
-    let inputs = std::array::from_fn::<_, MATCH_SIZE, _>(|i| {
-        players[&pair.seats[i]].rating_for(i % TEAM_SIZE, true)
+    let ids = [
+        std::array::from_fn(|i| pair.seats[i]),
+        std::array::from_fn(|i| pair.seats[TEAM_SIZE + i]),
+    ];
+    let [tide, gale] =
+        ids.map(|team| std::array::from_fn(|i| players[&team[i]].rating_for(i, true)));
+    quality(tide, gale, ids.map(|team| history.team(team)))
+}
+
+pub fn history_gap(pair: &Pairing, history: &History) -> f64 {
+    let [tide, gale] = [0, TEAM_SIZE].map(|first| {
+        history
+            .team(std::array::from_fn(|i| pair.seats[first + i]))
+            .bonus
     });
-    quality(&inputs[..TEAM_SIZE], &inputs[TEAM_SIZE..])
+    (tide - gale).abs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learned_teammates_change_how_solo_tickets_are_split() {
+        let tickets: Vec<_> = (0..MATCH_SIZE)
+            .map(|i| Ticket {
+                id: Uuid::from_u128(100 + i as u128),
+                queued_at: 0,
+                players: vec![Player {
+                    id: Uuid::from_u128(1 + i as u128),
+                    rating: 25.0,
+                    uncertainty: 25.0 / 3.0,
+                    role_ratings: [None; TEAM_SIZE],
+                    entry: QueueEntry {
+                        primary: Some((i % TEAM_SIZE + 1) as u8),
+                        max_ping_ms: 90,
+                        region_ping_ms: BTreeMap::from([("near".into(), 30)]),
+                        ..QueueEntry::default()
+                    },
+                }],
+            })
+            .collect();
+        let baseline = find(&tickets, 0).unwrap();
+        let recurring = baseline.seats[..TEAM_SIZE].try_into().unwrap();
+        let mut history = History::default();
+        for _ in 0..30 {
+            history.observe(recurring, 0.4);
+        }
+        let (baseline_odds, baseline_gap) = quality_with_history(&baseline, &tickets, &history);
+        assert!(baseline_odds > 0.6);
+
+        let balanced = find_with_history(&tickets, 0, &history).unwrap();
+        let (balanced_odds, balanced_gap) = quality_with_history(&balanced, &tickets, &history);
+        assert_ne!(baseline.seats, balanced.seats);
+        assert!((balanced_odds - 0.5).abs() < (baseline_odds - 0.5).abs());
+        assert_eq!(balanced.primary_roles, MATCH_SIZE);
+        assert_eq!(balanced_gap, baseline_gap);
+    }
 }

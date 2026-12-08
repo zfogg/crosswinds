@@ -37,9 +37,11 @@ For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database
 
 The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates each player's hidden overall rating and assigned-role rating in the same transaction. The matchmaker uses assigned-role ratings for team win odds and opposing-role skill gaps. An unfamiliar role inherits the player's overall rating with higher uncertainty. With more games in that role, its own history has more influence.
 
-At startup after migration, the matchmaker replays existing results in chronological order using the recorded team and role seat order. It preserves live overall ratings and logs both models' pre-match Brier scores (mean squared probability error) if there was history to replay. Lower scores indicate better historical predictions. This measures predictions for games already played.
+The matchmaker also learns shared performance for pairs and recurring five-player lineups using the player IDs on each team. This applies to all Campaign teammates, including players who queued solo. The shared adjustment applies only when those players are on the same candidate team, and individual rating updates have less weight when players repeatedly play alongside the same teammates.
 
-The default `--pairing-mode role` reserves role-aware matches. Use `--pairing-mode shadow` (or `CROSSWINDS_PAIRING_MODE=shadow`) to reserve matches using overall ratings while evaluating both policies against the same queue snapshot. The matchmaking dashboard shows candidate availability, role skill gaps, predicted win odds, preference fulfillment, and elapsed wait for each policy. Use `overall` to run the overall-rating policy alone. All modes keep collecting role history.
+At startup after migration, the matchmaker replays existing results in chronological order using the recorded team and role seat order to rebuild role and teammate history. It preserves live overall ratings and logs both models' pre-match Brier scores (mean squared probability error) if there was history to replay. Lower scores indicate better historical predictions. This measures predictions for games already played.
+
+The default `--pairing-mode role` reserves role-aware matches. Use `--pairing-mode shadow` (or `CROSSWINDS_PAIRING_MODE=shadow`) to reserve matches using overall ratings while evaluating both policies against the same queue snapshot. The matchmaking dashboard shows candidate availability, role skill gaps, teammate rating gaps, predicted win odds, preference fulfillment, and elapsed wait for each policy. Use `overall` to run the overall-rating policy alone. All modes keep collecting role history.
 
 ## Campaign accounts
 

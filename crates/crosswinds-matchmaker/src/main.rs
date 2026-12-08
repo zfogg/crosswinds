@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
+use crosswinds_matchmaker::{accounts, auth_api, pairing, storage, teammates::History};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use gotel::{
     metrics::WindowGauge,
@@ -182,10 +182,11 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                     let overall_brier = report.overall_squared_error / count;
                     let role_brier = report.role_squared_error / count;
                     backfill.attribute("rating.matches", report.matches as i64);
+                    backfill.attribute("rating.teammate_groups", report.teammate_groups as i64);
                     backfill.attribute("rating.overall_brier", overall_brier);
-                    backfill.attribute("rating.role_brier", role_brier);
+                    backfill.attribute("rating.role_teammate_brier", role_brier);
                     let message = format!(
-                        "Replayed {} Campaign results for role ratings (overall Brier {:.4}, role Brier {:.4})",
+                        "Replayed {} Campaign results for role and teammate ratings (overall Brier {:.4}, role and teammate Brier {:.4})",
                         report.matches, overall_brier, role_brier
                     );
                     eprintln!("{message}");
@@ -200,8 +201,10 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                         record.set_timestamp(std::time::SystemTime::now());
                         record.set_body(message.into());
                         record.add_attribute("rating.matches", report.matches as i64);
+                        record
+                            .add_attribute("rating.teammate_groups", report.teammate_groups as i64);
                         record.add_attribute("rating.overall_brier", overall_brier);
-                        record.add_attribute("rating.role_brier", role_brier);
+                        record.add_attribute("rating.role_teammate_brier", role_brier);
                         record.set_trace_context(
                             trace.trace_id(),
                             trace.span_id(),
@@ -656,10 +659,11 @@ fn compare_pairing(
     tickets: &[pairing::Ticket],
     now: i64,
     mode: PairingMode,
+    history: &History,
     role_gap: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
 ) -> Option<pairing::Pairing> {
     if matches!(mode, PairingMode::Role) {
-        return pairing::find(tickets, now);
+        return pairing::find_with_history(tickets, now, history);
     }
     let overall = pairing::find_overall(tickets, now);
     if matches!(mode, PairingMode::Shadow)
@@ -672,12 +676,13 @@ fn compare_pairing(
     {
         let operation = Operation::start("queue.pairing.shadow");
         let _guard = operation.context().attach();
-        let role = pairing::find(tickets, now);
+        let role = pairing::find_with_history(tickets, now, history);
         for (policy, pair) in [("overall", &overall), ("role", &role)] {
             let evaluation = Operation::start("queue.pairing.evaluation");
             evaluation.attribute("queue.policy", policy);
             if let Some(pair) = pair {
-                let (odds, gap) = pairing::role_quality(pair, tickets);
+                let (odds, gap) = pairing::quality_with_history(pair, tickets, history);
+                evaluation.attribute("queue.teammate_gap", pairing::history_gap(pair, history));
                 evaluation.attribute("queue.win_odds_gap", (odds - 0.5).abs());
                 evaluation.attribute("queue.role_gap", gap / (pair.seats.len() / 2) as f64);
                 evaluation.attribute("queue.primary_roles", pair.primary_roles as i64);
@@ -732,11 +737,20 @@ async fn match_waiting(
             .sum::<usize>();
         let started = std::time::Instant::now();
         let mode = service.pairing_mode;
+        let history = if matches!(mode, PairingMode::Overall) {
+            History::default()
+        } else {
+            db(
+                "teammate_history",
+                storage::teammate_history(&service.pool, &waiting),
+            )
+            .await?
+        };
         let context = Context::current();
         let role_gap = metrics.map(|metrics| metrics.role_gap.clone());
         let pair = tokio::task::spawn_blocking(move || {
             let _guard = context.attach();
-            compare_pairing(&waiting, storage::now(), mode, role_gap)
+            compare_pairing(&waiting, storage::now(), mode, &history, role_gap)
         })
         .await?;
         if let Some(metrics) = metrics {

@@ -5,6 +5,8 @@ use skillratings::{
     weng_lin::{WengLinConfig, WengLinRating, weng_lin_two_teams},
 };
 
+use crate::teammates::TeamEffect;
+
 pub const MATCH_SIZE: usize = TEAM_SIZE * 2;
 const PRIOR_GAMES: f64 = 8.0;
 
@@ -36,30 +38,66 @@ pub fn prior(overall: WengLinRating) -> WengLinRating {
 }
 
 pub fn update(ratings: &[WengLinRating; MATCH_SIZE], winner: i16) -> [WengLinRating; MATCH_SIZE] {
+    update_with_teammates(ratings, winner, [TeamEffect::default(); 2])
+}
+
+pub(crate) fn update_with_teammates(
+    ratings: &[WengLinRating; MATCH_SIZE],
+    winner: i16,
+    teams: [TeamEffect; 2],
+) -> [WengLinRating; MATCH_SIZE] {
     let outcome = if winner == 0 {
         Outcomes::WIN
     } else {
         Outcomes::LOSS
     };
+    let adjusted = with_teammates(ratings, teams);
     let (tide, gale) = weng_lin_two_teams(
-        &ratings[..TEAM_SIZE],
-        &ratings[TEAM_SIZE..],
+        &adjusted[..TEAM_SIZE],
+        &adjusted[TEAM_SIZE..],
         &outcome,
         &WengLinConfig::default(),
     );
     std::array::from_fn(|seat| {
-        if seat < TEAM_SIZE {
-            tide[seat]
-        } else {
-            gale[seat - TEAM_SIZE]
+        let role = seat % TEAM_SIZE;
+        let team = seat / TEAM_SIZE;
+        let post = if team == 0 { tide[role] } else { gale[role] };
+        let weight = teams[team].weights[role];
+        let before = ratings[seat];
+        WengLinRating {
+            rating: before.rating + weight * (post.rating - adjusted[seat].rating),
+            uncertainty: (before.uncertainty.powi(2) * (1.0 - weight)
+                + post.uncertainty.powi(2) * weight)
+                .sqrt(),
         }
     })
+}
+
+pub(crate) fn with_teammates(
+    ratings: &[WengLinRating; MATCH_SIZE],
+    teams: [TeamEffect; 2],
+) -> [WengLinRating; MATCH_SIZE] {
+    let mut adjusted = *ratings;
+    for (team, seats) in adjusted.chunks_exact_mut(TEAM_SIZE).enumerate() {
+        let team_ratings = (&*seats).try_into().expect("full team");
+        seats.copy_from_slice(&teams[team].adjust(team_ratings));
+    }
+    adjusted
 }
 
 pub fn update_roles(
     overall: &[WengLinRating; MATCH_SIZE],
     history: &[Option<RoleRating>; MATCH_SIZE],
     winner: i16,
+) -> [RoleRating; MATCH_SIZE] {
+    update_roles_with_teammates(overall, history, winner, [TeamEffect::default(); 2])
+}
+
+pub(crate) fn update_roles_with_teammates(
+    overall: &[WengLinRating; MATCH_SIZE],
+    history: &[Option<RoleRating>; MATCH_SIZE],
+    winner: i16,
+    teams: [TeamEffect; 2],
 ) -> [RoleRating; MATCH_SIZE] {
     let ratings = std::array::from_fn(|i| {
         history[i].map_or_else(
@@ -70,7 +108,7 @@ pub fn update_roles(
             },
         )
     });
-    let updated = update(&ratings, winner);
+    let updated = update_with_teammates(&ratings, winner, teams);
     std::array::from_fn(|i| RoleRating {
         rating: updated[i].rating,
         uncertainty: updated[i].uncertainty,

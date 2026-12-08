@@ -400,19 +400,21 @@ async fn postgres_historical_role_backfill_replays_and_resumes_without_double_co
         assert_eq!((history[0].0, history[0].2), (1, 2));
         assert_eq!((history[1].0, history[1].2), (5, 1));
         assert!(history[0].1 > 25.0);
-        // The third game seeds the new role from overall skill learned in the
-        // first two games despite the first database insert being game three.
-        let default = [skillratings::weng_lin::WengLinRating::new(); 10];
-        let first = ratings::update(&default, 0);
-        let second = ratings::update(&first, 0);
-        let mut pre_match = second;
-        pre_match.swap(0, 9);
-        let mut prior_history = [None; 10];
-        let first_roles = ratings::update_roles(&default, &prior_history, 0);
-        let second_roles = ratings::update_roles(&first, &first_roles.map(Some), 0);
-        prior_history[1..9].copy_from_slice(&second_roles.map(Some)[1..9]);
-        let third = ratings::update_roles(&pre_match, &prior_history, 0);
-        assert!((history[1].1 - third[9].rating).abs() < 1e-10);
+        let mut same_team = vec![seats[1], seats[2]];
+        same_team.sort();
+        let count: i64 = sqlx::query_scalar("SELECT games FROM teammate_ratings WHERE members=$1")
+            .bind(&same_team)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 3);
+        let mut opposite = vec![seats[1], seats[6]];
+        opposite.sort();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings WHERE members=$1")
+            .bind(&opposite)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0);
+        assert!(report.teammate_groups > 22);
         assert_eq!(storage::backfill_role_ratings(&pool).await?.matches, 0);
         let overall: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id=$1")
             .bind(seats[0])
@@ -603,6 +605,10 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(role_rows, 0);
+    let group_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(group_rows, 0);
     sqlx::query("DROP TRIGGER reject_rating ON players")
         .execute(&pool)
         .await?;
@@ -627,8 +633,27 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
             .bind(ready)
             .fetch_one(&pool)
             .await?;
+    // All ten players queued solo. Only the ten pairs and one full lineup
+    // per team count, and both result submissions together must count once.
+    let groups: Vec<(Vec<Uuid>, i64)> =
+        sqlx::query_as("SELECT members,games FROM teammate_ratings")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(groups.len(), 22);
+    for (ids, games) in groups {
+        assert_eq!(games, 1);
+        let first_side = completed_seats[..5].contains(&ids[0]);
+        assert!(
+            ids.iter()
+                .all(|id| completed_seats[..5].contains(id) == first_side)
+        );
+    }
     let waiting = storage::waiting(&pool).await?;
     assert_eq!(waiting.len(), 10);
+    let history = storage::teammate_history(&pool, &waiting).await?;
+    let pair = pairing::find_with_history(&waiting, storage::now(), &history).unwrap();
+    let (odds, _) = pairing::quality_with_history(&pair, &waiting, &history);
+    assert!((odds - pair.tide_win_odds).abs() < 1e-12);
     for member in waiting.iter().flat_map(|ticket| &ticket.players) {
         let seat = completed_seats
             .iter()

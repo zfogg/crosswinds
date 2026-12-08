@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     pairing::{Pairing, Player, Ticket},
     ratings::{self, MATCH_SIZE, RoleRating},
+    teammates::{GroupRating, History},
 };
 
 pub const READY_SECONDS: i64 = 30;
@@ -688,8 +689,85 @@ async fn save_role_ratings(
     Ok(())
 }
 
+pub async fn teammate_history(pool: &PgPool, tickets: &[Ticket]) -> sqlx::Result<History> {
+    let ids: Vec<_> = tickets
+        .iter()
+        .flat_map(|ticket| &ticket.players)
+        .map(|player| player.id)
+        .collect();
+    if ids.len() < MATCH_SIZE {
+        return Ok(History::default());
+    }
+    load_teammates(pool, &ids).await
+}
+
+async fn load_teammates<'a>(db: impl sqlx::PgExecutor<'a>, ids: &[Uuid]) -> sqlx::Result<History> {
+    let rows: Vec<(Vec<Uuid>, f64, i64)> = sqlx::query_as(
+        "SELECT members,effect,games FROM teammate_ratings WHERE members <@ $1::uuid[]",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(History {
+        groups: rows
+            .into_iter()
+            .map(|(members, effect, games)| (members, GroupRating { effect, games }))
+            .collect(),
+    })
+}
+
+#[derive(serde::Serialize)]
+struct GroupRow<'a> {
+    members: &'a [Uuid],
+    #[serde(flatten)]
+    rating: GroupRating,
+}
+
+async fn save_teammates(tx: &mut Transaction<'_, Postgres>, history: &History) -> sqlx::Result<()> {
+    let mut groups = history.groups.iter();
+    loop {
+        let rows: Vec<_> = groups
+            .by_ref()
+            .take(1_000)
+            .map(|(members, &rating)| GroupRow { members, rating })
+            .collect();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO teammate_ratings (members,effect,games)
+             SELECT members,effect,games FROM jsonb_to_recordset($1::jsonb)
+                 AS ratings(members uuid[], effect float8, games bigint)
+             ON CONFLICT (members) DO UPDATE SET effect=EXCLUDED.effect,games=EXCLUDED.games",
+        )
+        .bind(Json(rows))
+        .execute(&mut **tx)
+        .await?;
+    }
+}
+
+fn match_teams(seats: &[Uuid]) -> [[Uuid; TEAM_SIZE]; 2] {
+    std::array::from_fn(|team| std::array::from_fn(|role| seats[team * TEAM_SIZE + role]))
+}
+
+fn tide_odds(inputs: &[WengLinRating; MATCH_SIZE]) -> f64 {
+    expected_score_two_teams(
+        &inputs[..TEAM_SIZE],
+        &inputs[TEAM_SIZE..],
+        &WengLinConfig::default(),
+    )
+    .0
+}
+
+fn record_teammates(history: &mut History, teams: [[Uuid; TEAM_SIZE]; 2], winner: i16, odds: f64) {
+    let residual = f64::from(winner == 0) - odds;
+    history.observe(teams[0], residual);
+    history.observe(teams[1], -residual);
+}
+
 #[derive(Debug, Default)]
 pub struct RoleReplay {
+    pub teammate_groups: usize,
     pub matches: u64,
     pub overall_squared_error: f64,
     pub role_squared_error: f64,
@@ -723,7 +801,8 @@ impl RoleReplay {
 pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
     let mut tx = edit(pool).await?;
     let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM match_results WHERE NOT role_ratings_recorded)",
+        "SELECT EXISTS(SELECT 1 FROM match_results WHERE NOT role_ratings_recorded)
+              OR EXISTS(SELECT 1 FROM match_results WHERE NOT teammate_ratings_recorded)",
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -736,14 +815,20 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
         .await?;
         let mut overall = BTreeMap::new();
         let mut roles = BTreeMap::new();
+        let mut teammates = History::default();
         for (winner, seats) in results {
             let baseline =
                 std::array::from_fn(|i| overall.get(&seats[i]).copied().unwrap_or_default());
             let history = std::array::from_fn(|i| roles.get(&(seats[i], seat_role(i))).copied());
             let effective = std::array::from_fn(|i| ratings::effective(baseline[i], history[i]));
-            report.record(&baseline, &effective, winner);
-            let next_overall = ratings::update(&baseline, winner);
-            let next_roles = ratings::update_roles(&baseline, &history, winner);
+            let teams = match_teams(&seats);
+            let effects = teams.map(|team| teammates.team(team));
+            let adjusted = ratings::with_teammates(&effective, effects);
+            report.record(&baseline, &adjusted, winner);
+            let next_overall = ratings::update_with_teammates(&baseline, winner, effects);
+            let next_roles =
+                ratings::update_roles_with_teammates(&baseline, &history, winner, effects);
+            record_teammates(&mut teammates, teams, winner, tide_odds(&adjusted));
             for (i, id) in seats.into_iter().enumerate() {
                 overall.insert(id, next_overall[i]);
                 roles.insert((id, seat_role(i)), next_roles[i]);
@@ -757,8 +842,11 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
             )
             .await?;
         }
+        save_teammates(&mut tx, &teammates).await?;
+        report.teammate_groups = teammates.groups.len();
         sqlx::query(
-            "UPDATE match_results SET role_ratings_recorded=true WHERE NOT role_ratings_recorded",
+            "UPDATE match_results SET role_ratings_recorded=true, teammate_ratings_recorded=true
+             WHERE NOT role_ratings_recorded OR NOT teammate_ratings_recorded",
         )
         .execute(&mut *tx)
         .await?;
@@ -827,19 +915,32 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
         uncertainty: players[i].uncertainty,
     });
     let history = std::array::from_fn(|i| players[i].role.history());
-    let updated = ratings::update(&overall, winner);
-    let updated_roles = ratings::update_roles(&overall, &history, winner);
-
     let seats: Vec<_> = players.iter().map(|row| row.id).collect();
+    let mut teammates = load_teammates(&mut *tx, &seats).await?;
+    let teams = match_teams(&seats);
+    let effects = teams.map(|team| teammates.team(team));
+    let effective = std::array::from_fn(|i| ratings::effective(overall[i], history[i]));
+    let adjusted = ratings::with_teammates(&effective, effects);
+    let updated = ratings::update_with_teammates(&overall, winner, effects);
+    let updated_roles = ratings::update_roles_with_teammates(&overall, &history, winner, effects);
+    // The query can include former teammates now assigned to opposite sides.
+    teammates.groups.retain(|members, _| {
+        teams
+            .iter()
+            .any(|team| members.iter().all(|id| team.contains(id)))
+    });
+    record_teammates(&mut teammates, teams, winner, tide_odds(&adjusted));
+
     sqlx::query(
-        "INSERT INTO match_results (match_id,winning_team,seats,role_ratings_recorded)
-                 VALUES ($1,$2,$3,true)",
+        "INSERT INTO match_results (match_id,winning_team,seats,role_ratings_recorded,teammate_ratings_recorded)
+         VALUES ($1,$2,$3,true,true)",
     )
-    .bind(room)
-    .bind(winner)
-    .bind(&seats)
-    .execute(&mut *tx)
-    .await?;
+        .bind(room)
+        .bind(winner)
+        .bind(&seats)
+        .execute(&mut *tx)
+        .await?;
+    save_teammates(&mut tx, &teammates).await?;
     save_role_ratings(
         &mut tx,
         players

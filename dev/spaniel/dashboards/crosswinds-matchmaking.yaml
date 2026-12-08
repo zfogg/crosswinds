@@ -314,6 +314,7 @@ panels:
         json_extract_string(attributes, '$."outcome"') AS outcome,
         count(*) AS searches,
         avg(try_cast(json_extract_string(attributes, '$."queue.role_gap"') AS DOUBLE)) AS avg_role_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.teammate_gap"') AS DOUBLE)) AS avg_teammate_gap,
         avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_gap"') AS DOUBLE)) AS avg_win_odds_gap,
         avg(try_cast(json_extract_string(attributes, '$."queue.primary_roles"') AS DOUBLE)) AS avg_primary_roles,
         avg(try_cast(json_extract_string(attributes, '$."queue.secondary_roles"') AS DOUBLE)) AS avg_secondary_roles,
