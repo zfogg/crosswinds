@@ -1,13 +1,16 @@
 use std::{collections::VecDeque, path::Path};
 
 use bevy::{
-    ecs::{message::MessageCursor, system::SystemParam},
+    ecs::{
+        message::{MessageCursor, MessageUpdateSystems},
+        system::SystemParam,
+    },
     input::{
-        ButtonState, InputSystems,
+        ButtonState,
         keyboard::KeyboardInput,
         mouse::{MouseButtonInput, MouseMotion, MouseWheel},
     },
-    picking::Pickable,
+    picking::{Pickable, PickingSystems},
     prelude::*,
     window::{CursorMoved, CursorOptions, PrimaryWindow, WindowEvent},
 };
@@ -34,6 +37,9 @@ const INPUT_LIMIT: usize = 16 * 1024;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FramePlayback;
 
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct RouteInput;
+
 pub(crate) struct ScriptConsole;
 
 impl Plugin for ScriptConsole {
@@ -47,7 +53,13 @@ impl Plugin for ScriptConsole {
             .init_resource::<Transcript>()
             .add_systems(Startup, spawn)
             .add_systems(OnExit(LiveMatch), release_match_input)
-            .add_systems(PreUpdate, route.before(FramePlayback).before(InputSystems))
+            .add_systems(
+                First,
+                route
+                    .in_set(RouteInput)
+                    .after(MessageUpdateSystems)
+                    .before(PickingSystems::Input),
+            )
             .add_systems(Update, render);
     }
 }
@@ -440,6 +452,7 @@ fn route(
                 | WindowEvent::MouseMotion(_)
                 | WindowEvent::MouseWheel(_)
                 | WindowEvent::CursorMoved(_)
+                | WindowEvent::TouchInput(_)
         ) {
             forwarded.push(event.clone());
         }
@@ -807,6 +820,51 @@ mod tests {
         assert!(app.world().resource::<Interactive>().open);
         toggle(&mut app);
         assert!(!app.world().resource::<Interactive>().open);
+    }
+
+    #[test]
+    fn console_preserves_virtual_mouse_clicks_and_consumes_physical_clicks() {
+        let mut app = crate::script::headless::console_app(Script::empty());
+        app.update();
+        toggle(&mut app);
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .unwrap();
+        let mut observed = app
+            .world()
+            .resource::<Messages<WindowEvent>>()
+            .get_cursor_current();
+        let physical = MouseButtonInput {
+            button: MouseButton::Right,
+            state: ButtonState::Pressed,
+            window,
+        };
+        app.world_mut().write_message(physical);
+        app.world_mut()
+            .write_message(WindowEvent::MouseButtonInput(physical));
+        submit(&mut app, "mouse move: x=20 y=35|mouse click: left");
+        app.update();
+        let mut saw_move = false;
+        let mut saw_press = false;
+        for _ in 0..4 {
+            for event in observed.read(app.world().resource::<Messages<WindowEvent>>()) {
+                match event {
+                    WindowEvent::CursorMoved(event) => {
+                        saw_move |= event.position == Vec2::new(20.0, 35.0)
+                    }
+                    WindowEvent::MouseButtonInput(event) => {
+                        assert_ne!(event.button, MouseButton::Right);
+                        saw_press |= event.button == MouseButton::Left
+                            && event.state == ButtonState::Pressed;
+                    }
+                    _ => {}
+                }
+            }
+            app.update();
+        }
+        assert!(saw_move && saw_press);
     }
 
     #[test]

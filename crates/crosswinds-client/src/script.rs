@@ -430,7 +430,17 @@ impl Plugin for Script {
         })
         .init_resource::<ScriptSeats>()
         .init_resource::<ScriptDevice>()
-        .add_systems(First, speed::configure.before(bevy::time::TimeSystems))
+        .add_systems(
+            First,
+            (
+                speed::configure
+                    .after(console::RouteInput)
+                    .before(bevy::time::TimeSystems),
+                flush_picking_input
+                    .after(console::RouteInput)
+                    .before(bevy::picking::PickingSystems::Input),
+            ),
+        )
         .add_systems(
             RunFixedMainLoop,
             speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
@@ -532,17 +542,31 @@ pub(crate) struct ScriptDevice {
     frame_keys: Vec<KeyboardInput>,
     frame_buttons: Vec<MouseButtonInput>,
     frame_cursor: Vec<CursorMoved>,
+    picking_events: Vec<WindowEvent>,
+}
+
+// Bevy's pointer backend reads WindowEvent in First. Physical input is routed before
+// these scripted events are delivered, including events produced during a fixed tick.
+fn flush_picking_input(
+    mut device: ResMut<ScriptDevice>,
+    raw: Option<ResMut<Messages<WindowEvent>>>,
+) {
+    if let Some(mut raw) = raw {
+        raw.write_batch(device.picking_events.drain(..));
+    } else {
+        device.picking_events.clear();
+    }
 }
 
 fn flush_fixed_input(mut input: VirtualInput) {
     let input = &mut input;
     input.keys.write_batch(input.device.frame_keys.drain(..));
-    for event in std::mem::take(&mut input.device.frame_buttons) {
-        input.emit_mouse(event);
-    }
-    for event in std::mem::take(&mut input.device.frame_cursor) {
-        input.emit_cursor(event);
-    }
+    input
+        .buttons
+        .write_batch(input.device.frame_buttons.drain(..));
+    input
+        .cursor
+        .write_batch(input.device.frame_cursor.drain(..));
 }
 
 fn reset_device_mode(mut device: ResMut<ScriptDevice>) {
@@ -613,7 +637,6 @@ struct VirtualInput<'w, 's> {
     buttons: MessageWriter<'w, MouseButtonInput>,
     motion: MessageWriter<'w, MouseMotion>,
     cursor: MessageWriter<'w, CursorMoved>,
-    window_events: Option<ResMut<'w, Messages<WindowEvent>>>,
     scroll: MessageWriter<'w, MouseWheel>,
     protected: Local<'s, Vec<Button>>,
 }
@@ -653,34 +676,33 @@ impl VirtualInput<'_, '_> {
                     state,
                     window,
                 };
+                self.device
+                    .picking_events
+                    .push(WindowEvent::MouseButtonInput(event));
                 if self.device.fixed {
                     self.device.frame_buttons.push(event);
                 } else {
-                    self.emit_mouse(event);
+                    self.buttons.write(event);
                 }
             }
         }
     }
-    fn emit_mouse(&mut self, event: MouseButtonInput) {
-        self.buttons.write(event);
-        if let Some(events) = &mut self.window_events {
-            events.write(WindowEvent::MouseButtonInput(event));
-        }
-    }
-
-    fn emit_cursor(&mut self, event: CursorMoved) {
-        if let Some(events) = &mut self.window_events {
-            events.write(WindowEvent::CursorMoved(event.clone()));
-        }
-        self.cursor.write(event);
-    }
-
     fn move_cursor(&mut self, event: CursorMoved) {
+        self.device
+            .picking_events
+            .push(WindowEvent::CursorMoved(event.clone()));
         if self.device.fixed {
             self.device.frame_cursor.push(event);
         } else {
-            self.emit_cursor(event);
+            self.cursor.write(event);
         }
+    }
+
+    fn scroll(&mut self, event: MouseWheel) {
+        self.device
+            .picking_events
+            .push(WindowEvent::MouseWheel(event.clone()));
+        self.scroll.write(event);
     }
 
     fn motion(&mut self, delta: Vec2) {
@@ -960,7 +982,7 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::Scroll(delta)) if on_tick => input.device.scroll = delta.y,
         Some(Instruction::Scroll(delta)) => {
-            input.scroll.write(MouseWheel {
+            input.scroll(MouseWheel {
                 unit: MouseScrollUnit::Line,
                 x: delta.x,
                 y: delta.y,
