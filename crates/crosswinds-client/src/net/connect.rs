@@ -347,6 +347,12 @@ pub(super) fn exchange(
     else {
         return;
     };
+    let viewing_results = matches!(
+        screen.get(),
+        Screen::Results
+            | Screen::Leaderboard(true)
+            | Screen::Debug(crate::menu::DebugOrigin::Results, _)
+    );
     if !connected {
         let elapsed = time.elapsed().saturating_sub(online.started);
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
@@ -359,7 +365,7 @@ pub(super) fn exchange(
             } else {
                 online.status = "Could not reach the Campaign host.".into();
             }
-            if online.round.is_some() {
+            if online.round.is_some() && !viewing_results {
                 next.set(Screen::OnlineLoading);
             }
         }
@@ -569,10 +575,7 @@ pub(super) fn exchange(
         return;
     };
     if let RoomPhase::Results { match_id, winner } = phase
-        && !matches!(
-            screen.get(),
-            Screen::Results | Screen::Debug(crate::menu::DebugOrigin::Results, _)
-        )
+        && !viewing_results
         && let Some(round) = &mut online.round
         && round.id == match_id
         && round.has_finished(winner)
@@ -690,6 +693,13 @@ mod tests {
         assert!(matches!(
             app.world().resource::<NextState<Screen>>(),
             NextState::Pending(Screen::Results)
+        ));
+        app.insert_resource(State::new(Screen::Leaderboard(true)))
+            .insert_resource(NextState::<Screen>::Unchanged);
+        app.world_mut().run_system_cached(exchange).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::Unchanged
         ));
         let mut online = app.world_mut().resource_mut::<Online>();
         assert_eq!(online.rated_match_id(), Some(id));
