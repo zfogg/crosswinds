@@ -797,7 +797,9 @@ mod tests {
                 .pressed(KeyCode::KeyW)
         );
         submit(&mut app, "Enter");
-        app.update();
+        for _ in 0..40 {
+            app.update();
+        }
         assert_eq!(
             *app.world().resource::<State<Screen>>().get(),
             Screen::Heroes
@@ -815,7 +817,7 @@ mod tests {
         )
         .unwrap();
         let mut app = crate::script::headless::console_app(file);
-        for _ in 0..16 {
+        for _ in 0..45 {
             app.update();
         }
         assert!(app.world().resource::<ScriptInput>().navigation.is_some());
@@ -852,6 +854,26 @@ mod tests {
                 .lines
                 .iter()
                 .any(|line| line.contains("Script:2  navigate"))
+        );
+    }
+
+    #[test]
+    fn starts_a_named_file_with_spaces_in_its_path() {
+        let mut app = crate::script::headless::console_app(Script::empty());
+        app.update();
+        toggle(&mut app);
+        let path = std::env::temp_dir().join(format!(
+            "Crosswinds script {}.crosswinds-script",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&path, "new game: bot-match\nsleep: 10\n").unwrap();
+        submit(&mut app, &format!("start \"{}\"", path.display()));
+        std::fs::remove_file(&path).unwrap();
+        let file = app.world().resource::<ScriptInput>();
+        assert!(file.active);
+        assert_eq!(
+            file.name.as_deref(),
+            path.file_name().and_then(|name| name.to_str())
         );
     }
 

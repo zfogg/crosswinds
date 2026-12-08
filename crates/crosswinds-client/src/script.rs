@@ -939,9 +939,10 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::MouseMove(point)) => {
             if *screen.get() == Screen::Playing
-                && ![KeyCode::AltLeft, KeyCode::Tab]
-                    .into_iter()
-                    .any(|key| script.held.contains(&Button::Key(key)))
+                && ![KeyCode::AltLeft, KeyCode::Tab].into_iter().any(|key| {
+                    let button = Button::Key(key);
+                    script.held.contains(&button) || input.protected.contains(&button)
+                })
             {
                 let center = window.resolution.size() * 0.5;
                 input.motion(point - center);
@@ -1185,6 +1186,17 @@ fn play_script<const INTERACTIVE: bool>(
             }
         }
         Some(Instruction::QuitCrosswinds) => {
+            if INTERACTIVE {
+                if let Some(file) = other {
+                    file.stop_requested = file.active;
+                }
+                if let Some(batch) = session.batch.as_mut() {
+                    batch.cancel(&mut session.game.0);
+                }
+                if let Some(history) = session.history.as_mut() {
+                    history.stop_replay();
+                }
+            }
             script.end_batch(&mut fixed, on_tick);
             finish_script(&mut script, &mut input, entity);
             if transition.is_some() {
