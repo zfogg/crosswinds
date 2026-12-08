@@ -7,7 +7,7 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use crosswinds_sim::{Combatant, MatchOutcome, SimEvent};
+use crosswinds_sim::{Combatant, MatchOutcome, SimEvent, Terrain};
 
 use crate::{
     CameraRig, Game,
@@ -160,21 +160,21 @@ impl ShoulderLook {
         self.view.heading()
     }
 
-    pub(crate) fn camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
+    pub(crate) fn camera(&self, map: &Terrain, hero: Vec3, shortcut_active: bool) -> Transform {
         if let Some(orbit) = self.orbit {
             let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
             let rotation = orbit.rotation();
             let boom = rotation * Vec3::Z * (camera_distance(self.zoom));
-            let position = clip_boom(focus, boom, shortcut_active);
+            let position = clip_boom(map, focus, boom, shortcut_active);
             // The radial boom always points at the subject, even when terrain shortens it.
             Transform::from_translation(position).with_rotation(rotation)
         } else {
-            self.aim_camera(hero, shortcut_active)
+            self.aim_camera(map, hero, shortcut_active)
         }
     }
 
-    pub(crate) fn aim_camera(&self, hero: Vec3, shortcut_active: bool) -> Transform {
-        let pose = self.view.aim_pose(hero, shortcut_active, self.zoom);
+    pub(crate) fn aim_camera(&self, map: &Terrain, hero: Vec3, shortcut_active: bool) -> Transform {
+        let pose = self.view.aim_pose(map, hero, shortcut_active, self.zoom);
         Transform::from_translation(pose.translation).with_rotation(pose.rotation)
     }
 
@@ -339,18 +339,18 @@ mod tests {
         let hero = Terrain::gale_reach().hero_spawn(crosswinds_sim::Team::Tide);
         let focus = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
         let mut look = ShoulderLook::for_spawn([1.0, 0.0, 0.0]);
-        let wide = look.camera(hero, false);
+        let wide = look.camera(Terrain::gale_reach(), hero, false);
         assert!(
             (wide.translation.distance(focus) - camera_distance(0.0).hypot(shoulder_offset(0.0)))
                 .abs()
                 < 0.001
         );
         look.scroll(-100.0);
-        assert_eq!(look.camera(hero, false), wide);
+        assert_eq!(look.camera(Terrain::gale_reach(), hero, false), wide);
         look.scroll(3.0);
-        let middle = look.camera(hero, false);
+        let middle = look.camera(Terrain::gale_reach(), hero, false);
         look.scroll(100.0);
-        let close = look.camera(hero, false);
+        let close = look.camera(Terrain::gale_reach(), hero, false);
         assert_eq!(wide.rotation, close.rotation);
         assert!(middle.translation.distance(focus) > close.translation.distance(focus));
         let depth = |camera: Transform| camera.forward().dot(focus - camera.translation);
@@ -358,9 +358,9 @@ mod tests {
         let side = look.heading() * Vec3::X;
         assert!(((close.translation - focus).dot(side) - shoulder_offset(1.0)).abs() < 0.001);
         look.scroll(100.0);
-        assert_eq!(look.camera(hero, false), close);
+        assert_eq!(look.camera(Terrain::gale_reach(), hero, false), close);
         look.scroll(-100.0);
-        assert_eq!(look.camera(hero, false), wide);
+        assert_eq!(look.camera(Terrain::gale_reach(), hero, false), wide);
     }
 
     #[test]
@@ -374,7 +374,7 @@ mod tests {
         for _ in 0..30 {
             look.turn(Vec2::ZERO, true, 1.0 / 60.0);
         }
-        let camera = look.camera(hero, false);
+        let camera = look.camera(Terrain::gale_reach(), hero, false);
         assert!((camera.translation.distance(focus) - camera_distance(1.0)).abs() < 0.001);
         assert!(
             camera
@@ -388,7 +388,7 @@ mod tests {
         }
         assert!(!look.orbiting());
         assert!((look.heading() * Vec3::NEG_Z).dot(heading * Vec3::NEG_Z) > 0.999);
-        let camera = look.camera(hero, false);
+        let camera = look.camera(Terrain::gale_reach(), hero, false);
         assert!(
             (camera.forward().dot(focus - camera.translation) - camera_distance(1.0)).abs() < 0.001
         );
@@ -424,17 +424,24 @@ mod tests {
         let heading = look.heading();
         let forward = heading * Vec3::NEG_Z;
         look.turn(Vec2::new(PI, 0.0), true, 1.0 / 60.0);
-        assert!(forward.dot(look.camera(hero, false).translation - focus) < 0.0);
+        assert!(
+            forward.dot(look.camera(Terrain::gale_reach(), hero, false).translation - focus) < 0.0
+        );
         for _ in 0..30 {
             look.turn(Vec2::ZERO, true, 1.0 / 60.0);
         }
-        let front = look.camera(hero, false);
+        let front = look.camera(Terrain::gale_reach(), hero, false);
         assert!(forward.dot(front.translation - focus) > 1.0);
         assert!(front.forward().dot((focus - front.translation).normalize()) > 0.999);
         assert_eq!(look.heading(), heading);
         look.turn(Vec2::ZERO, false, 1.0 / 60.0);
         assert!(look.orbiting());
-        assert!(front.forward().dot(*look.camera(hero, false).forward()) > 0.98);
+        assert!(
+            front
+                .forward()
+                .dot(*look.camera(Terrain::gale_reach(), hero, false).forward())
+                > 0.98
+        );
         for _ in 0..30 {
             look.turn(Vec2::ZERO, false, 1.0 / 60.0);
         }
@@ -452,7 +459,7 @@ mod tests {
                 for progress in [0.2, 0.5, 0.8] {
                     let hero = start.lerp(end, progress) + Vec3::Y;
                     let pivot = hero + Vec3::Y * CAMERA_FOCUS_HEIGHT;
-                    let camera = look.camera(hero, false);
+                    let camera = look.camera(Terrain::gale_reach(), hero, false);
                     assert!(pivot.distance(camera.translation) > 4.5);
                     assert!(
                         map.sphere_cast(pivot.to_array(), camera.translation.to_array(), 0.22)

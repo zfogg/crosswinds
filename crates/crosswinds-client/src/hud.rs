@@ -380,6 +380,7 @@ fn refresh(
     }
     for (readout, mut text) in &mut labels {
         let updated = match *readout {
+            Readout::Summary if game.arena_tickets().is_some() => format!("LV {}", hero.level),
             Readout::Summary => {
                 let anchor = match game.anchor {
                     AnchorState::Ready => "Anchor ready".into(),
@@ -585,6 +586,7 @@ fn target_health(
         TargetKind::Tower(TowerLine::Middle) => "Middle tower",
         TargetKind::Tower(TowerLine::Inner) => "Inner tower",
         TargetKind::Tower(TowerLine::CoreGuard) => "Core guard",
+        TargetKind::Barge => "Anchor barge",
         TargetKind::Core { protected: true } => "Core / Shielded",
         TargetKind::Core { protected: false } => "Core",
     };

@@ -29,6 +29,7 @@ pub struct Tower {
     pub line: TowerLine,
     pub position: Vec3,
     pub health: f32,
+    pub(crate) spawn_guard: bool,
     range: f32,
     cooldown: f32,
     charging: Option<(f32, Vec3)>,
@@ -59,6 +60,9 @@ impl CombatBody for Tower {
     }
 
     fn take_damage(&mut self, amount: f32) -> f32 {
+        if self.spawn_guard {
+            return 0.0;
+        }
         let previous = self.health;
         self.health = (self.health - amount).max(0.0);
         previous - self.health
@@ -97,6 +101,7 @@ impl Tower {
             line: site.line,
             position: Vec3::from_array(site.position) + Vec3::Y * TOWER_RADIUS,
             health: MAX_HEALTH,
+            spawn_guard: false,
             range: site.range,
             cooldown: 0.0,
             charging: None,
@@ -152,7 +157,8 @@ impl Tower {
         let minion = minions
             .iter()
             .filter(|unit| {
-                unit.team != self.team
+                !self.spawn_guard
+                    && unit.team != self.team
                     && unit.health > 0.0
                     && can_target(unit.position + Vec3::Y * MINION_MODEL_LIFT)
             })

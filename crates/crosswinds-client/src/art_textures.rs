@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
     image::{CompressedImageFormats, ImageFilterMode, ImageSampler, ImageType},
@@ -85,6 +87,7 @@ fn filter_model_textures(
             && let Some(mut image) = images.get_mut(id)
         {
             build_mips(&mut image);
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
     }
 }
@@ -108,13 +111,15 @@ pub(crate) fn build_mips(image: &mut Image) {
     if data.len() != layer_size * layers {
         return;
     }
-    let linear = std::array::from_fn::<_, 256, _>(|i| {
-        let value = i as f32 / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
+    static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let value = i as f32 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        })
     });
 
     let levels = width.max(height).ilog2() + 1;
@@ -123,7 +128,7 @@ pub(crate) fn build_mips(image: &mut Image) {
         .sum();
     if layers == 1 {
         data.reserve_exact(mip_bytes);
-        append_mips(data, 0, width, height, &linear);
+        append_mips(data, 0, width, height, &LINEAR);
     } else {
         // Cubemap PNG faces arrive consecutively. Keep each face and all of its
         // levels together for the GPU upload.
@@ -132,7 +137,7 @@ pub(crate) fn build_mips(image: &mut Image) {
         for face in faces.chunks_exact(layer_size) {
             let offset = data.len();
             data.extend_from_slice(face);
-            append_mips(data, offset, width, height, &linear);
+            append_mips(data, offset, width, height, &LINEAR);
         }
         image.data_order = TextureDataOrder::LayerMajor;
     }
@@ -146,6 +151,22 @@ pub(crate) fn build_mips(image: &mut Image) {
     sampler.mipmap_filter = ImageFilterMode::Linear;
     sampler.anisotropy_clamp = 4;
 }
+
+// Mip generation visits millions of texels. Compute the transfer curve once
+// instead of evaluating a power function for each of their color channels.
+static SRGB: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    (0..=65535)
+        .map(|sample| {
+            let value = sample as f32 / 65535.0;
+            let srgb = if value <= 0.0031308 {
+                value * 12.92
+            } else {
+                1.055 * value.powf(1.0 / 2.4) - 0.055
+            };
+            (srgb * 255.0).round() as u8
+        })
+        .collect()
+});
 
 fn append_mips(
     data: &mut Vec<u8>,
@@ -163,17 +184,12 @@ fn append_mips(
                 let pixels = [(x, y), (right, y), (x, down), (right, down)]
                     .map(|(x, y)| offset + 4 * (y * width + x));
                 let rgb = [0, 1, 2].map(|channel| {
-                    let value = pixels
-                        .map(|i| linear[data[i + channel] as usize])
-                        .iter()
-                        .sum::<f32>()
+                    let value = (linear[data[pixels[0] + channel] as usize]
+                        + linear[data[pixels[1] + channel] as usize]
+                        + linear[data[pixels[2] + channel] as usize]
+                        + linear[data[pixels[3] + channel] as usize])
                         * 0.25;
-                    let srgb = if value <= 0.0031308 {
-                        value * 12.92
-                    } else {
-                        1.055 * value.powf(1.0 / 2.4) - 0.055
-                    };
-                    (srgb * 255.0).round() as u8
+                    SRGB[(value * 65535.0).round() as usize]
                 });
                 let alpha = pixels.map(|i| u16::from(data[i + 3])).iter().sum::<u16>();
                 data.extend([rgb[0], rgb[1], rgb[2], ((alpha + 2) / 4) as u8]);

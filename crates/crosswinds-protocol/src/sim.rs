@@ -60,6 +60,7 @@ impl From<sim::Combatant> for NetEntityId {
             sim::Combatant::Hero { id, .. } => Self::Hero(id.into()),
             sim::Combatant::Minion { id, .. } => Self::Minion(id),
             sim::Combatant::Tower { id, .. } => Self::Tower(id),
+            sim::Combatant::Barge { id, .. } => Self::Barge(id),
         }
     }
 }

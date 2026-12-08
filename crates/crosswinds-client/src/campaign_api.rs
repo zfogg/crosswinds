@@ -264,8 +264,14 @@ fn request_queue(
                 .send_json(answer)
         }
         Request::Join(mut entry) => {
-            entry.region_ping_ms = measure_regions(agent, endpoint, entry.max_ping_ms)
-                .map_err(|message| (None, message, Some("queue.region_probe")))?;
+            entry.region_ping_ms =
+                measure_regions(agent, endpoint, entry.max_ping_ms).map_err(|message| {
+                    (
+                        None,
+                        QueueFailure::Message(message),
+                        Some("queue.region_probe"),
+                    )
+                })?;
             gotel::tracers::ureq::inject(agent.post(&url), context)
                 .header("Authorization", &authorization)
                 .send_json(entry)

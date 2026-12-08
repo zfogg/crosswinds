@@ -9,7 +9,7 @@ use crate::{
 pub trait ObjectiveView {
     fn face(&mut self, direction: Vec3);
     fn heading(&self) -> Quat;
-    fn aim_pose(&self, position: Vec3, bridge: bool) -> AimPose;
+    fn aim_pose(&self, map: &Terrain, position: Vec3, bridge: bool) -> AimPose;
     fn orbiting(&self) -> bool;
 }
 
@@ -122,7 +122,7 @@ impl Objective {
     }
 
     fn navigate(&mut self, point: Vec2, game: &MatchState) -> Result<Vec3, &'static str> {
-        let map = Terrain::gale_reach();
+        let map = game.terrain();
         let position = game
             .hero_instance(self.actor)
             .ok_or("the selected player left the match")?
@@ -190,7 +190,7 @@ impl Objective {
             return Ok(true);
         }
         let position = hero.position;
-        let terrain = Terrain::gale_reach();
+        let terrain = game.terrain();
         let visible = |point: Vec3| {
             terrain
                 .sphere_cast_in_match(
@@ -277,7 +277,7 @@ impl Objective {
             self.blocked_since = None;
             Vec3::ZERO
         };
-        let camera = look.aim_pose(position, game.shortcut_active());
+        let camera = look.aim_pose(game.terrain(), position, game.shortcut_active());
         let direction = (aim - camera.translation).normalize_or_zero();
         steer(input, look, movement, direction);
         if clear

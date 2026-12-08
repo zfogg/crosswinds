@@ -8,7 +8,7 @@ use bevy::{
 };
 use crosswinds_sim::{AnchorState, Team, Terrain};
 
-use crate::Game;
+use crate::{Game, menu::Screen};
 
 pub(crate) struct StormBridge;
 
@@ -84,37 +84,38 @@ fn spawn(
 
 fn update_surface(
     game: Res<Game>,
-    mut surface: Query<(&mut Visibility, &MeshMaterial3d<BridgeMaterial>)>,
+    screen: Res<State<Screen>>,
+    mut surfaces: Query<(&mut Visibility, &MeshMaterial3d<BridgeMaterial>)>,
     mut materials: ResMut<Assets<BridgeMaterial>>,
 ) {
-    let Ok((mut visible, handle)) = surface.single_mut() else {
-        return;
-    };
-    let active = game.0.shortcut_active();
-    visible.set_if_neq(if active {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
-    if !active {
-        return;
-    }
+    let bridge = game.0.shortcut_active() && screen.get().match_is_live();
     let status = match game.0.anchor {
         AnchorState::Open { remaining } if remaining < WARNING_SECONDS => Vec4::X,
         AnchorState::Open { .. } => Vec4::ZERO,
         _ => Vec4::Y,
     };
-    if materials
-        .get(&handle.0)
-        .is_some_and(|material| material.look.status != status)
-        && let Some(mut material) = materials.get_mut(&handle.0)
-    {
-        material.look.status = status;
+    for (mut visibility, handle) in &mut surfaces {
+        visibility.set_if_neq(if bridge {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if bridge
+            && materials
+                .get(&handle.0)
+                .is_some_and(|material| material.look.status != status)
+            && let Some(mut material) = materials.get_mut(&handle.0)
+        {
+            material.look.status = status;
+        }
     }
 }
 
-fn draw_anchor(game: Res<Game>, mut gizmos: Gizmos) {
-    let site = Terrain::gale_reach().anchor();
+fn draw_anchor(game: Res<Game>, screen: Res<State<Screen>>, mut gizmos: Gizmos) {
+    if !screen.get().match_is_live() || game.0.arena_tickets().is_some() {
+        return;
+    }
+    let site = game.0.terrain().anchor();
     let center = Vec3::from_array(site.position) + Vec3::Y * 0.083;
     let (color, progress) = match game.0.anchor {
         AnchorState::Capturing { team, remaining } => {

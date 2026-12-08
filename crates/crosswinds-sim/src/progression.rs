@@ -3,6 +3,14 @@ use crate::{CombatBody, Combatant, HeroState, MatchState, SimEvent};
 const XP_RADIUS: f32 = 12.0;
 
 impl MatchState {
+    pub(crate) fn award_passive_xp(&mut self, amount: f32) {
+        self.grant_xp(amount);
+        self.enemy.gain_xp(amount);
+        for hero in &mut self.other_heroes {
+            hero.gain_xp(amount);
+        }
+    }
+
     pub(crate) fn award_defeat_xp(&mut self) {
         let player_xp = self.hero.nearby_defeat_xp(&self.events);
         let enemy_xp = self.enemy.nearby_defeat_xp(&self.events);
@@ -38,7 +46,7 @@ impl HeroState {
             .map(|victim| match victim {
                 Combatant::Hero { .. } => 75.0,
                 Combatant::Minion { .. } => 24.0,
-                Combatant::Tower { .. } => 0.0,
+                Combatant::Tower { .. } | Combatant::Barge { .. } => 0.0,
             })
             .sum()
     }

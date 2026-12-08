@@ -150,10 +150,9 @@ fn update_signals(
     {
         return;
     }
-    let Some((_, kind)) = PING_KEYS
-        .into_iter()
-        .find(|(key, _)| keys.just_pressed(*key))
-    else {
+    let Some((_, kind)) = PING_KEYS.into_iter().find(|(key, kind)| {
+        keys.just_pressed(*key) && (*kind != PingKind::Cross || game.0.arena_tickets().is_none())
+    }) else {
         return;
     };
     signals.send(

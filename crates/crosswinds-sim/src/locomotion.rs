@@ -822,7 +822,9 @@ impl MatchState {
         let body = match actor {
             PushTarget::Combatant(Combatant::Hero { .. }) => GroundedBody::Hero,
             PushTarget::Combatant(Combatant::Minion { .. }) => GroundedBody::Minion,
-            PushTarget::Combatant(Combatant::Tower { .. }) => unreachable!("fixed body"),
+            PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
+                unreachable!("non-pushable body")
+            }
             PushTarget::Wall(_) => GroundedBody::Wall,
         };
         let end = self.map.move_with_bodies(
@@ -847,7 +849,9 @@ impl MatchState {
                     .expect("pushed minion")
                     .position = end;
             }
-            PushTarget::Combatant(Combatant::Tower { .. }) => unreachable!("fixed body"),
+            PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
+                unreachable!("non-pushable body")
+            }
             PushTarget::Wall(index) => self.pushable_walls[index].bounds.center = end.to_array(),
         }
     }
@@ -871,8 +875,14 @@ impl MatchState {
             self.blockers_except(hero.combatant()),
         );
         let now = self.time;
+        let deadline = self
+            .map
+            .arena_site()
+            .map_or(now + crate::HERO_RESPAWN_SECONDS, |site| {
+                site.respawn_at(now)
+            });
         self.hero_instance_mut(id)
             .expect("active seat")
-            .update_respawn(now, spawn)
+            .update_respawn(now, spawn, deadline)
     }
 }

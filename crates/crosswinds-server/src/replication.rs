@@ -1,9 +1,11 @@
 use crosswinds_protocol::{
-    AbilityFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals, MinionFrame,
-    NetEntityId, PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame,
-    ZoneFrame, sim::ability_slot,
+    AbilityFrame, ArenaFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals,
+    MinionFrame, NetEntityId, PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot,
+    TowerFrame, ZoneFrame, sim::ability_slot,
 };
-use crosswinds_sim::{AttackOutcome, CombatBody, Combatant, SimEvent, Team, ZoneKind};
+use crosswinds_sim::{
+    AttackOutcome, CombatBody, Combatant, MatchOutcome, SimEvent, Team, ZoneKind,
+};
 
 use crate::match_host::LiveRound;
 
@@ -37,6 +39,16 @@ impl Visibility {
             scripted_seats: round.scripted_seats(),
             last_input,
             time: sim.time,
+            arena: sim.arena_tickets().map(|tickets| ArenaFrame {
+                cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
+                tickets,
+                barge: sim.arena_barge(),
+                winner: match sim.outcome {
+                    MatchOutcome::InProgress => None,
+                    MatchOutcome::TideVictory => Some(Team::Tide.into()),
+                    MatchOutcome::GaleVictory => Some(Team::Gale.into()),
+                },
+            }),
             objectives: if sim.outcome == crosswinds_sim::MatchOutcome::InProgress {
                 Vec::new()
             } else {
@@ -260,7 +272,7 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         round.events.extend([
             MatchEvent {
                 tick: 1,
@@ -315,7 +327,7 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let mut round = LiveRound::new(MatchId(1), lobby.roster());
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         let team = crosswinds_sim::Team::Tide;
         let ally = crosswinds_sim::TeamRole::Support.hero(team);
         let enemy = round.sim.enemy.instance.into();

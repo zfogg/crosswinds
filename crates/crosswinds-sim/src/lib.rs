@@ -2,7 +2,10 @@
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::{
+    ops::Deref,
+    sync::{Arc, LazyLock},
+};
 
 mod aim;
 mod anchor;
@@ -34,6 +37,11 @@ pub use hit_geometry::{
     HeroSilhouette, HitShape, MINION_MODEL_LIFT, hit_shape_rotation, visit_hit_shapes,
 };
 mod minions;
+pub mod modes;
+use modes::arena::{
+    ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning, BARGE_RADIUS, BargeObjective,
+    BargeStatus,
+};
 mod navigation;
 pub use navigation::Navigator;
 pub mod presentation;
@@ -205,6 +213,7 @@ pub struct HeroState {
     pending_attack: Option<AttackWindup>,
     ability_action: Option<AbilityAction>,
     replica_cast: Option<CastView>,
+    cover_ride: Option<modes::arena::cover::CoverRide>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -259,9 +268,26 @@ pub struct BasicWindupView {
     pub progress: f32,
 }
 
+#[derive(Clone, Debug)]
+enum MatchTerrain {
+    Static(&'static Terrain),
+    Arena(Arc<Terrain>),
+}
+
+impl Deref for MatchTerrain {
+    type Target = Terrain;
+
+    fn deref(&self) -> &Terrain {
+        match self {
+            Self::Static(map) => map,
+            Self::Arena(map) => map,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MatchState {
-    map: &'static Terrain,
+    map: MatchTerrain,
     pub time: f32,
     pub hero: HeroState,
     pub enemy: HeroState,
@@ -274,6 +300,9 @@ pub struct MatchState {
     pub gale_core: f32,
     replica_core_protection: Option<[bool; 2]>,
     pub outcome: MatchOutcome,
+    arena: Option<ArenaScore>,
+    barge: Option<BargeObjective>,
+    replica_arena: Option<(ArenaTickets, Option<BargeStatus>)>,
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     shockwaves: Vec<Shockwave>,
@@ -329,6 +358,7 @@ enum BasicTarget {
     Hero(HeroInstanceId),
     Minion(usize),
     Tower(usize),
+    Barge,
     Core,
 }
 
@@ -356,8 +386,13 @@ impl MatchState {
     }
 
     pub fn on_map(hero: HeroId, map: &'static Terrain) -> Self {
+        Self::on_match_terrain(hero, MatchTerrain::Static(map))
+    }
+
+    fn on_match_terrain(hero: HeroId, terrain: MatchTerrain) -> Self {
+        let map = &*terrain;
         Self {
-            map,
+            map: terrain.clone(),
             time: 0.0,
             hero: HeroState::at_spawn(TeamRole::Top.hero(Team::Tide), hero, Team::Tide, map),
             enemy: HeroState::at_spawn(
@@ -375,6 +410,9 @@ impl MatchState {
             gale_core: CORE_MAX_HEALTH,
             replica_core_protection: None,
             outcome: MatchOutcome::InProgress,
+            arena: None,
+            barge: None,
+            replica_arena: None,
             zones: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
@@ -388,7 +426,11 @@ impl MatchState {
                 .towers
                 .iter()
                 .enumerate()
-                .map(|(id, site)| Tower::new(site, id as u32))
+                .map(|(id, site)| {
+                    let mut tower = Tower::new(site, id as u32);
+                    tower.spawn_guard = map.arena_site().is_some();
+                    tower
+                })
                 .collect(),
         }
     }
@@ -397,8 +439,115 @@ impl MatchState {
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
     ) -> Self {
-        let map = Terrain::gale_reach();
-        let mut state = Self::on_map(tide[0], map);
+        Self::team_match_on_map(tide, gale, MatchTerrain::Static(Terrain::gale_reach()))
+    }
+
+    pub fn arena_on_map(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        map: &'static Terrain,
+        tuning: ArenaTuning,
+    ) -> Self {
+        Self::arena_on_map_with_seed(tide, gale, map, tuning, modes::arena::cover::round_seed())
+    }
+
+    pub fn arena_on_map_with_seed(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        map: &'static Terrain,
+        tuning: ArenaTuning,
+        seed: u64,
+    ) -> Self {
+        let terrain = if map.arena_site().is_some_and(|site| site.moving_cover) {
+            MatchTerrain::Arena(Arc::new(map.with_moving_cover(seed)))
+        } else {
+            MatchTerrain::Static(map)
+        };
+        let mut state = Self::team_match_on_map(tide, gale, terrain);
+        state.arena = Some(ArenaScore::new(tuning));
+        if let Some(site) = map.arena_site() {
+            state.barge = site.barge.map(BargeObjective::new);
+            for hero in [&mut state.hero, &mut state.enemy]
+                .into_iter()
+                .chain(&mut state.other_heroes)
+            {
+                hero.level = site.starting_level;
+                hero.skill_points = site.starting_skill_points;
+            }
+        }
+        state
+    }
+
+    pub fn arena(tide: [HeroId; CAMPAIGN_TEAM_SIZE], gale: [HeroId; CAMPAIGN_TEAM_SIZE]) -> Self {
+        let map = Terrain::the_bellring();
+        Self::arena_on_map(
+            tide,
+            gale,
+            map,
+            map.arena_site().expect("Arena tuning").tickets,
+        )
+    }
+
+    pub fn arena_practice(hero: HeroId) -> Self {
+        Self::arena_practice_with_seed(hero, modes::arena::cover::round_seed())
+    }
+
+    pub fn arena_practice_with_seed(hero: HeroId, seed: u64) -> Self {
+        use HeroId::{Brann, Ione, Sable};
+        let map = Terrain::the_bellring();
+        let mut game = Self::arena_on_map_with_seed(
+            [hero, Ione, Sable, Brann, Ione],
+            [Brann, Sable, Ione, Sable, Brann],
+            map,
+            map.arena_site().expect("Arena tuning").tickets,
+            seed,
+        );
+        for role in TeamRole::ALL {
+            game.give_control_to_bot(role.hero(Team::Gale));
+            if role != TeamRole::Top {
+                game.give_control_to_bot(role.hero(Team::Tide));
+            }
+        }
+        game
+    }
+
+    pub fn terrain(&self) -> &Terrain {
+        &self.map
+    }
+
+    pub fn arena_cover_seed(&self) -> Option<u64> {
+        self.map.cover_seed()
+    }
+
+    pub fn set_replica_cover(&self, seed: u64, now: f32) {
+        self.map.update_cover(now, Some(seed));
+    }
+
+    pub fn arena_tickets(&self) -> Option<ArenaTickets> {
+        self.replica_arena
+            .map(|(tickets, _)| tickets)
+            .or_else(|| self.arena.as_ref().map(ArenaScore::tickets))
+    }
+
+    pub fn arena_barge(&self) -> Option<BargeStatus> {
+        if let Some((_, barge)) = self.replica_arena {
+            return barge;
+        }
+        let rules = self.map.arena_site()?.barge?;
+        Some(self.barge.as_ref()?.view(self.time, rules))
+    }
+
+    pub fn set_replica_arena(&mut self, frame: Option<(ArenaTickets, Option<BargeStatus>)>) {
+        self.replica_arena = frame;
+    }
+
+    fn team_match_on_map(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        terrain: MatchTerrain,
+    ) -> Self {
+        let map = &*terrain;
+        let mut state = Self::on_match_terrain(tide[0], terrain.clone());
         state.enemy = HeroState::at_spawn(TeamRole::Top.hero(Team::Gale), gale[0], Team::Gale, map);
         for (team, picks) in [(Team::Tide, tide), (Team::Gale, gale)] {
             for (slot, (role, pick)) in TeamRole::ALL.into_iter().zip(picks).enumerate().skip(1) {
@@ -468,24 +617,45 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        if let Some(before) = self.map.cover_heights() {
+            self.map.update_cover(self.time, None);
+            let after = self.map.cover_heights().expect("moving Arena cover");
+            for hero in [&mut self.hero, &mut self.enemy]
+                .into_iter()
+                .chain(&mut self.other_heroes)
+            {
+                if before != after || hero.cover_ride.is_some() {
+                    modes::arena::cover::move_rider(hero, self.map.cover(), &before, &after, dt);
+                }
+            }
+        }
         let was_open = self.anchor.is_open();
+        let terrain = self.map.clone();
+        let arena_site = self.arena.as_ref().and(terrain.arena_site());
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
         {
-            hero.tick_vitals(dt, self.map.core_position(hero.team) + Vec3::Y);
+            let home = if arena_site.is_some() {
+                hero.spawn
+            } else {
+                self.map.core_position(hero.team) + Vec3::Y
+            };
+            hero.tick_vitals(dt, home);
         }
-        self.anchor.update(
-            dt,
-            self.map,
-            [&self.hero, &self.enemy]
-                .into_iter()
-                .chain(&self.other_heroes),
-            &mut self.events,
-        );
+        if self.map.anchor_site().is_some() {
+            self.anchor.update(
+                dt,
+                &self.map,
+                [&self.hero, &self.enemy]
+                    .into_iter()
+                    .chain(&self.other_heroes),
+                &mut self.events,
+            );
+        }
         let wave = self.waves.advance(
             dt,
-            self.map,
+            &self.map,
             &mut [&mut self.hero, &mut self.enemy]
                 .into_iter()
                 .chain(&mut self.other_heroes)
@@ -509,7 +679,7 @@ impl MatchState {
         for tower in &mut self.towers {
             if let Some(bolt) = tower.shoot(
                 dt,
-                self.map,
+                &self.map,
                 [&self.hero, &self.enemy]
                     .into_iter()
                     .chain(&self.other_heroes),
@@ -526,10 +696,33 @@ impl MatchState {
             self.advance_cast_for(id);
         }
         self.award_defeat_xp();
+        if let Some(site) = arena_site {
+            self.award_passive_xp(site.passive_xp_per_second * dt);
+        }
         self.record_hero_stats();
         self.defend_attacked_heroes(0);
-        self.waves.units.retain(|unit| unit.health > 0.0);
-        let map = self.map;
+        let mut gate_scores = Vec::new();
+        self.waves.units.retain(|unit| {
+            if !unit.is_alive() {
+                return false;
+            }
+            if self.arena.is_some()
+                && self.map.arena_site().is_some_and(|arena| {
+                    arena.at_gate(
+                        unit.team.opponent(),
+                        unit.position - Vec3::Y * MINION_RADIUS,
+                    )
+                })
+            {
+                gate_scores.push(ArenaScoreEvent::MinionAtGate {
+                    id: unit.id(),
+                    team: unit.team,
+                });
+                return false;
+            }
+            true
+        });
+        let map = &*terrain;
         if self.respawn_hero(self.enemy.instance) {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.enemy.aim_direction = self.enemy.facing;
@@ -560,14 +753,35 @@ impl MatchState {
             *id = self.next_effect_id;
             self.next_effect_id += 1;
         }
-        self.outcome = if self.gale_core <= 0.0 {
-            MatchOutcome::TideVictory
-        } else if self.tide_core <= 0.0 {
-            MatchOutcome::GaleVictory
+        let barge_score = self
+            .barge
+            .as_mut()
+            .zip(arena_site)
+            .and_then(|(barge, site)| {
+                barge.tick(
+                    self.time,
+                    dt,
+                    site,
+                    [&self.hero, &self.enemy]
+                        .into_iter()
+                        .chain(&self.other_heroes),
+                )
+            });
+        if let Some(arena) = &mut self.arena {
+            self.outcome = arena.resolve_tick(
+                self.events
+                    .iter()
+                    .filter_map(|event| match event {
+                        SimEvent::Death(death) => Some(ArenaScoreEvent::Defeat(*death)),
+                        _ => None,
+                    })
+                    .chain(gate_scores)
+                    .chain(barge_score),
+            );
         } else {
-            MatchOutcome::InProgress
-        };
-        self.record_objectives(was_open);
+            self.outcome = modes::campaign::victory(self.tide_core, self.gale_core);
+            self.record_objectives(was_open);
+        }
     }
 
     fn record_hero_stats(&mut self) {
@@ -726,10 +940,17 @@ impl MatchState {
             .enumerate()
             .filter(|(_, tower)| tower.team != team && tower.health > 0.0)
             .map(|(i, tower)| (BasicTarget::Tower(i), tower.position));
+        let barge = self
+            .barge
+            .as_ref()
+            .and_then(|barge| barge.body.as_ref())
+            .filter(|body| body.team != team && body.is_alive())
+            .map(|body| (BasicTarget::Barge, body.position));
         let target = heroes
             .chain(minions)
             .chain(towers)
-            .chain([core])
+            .chain(barge)
+            .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
                 let distance = offset.length();
@@ -765,6 +986,14 @@ impl MatchState {
                 BasicTarget::Tower(i) => {
                     self.towers[i].receive_hit(killer, damage, &mut self.events)
                 }
+                BasicTarget::Barge => self
+                    .barge
+                    .as_mut()
+                    .unwrap()
+                    .body
+                    .as_mut()
+                    .unwrap()
+                    .receive_hit(killer, damage, &mut self.events),
                 BasicTarget::Core => {
                     if self.core_is_protected(team.opponent()) {
                         self.events.push(AttackResolution::event(
@@ -840,12 +1069,13 @@ impl MatchState {
         self.shockwaves.retain_mut(|wave| {
             wave.step(
                 dt,
-                self.map,
+                &self.map,
                 self.anchor.is_open(),
                 &mut heroes,
                 &mut self.waves.units,
                 &self.towers,
                 &self.pushable_walls,
+                self.barge.as_mut().and_then(|barge| barge.body.as_mut()),
                 &mut self.events,
             );
             wave.radius < wave.max_radius
@@ -882,11 +1112,24 @@ impl MatchState {
                 unit.position,
             ));
         }
+        if let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
+            && body.team != killer.team()
+            && body.is_alive()
+            && reaches(body.hurtbox())
+        {
+            body.receive_hit(killer, damage, &mut self.events);
+            self.events.push(AttackResolution::event(
+                killer,
+                AttackOutcome::Hit,
+                body.position,
+            ));
+        }
     }
 
     fn advance_zones(&mut self, dt: f32) {
         let bridge = self.shortcut_active();
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
             if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
@@ -917,6 +1160,13 @@ impl MatchState {
                         unit.slow_remaining = unit.slow_remaining.max(0.6);
                     }
                 }
+                if zone.kind == ZoneKind::Storm
+                    && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
+                    && body.team != killer.team() && body.is_alive()
+                    && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
+                {
+                    body.receive_hit(killer, zone.damage, &mut self.events);
+                }
             }
             zone.remaining > 0.0
         });
@@ -941,10 +1191,11 @@ impl MatchState {
     }
 
     pub fn core_is_protected(&self, team: Team) -> bool {
-        self.replica_core_protection.map_or_else(
-            || core_protected(&self.towers, team),
-            |protected| protected[usize::from(team == Team::Gale)],
-        )
+        self.arena.is_some()
+            || self.replica_core_protection.map_or_else(
+                || core_protected(&self.towers, team),
+                |protected| protected[usize::from(team == Team::Gale)],
+            )
     }
 
     fn enemy_core_center(&self) -> Vec3 {
@@ -952,9 +1203,11 @@ impl MatchState {
     }
 
     pub fn shortcut_active(&self) -> bool {
-        self.anchor.is_open()
-            || self.map.on_bridge(self.hero.position)
-            || self.map.on_bridge(self.enemy.position)
+        self.map.anchor_site().is_some()
+            && (self.anchor.is_open()
+                || self
+                    .heroes()
+                    .any(|hero| hero.is_alive() && self.map.on_bridge(hero.position)))
     }
 
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
@@ -1008,12 +1261,22 @@ impl MatchState {
                 },
             );
         }
+        if let Some(body) = self.arena_barge().and_then(modes::arena::Barge::from_view) {
+            consider(
+                contact(&body),
+                TargetVitals {
+                    kind: TargetKind::Barge,
+                    health: body.health(),
+                    max_health: body.max_health,
+                },
+            );
+        }
         let core = self.enemy_core_center();
         let opposing_health = match self.hero.team {
             Team::Tide => self.gale_core,
             Team::Gale => self.tide_core,
         };
-        if opposing_health > 0.0 {
+        if self.arena.is_none() && opposing_health > 0.0 {
             consider(
                 unit_hit_fraction(start, end, core, core, CORE_RADIUS),
                 TargetVitals {
@@ -1035,17 +1298,31 @@ impl MatchState {
         if self.other_heroes.is_empty() {
             let order = self.bot.decide(
                 self.time,
-                self.map,
+                &self.map,
                 self.anchor,
                 [&self.enemy, &self.hero],
-                &self.waves.units,
-                &self.towers,
+                bot::Field {
+                    minions: &self.waves.units,
+                    towers: &self.towers,
+                    barge: None,
+                },
             );
             self.apply_bot_order(self.enemy.instance, order, dt);
             return;
         }
         let mut bots = std::mem::take(&mut self.campaign_bots);
         for (id, bot) in &mut bots {
+            if self.arena.is_some() {
+                let hero = self.hero_instance(*id).expect("active bot");
+                let rank = hero
+                    .abilities()
+                    .filter(|(skill, _)| hero.can_rank_up(skill.id))
+                    .min_by_key(|(_, state)| state.rank)
+                    .map(|(skill, _)| skill.id);
+                if let Some(ability) = rank {
+                    self.rank_up_for(*id, ability);
+                }
+            }
             let hero = self.hero_instance(*id).expect("active bot");
             let target = self
                 .heroes()
@@ -1060,11 +1337,14 @@ impl MatchState {
                 .expect("opposing team");
             let order = bot.decide(
                 self.time,
-                self.map,
+                &self.map,
                 self.anchor,
                 [hero, target],
-                &self.waves.units,
-                &self.towers,
+                bot::Field {
+                    minions: &self.waves.units,
+                    towers: &self.towers,
+                    barge: self.arena_barge(),
+                },
             );
             self.apply_bot_order(*id, order, dt);
         }
@@ -1101,12 +1381,29 @@ impl MatchState {
                     self.apply_hero_command(id, MatchCommand::BasicAttack, 0.0, true);
                 }
             }
+            bot::Order::Cast(ability, point) => {
+                let hero = self.hero_instance(id).expect("active bot");
+                let direction = (point - hero.position).to_array();
+                self.apply_hero_command(id, MatchCommand::Face { direction }, 0.0, true);
+                if self.apply_hero_command(
+                    id,
+                    MatchCommand::AimAt {
+                        point: point.to_array(),
+                    },
+                    0.0,
+                    true,
+                ) {
+                    self.apply_hero_command(id, MatchCommand::Cast { ability }, 0.0, true);
+                }
+            }
             bot::Order::Wait => {}
         }
     }
 
     fn advance_bolts(&mut self, dt: f32) {
-        let map = self.map;
+        let terrain = self.map.clone();
+        let map = &*terrain;
+        let arena = self.arena.is_some();
         let shortcut_active = self.shortcut_active();
         let mut heroes = [&mut self.hero, &mut self.enemy]
             .into_iter()
@@ -1140,7 +1437,10 @@ impl MatchState {
                 .units
                 .iter()
                 .enumerate()
-                .filter(|(_, unit)| bolt.effect.can_hit_minion(unit.id))
+                .filter(|(_, unit)| {
+                    !(arena && matches!(bolt.source, Combatant::Tower { .. }))
+                        && bolt.effect.can_hit_minion(unit.id)
+                })
                 .filter_map(|(i, unit)| {
                     unit.swept_hit(
                         bolt.team,
@@ -1152,7 +1452,9 @@ impl MatchState {
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
-            let core_hit = unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS);
+            let core_hit = (!arena)
+                .then(|| unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS))
+                .flatten();
             let towers = self
                 .towers
                 .iter()
@@ -1162,9 +1464,13 @@ impl MatchState {
                     tower.swept_hit(bolt.team, bolt.position, end, tower.position, 1.0)
                     .map(|hit| (hit, BasicTarget::Tower(i)))
                 });
+            let barge = self.barge.as_ref().and_then(|barge| barge.body.as_ref())
+                .and_then(|body| body.swept_hit(bolt.team, bolt.position, end, body.position, fraction))
+                .map(|hit| (hit, BasicTarget::Barge));
             let target = hero_hits
                 .chain(minions)
                 .chain(towers)
+                .chain(barge)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some(wall) = wall.filter(|wall| target.is_none_or(|hit| *wall <= hit.0)) {
@@ -1205,6 +1511,8 @@ impl MatchState {
                         }
                     }
                     BasicTarget::Tower(i) => self.towers[i].receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events),
+                    BasicTarget::Barge => self.barge.as_mut().unwrap().body.as_mut().unwrap()
+                        .receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
                             bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true);
@@ -1269,7 +1577,7 @@ impl MatchState {
                     .filter(|hero| hero.is_alive())
                     .map(|hero| hero.position)
             {
-                self.waves.defend_hero(self.map, damage, position);
+                self.waves.defend_hero(&self.map, damage, position);
             }
         }
     }
@@ -1303,6 +1611,7 @@ impl HeroState {
             pending_attack: None,
             ability_action: None,
             replica_cast: None,
+            cover_ride: None,
         }
     }
 
@@ -1418,11 +1727,11 @@ impl HeroState {
         }
     }
 
-    fn update_respawn(&mut self, now: f32, spawn: Option<Vec3>) -> bool {
+    fn update_respawn(&mut self, now: f32, spawn: Option<Vec3>, next_deadline: f32) -> bool {
         if self.is_alive() {
             return false;
         }
-        let deadline = *self.respawn_at.get_or_insert(now + HERO_RESPAWN_SECONDS);
+        let deadline = *self.respawn_at.get_or_insert(next_deadline);
         if now < deadline {
             return false;
         }

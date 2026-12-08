@@ -1,95 +1,13 @@
 use super::*;
 use crosswinds_protocol::{Compatibility, Incompatible};
-use lightyear::{
-    netcode::ConnectToken,
-    prelude::client::{ClientPlugins, NetcodeClient, NetcodeConfig},
-    prelude::{Authentication, Connect, Disconnect, Disconnected, PeerAddr, UdpIo},
-};
+use lightyear::prelude::{Disconnect, Disconnected};
 use std::{path::PathBuf, thread, time::Instant};
 
-struct TestClient {
-    app: App,
-    entity: Entity,
-}
-
-#[derive(Default, Resource)]
-struct Inbox(Vec<ServerRoomMessage>, Option<Snapshot>);
-
-#[derive(Resource)]
-struct ConfirmWelcome(bool);
-
-fn record_messages(
-    mut inbox: ResMut<Inbox>,
-    confirm: Res<ConfirmWelcome>,
-    mut messages: Query<(
-        &mut MessageReceiver<ServerRoomMessage>,
-        &mut MessageSender<ClientRoomMessage>,
-    )>,
-    mut baselines: Query<&mut MessageReceiver<Baseline>>,
-    mut snapshots: Query<&mut MessageReceiver<Snapshot>>,
-) {
-    for (mut receiver, mut sender) in &mut messages {
-        for message in receiver.receive() {
-            if confirm.0
-                && let ServerRoomMessage::Welcome { reconnect, .. } = &message
-            {
-                sender.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(*reconnect));
-            }
-            inbox.0.push(message);
-        }
-    }
-    for mut receiver in &mut baselines {
-        for Baseline(snapshot) in receiver.receive() {
-            inbox.1 = Some(snapshot);
-        }
-    }
-    for mut receiver in &mut snapshots {
-        for snapshot in receiver.receive() {
-            if inbox.1.as_ref().is_none_or(|latest| {
-                (snapshot.match_id, snapshot.tick) > (latest.match_id, latest.tick)
-            }) {
-                inbox.1 = Some(snapshot);
-            }
-        }
-    }
-}
+#[path = "../../tests/support/udp.rs"]
+mod udp;
+use udp::{ConfirmWelcome, Inbox, TestClient};
 
 impl TestClient {
-    fn connect(address: SocketAddr, ticket: &[u8]) -> Self {
-        let mut app = App::new();
-        app.add_plugins((
-            ClientPlugins {
-                tick_duration: Duration::from_secs_f64(1.0 / 60.0),
-            },
-            CampaignProtocol,
-        ))
-        .init_resource::<Inbox>()
-        .insert_resource(ConfirmWelcome(true))
-        .add_systems(Update, record_messages);
-        app.finish();
-        app.cleanup();
-        let token = ConnectToken::try_from_bytes(ticket).unwrap();
-        let entity = app
-            .world_mut()
-            .spawn((
-                NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).unwrap(),
-                UdpIo::default(),
-                LocalAddr(
-                    if address.is_ipv4() {
-                        "0.0.0.0:0"
-                    } else {
-                        "[::]:0"
-                    }
-                    .parse()
-                    .unwrap(),
-                ),
-                PeerAddr(address),
-            ))
-            .id();
-        app.world_mut().trigger(Connect { entity });
-        Self { app, entity }
-    }
-
     #[track_caller]
     fn exchange(
         &mut self,
@@ -160,6 +78,7 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -231,6 +150,7 @@ fn managed_profiles_reach_room_clients_and_survive_udp_reconnect() {
         snapshot_hz: 20,
         profile: false,
         managed_room: Some(directory.clone()),
+        room: Default::default(),
     };
     let room = build_room(&config, key);
     fs::remove_file(file).unwrap();
@@ -290,6 +210,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -374,6 +295,7 @@ fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -658,6 +580,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         snapshot_hz: 20,
         profile: true,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();
@@ -1228,6 +1151,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        room: Default::default(),
     };
     let key = fresh_key().unwrap();
     let (mut server, address) = build_room(&config, key).unwrap();

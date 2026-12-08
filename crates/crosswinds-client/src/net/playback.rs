@@ -8,7 +8,8 @@ use crosswinds_protocol::{
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
     MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
-    ProjectileImpact, SimEvent, Terrain, ZoneKind,
+    ProjectileImpact, SimEvent, ZoneKind,
+    modes::arena::BargeStatus,
     presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
 use lightyear::prelude::{Connected, MessageSender};
@@ -77,8 +78,11 @@ impl Playback {
             .find(|hero| hero.player == player)
     }
 
-    pub(super) fn has_defeated_core(&self, winner: Team) -> bool {
+    pub(super) fn has_finished(&self, winner: Team) -> bool {
         self.snapshots.back().is_some_and(|snapshot| {
+            if let Some(arena) = snapshot.arena {
+                return arena.winner == Some(winner);
+            }
             snapshot
                 .cores
                 .iter()
@@ -268,12 +272,16 @@ impl Playback {
         } else {
             ((target - before.tick as f64) / (after.tick - before.tick) as f64) as f32
         };
+        let display_time = before.time + (after.time - before.time) * blend;
+        if let Some(arena) = newest.arena {
+            game.set_replica_cover(arena.cover_seed, display_time);
+        }
         let Some(local) = newest.heroes.iter().find(|hero| hero.player == self.player) else {
             return;
         };
         let mut hero = hero_view(local);
         if hero.health > 0.0 {
-            let map = Terrain::gale_reach();
+            let map = game.terrain();
             let blockers = newest
                 .heroes
                 .iter()
@@ -344,7 +352,7 @@ impl Playback {
         {
             hero.cast = cast_preview(game, slot);
         }
-        game.time = before.time + (after.time - before.time) * blend;
+        game.time = display_time;
         let remotes = before
             .heroes
             .iter()
@@ -475,6 +483,30 @@ impl Playback {
                 max_radius: wave.max_radius,
             })
         }));
+        game.set_replica_arena(newest.arena.map(|arena| {
+            let barge = arena.barge.map(|mut status| {
+                if let BargeStatus::UnderTow { id, position, .. } = &mut status
+                    && let Some(BargeStatus::UnderTow {
+                        id: from_id,
+                        position: from,
+                        ..
+                    }) = before.arena.and_then(|frame| frame.barge)
+                    && let Some(BargeStatus::UnderTow {
+                        id: to_id,
+                        position: to,
+                        ..
+                    }) = after.arena.and_then(|frame| frame.barge)
+                    && *id == from_id
+                    && *id == to_id
+                {
+                    *position = Vec3::from_array(from)
+                        .lerp(Vec3::from_array(to), blend)
+                        .to_array();
+                }
+                status
+            });
+            (arena.tickets, barge)
+        }));
         game.events.clear();
         while self
             .pending_events
@@ -563,6 +595,10 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             id,
         }),
         NetEntityId::Tower(id) => Some(Combatant::Tower {
+            team: team.into(),
+            id,
+        }),
+        NetEntityId::Barge(id) => Some(Combatant::Barge {
             team: team.into(),
             id,
         }),
@@ -710,8 +746,63 @@ mod tests {
     use crosswinds_protocol::{
         AbilityFrame, AnchorFrame, CoreFrame, HeroPick, HeroVitals, MinionFrame,
     };
+    use crosswinds_sim::Terrain;
 
     use super::*;
+
+    #[test]
+    fn arena_reconnect_presents_live_objectives_and_finishes_on_tickets() {
+        use crosswinds_protocol::ArenaFrame;
+        use crosswinds_sim::modes::arena::ArenaTickets;
+
+        let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        let mut baseline = world(120);
+        for hero in &mut baseline.heroes {
+            hero.position = game.terrain().hero_spawn(hero.team.into()).to_array();
+        }
+        baseline.anchor = AnchorFrame::Ready;
+        let tickets = ArenaTickets {
+            tide: 82,
+            gale: 24,
+            sudden_death: false,
+        };
+        let barge = BargeStatus::UnderTow {
+            id: 2,
+            team: crosswinds_sim::Team::Tide,
+            position: [2.0, 1.0, 0.0],
+            facing: Vec3::X.to_array(),
+            health: 140.0,
+            max_health: 400.0,
+            escorted: true,
+            contested: false,
+        };
+        baseline.arena = Some(ArenaFrame {
+            cover_seed: 17,
+            tickets,
+            barge: Some(barge),
+            winner: None,
+        });
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 2.0);
+        playback.present(&mut game, 2.0);
+        assert_eq!(game.arena_tickets(), Some(tickets));
+        assert_eq!(game.arena_cover_seed(), Some(17));
+        assert_eq!(game.arena_barge(), Some(barge));
+        assert!(!game.shortcut_active());
+        assert!(!playback.has_finished(Team::Tide));
+
+        baseline.tick += 3;
+        baseline.arena = Some(ArenaFrame {
+            cover_seed: 17,
+            tickets: ArenaTickets { gale: 0, ..tickets },
+            barge: Some(BargeStatus::Waiting { remaining: 35.0 }),
+            winner: Some(Team::Tide),
+        });
+        playback.push(baseline, 2.05);
+        assert!(playback.has_finished(Team::Tide));
+        assert!(!playback.has_finished(Team::Gale));
+        playback.present(&mut game, 2.05);
+        assert_eq!(game.arena_tickets().unwrap().gale, 0);
+    }
 
     #[test]
     fn accelerated_snapshots_keep_manual_input_for_uncontrolled_seats() {
@@ -764,6 +855,7 @@ mod tests {
         };
         Snapshot {
             objectives: Vec::new(),
+            arena: None,
             match_id: MatchId(1),
             tick,
             simulation_rate: 1.0,

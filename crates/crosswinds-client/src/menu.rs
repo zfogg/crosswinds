@@ -98,6 +98,8 @@ impl ComputedStates for LiveMatch {
 #[derive(Clone, Copy, Component)]
 enum Action {
     Heroes,
+    ArenaHeroes,
+    JoinPrivate,
     Online,
     Title,
     Play(HeroId),
@@ -116,7 +118,8 @@ enum Action {
 impl Action {
     fn destination(self, screen: Screen) -> Screen {
         match self {
-            Self::Heroes => Screen::Heroes,
+            Self::Heroes | Self::ArenaHeroes => Screen::Heroes,
+            Self::JoinPrivate => Screen::OnlineRoom,
             Self::Online => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
             Self::Title => Screen::Title,
@@ -150,6 +153,21 @@ pub(crate) fn reset_bot_match(
     *previous = positions(&game.0);
 }
 
+pub(crate) fn reset_arena_match(
+    hero: HeroId,
+    seed: Option<u64>,
+    game: &mut Game,
+    look: &mut ShoulderLook,
+    previous: &mut PreviousPositions,
+) {
+    game.0 = seed.map_or_else(
+        || MatchState::arena_practice(hero),
+        |seed| MatchState::arena_practice_with_seed(hero, seed),
+    );
+    *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
+    *previous = positions(&game.0);
+}
+
 const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
     (KeyCode::Digit1, "1"),
     (KeyCode::Digit2, "2"),
@@ -171,8 +189,12 @@ struct LeaveRequest(Option<Action>);
 #[derive(Default, Resource)]
 struct LocalMatchRequest(Option<LocalMatch>);
 
+#[derive(Default, Resource)]
+struct ArenaSelection(bool);
+
 enum LocalMatch {
     Play(HeroId),
+    Arena(HeroId),
     Practice(HeroId),
     Rematch,
 }
@@ -186,6 +208,7 @@ impl Plugin for MatchMenu {
             .add_plugins(ViewTransitions)
             .init_resource::<LeaveRequest>()
             .init_resource::<LocalMatchRequest>()
+            .init_resource::<ArenaSelection>()
             .add_systems(
                 StateTransition,
                 start_local_match
@@ -222,17 +245,20 @@ fn show_menu(
     online: Option<Res<crate::net::Online>>,
     assets: Option<Res<AssetServer>>,
     leave: Res<LeaveRequest>,
+    arena: Res<ArenaSelection>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
-        Screen::Loading => ("Crosswinds", "Loading Gale Reach"),
+        Screen::Loading => ("Crosswinds", "Loading maps"),
         Screen::LoadFailed => (
             "Crosswinds",
-            "Gale Reach could not load. Restart to try again.",
+            "A game map could not load. Restart to try again.",
         ),
         Screen::Title => {
             actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
             actions.push((Action::Online, "C", "Campaign".into()));
+            actions.push((Action::ArenaHeroes, "A", "Arena".into()));
+            actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             ("Crosswinds", "Select game mode")
         }
@@ -244,10 +270,18 @@ fn show_menu(
                     .name
                     .split_once(',')
                     .map_or(hero.name.as_str(), |(name, _)| name);
-                actions.push((Action::Try(hero.id), "", format!("Try {name}")));
+                if !arena.0 {
+                    actions.push((Action::Try(hero.id), "", format!("Try {name}")));
+                }
             }
-            actions.push((Action::Title, "Esc", "Back".into()));
-            ("Choose a hero", "Lead Tide on Gale Reach.")
+            (
+                "Choose a hero",
+                if arena.0 {
+                    "The Bellring · Arena practice"
+                } else {
+                    "Lead Tide on Gale Reach."
+                },
+            )
         }
         Screen::EscMenu => {
             actions.push((Action::Resume, "Esc", "Resume".into()));
@@ -289,10 +323,12 @@ fn show_menu(
                 actions.push((Action::Rematch, "R", "Play again".into()));
                 actions.push((Action::Heroes, "H", "Hero select".into()));
             }
-            match game.0.outcome {
-                MatchOutcome::TideVictory => ("Tide wins", "Gale's core has fallen."),
-                MatchOutcome::GaleVictory => ("Gale wins", "Tide's core has fallen."),
-                MatchOutcome::InProgress => return,
+            match (game.0.outcome, game.0.arena_tickets()) {
+                (MatchOutcome::TideVictory, Some(_)) => ("Tide wins", "Arena at The Bellring"),
+                (MatchOutcome::GaleVictory, Some(_)) => ("Gale wins", "Arena at The Bellring"),
+                (MatchOutcome::TideVictory, None) => ("Tide wins", "Gale's core has fallen."),
+                (MatchOutcome::GaleVictory, None) => ("Gale wins", "Tide's core has fallen."),
+                (MatchOutcome::InProgress, _) => return,
             }
         }
         Screen::Playing
@@ -393,6 +429,13 @@ fn draw_menu(
         ));
     }
     if let Some((game, round)) = result {
+        if let Some(tickets) = game.arena_tickets() {
+            panel.spawn((
+                Text::new(format!("Tide {}   ·   {} Gale", tickets.tide, tickets.gale)),
+                style::heading(23.0),
+                TextColor(style::MINT),
+            ));
+        }
         crate::debrief::draw(panel, game, round);
     }
     if actions
@@ -516,7 +559,7 @@ fn menu_input(
         Res<ViewTransition>,
         ResMut<LeaveRequest>,
     ),
-    mut local_match: ResMut<LocalMatchRequest>,
+    (mut local_match, mut arena): (ResMut<LocalMatchRequest>, ResMut<ArenaSelection>),
     mut buttons: MenuButtons,
     (mut online, mut queue): (
         Option<ResMut<crate::net::Online>>,
@@ -583,9 +626,15 @@ fn menu_input(
         leave.0 = None;
     }
     match action {
+        Action::Heroes if *screen.get() == Screen::Title => arena.0 = false,
+        Action::ArenaHeroes => arena.0 = true,
         Action::Play(hero) => {
-            mode_selected("bots", "menu");
-            local_match.0 = Some(LocalMatch::Play(hero));
+            mode_selected(if arena.0 { "arena" } else { "bots" }, "menu");
+            local_match.0 = Some(if arena.0 {
+                LocalMatch::Arena(hero)
+            } else {
+                LocalMatch::Play(hero)
+            });
         }
         Action::Try(hero) => {
             mode_selected("practice", "menu");
@@ -661,6 +710,10 @@ fn start_local_match(
             local_game_started("bots");
             return;
         }
+        LocalMatch::Arena(hero) => {
+            reset_arena_match(hero, None, &mut game, &mut look, &mut previous);
+            return;
+        }
         LocalMatch::Practice(hero) => {
             if let Some(mut practice) = practice {
                 practice.begin(hero, &mut game);
@@ -715,6 +768,8 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         }
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
         Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
+        Screen::Title if pressed(KeyCode::KeyA) => Some(Action::ArenaHeroes),
+        Screen::Title if pressed(KeyCode::KeyJ) => Some(Action::JoinPrivate),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
         | Screen::LoadFailed

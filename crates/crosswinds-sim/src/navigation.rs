@@ -54,6 +54,13 @@ impl Navigator {
         {
             return self.heading_with_tolerance(map, from, path.goal, bridge_open, 0.38, true);
         }
+        if map.arena_site().is_some() {
+            return if map.on_arena_floor(point, crate::HERO_CAPSULE_RADIUS) {
+                self.heading_with_tolerance(map, from, point.with_y(1.0), false, 0.38, true)
+            } else {
+                Vec3::ZERO
+            };
+        }
         let height = map
             .decks()
             .iter()

@@ -7,6 +7,7 @@ pub enum TargetKind {
     Hero(HeroInstanceId),
     Minion,
     Tower(TowerLine),
+    Barge,
     Core { protected: bool },
 }
 

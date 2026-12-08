@@ -456,14 +456,20 @@ pub(super) fn exchange(
                     }
                 }
             }
-            ServerRoomMessage::Load { match_id, .. } => {
+            ServerRoomMessage::Load {
+                match_id, rules, ..
+            } => {
+                if !rules.is_valid() {
+                    online.status = "The server sent an invalid mode or map.".into();
+                    continue;
+                }
                 if online.loading != Some(match_id) {
                     online.load_span = Some(online.operation("client.load"));
                     online.baseline_span = Some(online.operation("client.first_baseline"));
                 }
                 online.loading = Some(match_id);
                 online.acked_load = None;
-                online.status = "Preparing Gale Reach...".into();
+                online.status = format!("Preparing {}…", rules.map.name());
             }
             ServerRoomMessage::Roster(roster) => {
                 if online.update_roster(roster, *screen.get()) {
@@ -492,11 +498,16 @@ pub(super) fn exchange(
         };
         if online.expects_baseline(snapshot.match_id) {
             online.loading = None;
+            let arena = snapshot.arena.is_some();
             let mut round = Playback::new(snapshot, player, time.elapsed_secs_f64());
             let Some(hero) = round.local_pick() else {
                 continue;
             };
-            view.0.0 = crosswinds_sim::MatchState::new(hero);
+            view.0.0 = if arena {
+                crosswinds_sim::MatchState::arena([hero; 5], [hero; 5])
+            } else {
+                crosswinds_sim::MatchState::new(hero)
+            };
             round.present(&mut view.0.0, time.elapsed_secs_f64());
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
             *view.2 = positions(&view.0.0);
@@ -560,7 +571,7 @@ pub(super) fn exchange(
         )
         && let Some(round) = &mut online.round
         && round.id == match_id
-        && round.has_defeated_core(winner)
+        && round.has_finished(winner)
     {
         round.present(&mut view.0.0, time.elapsed_secs_f64());
         view.0.0.outcome = match winner {
@@ -612,6 +623,7 @@ mod tests {
         let mut online = Online::new(None);
         let roster = |phase| RoomRoster {
             phase,
+            rules: Default::default(),
             profiles: Default::default(),
             seats: std::array::from_fn(|i| Seat {
                 player: PlayerId(i as u8),

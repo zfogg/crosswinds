@@ -3,8 +3,9 @@ use std::f32::consts::FRAC_PI_4;
 use glam::{Quat, Vec3};
 
 use crate::{
-    AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, Minion, TOWER_RADIUS,
-    Team, Terrain, Tower, TowerLine,
+    AbilityId, AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState,
+    MINION_MODEL_LIFT, Minion, TOWER_RADIUS, Team, TeamRole, Terrain, Tower, TowerLine,
+    modes::arena::BargeStatus,
     navigation::Navigator,
     projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
@@ -21,7 +22,14 @@ pub(crate) struct Bot {
 pub(crate) enum Order {
     Move(Vec3),
     Shoot(Vec3),
+    Cast(AbilityId, Vec3),
     Wait,
+}
+
+pub(crate) struct Field<'a> {
+    pub minions: &'a [Minion],
+    pub towers: &'a [Tower],
+    pub barge: Option<BargeStatus>,
 }
 
 impl Bot {
@@ -35,8 +43,11 @@ impl Bot {
         map: &Terrain,
         anchor: AnchorState,
         [bot, player]: [&HeroState; 2],
-        minions: &[Minion],
-        towers: &[Tower],
+        Field {
+            minions,
+            towers,
+            barge,
+        }: Field<'_>,
     ) -> Order {
         let previous = self
             .player_sample
@@ -54,11 +65,18 @@ impl Bot {
         }
         if self.retreating {
             // Leave the lane entrance open for outgoing minions while healing.
-            let home = core_approach(map, bot.team, FRAC_PI_4);
+            let home = if map.arena_site().is_some() {
+                bot.spawn
+            } else {
+                core_approach(map, bot.team, FRAC_PI_4)
+            };
             return Order::Move(
                 self.navigation
                     .heading(map, bot.position, home, anchor.is_open()),
             );
+        }
+        if map.arena_site().is_some() {
+            return self.arena_order(time, map, [bot, player], minions, barge);
         }
         let shrine = Vec3::from_array(map.anchor().position) + Vec3::Y;
         self.opening_finished |= matches!(
@@ -202,6 +220,115 @@ impl Bot {
         Order::Move(
             self.navigation
                 .heading(map, bot.position, destination, anchor.is_open()),
+        )
+    }
+
+    fn arena_order(
+        &mut self,
+        time: f32,
+        map: &Terrain,
+        [bot, opponent]: [&HeroState; 2],
+        minions: &[Minion],
+        barge: Option<BargeStatus>,
+    ) -> Order {
+        let site = map.arena_site().expect("Arena bot terrain");
+        let home_gate = site.gate(bot.team);
+        let away_gate = site.gate(bot.team.opponent());
+        let forward = (away_gate - home_gate).normalize();
+        let defense = minions
+            .iter()
+            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.position.distance_squared(home_gate) < 10.0_f32.powi(2))
+            .min_by(|a, b| {
+                a.position
+                    .distance_squared(home_gate)
+                    .total_cmp(&b.position.distance_squared(home_gate))
+            });
+        let visible = |point: Vec3| {
+            (point - bot.position).length_squared() <= (bot.definition.attack_range - 0.25).powi(2)
+                && map
+                    .sphere_cast_in_match(
+                        bot.position.to_array(),
+                        point.to_array(),
+                        BOLT_RADIUS,
+                        false,
+                    )
+                    .is_none()
+        };
+        let role = bot
+            .instance
+            .team_role()
+            .map_or(TeamRole::Mid, |(_, role)| role);
+        let hostile_tow = match barge {
+            Some(BargeStatus::UnderTow { team, position, .. }) if team != bot.team => {
+                Some(Vec3::from_array(position))
+            }
+            _ => None,
+        };
+        let wave_target = minions
+            .iter()
+            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| visible(unit.position + Vec3::Y * MINION_MODEL_LIFT))
+            .min_by(|a, b| a.health.total_cmp(&b.health));
+        let target = defense
+            .map(|unit| unit.position + Vec3::Y * MINION_MODEL_LIFT)
+            .filter(|point| visible(*point))
+            .or_else(|| hostile_tow.filter(|point| visible(*point)))
+            .or_else(|| {
+                (opponent.health > 0.0 && visible(opponent.position)).then_some(opponent.position)
+            })
+            .or_else(|| wave_target.map(|unit| unit.position + Vec3::Y * MINION_MODEL_LIFT));
+        if let Some(point) = target {
+            if time < self.next_decision || bot.attack_cooldown > 0.0 {
+                return Order::Wait;
+            }
+            self.next_decision = time + 0.8;
+            let offensive = bot.abilities().find(|(ability, state)| {
+                matches!(
+                    ability.id,
+                    AbilityId::BrannAnchorSweep
+                        | AbilityId::SablePiercingShot
+                        | AbilityId::IoneArcingOrb
+                ) && state.rank > 0
+                    && state.cooldown <= 0.0
+                    && bot.mana >= ability.mana
+            });
+            return offensive.map_or_else(
+                || Order::Shoot(point - bot.position),
+                |(ability, _)| Order::Cast(ability.id, point),
+            );
+        }
+
+        let spread = (f32::from(role.number()) - 3.0) * 5.0;
+        let escort = minions
+            .iter()
+            .filter(|unit| {
+                unit.health > 0.0 && unit.team == bot.team && unit.position.dot(forward) > -2.0
+            })
+            .max_by(|a, b| a.position.dot(forward).total_cmp(&b.position.dot(forward)));
+        let destination = if let Some(threat) = defense {
+            threat.position.with_y(1.0)
+        } else if let Some(BargeStatus::UnderTow { position, team, .. }) = barge
+            && matches!(role, TeamRole::Mid | TeamRole::Support)
+        {
+            let position = Vec3::from_array(position);
+            if team == bot.team {
+                position + Vec3::Z * spread
+            } else {
+                position
+            }
+        } else if matches!(barge, Some(BargeStatus::Available { .. }))
+            && matches!(role, TeamRole::Mid | TeamRole::Support)
+        {
+            Vec3::from_array(site.tow_point) + Vec3::Y + Vec3::Z * spread
+        } else if let Some(lead) = escort {
+            (lead.position - forward * 1.6).with_y(1.0) + Vec3::Z * spread
+        } else {
+            Vec3::new(0.0, 1.0, spread)
+        };
+        Order::Move(
+            self.navigation
+                .heading(map, bot.position, destination, false),
         )
     }
 }
