@@ -91,7 +91,7 @@ def beam(start, end, width, depth, material):
     )
 
 
-def lathe(center, profile, material, sides=28):
+def lathe(center, profile, material, sides=96):
     points = []
     for height, radius in profile:
         for side in range(sides):
@@ -152,22 +152,30 @@ def cliff_spur(start, end, width, thickness, index):
     span = min((end - start).length * 0.34, width * 0.70)
     depth = 15.0 + index % 4 * 2.0
     points = []
-    for height, scale, shift in [
+    sides = 24
+    profile = [
         (0.0, 1.0, 0.0),
+        (-1.9, 1.07, 0.03),
         (-4.0, 1.13, 0.08),
+        (-5.4, 1.02, 0.04),
+        (-depth * 0.54, 0.97, -0.04),
         (-depth * 0.72, 0.74, -0.13),
+        (-depth * 0.84, 0.49, -0.06),
         (-depth, 0.26, 0.03),
-    ]:
-        for side in range(8):
-            angle = math.tau * side / 8
+    ]
+    for ring, (height, scale, shift) in enumerate(profile):
+        for side in range(sides):
+            angle = math.tau * side / sides
+            scale_variation = 1.0 + 0.07 * math.sin(angle * 7 + index + ring * 0.34)
             point = top + UP * height + across * (width * (shift + scale * 0.39 * math.cos(angle)))
-            points.append(point + forward * (span * scale * math.sin(angle)))
-    for ring in range(3):
-        for side in range(8):
-            a = ring * 8 + side
-            b = ring * 8 + (side + 1) % 8
-            material = "slate" if ring == 0 and side % 3 == 0 else "basalt"
-            geometry(material, top, [points[i] for i in (a, b, b + 8, a + 8)], [(0, 1, 2, 3)])
+            points.append(point + forward * (span * scale * scale_variation * math.sin(angle)))
+    for ring in range(len(profile) - 1):
+        for side in range(sides):
+            a = ring * sides + side
+            b = ring * sides + (side + 1) % sides
+            material = "slate" if ring < 2 and (side // 3) % 3 == 0 else "basalt"
+            quad = [points[i] for i in (a, b, b + sides, a + sides)]
+            geometry(material, top, quad, [(0, 1, 2, 3)])
 
 
 def pave_headland(start, end, width, lift):
@@ -457,8 +465,8 @@ def dock_crane(center, size):
 
 
 def compass_rose(center):
-    lathe(center, [(0.004, 2.44), (0.004, 2.35)], "bronze", 48)
-    lathe(center, [(0.004, 1.59), (0.004, 1.53)], "verdigris", 48)
+    lathe(center, [(0.004, 2.44), (0.004, 2.35)], "bronze")
+    lathe(center, [(0.004, 1.59), (0.004, 1.53)], "verdigris")
     for direction in range(8):
         angle = direction * math.pi / 4
         forward = Vector((math.cos(angle), 0.0, math.sin(angle)))

@@ -74,6 +74,13 @@ The hero models share their body dimensions with the hitboxes in `assets/heroes/
 uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_heroes.py
 ```
 
+After either GLB export, bake the painted materials and visor textures back into the models. Then render the hero portraits if the roster models changed.
+
+```text
+uv run --python 3.13 --with pillow python assets/bake_sprite_textures.py
+uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_portraits.py
+```
+
 Gale Reach's coastal ambience is an embedded stereo loop. Regenerate it with Python and FFmpeg.
 
 ```text
