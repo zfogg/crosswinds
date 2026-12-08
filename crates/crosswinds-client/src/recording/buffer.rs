@@ -17,16 +17,14 @@ pub(super) struct Budget {
 }
 
 struct MemorySample {
-    system: sysinfo::System,
+    probe: MemoryProbe,
     checked: Instant,
     ceiling: u64,
 }
 
 impl MemorySample {
     fn refresh(&mut self, used: u64) {
-        self.system
-            .refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
-        let available = self.system.available_memory().min(available_commit());
+        let available = self.probe.available();
         self.ceiling = memory_ceiling(used, available);
         self.checked = Instant::now();
     }
@@ -54,7 +52,7 @@ impl Budget {
         let used = self.reserved.load(Relaxed);
         let memory = self.memory.get_or_insert_with(|| {
             let mut memory = MemorySample {
-                system: sysinfo::System::new(),
+                probe: MemoryProbe::new(),
                 checked: Instant::now(),
                 ceiling: 0,
             };
@@ -91,23 +89,62 @@ fn reserve(reserved: &Arc<AtomicU64>, bytes: u64, limit: u64) -> Result<Reservat
 }
 
 #[cfg(windows)]
-fn available_commit() -> u64 {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+struct MemoryProbe;
 
-    let mut status = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // The status structure is initialized with the size required by the API.
-    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
-        return u64::MAX;
+#[cfg(windows)]
+impl MemoryProbe {
+    fn new() -> Self {
+        Self
     }
-    status.ullAvailPageFile
+
+    fn available(&mut self) -> u64 {
+        // MEMORYSTATUSEX from sysinfoapi.h. Query RAM and the remaining commit
+        // allowance together so a large buffer cannot overwhelm the page file.
+        #[repr(C)]
+        #[derive(Default)]
+        struct MemoryStatus {
+            length: u32,
+            load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+        }
+
+        let mut status = MemoryStatus {
+            length: std::mem::size_of::<MemoryStatus>() as u32,
+            ..Default::default()
+        };
+        // The initialized structure has the layout and size required by the API.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            return 0;
+        }
+        status.avail_phys.min(status.avail_page_file)
+    }
 }
 
 #[cfg(not(windows))]
-fn available_commit() -> u64 {
-    u64::MAX
+struct MemoryProbe(sysinfo::System);
+
+#[cfg(not(windows))]
+impl MemoryProbe {
+    fn new() -> Self {
+        Self(sysinfo::System::new())
+    }
+
+    fn available(&mut self) -> u64 {
+        self.0
+            .refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        self.0.available_memory()
+    }
 }
 
 #[cfg(test)]
