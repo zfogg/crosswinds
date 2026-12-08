@@ -244,6 +244,29 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         QueueStatus::Assigned { .. }
     ));
 
+    // The active room keeps its assigned season after the season ends.
+    let season: i32 = sqlx::query_scalar("SELECT season_id FROM reservations WHERE id=$1")
+        .bind(ready)
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE campaign_seasons SET starts_at=now()-interval '4 months',
+            ends_at=now()-interval '1 month' WHERE id=$1",
+    )
+    .bind(season)
+    .execute(&pool)
+    .await?;
+    storage::expire(&pool).await?;
+    let finalized: bool =
+        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
+            .bind(season)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        !finalized,
+        "the assigned room still has a result to publish"
+    );
+
     // Force a write failure after the result INSERT to verify complete rollback.
     sqlx::raw_sql(
         "CREATE FUNCTION reject_rating() RETURNS trigger LANGUAGE plpgsql AS
@@ -258,6 +281,12 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(count, 0);
+    for table in ["campaign_standings", "campaign_score_changes"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0);
+    }
     let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating=25")
         .fetch_one(&pool)
         .await?;
@@ -274,6 +303,27 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(changed, 10);
+    let matches: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), sum(wins), sum(losses) FROM campaign_standings WHERE season_id=$1",
+    )
+    .bind(season)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(matches, (10, 5, 5));
+    let history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM campaign_score_changes WHERE match_id=$1 AND score_before=0",
+    )
+    .bind(ready)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(history, 10);
+    storage::expire(&pool).await?;
+    let finalized: bool =
+        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
+            .bind(season)
+            .fetch_one(&pool)
+            .await?;
+    assert!(finalized);
     for player in players {
         assert!(matches!(
             storage::status(&pool, player).await?,

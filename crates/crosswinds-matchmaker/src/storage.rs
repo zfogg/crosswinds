@@ -415,6 +415,7 @@ pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<
         .await?;
         Vec::new()
     };
+    crate::ladder::finalize_seasons(&mut tx).await?;
     tx.commit().await?;
     if observe && !expired.is_empty() {
         let operation = gotel::process::Span::start("queue.decision");
@@ -479,10 +480,14 @@ pub async fn reserve(pool: &PgPool, pair: &Pairing) -> sqlx::Result<Option<Uuid>
         return Ok(None);
     }
     let reservation = Uuid::new_v4();
-    sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,$2,$3,'ready')")
+    let season = crate::ladder::current_season(&mut tx).await?;
+    sqlx::query(
+        "INSERT INTO reservations (id,region,deadline,state,season_id) VALUES ($1,$2,$3,'ready',$4)",
+    )
         .bind(reservation)
         .bind(&pair.region)
         .bind(now() + READY_SECONDS)
+        .bind(season)
         .execute(&mut *tx)
         .await?;
     sqlx::query(
@@ -690,6 +695,7 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
         .bind(&seats)
         .execute(&mut *tx)
         .await?;
+    crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
     for (id, rating) in seats.into_iter().zip(tide.into_iter().chain(gale)) {
         sqlx::query("UPDATE players SET rating=$2,uncertainty=$3 WHERE id=$1")
             .bind(id)
