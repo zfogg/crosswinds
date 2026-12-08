@@ -1,6 +1,7 @@
 @font-face { font-family: Bricolage; src: url("/standings/assets/bricolage.ttf") format("truetype"); font-display: swap; }
 :root {
   color-scheme: dark;
+  scrollbar-color: var(--rule) var(--ground);
   --ground: #1b1729;
   --surface: #2e2b40;
   --rule: #5c526b;
@@ -30,6 +31,7 @@ label { display: grid; gap: .35rem; min-width: 0; }
 label:has(input) { flex: 1 1 15rem; }
 button, input, select { font: inherit; min-height: 2.8rem; border: 1px solid var(--rule); border-radius: .35rem; background: var(--surface); color: var(--ink); padding: .5rem .75rem; }
 input { min-width: 0; }
+input::placeholder { color: var(--muted); opacity: .86; }
 button { background: var(--accent); color: var(--ground); border-color: transparent; cursor: pointer; font-weight: 700; }
 button:hover { background: var(--ink); }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
