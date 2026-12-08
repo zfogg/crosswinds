@@ -1006,7 +1006,7 @@ mod tests {
         game.hero.facing = Vec3::X;
         let hero = game.hero.collision_footprint().unwrap();
         let mut waves = Waves::default();
-        waves.advance(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
         let minion = &mut waves.units[0];
         minion.position = Vec3::new(-2.0, MINION_RADIUS, 4.0);
         for _ in 0..120 {
@@ -1022,7 +1022,7 @@ mod tests {
         let map = test_arena();
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.units.truncate(1);
         let unit = &mut waves.units[0];
         let team = unit.team;
@@ -1031,7 +1031,7 @@ mod tests {
         unit.waypoint = map.lane_route(unit.lane, team).count() - 1;
         let mut dealt = 0.0;
         for _ in 0..100 {
-            let damage = waves.advance(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
+            let damage = waves.tick(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
             dealt += if team == Team::Tide {
                 damage.gale_core
             } else {
@@ -1048,23 +1048,20 @@ mod tests {
         let map = test_arena();
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.units.retain(|unit| unit.lane == 1);
         let start = Vec3::new(0.0, MINION_RADIUS, 0.0);
         let offset = Vec3::new(0.0, MINION_RADIUS, 1.8);
         waves.units[0].position = start;
         waves.units[1].position = offset;
-        for unit in &mut waves.units {
-            unit.previous = unit.position;
-        }
 
-        waves.advance(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units[0].position.z > start.z);
         assert!(waves.units[1].position.z < offset.z);
         assert!(events.is_empty(), "approaching is outside the strike reach");
 
         for _ in 0..40 {
-            waves.advance(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
+            waves.tick(1.0 / 60.0, map, &mut [], &mut events, &mut [], &[]);
         }
         assert!(
             waves
@@ -1157,9 +1154,9 @@ mod tests {
         let map = test_arena();
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.until_next = 0.0;
-        waves.advance(0.01, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(0.01, map, &mut [], &mut events, &mut [], &[]);
         waves
             .units
             .retain(|unit| unit.team == Team::Tide && unit.lane == 1);
@@ -1167,14 +1164,11 @@ mod tests {
         let rear = front - Vec3::X * 0.95;
         waves.units[0].position = front;
         waves.units[1].position = rear;
-        for unit in &mut waves.units {
-            unit.previous = unit.position;
-        }
-        waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units[0].position.x > front.x);
         assert_eq!(waves.units[1].position, rear);
         waves.units[0].health = 0.0;
-        waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units[1].position.x > rear.x);
     }
 
@@ -1184,7 +1178,7 @@ mod tests {
         let mut state = MatchState::on_map(HeroId::Brann, map);
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves
             .units
             .retain(|unit| unit.lane == 1 && unit.team == Team::Gale);
@@ -1198,7 +1192,7 @@ mod tests {
                 waves.defend_hero(map, damage, state.hero.position);
             }
         }
-        waves.advance(0.02, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
+        waves.tick(0.02, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
         assert_eq!(waves.units[0].focused_hero(), None);
         assert!(waves.units[0].attack.is_none());
     }
@@ -1208,13 +1202,13 @@ mod tests {
         let map = test_arena();
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.units.retain(|unit| unit.lane == 1);
         for (index, unit) in waves.units.iter_mut().enumerate() {
             unit.position = Vec3::new(index as f32 * 0.9, MINION_RADIUS, 4.0);
             unit.previous = unit.position;
         }
-        waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(
             waves
                 .units
@@ -1222,7 +1216,7 @@ mod tests {
                 .all(|unit| unit.attack.is_some() && unit.health == 90.0)
         );
         assert!(events.is_empty());
-        waves.advance(2.0 * ATTACK_WINDUP, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0 * ATTACK_WINDUP, map, &mut [], &mut events, &mut [], &[]);
         assert!(
             waves
                 .units
@@ -1249,17 +1243,15 @@ mod tests {
         let map = test_arena();
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.units.retain(|unit| unit.lane == 1);
         for (index, unit) in waves.units.iter_mut().enumerate() {
             unit.position = Vec3::new(index as f32 * 0.9, MINION_RADIUS, 4.0);
-            unit.previous = unit.position;
         }
-        waves.advance(0.02, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(0.02, map, &mut [], &mut events, &mut [], &[]);
         assert!(waves.units.iter().all(|unit| unit.attack.is_some()));
         waves.units[1].position.x += 2.0;
-        waves.units[1].previous = waves.units[1].position;
-        waves.advance(ATTACK_WINDUP, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(ATTACK_WINDUP, map, &mut [], &mut events, &mut [], &[]);
         assert_eq!(events.len(), 2);
         for unit in &waves.units {
             assert_eq!(unit.health, map.minion_health);
@@ -1275,7 +1267,7 @@ mod tests {
         let mut state = MatchState::on_map(HeroId::Brann, map);
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves.units.retain(|unit| unit.lane == 1);
         for (index, unit) in waves.units.iter_mut().enumerate() {
             unit.position = Vec3::new(index as f32 * 0.9, MINION_RADIUS, 4.0);
@@ -1283,7 +1275,7 @@ mod tests {
         }
         state.hero.position = Vec3::new(1.8, 1.0, 4.0);
         state.enemy.position = Vec3::new(1.8, 1.0, 4.8);
-        waves.advance(
+        waves.tick(
             0.02,
             map,
             &mut [&mut state.hero, &mut state.enemy],
@@ -1311,7 +1303,7 @@ mod tests {
             },
             state.hero.position,
         );
-        waves.advance(
+        waves.tick(
             0.02,
             map,
             &mut [&mut state.hero, &mut state.enemy],
@@ -1327,7 +1319,7 @@ mod tests {
         let mut ally = state.hero.clone();
         ally.instance = HeroInstanceId(2);
         state.hero.position = Vec3::new(-12.0, 1.0, 6.0);
-        waves.advance(
+        waves.tick(
             ATTACK_WINDUP,
             map,
             &mut [&mut ally, &mut state.hero, &mut state.enemy],
@@ -1350,7 +1342,7 @@ mod tests {
         let mut state = MatchState::on_map(HeroId::Brann, map);
         let mut waves = Waves::default();
         let mut events = Vec::new();
-        waves.advance(2.0, map, &mut [], &mut events, &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
         waves
             .units
             .retain(|unit| unit.team == Team::Gale && unit.lane == 1);
@@ -1371,10 +1363,10 @@ mod tests {
         waves.defend_hero(map, hit, state.hero.position);
         assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
         state.hero.position = Vec3::new(5.5, 1.0, 2.6);
-        waves.advance(0.20, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
+        waves.tick(0.20, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
         assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
         assert_eq!(waves.units[0].position, position);
-        waves.advance(0.25, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
+        waves.tick(0.25, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
         assert_eq!(waves.units[0].focused_hero(), None);
     }
 
@@ -1387,7 +1379,7 @@ mod tests {
         );
         let map = &Terrain::from_ron(&arena).unwrap();
         let mut waves = Waves::default();
-        waves.advance(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
+        waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
         let unit = waves
             .units
             .iter_mut()
@@ -1427,7 +1419,7 @@ mod tests {
         assert_eq!(focus(&waves), None);
         waves.defend_hero(map, damage, Vec3::new(-3.0, 1.0, 0.0));
         assert_eq!(focus(&waves), Some(Team::Tide));
-        waves.advance(0.02, map, &mut [], &mut Vec::new(), &mut [], &[]);
+        waves.tick(0.02, map, &mut [], &mut Vec::new(), &mut [], &[]);
         assert_eq!(focus(&waves), None);
     }
 }
