@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
-    image::{CompressedImageFormats, ImageFilterMode, ImageSampler, ImageType},
+    image::{CompressedImageFormats, ImageFilterMode, ImageSampler, ImageType, TextureError},
     prelude::*,
     render::render_resource::{TextureDataOrder, TextureDimension, TextureFormat},
     window::{PrimaryWindow, WindowBackendScaleFactorChanged, WindowCreated},
@@ -51,17 +51,7 @@ impl FromWorld for PropTextures {
     fn from_world(world: &mut World) -> Self {
         let mut images = world.resource_mut::<Assets<Image>>();
         let mut load = |bytes: &[u8]| {
-            let mut image = Image::from_buffer(
-                bytes,
-                ImageType::Extension("png"),
-                CompressedImageFormats::NONE,
-                true,
-                ImageSampler::linear(),
-                RenderAssetUsages::RENDER_WORLD,
-            )
-            .expect("embedded prop texture is a valid PNG");
-            build_mips(&mut image);
-            images.add(image)
+            load_prop_texture(&mut images, bytes).expect("embedded prop texture is a valid PNG")
         };
         Self {
             stone: load(include_bytes!("../../../assets/textures/carved_stone.png")),
@@ -69,6 +59,22 @@ impl FromWorld for PropTextures {
             shell: load(include_bytes!("../../../assets/textures/sprite_shell.png")),
         }
     }
+}
+
+pub(crate) fn load_prop_texture(
+    images: &mut Assets<Image>,
+    bytes: &[u8],
+) -> Result<Handle<Image>, TextureError> {
+    let mut image = Image::from_buffer(
+        bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )?;
+    build_mips(&mut image);
+    Ok(images.add(image))
 }
 
 fn filter_model_textures(

@@ -512,6 +512,31 @@ def pack_indices(model, indices, code, component):
     return len(accessors) - 1
 
 
+def minion_textures(props):
+    # Repeat each emblem around the shell so a role reads from either side of the lane.
+    designs = (
+        ("warrior", "#4d686e", "metal", "#f5c383", "shell"),
+        ("mage", "#6860a6", "gem", "#e2c6ff", "star"),
+        ("archer", "#4e785b", "wood", "#f5df9c", "leaf"),
+    )
+    for kind, base, surface, accent, emblem in designs:
+        image = terrain_texture(base, surface)
+        draw = Brush(image)
+        color, trim = rgb(base), rgb(accent)
+        for y in (83, 173):
+            draw.rectangle((0, y - 5, 256, y + 5), tint(color, -32))
+            draw.line(((0, y - 4), (256, y - 4)), trim, 3)
+            draw.line(((0, y + 4), (256, y + 4)), tint(color, 44), 2)
+        for x in range(32, 256, 64):
+            draw.ellipse((x - 21, 104, x + 21, 152), fill=tint(color, -34), outline=trim, width=3)
+            mark(draw, (x, 128), 14, trim, emblem)
+            for side in (-1, 1):
+                for y in (94, 162):
+                    rivet = x + side * 19
+                    draw.ellipse((rivet - 3, y - 3, rivet + 3, y + 3), fill=trim)
+        image.save(props / f"minion_{kind}.png", optimize=True)
+
+
 if __name__ == "__main__":
     for hero in HEROES:
         avatar(hero)
@@ -521,3 +546,4 @@ if __name__ == "__main__":
     terrain_texture("#9691b0", "stone").save(props / "carved_stone.png", optimize=True)
     terrain_texture("#e3b38b", "metal").save(props / "rose_brass.png", optimize=True)
     terrain_texture("#acc5d2", "gem").save(props / "sprite_shell.png", optimize=True)
+    minion_textures(props)

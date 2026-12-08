@@ -4,9 +4,9 @@ speed: 8x
 navigate: x=-221 y=-96.9
 navigate: x=-224 y=-98.6
 wait: minion=ally/id=32: kind: mage timeout=8
-assert: minion=ally/id=2: kind: melee
-assert: minion=ally/id=8: kind: melee
-assert: minion=ally/id=14: kind: melee
+assert: minion=ally/id=2: kind: warrior
+assert: minion=ally/id=8: kind: warrior
+assert: minion=ally/id=14: kind: warrior
 assert: minion=ally/id=20: kind: mage
 assert: minion=ally/id=26: kind: archer
 assert: minion=enemy/id=33: kind: mage
@@ -17,9 +17,9 @@ mouse delta: x=0 y=130
 sleep: 3
 screenshot
 wait: minion=ally/id=68: kind: archer timeout=13
-assert: minion=ally/id=38: kind: melee
-assert: minion=ally/id=44: kind: melee
-assert: minion=ally/id=50: kind: melee
+assert: minion=ally/id=38: kind: warrior
+assert: minion=ally/id=44: kind: warrior
+assert: minion=ally/id=50: kind: warrior
 assert: minion=ally/id=56: kind: mage
 assert: minion=ally/id=62: kind: archer
 assert: minion=enemy/id=69: kind: archer

@@ -3,7 +3,7 @@ use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 use super::*;
 
 #[test]
-fn full_waves_alternate_three_melee_and_two_ranged_layouts_per_lane() {
+fn full_waves_alternate_three_warrior_and_two_ranged_layouts_per_lane() {
     let map = Terrain::gale_reach();
     let mut waves = Waves::default();
     let mut events = Vec::new();
@@ -33,7 +33,7 @@ fn full_waves_alternate_three_melee_and_two_ranged_layouts_per_lane() {
                 };
                 assert_eq!(
                     [
-                        row(MinionKind::Melee),
+                        row(MinionKind::Warrior),
                         row(MinionKind::Mage),
                         row(MinionKind::Archer)
                     ],
@@ -108,7 +108,7 @@ fn opposing_waves_fight_in_separate_front_and_back_rows() {
                 && let Some(unit) = mid.iter().find(|unit| unit.id == id)
             {
                 let team = usize::from(unit.team == Team::Gale);
-                let ranged = unit.kind != MinionKind::Melee;
+                let ranged = unit.kind != MinionKind::Warrior;
                 saw_strikes[team][usize::from(ranged)] = true;
                 if ranged {
                     assert!(unit.position.distance(position) >= RANGED_RETREAT_DISTANCE - 0.2);
@@ -118,43 +118,43 @@ fn opposing_waves_fight_in_separate_front_and_back_rows() {
     }
     assert_eq!(saw_strikes, [[true; 2]; 2]);
     for team in [Team::Tide, Team::Gale] {
-        let melee_front = waves
+        let warrior_front = waves
             .units
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind == MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind == MinionKind::Warrior)
             .map(|unit| unit.position.x.abs())
             .fold(f32::INFINITY, f32::min);
         for ranged in waves
             .units
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind != MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind != MinionKind::Warrior)
         {
-            assert!(ranged.position.x.abs() > melee_front + 1.5, "{ranged:?}");
+            assert!(ranged.position.x.abs() > warrior_front + 1.5, "{ranged:?}");
         }
     }
 }
 
 #[test]
-fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
+fn gale_reach_warrior_bodies_stay_separate_through_the_first_stormway_fight() {
     let mut game = MatchState::new(HeroId::Sable);
     game.enemy.health = 0.0;
     game.enemy.respawn_at = Some(f32::INFINITY);
-    let mut melee_ids = std::collections::HashSet::new();
+    let mut warrior_ids = std::collections::HashSet::new();
     let mut hits = [0; 2];
     for tick in 0..MATCH_TICK_HZ * 113 {
         game.step([]);
-        let melee: Vec<_> = game
+        let warrior: Vec<_> = game
             .minions()
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.kind == MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.kind == MinionKind::Warrior)
             .collect();
-        melee_ids.extend(melee.iter().map(|unit| unit.id));
-        for (i, unit) in melee.iter().enumerate() {
+        warrior_ids.extend(warrior.iter().map(|unit| unit.id));
+        for (i, unit) in warrior.iter().enumerate() {
             let body = unit.collision_footprint().unwrap();
-            for other in &melee[i + 1..] {
+            for other in &warrior[i + 1..] {
                 assert!(
                     !body.overlaps(other.collision_footprint().unwrap()),
-                    "Stormway melee minions {} and {} intersected at tick {tick}",
+                    "Stormway warrior minions {} and {} intersected at tick {tick}",
                     unit.id,
                     other.id,
                 );
@@ -164,8 +164,8 @@ fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
             if let SimEvent::Damage(hit) = event
                 && let Combatant::Minion { id: source, team } = hit.source
                 && let Combatant::Minion { id: target, .. } = hit.target
-                && melee_ids.contains(&source)
-                && melee_ids.contains(&target)
+                && warrior_ids.contains(&source)
+                && warrior_ids.contains(&target)
             {
                 hits[usize::from(team == Team::Gale)] += 1;
             }
@@ -173,7 +173,7 @@ fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
     }
     assert!(
         hits.into_iter().all(|hits| hits >= 3),
-        "melee hits by team: {hits:?}"
+        "warrior hits by team: {hits:?}"
     );
 }
 

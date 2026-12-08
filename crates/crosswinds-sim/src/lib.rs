@@ -24,6 +24,7 @@ mod decks;
 mod hit_geometry;
 mod horizontal_boundary;
 mod locomotion;
+pub mod minion_geometry;
 pub use locomotion::{
     BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
 };

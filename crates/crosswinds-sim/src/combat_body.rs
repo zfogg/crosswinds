@@ -1,7 +1,8 @@
 use glam::Vec3;
 
 use crate::{
-    HeroId, HeroInstanceId, HorizontalCollider, SimEvent, Team, hit_geometry::body_contact,
+    HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team,
+    hit_geometry::{body_contact, visit_hit_shapes},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +100,10 @@ pub trait CombatBody: HorizontalCollider {
         Vec3::NEG_Z
     }
 
+    fn visit_hit_shapes(&self, visit: &mut dyn FnMut(HitShape)) {
+        visit_hit_shapes(self.combatant(), visit);
+    }
+
     fn receive_hit(&mut self, killer: Combatant, amount: f32, events: &mut Vec<SimEvent>) {
         self.receive_hit_at(killer, amount, 1.0, events);
     }
@@ -143,10 +148,10 @@ pub trait CombatBody: HorizontalCollider {
             return None;
         }
         body_contact(
-            self.combatant(),
             self.facing(),
             from - previous,
             (to - from) - (body.position - previous) * fraction,
+            |visit| self.visit_hit_shapes(visit),
         )
     }
 }

@@ -34,7 +34,8 @@ pub const CORE_RADIUS: f32 = 1.15;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum MinionKind {
-    Melee,
+    #[serde(alias = "Melee")]
+    Warrior,
     Mage,
     Archer,
 }
@@ -42,14 +43,14 @@ pub enum MinionKind {
 impl MinionKind {
     fn reach(self) -> f32 {
         match self {
-            Self::Melee => 1.2,
+            Self::Warrior => 1.2,
             Self::Mage | Self::Archer => 4.8,
         }
     }
 
     fn damage_multiplier(self) -> f32 {
         match self {
-            Self::Melee => 1.25,
+            Self::Warrior => 1.25,
             Self::Mage => 1.0,
             Self::Archer => 0.85,
         }
@@ -65,7 +66,7 @@ struct WaveSlot {
 impl WaveSlot {
     fn new(index: u8, mage_majority: bool) -> Self {
         let kind = match index % 6 {
-            0..=2 => MinionKind::Melee,
+            0..=2 => MinionKind::Warrior,
             3 => MinionKind::Mage,
             4 => MinionKind::Archer,
             _ if mage_majority => MinionKind::Mage,
@@ -322,6 +323,10 @@ impl CombatBody for Minion {
             radius: MINION_RADIUS,
             team: self.team,
         }
+    }
+
+    fn visit_hit_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
+        crate::hit_geometry::visit_minion_hit_shapes(self.kind, visit);
     }
 
     fn health(&self) -> f32 {
@@ -583,7 +588,7 @@ impl Waves {
             for index in self.spawned_in_wave..end {
                 let slot = if arena.is_some() {
                     WaveSlot {
-                        kind: MinionKind::Melee,
+                        kind: MinionKind::Warrior,
                         column: 0.0,
                     }
                 } else {
@@ -795,7 +800,7 @@ impl Waves {
                         })
                 })
                 .flatten();
-            let ranged = unit.kind != MinionKind::Melee;
+            let ranged = unit.kind != MinionKind::Warrior;
             reachable.clear();
             let mut closest_chase = None;
             let mut closest_threat = None;
