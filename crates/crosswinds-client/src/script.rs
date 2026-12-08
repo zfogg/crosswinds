@@ -406,6 +406,7 @@ pub(crate) struct ScriptInput {
     wake: f64,
     sleep_ticks: TickSleep,
     speed: speed::Speed,
+    speed_override: bool,
     skip_tick: bool,
     pointer: Option<Vec2>,
     objective: Option<Objective>,
@@ -698,13 +699,6 @@ impl VirtualInput<'_, '_> {
         }
     }
 
-    fn scroll(&mut self, event: MouseWheel) {
-        self.device
-            .picking_events
-            .push(WindowEvent::MouseWheel(event.clone()));
-        self.scroll.write(event);
-    }
-
     fn motion(&mut self, delta: Vec2) {
         if self.device.fixed {
             self.device.motion += delta;
@@ -982,7 +976,7 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::Scroll(delta)) if on_tick => input.device.scroll = delta.y,
         Some(Instruction::Scroll(delta)) => {
-            input.scroll(MouseWheel {
+            input.scroll.write(MouseWheel {
                 unit: MouseScrollUnit::Line,
                 x: delta.x,
                 y: delta.y,
@@ -1003,6 +997,7 @@ fn play_script<const INTERACTIVE: bool>(
                 return;
             }
             script.speed = speed;
+            script.speed_override = INTERACTIVE;
             // Apply the new rate when the next frame budgets its ticks.
             speed::discard_batch(&mut fixed);
         }
@@ -1184,6 +1179,7 @@ fn play_script<const INTERACTIVE: bool>(
             script.wait_for_navigation = false;
             *session.seats = ScriptSeats::default();
             script.speed = speed::Speed::default();
+            script.speed_override = false;
             if INTERACTIVE {
                 if let Some(file) = other {
                     file.stop_requested = file.active;
@@ -1261,6 +1257,7 @@ fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Ent
     release_inputs(script, input, window);
     script.active = false;
     script.speed = speed::Speed::default();
+    script.speed_override = false;
     script.paused = false;
     script.suspended_at = None;
     script.restore_held = false;

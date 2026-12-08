@@ -25,14 +25,14 @@ pub(super) fn configure(
     mut clock: ResMut<Time<Virtual>>,
 ) {
     let capture_pending = captures.is_some_and(|plan| plan.script_captures_pending());
-    let speed = batch
+    let speed = console
         .as_deref()
-        .filter(|batch| batch.active() && !batch.paused())
-        .map(|batch| batch.speed)
+        .and_then(|console| console.requested_speed(*screen.get()))
         .or_else(|| {
-            console
+            batch
                 .as_deref()
-                .and_then(|console| console.requested_speed(*screen.get()))
+                .filter(|batch| batch.active() && !batch.paused())
+                .map(|batch| batch.speed)
         })
         .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
     let ratio = match speed {
@@ -57,14 +57,14 @@ pub(super) fn supply_batch(
     if captures.is_some_and(|plan| plan.script_captures_pending()) {
         return;
     }
-    let speed = batch
+    let speed = console
         .as_deref()
-        .filter(|batch| batch.active() && !batch.paused())
-        .map(|batch| batch.speed)
+        .and_then(|console| console.requested_speed(*screen.get()))
         .or_else(|| {
-            console
+            batch
                 .as_deref()
-                .and_then(|console| console.requested_speed(*screen.get()))
+                .filter(|batch| batch.active() && !batch.paused())
+                .map(|batch| batch.speed)
         })
         .or_else(|| active_speed(&script, *screen.get(), online.as_deref()));
     let ticks = match speed {

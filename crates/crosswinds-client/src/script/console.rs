@@ -82,8 +82,7 @@ pub(crate) struct Interactive {
 
 impl Interactive {
     pub(super) fn requested_speed(&self, screen: Screen) -> Option<super::speed::Speed> {
-        (screen == Screen::Playing && self.runner.speed != super::speed::Speed::default())
-            .then_some(self.runner.speed)
+        (screen == Screen::Playing && self.runner.speed_override).then_some(self.runner.speed)
     }
 
     pub(crate) fn pointer(&self) -> Option<Vec2> {
@@ -569,7 +568,7 @@ fn release_match_input(
     }
     console.runner.release = None;
     console.runner.pointer = None;
-    console.runner.speed = super::speed::Speed::default();
+    console.runner.speed_override = false;
 }
 
 #[derive(Component)]
