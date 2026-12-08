@@ -51,7 +51,7 @@ impl Plugin for FriendsParty {
 pub(crate) type Reply = Result<SocialState, String>;
 
 mod presence;
-pub(crate) use presence::HomeFriends;
+pub(crate) use presence::home_friends;
 
 #[derive(Resource, Default)]
 pub(crate) struct Social {
@@ -67,7 +67,7 @@ pub(crate) struct Social {
     editing: bool,
     cap: u16,
     redraw: bool,
-    presence_changes: Vec<(String, bool)>,
+    presence_changes: Vec<(String, String, bool)>,
 }
 
 impl Social {
@@ -218,7 +218,6 @@ fn update(
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
     let identity = identity.as_deref();
-    let visible = *screen.get() == Screen::Social;
     let viewer = identity
         .and_then(Identity::profile)
         .map(|profile| profile.public_tag.clone());
@@ -251,11 +250,22 @@ fn update(
         social.request = None;
         social.submitting = false;
         let notice = social.notice_after_submit.take();
-        social.poll_at = now + if visible { 2.0 } else { 12.0 };
+        social.poll_at = now
+            + match screen.get() {
+                Screen::Social => 2.0,
+                Screen::Title => 4.0,
+                _ => 12.0,
+            };
         match reply {
             Ok(state) => {
                 if let Some(previous) = social.state.as_ref() {
-                    social.presence_changes = presence::changes(previous, &state);
+                    let changes = presence::changes(previous, &state);
+                    for (tag, name, online) in changes {
+                        social
+                            .presence_changes
+                            .retain(|(pending, ..)| pending != &tag);
+                        social.presence_changes.push((tag, name, online));
+                    }
                 }
                 if let Some(notice) = notice {
                     social.message = Some(notice.to_owned());
@@ -299,6 +309,9 @@ fn update(
         && crate::view_transition::accepts_input(transition)
     {
         next.set_if_different(Screen::CampaignQueue);
+    }
+    if screen.is_changed() && matches!(screen.get(), Screen::Title | Screen::Social) {
+        social.poll_at = now;
     }
     if social.request.is_none()
         && now >= social.poll_at

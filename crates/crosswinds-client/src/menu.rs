@@ -366,22 +366,13 @@ fn show_menu(
             )
         });
         draw_menu(panel, heading, detail, actions, assets.as_deref(), result);
-        if *screen.get() == Screen::Title {
-            panel.spawn((
-                crate::social::HomeFriends,
-                Node {
-                    row_gap: Val::Px(6.0),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
-                },
-            ));
-        }
     };
     if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
         return;
     }
-    let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
+    let home = *screen.get() == Screen::Title;
+    let veil = if home || *screen.get() == Screen::Heroes {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
         1.0
@@ -398,7 +389,11 @@ fn show_menu(
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: JustifyContent::Start,
+                justify_content: if home {
+                    JustifyContent::SpaceBetween
+                } else {
+                    JustifyContent::Start
+                },
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
@@ -408,7 +403,7 @@ fn show_menu(
             style::scroll_panel(
                 root,
                 Node {
-                    width: Val::Percent(100.0),
+                    width: Val::Percent(if home { 56.0 } else { 100.0 }),
                     max_width: Val::Px(
                         if matches!(screen.get(), Screen::Heroes | Screen::Results) {
                             920.0
@@ -427,6 +422,9 @@ fn show_menu(
                 BackgroundColor(style::PANEL),
                 contents,
             );
+            if home {
+                crate::social::home_friends(root);
+            }
         });
 }
 

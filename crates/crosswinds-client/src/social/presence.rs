@@ -3,9 +3,22 @@ use std::collections::HashSet;
 use super::*;
 
 #[derive(Component)]
-pub(crate) struct HomeFriends;
+pub(super) struct HomeFriends;
 
-pub(super) fn changes(before: &SocialState, after: &SocialState) -> Vec<(String, bool)> {
+pub(crate) fn home_friends(root: &mut ChildSpawnerCommands) {
+    root.spawn((
+        HomeFriends,
+        BackgroundColor(style::PANEL),
+        Node {
+            width: Val::Percent(40.0),
+            max_width: Val::Px(304.0),
+            max_height: Val::Percent(100.0),
+            ..style::card()
+        },
+    ));
+}
+
+pub(super) fn changes(before: &SocialState, after: &SocialState) -> Vec<(String, String, bool)> {
     let before_online: HashSet<_> = before.online_friends.iter().collect();
     let after_online: HashSet<_> = after.online_friends.iter().collect();
     let prior_friends: HashSet<_> = before.friends.iter().map(|friend| &friend.tag).collect();
@@ -15,16 +28,24 @@ pub(super) fn changes(before: &SocialState, after: &SocialState) -> Vec<(String,
         .filter_map(|friend| {
             let online = after_online.contains(&friend.tag);
             (prior_friends.contains(&friend.tag) && before_online.contains(&friend.tag) != online)
-                .then(|| (friend.handle.clone(), online))
+                .then(|| (friend.tag.clone(), friend.handle.clone(), online))
         })
         .collect()
+}
+
+#[derive(PartialEq)]
+pub(super) enum HomePresence {
+    SignedOut,
+    Loading,
+    Unavailable,
+    Ready(Vec<SocialPlayer>),
 }
 
 pub(super) fn render_home(
     mut commands: Commands,
     social: Res<Social>,
     slots: Query<(Entity, Option<&Children>), With<HomeFriends>>,
-    mut snapshot: Local<Option<Vec<SocialPlayer>>>,
+    mut snapshot: Local<Option<HomePresence>>,
 ) {
     let Ok((slot, children)) = slots.single() else {
         return;
@@ -32,36 +53,60 @@ pub(super) fn render_home(
     if !social.is_changed() && children.is_some() {
         return;
     }
-    let friends = social.state.as_ref().map(|state| {
+    let next = if let Some(state) = social.state.as_ref() {
         let online: HashSet<_> = state.online_friends.iter().collect();
-        state
-            .friends
-            .iter()
-            .filter(|friend| online.contains(&friend.tag))
-            .cloned()
-            .collect::<Vec<_>>()
-    });
-    if children.is_some() && *snapshot == friends {
+        HomePresence::Ready(
+            state
+                .friends
+                .iter()
+                .filter(|friend| online.contains(&friend.tag))
+                .cloned()
+                .collect(),
+        )
+    } else if social.viewer.is_none() {
+        HomePresence::SignedOut
+    } else if social.message.is_some() {
+        HomePresence::Unavailable
+    } else {
+        HomePresence::Loading
+    };
+    if children.is_some() && snapshot.as_ref() == Some(&next) {
         return;
     }
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
-    if let Some(friends) = &friends {
-        commands.entity(slot).with_children(|card| {
-            card.spawn((
-                Text::new(format!("Online friends · {}", friends.len())),
-                style::heading(19.0),
-                TextColor(style::CREAM),
-            ));
-            if friends.is_empty() {
-                text(card, "No friends online", style::MUTED);
-            } else {
+    commands.entity(slot).with_children(|card| {
+        let heading = match &next {
+            HomePresence::Ready(friends) => format!("Online friends · {}", friends.len()),
+            _ => "Online friends".into(),
+        };
+        card.spawn((
+            Text::new(heading),
+            style::heading(19.0),
+            TextColor(style::CREAM),
+        ));
+        match &next {
+            HomePresence::SignedOut => text(
+                card,
+                "Sign in through Campaign to see who's online.",
+                style::MUTED,
+            ),
+            HomePresence::Loading => text(card, "Checking who’s online…", style::MUTED),
+            HomePresence::Unavailable => text(
+                card,
+                "Friend status is temporarily unavailable.",
+                style::MUTED,
+            ),
+            HomePresence::Ready(friends) if friends.is_empty() => {
+                text(card, "No friends online", style::MUTED)
+            }
+            HomePresence::Ready(friends) => {
                 style::scroll_panel(
                     card,
                     Node {
                         width: Val::Percent(100.0),
-                        max_height: Val::Px(110.0),
+                        max_height: Val::Vh(45.0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(4.0),
@@ -75,13 +120,16 @@ pub(super) fn render_home(
                     },
                 );
             }
-        });
-    }
-    *snapshot = friends;
+        }
+    });
+    *snapshot = Some(next);
 }
 
 #[derive(Component)]
-pub(super) struct PresenceToast(Timer);
+pub(super) struct PresenceToast {
+    lifetime: Timer,
+    viewer: String,
+}
 
 pub(super) fn toasts(
     mut commands: Commands,
@@ -89,28 +137,32 @@ pub(super) fn toasts(
     time: Res<Time<Real>>,
     mut existing: Query<(Entity, &mut PresenceToast)>,
 ) {
-    let changes = if social.presence_changes.is_empty() {
-        Vec::new()
-    } else {
-        std::mem::take(&mut social.presence_changes)
-    };
+    let mut showing = false;
     for (entity, mut toast) in &mut existing {
-        if !changes.is_empty()
-            || social.viewer.is_none()
-            || toast.0.tick(time.delta()).is_finished()
+        if social.viewer.as_ref() != Some(&toast.viewer)
+            || toast.lifetime.tick(time.delta()).is_finished()
         {
             commands.entity(entity).despawn();
+        } else {
+            showing = true;
         }
     }
-    if changes.is_empty() {
+    if showing || social.presence_changes.is_empty() {
         return;
     }
+    let Some(viewer) = social.viewer.clone() else {
+        return;
+    };
+    let changes = std::mem::take(&mut social.presence_changes);
     let event = Span::start("social.presence_changes");
     event.attribute("presence.changes", changes.len() as i64);
     event.finish("shown", None);
     commands
         .spawn((
-            PresenceToast(Timer::from_seconds(4.0, TimerMode::Once)),
+            PresenceToast {
+                lifetime: Timer::from_seconds(7.0, TimerMode::Once),
+                viewer,
+            },
             bevy::picking::Pickable::IGNORE,
             GlobalZIndex(40),
             BackgroundColor(style::PANEL),
@@ -124,18 +176,21 @@ pub(super) fn toasts(
         ))
         .with_children(|toast| {
             for online in [true, false] {
-                let mut group = changes.iter().filter(|(_, status)| *status == online);
-                if let Some((name, _)) = group.next() {
+                let mut group = changes.iter().filter(|(_, _, status)| *status == online);
+                if let Some((_, name, _)) = group.next() {
                     let extra = group.count();
                     let who = if extra == 0 {
                         name.clone()
                     } else {
                         format!("{name} and {extra} more")
                     };
-                    let verb = if extra == 0 { "is" } else { "are" };
-                    let status = if online { "online" } else { "offline" };
+                    let status = if online {
+                        "came online"
+                    } else {
+                        "went offline"
+                    };
                     toast.spawn((
-                        Text::new(format!("{who} {verb} {status}")),
+                        Text::new(format!("{who} {status}")),
                         style::text(15.0),
                         TextColor(if online { style::MINT } else { style::MUTED }),
                         bevy::picking::Pickable::IGNORE,
@@ -167,7 +222,10 @@ mod tests {
         };
         assert_eq!(
             changes(&before, &after),
-            vec![("leaving".into(), false), ("joining".into(), true)]
+            vec![
+                ("leaving".into(), "leaving".into(), false),
+                ("joining".into(), "joining".into(), true)
+            ]
         );
         assert!(changes(&after, &after).is_empty());
     }
@@ -192,7 +250,7 @@ mod tests {
                 online_friends: vec!["000002".into()],
                 ..default()
             }),
-            presence_changes: vec![("Online#000002".into(), true)],
+            presence_changes: vec![("000002".into(), "Online#000002".into(), true)],
             ..default()
         });
         world.init_resource::<Time<Real>>();
@@ -206,14 +264,43 @@ mod tests {
         assert!(
             shown
                 .iter()
-                .any(|text| text.contains("Online#000002 is online"))
+                .any(|text| text.contains("Online#000002 came online"))
         );
         assert!(shown.iter().any(|text| text == "Online#000002"));
         assert!(!shown.iter().any(|text| text.contains("Offline#000003")));
+        world.resource_mut::<Social>().presence_changes =
+            vec![("000003".into(), "Offline#000003".into(), false)];
+        world.run_system_cached(toasts).unwrap();
+        assert_eq!(world.resource::<Social>().presence_changes.len(), 1);
         world
             .resource_mut::<Time<Real>>()
-            .advance_by(Duration::from_secs(5));
+            .advance_by(Duration::from_secs(7));
+        world.run_system_cached(toasts).unwrap();
+        assert!(world.resource::<Social>().presence_changes.is_empty());
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(&world)
+                .any(|text| text.0 == "Offline#000003 went offline")
+        );
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_secs(7));
         world.run_system_cached(toasts).unwrap();
         assert_eq!(world.query::<&PresenceToast>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn home_explains_why_presence_is_missing_before_sign_in() {
+        let mut world = World::new();
+        world.spawn(HomeFriends);
+        world.init_resource::<Social>();
+        world.run_system_cached(render_home).unwrap();
+        let mut text = world.query::<&Text>();
+        assert!(text.iter(&world).any(|label| label.0 == "Online friends"));
+        assert!(
+            text.iter(&world)
+                .any(|label| label.0.contains("Sign in through Campaign"))
+        );
     }
 }
