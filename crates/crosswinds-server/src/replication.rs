@@ -4,7 +4,7 @@ use crosswinds_protocol::{
     TowerFrame, ZoneFrame, sim::ability_slot,
 };
 use crosswinds_sim::{
-    AttackOutcome, CombatBody, Combatant, MatchOutcome, SimEvent, Team, ZoneKind,
+    AttackOutcome, CombatBody, Combatant, Friend, MatchOutcome, Player, SimEvent, Team, ZoneKind,
 };
 
 use crate::match_host::LiveRound;
@@ -30,7 +30,7 @@ impl Visibility {
         last_input: Option<u32>,
     ) -> Snapshot {
         let sim = &round.sim;
-        let viewer_team = sim.hero_instance(player.into()).map(|hero| hero.team);
+        let viewer_team = sim.hero_instance(player.into()).map(Friend::team);
         let visible = |entity| (self.visible)(player, entity);
         Snapshot {
             match_id: round.id,
@@ -56,7 +56,7 @@ impl Visibility {
             },
             heroes: sim
                 .heroes()
-                .filter(|hero| visible(NetEntityId::Hero(hero.instance.into())))
+                .filter(|hero| visible(NetEntityId::Hero(hero.instance_id().into())))
                 .map(|hero| {
                     let mut abilities = [AbilityFrame::default(); 4];
                     for ((_, state), output) in hero.abilities().zip(&mut abilities) {
@@ -65,7 +65,7 @@ impl Visibility {
                             cooldown: state.cooldown,
                         };
                     }
-                    let cast = sim.cast_view_for(hero.instance, 0.0).and_then(|cast| {
+                    let cast = sim.cast_view_for(hero.instance_id(), 0.0).and_then(|cast| {
                         Some(CastFrame {
                             slot: ability_slot(hero, cast.ability)?,
                             direction: cast.direction.to_array(),
@@ -77,24 +77,24 @@ impl Visibility {
                         })
                     });
                     HeroFrame {
-                        player: hero.instance.into(),
-                        pick: hero.definition.id.into(),
-                        team: hero.team.into(),
-                        position: hero.position.to_array(),
-                        facing: hero.facing.to_array(),
+                        player: hero.instance_id().into(),
+                        pick: hero.definition().id.into(),
+                        team: hero.team().into(),
+                        position: hero.position().to_array(),
+                        facing: hero.facing().to_array(),
                         alive: hero.is_alive(),
                         vitals: viewer_team
                             .filter(|&team| sim.can_scout_hero(team, hero))
                             .map(|_| HeroVitals {
-                                health: hero.health,
-                                mana: hero.mana,
+                                health: hero.health(),
+                                mana: hero.current_mana(),
                                 shield: hero.shield_amount(),
                             }),
-                        stats: hero.stats,
-                        level: hero.level,
-                        xp: hero.xp,
-                        skill_points: hero.skill_points,
-                        attack_cooldown: hero.attack_cooldown,
+                        stats: hero.stats(),
+                        level: hero.level(),
+                        xp: hero.xp(),
+                        skill_points: hero.skill_points(),
+                        attack_cooldown: hero.attack_cooldown(),
                         attack_pose: hero.attack_pose(0.0),
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
                         slowed: hero.is_slowed(),

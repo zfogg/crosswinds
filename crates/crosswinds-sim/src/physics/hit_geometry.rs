@@ -5,9 +5,11 @@ use parry3d::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::cast_fraction;
+
 use crate::{
-    Combatant, HeroDefinition, HeroId, MinionKind, PROJECTILE_RADIUS, minion_geometry as minion,
-    terrain::cast_fraction,
+    Combatant, HeroDefinition, HeroId, MinionKind, PROJECTILE_RADIUS,
+    bodies::minions::geometry as minion,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

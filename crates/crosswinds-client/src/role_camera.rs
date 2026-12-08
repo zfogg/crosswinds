@@ -1,5 +1,5 @@
 use bevy::{ecs::system::SystemParam, prelude::*};
-use crosswinds_sim::{HeroState, MatchState, TeamRole};
+use crosswinds_sim::{MatchState, Player, TeamRole};
 
 use crate::{
     menu::Screen,
@@ -34,13 +34,13 @@ pub(crate) struct CameraView<'w> {
 }
 
 impl CameraView<'_> {
-    pub(crate) fn controlled<'a>(&self, game: &'a MatchState) -> &'a HeroState {
+    pub(crate) fn controlled<'a>(&self, game: &'a MatchState) -> &'a dyn Player {
         self.seats
             .as_ref()
             .map_or(&game.hero, |seats| seats.controlled(game))
     }
 
-    pub(crate) fn subject<'a>(&self, game: &'a MatchState) -> &'a HeroState {
+    pub(crate) fn subject<'a>(&self, game: &'a MatchState) -> &'a dyn Player {
         let scripted = self.script.as_ref().is_some_and(|script| script.active)
             && !self
                 .online
@@ -58,8 +58,8 @@ impl CameraView<'_> {
                 .into_iter()
                 .zip(TeamRole::ALL)
                 .find(|&(key, _)| keys.pressed(key))
-            && let Some(target) = game.hero_instance(role.hero(controlled.team))
-            && target.instance != controlled.instance
+            && let Some(target) = game.hero_instance(role.hero(controlled.team()))
+            && target.instance_id() != controlled.instance_id()
         {
             return target;
         }

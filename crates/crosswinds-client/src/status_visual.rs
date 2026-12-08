@@ -4,7 +4,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, prelude::*, render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use crosswinds_sim::{CAMPAIGN_TEAM_SIZE, HeroId, MINION_MODEL_LIFT};
+use crosswinds_sim::{CAMPAIGN_TEAM_SIZE, HeroId, MINION_MODEL_LIFT, Player};
 
 use crate::{
     Game, PreviousPositions,

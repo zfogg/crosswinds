@@ -7,7 +7,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfMaterialName, prelude::*,
     world_serialization::WorldInstanceReady,
 };
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, HeroInstanceId, Team};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, HeroInstanceId, Player, Team};
 
 use crate::{
     Actor, Game, PreviousPositions,

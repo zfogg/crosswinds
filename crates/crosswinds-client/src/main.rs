@@ -5,8 +5,8 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand, MatchOutcome, MatchState,
-    SimEvent, Team, Terrain,
+    AbilityId, Foe, Friend, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand,
+    MatchOutcome, MatchState, Player, SimEvent, Team, Terrain,
 };
 
 mod action_recording;
@@ -732,7 +732,7 @@ fn present_actors(
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
     let viewed = view.subject(&game.0);
-    let viewed_position = if viewed.instance == game.0.hero.instance {
+    let viewed_position = if viewed.instance_id() == game.0.hero.instance {
         hero
     } else {
         render_hero_position(viewed, alpha)
@@ -760,8 +760,8 @@ fn present_actors(
                 (state, render_hero_position(state, alpha))
             }
         };
-        let hide_avatar =
-            avatar.0 != state.definition.id || (close_to_hero && viewed.instance == state.instance);
+        let hide_avatar = avatar.0 != state.definition.id
+            || (close_to_hero && viewed.instance_id() == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
         } else {
@@ -837,9 +837,9 @@ fn present_actors(
     }
 }
 
-fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
+fn render_hero_position(hero: &(impl crosswinds_sim::Player + ?Sized), alpha: f32) -> Vec3 {
     let old = Vec3::from_array(hero.previous_position().to_array());
-    let current = Vec3::from_array(hero.position.to_array());
+    let current = Vec3::from_array(hero.position().to_array());
     if old.distance_squared(current) < 9.0 {
         old.lerp(current, alpha)
     } else {
@@ -849,14 +849,14 @@ fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
 
 fn camera_subject_position(
     game: &MatchState,
-    hero: &crosswinds_sim::HeroState,
+    hero: &(impl crosswinds_sim::Player + ?Sized),
     previous: &PreviousPositions,
     alpha: f32,
 ) -> Vec3 {
-    if hero.instance == game.hero.instance {
+    if hero.instance_id() == game.hero.instance {
         previous
             .hero
-            .lerp(Vec3::from_array(hero.position.to_array()), alpha)
+            .lerp(Vec3::from_array(hero.position().to_array()), alpha)
     } else {
         render_hero_position(hero, alpha)
     }
@@ -920,11 +920,11 @@ fn present_camera(
             let viewed = view.subject(&game.0);
             if *screen.get() == Screen::Playing
                 && look.cursor_mode.is_hud()
-                && *previous_subject == Some(viewed.instance)
+                && *previous_subject == Some(viewed.instance_id())
             {
                 return;
             }
-            *previous_subject = Some(viewed.instance);
+            *previous_subject = Some(viewed.instance_id());
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
             let viewed_look = view
@@ -932,8 +932,8 @@ fn present_camera(
                 .as_ref()
                 .map(|seats| seats.look_for(&game.0, viewed, &look))
                 .or_else(|| {
-                    (viewed.instance != game.0.hero.instance)
-                        .then(|| ShoulderLook::for_spawn(viewed.facing.to_array()))
+                    (viewed.instance_id() != game.0.hero.instance)
+                        .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
                 });
             *transform = viewed_look.as_ref().unwrap_or(&look).camera(
                 game.0.terrain(),
@@ -1062,7 +1062,7 @@ fn present_towers(
         }
         let range = tower.attack_range();
         let distance = tower.position.distance(game.0.hero.position);
-        if tower.team != game.0.hero.team && distance < range + 2.5 {
+        if tower.is_foe_of(game.0.hero.team()) && distance < range + 2.5 {
             let center = Vec3::from_array(tower.position.to_array())
                 - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
             let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);

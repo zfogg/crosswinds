@@ -95,9 +95,12 @@ impl From<AnchorFrame> for sim::AnchorState {
     }
 }
 
-pub fn ability_slot(hero: &sim::HeroState, ability: sim::AbilityId) -> Option<AbilitySlot> {
+pub fn ability_slot(
+    hero: &(impl sim::Player + ?Sized),
+    ability: sim::AbilityId,
+) -> Option<AbilitySlot> {
     let index = hero
-        .definition
+        .definition()
         .abilities
         .iter()
         .position(|definition| definition.id == ability)?;

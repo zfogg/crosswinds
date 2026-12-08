@@ -3,12 +3,12 @@ use std::f32::consts::FRAC_PI_4;
 use glam::{Quat, Vec3};
 
 use crate::{
-    AbilityId, AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState,
-    HorizontalCollider, MINION_MODEL_LIFT, Minion, TOWER_RADIUS, Team, TeamRole, Terrain, Tower,
-    TowerLine,
+    AbilityId, AnchorState, CORE_RADIUS, Foe, Friend, HERO_CAPSULE_RADIUS, HeroInstanceId,
+    HeroState, HorizontalCollider, MINION_MODEL_LIFT, Minion, Player, TOWER_RADIUS, Team, TeamRole,
+    Terrain, Tower, TowerLine,
     modes::arena::BargeStatus,
     navigation::Navigator,
-    projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
+    physics::projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
 
 #[derive(Default, Debug)]
@@ -109,7 +109,7 @@ impl Bot {
             .iter()
             .filter(|unit| {
                 !secure_anchor
-                    && unit.team != bot.team
+                    && unit.is_foe_of(bot.team())
                     && unit.health > 0.0
                     && bot.position.distance_squared(unit.position)
                         <= (bot.definition.attack_range - 1.0).powi(2)
@@ -126,7 +126,7 @@ impl Bot {
             .iter()
             .zip(&map.towers)
             .filter_map(|(tower, site)| {
-                if tower.team != defending_team || tower.health <= 0.0 {
+                if tower.is_foe_of(defending_team) || tower.health <= 0.0 {
                     return None;
                 }
                 let priority = match tower.line {
@@ -287,7 +287,7 @@ impl Bot {
         let forward = (away_gate - home_gate).normalize();
         let defense = minions
             .iter()
-            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.is_foe_of(bot.team()) && unit.health > 0.0)
             .filter(|unit| unit.position.distance_squared(home_gate) < 10.0_f32.powi(2))
             .min_by(|a, b| {
                 a.position
@@ -317,7 +317,7 @@ impl Bot {
         };
         let wave_target = minions
             .iter()
-            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.is_foe_of(bot.team()) && unit.health > 0.0)
             .filter(|unit| visible(unit.position + Vec3::Y * MINION_MODEL_LIFT))
             .min_by(|a, b| a.health.total_cmp(&b.health));
         let target = defense
@@ -353,7 +353,9 @@ impl Bot {
         let escort = minions
             .iter()
             .filter(|unit| {
-                unit.health > 0.0 && unit.team == bot.team && unit.position.dot(forward) > -2.0
+                unit.health > 0.0
+                    && unit.is_friend_of(bot.team())
+                    && unit.position.dot(forward) > -2.0
             })
             .max_by(|a, b| a.position.dot(forward).total_cmp(&b.position.dot(forward)));
         let destination = if let Some(threat) = defense {

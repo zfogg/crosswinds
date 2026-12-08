@@ -2,9 +2,10 @@ use glam::Vec3;
 
 use crate::{
     AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant,
-    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, SimEvent, Terrain, Tower,
-    collision::GroundedBody, combat_body::Hurtbox, locomotion::BodyInteraction,
-    modes::arena::Barge, terrain::cast_fraction,
+    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SimEvent, Terrain,
+    Tower,
+    modes::arena::Barge,
+    physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
 };
 use parry3d::shape::Ball;
 

@@ -1,6 +1,6 @@
 use serde::Deserialize;
 
-use crate::{CombatBody, HeroState, SimEvent, Team, Terrain, decks::DeckSpec};
+use crate::{Foe, Friend, Player, SimEvent, Team, Terrain, physics::decks::DeckSpec};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct AnchorSite {
@@ -45,11 +45,11 @@ impl AnchorState {
         }
     }
 
-    pub(crate) fn update<'a>(
+    pub(crate) fn update<'a, P: Player + 'a>(
         &mut self,
         dt: f32,
         map: &Terrain,
-        heroes: impl IntoIterator<Item = &'a HeroState>,
+        heroes: impl IntoIterator<Item = &'a P>,
         events: &mut Vec<SimEvent>,
     ) {
         let site = map.anchor();
@@ -76,11 +76,11 @@ impl AnchorState {
             Self::Ready | Self::Capturing { .. } => {
                 let mut occupants = heroes
                     .into_iter()
-                    .filter(|hero| hero.is_alive() && map.anchor_contains(hero.position));
-                let Some(team) = occupants.next().map(|hero| hero.team) else {
+                    .filter(|hero| hero.is_alive() && map.anchor_contains(hero.position()));
+                let Some(team) = occupants.next().map(Friend::team) else {
                     return *self = Self::Ready;
                 };
-                if occupants.any(|hero| hero.team != team) {
+                if occupants.any(|hero| hero.is_foe_of(team)) {
                     return *self = Self::Ready;
                 }
                 let remaining = match *self {
@@ -104,7 +104,7 @@ impl AnchorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HeroId, HeroInstanceId};
+    use crate::{HeroId, HeroInstanceId, HeroState};
     use glam::Vec3;
 
     #[test]

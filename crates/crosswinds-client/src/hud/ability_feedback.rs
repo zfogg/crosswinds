@@ -1,6 +1,6 @@
 use bevy::{color::Mix, prelude::*};
 use crosswinds_sim::{
-    AbilityId, AbilityState, Combatant, HeroInstanceId, HeroState, MatchState, ZoneKind,
+    AbilityId, AbilityState, Combatant, HeroInstanceId, MatchState, Player, ZoneKind,
 };
 use gotel::{
     opentelemetry::{
@@ -25,14 +25,14 @@ const FEEDBACK_SPAN: &str = "hud.skill.feedback";
 
 pub(super) trait SustainedSkill {
     /// None indicates a skill with no persistent HUD state.
-    fn active_in(self, game: &MatchState, hero: &HeroState) -> Option<bool>;
+    fn active_in(self, game: &MatchState, hero: &dyn Player) -> Option<bool>;
 }
 
 impl SustainedSkill for AbilityId {
-    fn active_in(self, game: &MatchState, hero: &HeroState) -> Option<bool> {
+    fn active_in(self, game: &MatchState, hero: &dyn Player) -> Option<bool> {
         let kind = match self {
             Self::BrannGuardStance | Self::IoneShield => {
-                return Some(hero.health > 0.0 && hero.shield_amount() > 0.0);
+                return Some(hero.is_alive() && hero.shield_amount() > 0.0);
             }
             Self::IoneGroundSlow => ZoneKind::GroundSlow,
             Self::IoneStormZone => ZoneKind::Storm,
@@ -48,7 +48,7 @@ impl SustainedSkill for AbilityId {
         Some(game.zones().iter().any(|zone| {
             zone.kind == kind
                 && zone.remaining > 0.0
-                && matches!(zone.owner, Combatant::Hero { id, .. } if id == hero.instance)
+                && matches!(zone.owner, Combatant::Hero { id, .. } if id == hero.instance_id())
         }))
     }
 }

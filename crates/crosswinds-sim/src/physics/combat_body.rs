@@ -1,9 +1,8 @@
 use glam::Vec3;
 
-use crate::{
-    HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team,
-    hit_geometry::{body_contact, visit_hit_shapes},
-};
+use super::hit_geometry::{body_contact, visit_hit_shapes};
+
+use crate::{Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combatant {
@@ -144,7 +143,7 @@ pub trait CombatBody: HorizontalCollider {
         fraction: f32,
     ) -> Option<f32> {
         let body = self.hurtbox();
-        if !self.is_alive() || attacker == body.team {
+        if !self.is_alive() || body.is_friend_of(attacker) {
             return None;
         }
         body_contact(

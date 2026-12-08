@@ -2,8 +2,9 @@ use glam::Vec3;
 use serde::Deserialize;
 
 use crate::{
-    CombatBody, Combatant, HeroState, Hurtbox, MINION_MODEL_LIFT, Minion, Team, Terrain,
-    projectiles::{BOLT_RADIUS, Bolt, intercept, tracked_velocity},
+    BodyUnpushable, CollisionFootprint, CombatBody, Combatant, Foe, HorizontalCollider, Hurtbox,
+    MINION_MODEL_LIFT, Minion, Player, Team, Terrain,
+    physics::projectiles::{BOLT_RADIUS, Bolt, intercept, tracked_velocity},
     terrain::TowerSite,
 };
 
@@ -108,11 +109,11 @@ impl Tower {
         }
     }
 
-    pub(crate) fn shoot<'a>(
+    pub(crate) fn shoot<'a, P: Player + 'a>(
         &mut self,
         dt: f32,
         map: &Terrain,
-        heroes: impl IntoIterator<Item = &'a HeroState>,
+        heroes: impl IntoIterator<Item = &'a P>,
         minions: &[Minion],
     ) -> Option<Bolt> {
         if self.health <= 0.0 {
@@ -158,7 +159,7 @@ impl Tower {
             .iter()
             .filter(|unit| {
                 !self.spawn_guard
-                    && unit.team != self.team
+                    && unit.is_foe_of(self.team)
                     && unit.health > 0.0
                     && can_target(unit.position + Vec3::Y * MINION_MODEL_LIFT)
             })
@@ -178,14 +179,14 @@ impl Tower {
                 heroes
                     .into_iter()
                     .filter(|hero| {
-                        hero.team != self.team && hero.is_alive() && can_target(hero.position)
+                        hero.is_foe_of(self.team) && hero.is_alive() && can_target(hero.position())
                     })
                     .min_by(|a, b| {
                         self.position
-                            .distance_squared(a.position)
-                            .total_cmp(&self.position.distance_squared(b.position))
+                            .distance_squared(a.position())
+                            .total_cmp(&self.position.distance_squared(b.position()))
                     })
-                    .map(|hero| hero.position)
+                    .map(Player::position)
             })?;
         self.charging = Some((CHARGE, target));
         self.cooldown = COOLDOWN;
@@ -193,9 +194,18 @@ impl Tower {
     }
 }
 
+impl HorizontalCollider for Tower {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        self.is_alive()
+            .then(|| CollisionFootprint::tower(self.position))
+    }
+}
+
+impl BodyUnpushable for Tower {}
+
 #[cfg(test)]
 mod tests {
-    use crate::{HeroId, MatchState, SimEvent};
+    use crate::{HeroId, HeroState, MatchState, SimEvent};
 
     use super::*;
 

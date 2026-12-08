@@ -5,7 +5,7 @@ use crosswinds_protocol::{
     ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
-    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Terrain,
+    HeroId, MatchCommand, MatchOutcome, MatchState, Player, SimEvent, Terrain,
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
@@ -189,7 +189,7 @@ impl LiveRound {
                     Action::Cast(slot) | Action::RankUp(slot) => slot,
                 };
                 if let Some(ability) = hero
-                    .definition
+                    .definition()
                     .abilities
                     .get(slot.index())
                     .map(|ability| ability.id)
