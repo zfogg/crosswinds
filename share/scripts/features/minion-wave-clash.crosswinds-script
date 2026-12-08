@@ -1,0 +1,30 @@
+# Watch the first Tide and Gale waves clash on High Road, above the bot's Stormway route.
+new game: bot-match
+speed: uncapped
+navigate: x=-201.568 y=-148.704
+navigate: x=-178.533 y=-219.822
+navigate: x=-109.422 y=-226.288
+navigate: x=-63.351 y=-161.634
+navigate: x=-51.831 y=-84.050
+navigate: x=-8 y=5
+navigate: x=-3.6 y=2.25
+assert: player=self: position: x=-3.6 y=2.25 within=0.55
+key: ControlLeft down
+key: LeftShift down
+scroll: x=0 y=-6
+mouse delta: x=0 y=200
+wait: minion=ally/id=0: position: x=-2.65 y=-4.30 within=0.65 timeout=140
+assert: minion=ally/id=18: position: x=-4.2 y=-6.8 within=1.6
+assert: minion=enemy/id=1: position: x=2.65 y=4.30 within=1.6
+assert: minion=enemy/id=19: position: x=4.2 y=6.8 within=1.6
+assert: player=self: position: x=-3.6 y=2.25 within=0.55
+speed: 1
+sleep: 1.05
+screenshot
+speed: 0.5x
+wait: minion=ally/id=0: health: < 65 timeout=4
+sleep: 0.25
+screenshot
+key: LeftShift up
+key: ControlLeft up
+quit: crosswinds

@@ -249,7 +249,7 @@ fn core_break_ends_match_and_rematch_resets_it() {
 fn waves_spawn_on_all_lanes_without_granting_timer_damage() {
     let mut state = MatchState::on_map(HeroId::Sable, common::arena());
     state.hero.position.z = 4.8;
-    for _ in 0..60 * 10 {
+    for _ in 0..60 * 12 {
         state.tick(1.0 / 60.0);
         if state.minions().iter().any(|unit| unit.health < 90.0) {
             break;

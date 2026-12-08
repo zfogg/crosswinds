@@ -2,7 +2,7 @@ use bevy::{
     asset::RenderAssetUsages, light::NotShadowCaster, mesh::PrimitiveTopology,
     platform::collections::HashMap, prelude::*,
 };
-use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, SimEvent, Team};
+use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, MinionKind, SimEvent, Team};
 
 use crate::{
     Game,
@@ -35,6 +35,8 @@ struct MinionAssets {
     fin: Handle<Mesh>,
     crystal: Handle<Mesh>,
     striker: Handle<Mesh>,
+    focus: Handle<Mesh>,
+    bolt: Handle<Mesh>,
     spark: Handle<Mesh>,
     slash: Handle<Mesh>,
     warning_ring: Handle<Mesh>,
@@ -49,6 +51,7 @@ struct MinionAssets {
 #[derive(Component)]
 struct MinionModel {
     id: u32,
+    kind: MinionKind,
     fall_rotation: Option<Quat>,
     animating: bool,
     alert: bool,
@@ -70,15 +73,25 @@ struct MinionEye(usize);
 struct MinionSpark(f32);
 
 #[derive(Component)]
-struct MinionSlash;
+enum MinionEffect {
+    Slash,
+    Bolt,
+}
 
 #[derive(Component)]
 struct MinionWarning;
 
+#[derive(Clone, Copy)]
+struct StrikeCue {
+    at: f32,
+    landed: bool,
+    destination: Vec3,
+}
+
 #[derive(Default)]
 struct CombatCue {
     hits: Vec<f32>,
-    swing: Option<(f32, bool)>,
+    swing: Option<StrikeCue>,
 }
 
 impl CombatCue {
@@ -103,12 +116,13 @@ type ModelParts<'w, 's> = Query<
         Option<&'static MinionFin>,
         Has<MinionStriker>,
         Option<&'static MinionSpark>,
-        Has<MinionSlash>,
+        Option<&'static MinionEffect>,
         Has<MinionHull>,
         Has<MinionWarning>,
         Option<&'static MinionEye>,
         &'static mut MeshMaterial3d<StandardMaterial>,
     ),
+    With<Mesh3d>,
 >;
 
 fn build_assets(
@@ -142,6 +156,8 @@ fn build_assets(
         fin: meshes.add(Cuboid::new(0.24, 0.09, 0.32)),
         crystal: meshes.add(Cuboid::new(0.17, 0.17, 0.17)),
         striker: meshes.add(Cuboid::new(0.22, 0.13, 0.46)),
+        focus: meshes.add(Sphere::new(0.20).mesh().uv(8, 5)),
+        bolt: meshes.add(Cuboid::from_size(Vec3::ONE)),
         spark: meshes.add(Cuboid::new(0.06, 0.24, 0.06)),
         slash: meshes.add(
             Mesh::new(
@@ -237,6 +253,7 @@ fn present_minions(
             .spawn((
                 MinionModel {
                     id: unit.id(),
+                    kind: unit.kind,
                     fall_rotation: None,
                     animating: true,
                     alert: false,
@@ -260,21 +277,47 @@ fn present_minions(
                     Transform::from_xyz(0.0, 0.04, -0.29)
                         .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
                 ));
-                body.spawn((
-                    MinionStriker,
-                    NotShadowCaster,
-                    Mesh3d(assets.striker.clone()),
-                    MeshMaterial3d(assets.lenses[team_index].clone()),
-                    Transform::from_xyz(0.0, 0.0, -0.27),
-                ));
-                body.spawn((
-                    MinionSlash,
-                    NotShadowCaster,
-                    Mesh3d(assets.slash.clone()),
-                    MeshMaterial3d(assets.slash_glow.clone()),
-                    Transform::IDENTITY,
-                    Visibility::Hidden,
-                ));
+                if unit.kind == MinionKind::Melee {
+                    body.spawn((
+                        MinionStriker,
+                        NotShadowCaster,
+                        Mesh3d(assets.striker.clone()),
+                        MeshMaterial3d(assets.lenses[team_index].clone()),
+                        Transform::from_xyz(0.0, 0.0, -0.27),
+                    ));
+                    body.spawn((
+                        MinionEffect::Slash,
+                        NotShadowCaster,
+                        Mesh3d(assets.slash.clone()),
+                        MeshMaterial3d(assets.slash_glow.clone()),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ));
+                } else {
+                    let mage = unit.kind == MinionKind::Mage;
+                    body.spawn((
+                        NotShadowCaster,
+                        Mesh3d(if mage {
+                            assets.focus.clone()
+                        } else {
+                            assets.striker.clone()
+                        }),
+                        MeshMaterial3d(assets.lenses[team_index].clone()),
+                        Transform::from_xyz(0.0, 0.26, -0.03),
+                    ));
+                    body.spawn((
+                        MinionEffect::Bolt,
+                        NotShadowCaster,
+                        Mesh3d(if mage {
+                            assets.focus.clone()
+                        } else {
+                            assets.bolt.clone()
+                        }),
+                        MeshMaterial3d(assets.lenses[team_index].clone()),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ));
+                }
                 body.spawn((
                     MinionWarning,
                     NotShadowCaster,
@@ -322,7 +365,7 @@ fn record_hits(game: Res<Game>, fixed: Res<Time<Fixed>>, mut hits: ResMut<Minion
         !cue.hits.is_empty()
             || cue
                 .swing
-                .is_some_and(|(at, _)| now - at < SLASH_SECONDS + dt)
+                .is_some_and(|swing| now - swing.at < SLASH_SECONDS + dt)
     });
     for event in &game.0.events {
         match *event {
@@ -330,10 +373,15 @@ fn record_hits(game: Res<Game>, fixed: Res<Time<Fixed>>, mut hits: ResMut<Minion
                 id,
                 landed,
                 tick_fraction,
-                ..
+                position,
             } => {
                 let at = tick_event_time(now, dt, tick_fraction);
-                hits.0.entry(id).or_default().swing = Some((at, landed));
+                hits.0.entry(id).or_default().swing = Some(StrikeCue {
+                    at,
+                    landed,
+                    destination: Vec3::from_array(position.to_array())
+                        + Vec3::Y * MINION_MODEL_LIFT,
+                });
             }
             SimEvent::Damage(damage) if damage.amount > 0.0 => {
                 if let Combatant::Minion { id, .. } = damage.target {
@@ -354,12 +402,12 @@ fn animate_combat(
     fixed: Res<Time<Fixed>>,
     hits: Res<MinionCombatCues>,
     assets: Res<MinionAssets>,
-    mut models: Query<(&mut MinionModel, &Children)>,
+    mut models: Query<(&mut MinionModel, &Children, &Transform), Without<Mesh3d>>,
     mut parts: ModelParts,
 ) {
     let time = presentation_time(game.0.time, &fixed);
     let before_tick = game.0.time - time;
-    for (mut model, children) in &mut models {
+    for (mut model, children, root) in &mut models {
         let pulse = |at: Option<f32>, duration: f32| {
             at.map_or(0.0, |at| {
                 let age = time - at;
@@ -376,8 +424,8 @@ fn animate_combat(
             HIT_SECONDS,
         );
         let swing = cue.and_then(|cue| cue.swing);
-        let released = pulse(swing.map(|(at, _)| at), SLASH_SECONDS);
-        let landed = swing.is_some_and(|(_, landed)| landed);
+        let released = pulse(swing.map(|swing| swing.at), SLASH_SECONDS);
+        let landed = swing.is_some_and(|swing| swing.landed);
         let contact = if landed { released } else { 0.0 };
         let unit = game.0.minion(model.id);
         let pose = unit.map_or(0.0, |unit| unit.attack_pose(before_tick));
@@ -400,7 +448,7 @@ fn animate_combat(
                 fin,
                 striker,
                 spark,
-                slash,
+                effect,
                 hull,
                 warning,
                 eye,
@@ -432,7 +480,7 @@ fn animate_combat(
                     0.43 + 0.57 * thrust,
                 );
             }
-            if slash {
+            if matches!(effect, Some(MinionEffect::Slash)) {
                 *visibility = if released > 0.0 {
                     Visibility::Inherited
                 } else {
@@ -444,6 +492,24 @@ fn animate_combat(
                 pose.rotation = Quat::from_rotation_y(-0.64 + progress * 1.55)
                     * Quat::from_rotation_z(0.31 - progress * 0.62);
                 pose.scale = Vec3::new(width * released.sqrt(), 1.0, 1.08 + 0.24 * progress);
+            }
+            if matches!(effect, Some(MinionEffect::Bolt)) {
+                *visibility = Visibility::Hidden;
+                if let Some(shot) = swing.filter(|shot| shot.landed && released > 0.0) {
+                    let muzzle = Vec3::new(0.0, 0.24, -0.23);
+                    let destination =
+                        root.rotation.inverse() * (shot.destination - root.translation);
+                    let flight = destination - muzzle;
+                    pose.translation = muzzle + flight * (1.0 - released);
+                    pose.rotation =
+                        Quat::from_rotation_arc(Vec3::Z, flight.try_normalize().unwrap_or(Vec3::Z));
+                    pose.scale = if model.kind == MinionKind::Mage {
+                        Vec3::splat(0.68 + 0.7 * released)
+                    } else {
+                        Vec3::new(0.055, 0.055, 0.52)
+                    };
+                    *visibility = Visibility::Inherited;
+                }
             }
             if let Some(spark) = spark {
                 *visibility = if hit > 0.0 {
@@ -498,7 +564,11 @@ mod tests {
     fn an_upcoming_impact_does_not_hide_a_visible_hit_reaction() {
         let cue = CombatCue {
             hits: vec![1.0, 1.09, 1.07],
-            swing: Some((1.08, true)),
+            swing: Some(StrikeCue {
+                at: 1.08,
+                landed: true,
+                destination: Vec3::ZERO,
+            }),
         };
         assert_eq!(cue.latest_visible_hit(1.05), Some(1.0));
         assert_eq!(cue.latest_visible_hit(1.08), Some(1.07));

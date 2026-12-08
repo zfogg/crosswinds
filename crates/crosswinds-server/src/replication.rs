@@ -97,6 +97,7 @@ impl Visibility {
                 .iter()
                 .filter(|unit| visible(NetEntityId::Minion(unit.id())))
                 .map(|unit| MinionFrame {
+                    kind: unit.kind,
                     id: unit.id(),
                     team: unit.team.into(),
                     position: unit.position.to_array(),
