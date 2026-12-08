@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::{settings::ClientSettings, sound::PresenceSounds};
+
+// Both cues are 440 ms. Leave a short gap when a batch contains both directions.
+const SECOND_CHIME_DELAY: f32 = 0.54;
 
 #[derive(Component)]
 pub(super) struct HomeFriends;
@@ -129,12 +133,15 @@ pub(super) fn render_home(
 pub(super) struct PresenceToast {
     lifetime: Timer,
     viewer: String,
+    offline_chime: Option<Timer>,
 }
 
 pub(super) fn toasts(
     mut commands: Commands,
     mut social: ResMut<Social>,
     time: Res<Time<Real>>,
+    settings: Res<ClientSettings>,
+    sounds: Res<PresenceSounds>,
     mut existing: Query<(Entity, &mut PresenceToast)>,
 ) {
     let mut showing = false;
@@ -145,6 +152,12 @@ pub(super) fn toasts(
             commands.entity(entity).despawn();
         } else {
             showing = true;
+            if let Some(timer) = &mut toast.offline_chime
+                && timer.tick(time.delta()).is_finished()
+            {
+                toast.offline_chime = None;
+                sounds.play(&mut commands, false, settings.master_volume());
+            }
         }
     }
     if showing || social.presence_changes.is_empty() {
@@ -154,14 +167,29 @@ pub(super) fn toasts(
         return;
     };
     let changes = std::mem::take(&mut social.presence_changes);
+    let online = changes.iter().any(|(_, _, status)| *status);
+    let offline = changes.iter().any(|(_, _, status)| !*status);
+    let master = settings.master_volume();
+    sounds.play(&mut commands, online, master);
     let event = Span::start("social.presence_changes");
     event.attribute("presence.changes", changes.len() as i64);
+    event.attribute(
+        "presence.chime",
+        match (master > 0.0, online, offline) {
+            (false, _, _) => "muted",
+            (true, true, true) => "both",
+            (true, true, false) => "online",
+            (true, false, _) => "offline",
+        },
+    );
     event.finish("shown", None);
     commands
         .spawn((
             PresenceToast {
                 lifetime: Timer::from_seconds(7.0, TimerMode::Once),
                 viewer,
+                offline_chime: (master > 0.0 && online && offline)
+                    .then(|| Timer::from_seconds(SECOND_CHIME_DELAY, TimerMode::Once)),
             },
             bevy::picking::Pickable::IGNORE,
             GlobalZIndex(40),
@@ -203,6 +231,14 @@ pub(super) fn toasts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound::{CoastAmbience, load};
+
+    fn init_toasts(world: &mut World) {
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<ClientSettings>();
+        world.init_resource::<Assets<AudioSource>>();
+        world.run_system_cached(load).unwrap();
+    }
 
     #[test]
     fn toasts_only_track_existing_friends_who_change_status() {
@@ -253,7 +289,7 @@ mod tests {
             presence_changes: vec![("000002".into(), "Online#000002".into(), true)],
             ..default()
         });
-        world.init_resource::<Time<Real>>();
+        init_toasts(&mut world);
         world.run_system_cached(render_home).unwrap();
         world.run_system_cached(toasts).unwrap();
         let shown = world
@@ -288,6 +324,56 @@ mod tests {
             .advance_by(Duration::from_secs(7));
         world.run_system_cached(toasts).unwrap();
         assert_eq!(world.query::<&PresenceToast>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn presence_sounds_play_once_per_direction_and_respect_mute() {
+        let mut world = World::new();
+        world.insert_resource(Social {
+            viewer: Some("000001".into()),
+            presence_changes: vec![
+                ("000002".into(), "Arriving".into(), true),
+                ("000003".into(), "Also arriving".into(), true),
+                ("000004".into(), "Leaving".into(), false),
+            ],
+            ..default()
+        });
+        init_toasts(&mut world);
+        world.run_system_cached(toasts).unwrap();
+        let mut cues =
+            world.query_filtered::<(&AudioPlayer, &PlaybackSettings), Without<CoastAmbience>>();
+        let (online, playback) = cues.single(&world).unwrap();
+        let first = online.0.id();
+        assert!((playback.volume.to_linear() - 0.8 * 0.36).abs() < 1e-5);
+
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(500));
+        world.run_system_cached(toasts).unwrap();
+        assert_eq!(cues.iter(&world).count(), 1);
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_millis(50));
+        world.run_system_cached(toasts).unwrap();
+        assert_eq!(cues.iter(&world).count(), 2);
+        assert!(cues.iter(&world).any(|(cue, _)| cue.0.id() != first));
+
+        world
+            .resource_mut::<ClientSettings>()
+            .change(|values| values.master_volume = 0.0);
+        world.resource_mut::<Social>().presence_changes =
+            vec![("000005".into(), "Next".into(), true)];
+        world
+            .resource_mut::<Time<Real>>()
+            .advance_by(Duration::from_secs(7));
+        world.run_system_cached(toasts).unwrap();
+        assert_eq!(cues.iter(&world).count(), 2);
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(&world)
+                .any(|text| text.0 == "Next came online")
+        );
     }
 
     #[test]
