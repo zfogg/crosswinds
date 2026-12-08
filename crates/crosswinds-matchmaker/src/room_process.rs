@@ -101,13 +101,28 @@ impl Rooms {
                         std::time::SystemTime::now(),
                     );
                     operation.attribute("room.id", room.id.to_string());
-                    let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() else {
+                    let (winner, story) = if let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>()
+                    {
+                        (winner, None)
+                    } else if let Ok(parsed) = serde_json::from_str::<
+                        crosswinds_protocol::campaign_result::CampaignResult,
+                    >(&result)
+                        && parsed.version
+                            == crosswinds_protocol::campaign_result::CampaignResult::VERSION
+                    {
+                        (parsed.winner_index(), Some(parsed.bridge_story))
+                    } else {
                         operation.finish("failed", Some("result.invalid"));
                         return Err("invalid managed Campaign result".into());
                     };
                     let saved = db(
                         "persist_result",
-                        storage::result(&service.pool, room.id, winner),
+                        storage::result_with_story(
+                            &service.pool,
+                            room.id,
+                            winner,
+                            story.as_deref(),
+                        ),
                     )
                     .with_context(operation.context())
                     .await;

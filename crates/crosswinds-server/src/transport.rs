@@ -848,12 +848,21 @@ fn managed_room(
     if managed.result_written.is_none()
         && let RoomPhase::Results { winner, .. } = phase
     {
-        let result = match winner {
-            crosswinds_protocol::Team::Tide => b"0",
-            crosswinds_protocol::Team::Gale => b"1",
+        use crosswinds_protocol::campaign_result::CampaignResult;
+
+        let result = CampaignResult {
+            version: CampaignResult::VERSION,
+            winner,
+            bridge_story: room
+                .round
+                .as_ref()
+                .and_then(|round| round.bridge_story.as_ref())
+                .map(|story| story.openings.clone())
+                .unwrap_or_default(),
         };
+        let result = serde_json::to_vec(&result).expect("Campaign result has no fallible fields");
         let write = room.operation("result.write");
-        match atomic_write(&managed.path.join("result"), result) {
+        match atomic_write(&managed.path.join("result"), &result) {
             Ok(()) => {
                 managed.result_written = Some(Instant::now());
                 write.finish("committed", None);

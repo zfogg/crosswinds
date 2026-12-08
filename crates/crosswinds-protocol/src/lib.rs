@@ -1,6 +1,7 @@
 //! Shared Campaign wire types. IDs describe the match and survive reconnection.
 
 pub mod accounts;
+pub mod campaign_result;
 mod handshake;
 mod ids;
 mod input;

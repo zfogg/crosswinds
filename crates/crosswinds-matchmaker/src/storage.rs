@@ -648,6 +648,15 @@ pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Res
 }
 
 pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool> {
+    result_with_story(pool, room, winner, None).await
+}
+
+pub async fn result_with_story(
+    pool: &PgPool,
+    room: Uuid,
+    winner: i16,
+    story: Option<&[crosswinds_protocol::campaign_result::BridgeOpening]>,
+) -> sqlx::Result<bool> {
     if !matches!(winner, 0 | 1) {
         return Ok(false);
     }
@@ -689,12 +698,15 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
         &WengLinConfig::default(),
     );
     let seats: Vec<_> = players.iter().map(|row| row.0).collect();
-    sqlx::query("INSERT INTO match_results (match_id,winning_team,seats) VALUES ($1,$2,$3)")
-        .bind(room)
-        .bind(winner)
-        .bind(&seats)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(room)
+    .bind(winner)
+    .bind(&seats)
+    .bind(story.map(Json))
+    .execute(&mut *tx)
+    .await?;
     crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
     for (id, rating) in seats.into_iter().zip(tide.into_iter().chain(gale)) {
         sqlx::query("UPDATE players SET rating=$2,uncertainty=$3 WHERE id=$1")

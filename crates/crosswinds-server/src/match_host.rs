@@ -22,6 +22,7 @@ const EVENT_HISTORY: ServerTick = 12;
 pub(crate) struct LiveRound {
     pub id: MatchId,
     pub sim: MatchState,
+    pub bridge_story: Option<crate::bridge_story::BridgeStory>,
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<MatchEvent>,
     script: Option<(PlayerId, ScriptBatch)>,
@@ -57,6 +58,7 @@ impl LiveRound {
         Self {
             id,
             sim,
+            bridge_story: (roster.rules.mode == RoomMode::Campaign).then(Default::default),
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
@@ -206,6 +208,9 @@ impl LiveRound {
             }
         }
         let outcomes = self.sim.step_campaign(commands);
+        if let Some(story) = &mut self.bridge_story {
+            story.capture(tick, &self.sim);
+        }
         self.events.retain(|event| {
             tick - event.tick <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
         });
