@@ -60,10 +60,11 @@ The `crosswinds-sim` crate is window-free and owns match state, combat, waves, t
 
 In a match, F6 shows combat hitboxes, F7 shows the camera and attack aim rays, and F8 shows lane paths, junctions, and the bot's planned route.
 
-Gale Reach's static environment is embedded from `assets/maps/gale_reach.glb`. Regenerate it after editing the terrain or cover in `gale_reach.ron`. The exporter uses Blender's Python module.
+The Gale Reach and Bellring environments are embedded from the GLBs in `assets/maps/`. Regenerate the affected mesh after editing its layout. Gale Reach's exporter uses Blender's Python module.
 
 ```text
 uv run --python 3.13 --with bpy==5.3.0 python assets/maps/build_gale_reach.py
+uv run --python 3.13 python assets/maps/build_the_bellring.py
 ```
 
 The storm sky is baked into a cubemap. Regenerate it with `python assets/maps/build_storm_sky.py`.
@@ -74,7 +75,7 @@ The hero models share their body dimensions with the hitboxes in `assets/heroes/
 uv run --python 3.13 --with bpy==5.3.0 python assets/heroes/build_heroes.py
 ```
 
-After either GLB export, bake the painted materials and visor textures back into the models. Then render the hero portraits if the roster models changed.
+After exporting terrain or heroes, bake the painted materials back into the models. The baker also refreshes the tower and core textures. Render the hero portraits after changing hero models.
 
 ```text
 uv run --python 3.13 --with pillow python assets/bake_sprite_textures.py

@@ -349,25 +349,32 @@ fn setup(
     ));
     let campaign_props = scenery::map_props(&mut commands, scenery::MapLayer::Campaign);
     let arena_props = scenery::map_props(&mut commands, scenery::MapLayer::Arena);
+    let map_props = [
+        (terrain, campaign_props, scenery::MapLayer::Campaign),
+        (
+            Terrain::the_bellring(),
+            arena_props,
+            scenery::MapLayer::Arena,
+        ),
+    ];
     spawn_towers(
         &mut commands,
         &mut meshes,
         &mut materials,
         &textures,
-        [
-            (terrain, campaign_props, scenery::MapLayer::Campaign),
-            (
-                Terrain::the_bellring(),
-                arena_props,
-                scenery::MapLayer::Arena,
-            ),
-        ],
+        map_props,
+    );
+    scenery::build_cores(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &textures,
+        map_props,
     );
     scenery::build_coast(
         &mut commands,
         &mut meshes,
         &mut materials,
-        &textures,
         terrain,
         campaign_props,
     );
@@ -962,23 +969,61 @@ fn spawn_towers(
         perceptual_roughness: 0.52,
         ..default()
     });
-    let lens = |team| {
-        let (r, g, b) = match team {
-            Team::Tide => (0.10, 0.70, 0.95),
-            Team::Gale => (0.95, 0.24, 0.10),
-        };
-        StandardMaterial {
-            base_color: Color::srgb(r, g, b),
-            emissive: LinearRgba::rgb(r * 1.5, g * 1.5, b * 1.5),
-            ..default()
-        }
-    };
-    let tide = materials.add(lens(Team::Tide));
-    let gale = materials.add(lens(Team::Gale));
-    let base = meshes.add(Cylinder::new(0.7, 0.25));
-    let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
-    let rim = meshes.add(Cylinder::new(0.58, 0.12));
-    let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
+    let tide = materials.add(scenery::structure_lens(textures, [0.10, 0.70, 0.95], 1.3));
+    let gale = materials.add(scenery::structure_lens(textures, [0.95, 0.24, 0.10], 1.3));
+    let base = meshes.add(scenery::profile_mesh(
+        &[
+            (0.0, 0.70),
+            (0.075, 0.70),
+            (0.12, 0.64),
+            (0.19, 0.64),
+            (0.24, 0.56),
+            (0.27, 0.42),
+            (0.27, 0.0),
+        ],
+        40,
+    ));
+    let column = meshes.add(scenery::profile_mesh(
+        &[
+            (0.0, 0.40),
+            (0.06, 0.40),
+            (0.13, 0.35),
+            (0.24, 0.31),
+            (0.62, 0.31),
+            (0.75, 0.36),
+            (0.84, 0.39),
+            (0.92, 0.36),
+            (0.92, 0.0),
+        ],
+        12,
+    ));
+    let rim = meshes.add(scenery::profile_mesh(
+        &[
+            (-0.065, 0.40),
+            (-0.06, 0.51),
+            (-0.025, 0.58),
+            (0.025, 0.58),
+            (0.065, 0.49),
+            (0.065, 0.38),
+        ],
+        40,
+    ));
+    let band = meshes.add(
+        Torus::new(0.312, 0.349)
+            .mesh()
+            .major_resolution(36)
+            .minor_resolution(8),
+    );
+    let prism = meshes.add(scenery::profile_mesh(
+        &[
+            (-0.29, 0.0),
+            (-0.12, 0.19),
+            (-0.045, 0.238),
+            (0.12, 0.211),
+            (0.30, 0.0),
+        ],
+        10,
+    ));
     for (index, (site, parent, layer)) in maps.into_iter().flat_map(|(terrain, parent, layer)| {
         terrain
             .towers
@@ -1000,10 +1045,12 @@ fn spawn_towers(
             ))
             .with_children(|tower| {
                 for (mesh, material, height) in [
-                    (&base, &stone, 0.125),
-                    (&column, &stone, 0.68),
+                    (&base, &stone, 0.0),
+                    (&column, &stone, 0.24),
                     (&rim, &brass, 1.15),
                     (&rim, &brass, 0.29),
+                    (&band, &brass, 0.55),
+                    (&band, &brass, 0.79),
                 ] {
                     tower.spawn((
                         Mesh3d(mesh.clone()),
@@ -1016,7 +1063,7 @@ fn spawn_towers(
                     MeshMaterial3d(color.clone()),
                     Transform::from_xyz(0.0, 1.46, 0.0).with_rotation(Quat::from_euler(
                         EulerRot::XYZ,
-                        0.58,
+                        0.29,
                         0.78,
                         0.0,
                     )),

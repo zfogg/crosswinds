@@ -44,6 +44,7 @@ fn report_display_density(
 pub(crate) struct PropTextures {
     pub stone: Handle<Image>,
     pub brass: Handle<Image>,
+    pub crystal: Handle<Image>,
     pub shell: Handle<Image>,
 }
 
@@ -56,6 +57,9 @@ impl FromWorld for PropTextures {
         Self {
             stone: load(include_bytes!("../../../assets/textures/carved_stone.png")),
             brass: load(include_bytes!("../../../assets/textures/rose_brass.png")),
+            crystal: load(include_bytes!(
+                "../../../assets/textures/structure_crystal.png"
+            )),
             shell: load(include_bytes!("../../../assets/textures/sprite_shell.png")),
         }
     }
@@ -101,8 +105,11 @@ fn filter_model_textures(
 pub(crate) fn build_mips(image: &mut Image) {
     let descriptor = &mut image.texture_descriptor;
     let [width, height] = [descriptor.size.width, descriptor.size.height].map(|n| n as usize);
-    if descriptor.format != TextureFormat::Rgba8UnormSrgb
-        || descriptor.dimension != TextureDimension::D2
+    let srgb = descriptor.format == TextureFormat::Rgba8UnormSrgb;
+    if !matches!(
+        descriptor.format,
+        TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
+    ) || descriptor.dimension != TextureDimension::D2
         || descriptor.mip_level_count != 1
         || !width.is_power_of_two()
         || !height.is_power_of_two()
@@ -134,7 +141,7 @@ pub(crate) fn build_mips(image: &mut Image) {
         .sum();
     if layers == 1 {
         data.reserve_exact(mip_bytes);
-        append_mips(data, 0, width, height, &LINEAR);
+        append_mips(data, 0, width, height, srgb.then_some(&*LINEAR));
     } else {
         // Cubemap PNG faces arrive consecutively. Keep each face and all of its
         // levels together for the GPU upload.
@@ -143,7 +150,7 @@ pub(crate) fn build_mips(image: &mut Image) {
         for face in faces.chunks_exact(layer_size) {
             let offset = data.len();
             data.extend_from_slice(face);
-            append_mips(data, offset, width, height, &LINEAR);
+            append_mips(data, offset, width, height, srgb.then_some(&*LINEAR));
         }
         image.data_order = TextureDataOrder::LayerMajor;
     }
@@ -179,7 +186,7 @@ fn append_mips(
     mut offset: usize,
     mut width: usize,
     mut height: usize,
-    linear: &[f32; 256],
+    linear: Option<&[f32; 256]>,
 ) {
     while width > 1 || height > 1 {
         let next_offset = data.len();
@@ -190,12 +197,17 @@ fn append_mips(
                 let pixels = [(x, y), (right, y), (x, down), (right, down)]
                     .map(|(x, y)| offset + 4 * (y * width + x));
                 let rgb = [0, 1, 2].map(|channel| {
-                    let value = (linear[data[pixels[0] + channel] as usize]
-                        + linear[data[pixels[1] + channel] as usize]
-                        + linear[data[pixels[2] + channel] as usize]
-                        + linear[data[pixels[3] + channel] as usize])
-                        * 0.25;
-                    SRGB[(value * 65535.0).round() as usize]
+                    let samples = pixels.map(|i| data[i + channel]);
+                    if let Some(linear) = linear {
+                        let value = samples
+                            .map(|value| linear[value as usize])
+                            .iter()
+                            .sum::<f32>()
+                            * 0.25;
+                        SRGB[(value * 65535.0).round() as usize]
+                    } else {
+                        ((samples.map(u16::from).iter().sum::<u16>() + 2) / 4) as u8
+                    }
                 });
                 let alpha = pixels.map(|i| u16::from(data[i + 3])).iter().sum::<u16>();
                 data.extend([rgb[0], rgb[1], rgb[2], ((alpha + 2) / 4) as u8]);
@@ -229,6 +241,24 @@ mod tests {
         build_mips(&mut image);
         assert_eq!(image.texture_descriptor.mip_level_count, 3);
         assert_eq!(&image.data.unwrap()[16..], &[188, 188, 188, 255].repeat(3));
+    }
+
+    #[test]
+    fn roughness_mips_average_linear_channels_directly() {
+        let mut image = Image::new(
+            Extent3d {
+                width: 2,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            [0, 0, 0, 255, 255, 255, 255, 255].repeat(2),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        build_mips(&mut image);
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(&image.data.unwrap()[16..], &[128, 128, 128, 255]);
     }
 
     #[test]
