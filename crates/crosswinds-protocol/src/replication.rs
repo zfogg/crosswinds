@@ -81,6 +81,7 @@ pub struct HeroVitals {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct MinionFrame {
+    pub kind: crosswinds_sim::MinionKind,
     pub id: u32,
     pub team: Team,
     pub position: [f32; 3],

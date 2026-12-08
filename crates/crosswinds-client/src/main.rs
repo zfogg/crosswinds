@@ -1180,8 +1180,11 @@ mod input_tests {
                 let expected = if role == TeamRole::Top {
                     local
                 } else {
-                    ShoulderLook::for_spawn(hero.facing.to_array())
-                        .camera(render_hero_position(hero, 0.0), game.shortcut_active())
+                    ShoulderLook::for_spawn(hero.facing.to_array()).camera(
+                        game.terrain(),
+                        render_hero_position(hero, 0.0),
+                        game.shortcut_active(),
+                    )
                 };
                 assert_eq!(
                     *app.world().get::<Transform>(camera).unwrap(),

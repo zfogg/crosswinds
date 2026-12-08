@@ -8,7 +8,7 @@ use crosswinds_protocol::{
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
     MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
-    ProjectileImpact, SimEvent, Terrain, ZoneKind,
+    ProjectileImpact, SimEvent, ZoneKind,
     modes::arena::BargeStatus,
     presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
@@ -389,6 +389,7 @@ impl Playback {
                     .find(|next| next.id == unit.id)
                     .unwrap_or(unit);
                 MinionView {
+                    kind: unit.kind,
                     id: unit.id,
                     team: unit.team.into(),
                     previous,
@@ -1017,6 +1018,7 @@ mod tests {
     fn interpolates_across_a_lost_snapshot_and_plays_bridge_event_once() {
         let mut baseline = world(100);
         baseline.minions.push(MinionFrame {
+            kind: crosswinds_sim::MinionKind::Mage,
             id: 1,
             team: Team::Tide,
             position: [0.0; 3],
@@ -1043,6 +1045,10 @@ mod tests {
         playback.present(&mut game, 0.167);
         assert!((game.enemy.position.x - remote_start - 0.5).abs() < 0.01);
         assert!((game.minion(1).unwrap().position.x - 1.0).abs() < 0.01);
+        assert_eq!(
+            game.minion(1).unwrap().kind,
+            crosswinds_sim::MinionKind::Mage
+        );
         assert!(game.shortcut_active());
         assert_eq!(game.events, [SimEvent::AnchorOpened]);
         next.tick = 109;

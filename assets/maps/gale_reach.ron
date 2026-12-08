@@ -1,7 +1,7 @@
 (
     name: "Gale Reach",
     bounds: (635.0, 576.0),
-    minions_per_wave: 3,
+    minions_per_wave: 6,
     minion_health: 65.0,
     surfaces: [
         // Twin headlands and the three permanent trade routes.

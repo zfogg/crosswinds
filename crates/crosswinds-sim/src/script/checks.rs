@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::{CombatBody, Combatant, HeroState, MatchState, SimEvent, Team, TeamRole, TowerLine};
+use crate::{
+    CombatBody, Combatant, HeroState, MatchState, MinionKind, SimEvent, Team, TeamRole, TowerLine,
+};
 #[cfg(test)]
 use glam::Vec3;
 use glam::{Vec2, Vec3Swizzles};
@@ -43,6 +45,7 @@ pub struct Condition {
 #[derive(Clone, Debug, PartialEq)]
 enum Predicate {
     Alive(bool),
+    MinionKind(MinionKind),
     Position {
         point: Vec2,
         within: f32,
@@ -140,6 +143,9 @@ impl Condition {
         if kind != Kind::Player && matches!(predicate, Predicate::Value { mana: true, .. }) {
             return Err("only players currently have mana".into());
         }
+        if kind != Kind::Minion && matches!(predicate, Predicate::MinionKind(_)) {
+            return Err("only minions have a melee, mage or archer kind".into());
+        }
         Ok(Self {
             kind,
             side,
@@ -208,7 +214,10 @@ impl Condition {
             Kind::Player => bodies.extend(game.heroes().map(Observed::from_body)),
             Kind::Tower => bodies.extend(game.towers().iter().map(Observed::from_body)),
             Kind::Minion => {
-                bodies.extend(game.minions().iter().map(Observed::from_body));
+                bodies.extend(game.minions().iter().map(|minion| Observed {
+                    minion_kind: Some(minion.kind),
+                    ..Observed::from_body(minion)
+                }));
                 if locked.is_some()
                     || matches!(self.selector, Selection::Id(_) | Selection::LastKilled)
                 {
@@ -276,6 +285,7 @@ impl Condition {
     pub fn matches(&self, body: Observed) -> bool {
         match &self.predicate {
             Predicate::Alive(expected) => body.alive == *expected,
+            Predicate::MinionKind(expected) => body.minion_kind == Some(*expected),
             Predicate::Position { point, within } => body.point.distance(*point) <= *within,
             Predicate::Value { mana, groups } => {
                 let actual = if *mana { body.mana } else { Some(body.health) };
@@ -302,6 +312,7 @@ impl Condition {
                     "dead".into()
                 }
             }
+            Predicate::MinionKind(_) => format!("kind={:?}", body.minion_kind),
             Predicate::Position { .. } => format!("x={:.3} y={:.3}", body.point.x, body.point.y),
             Predicate::Value { mana: false, .. } => format!("health={:.3}", body.health),
             Predicate::Value { mana: true, .. } => body.mana.map_or_else(
@@ -395,7 +406,7 @@ fn parse_predicate(text: &str) -> Result<Predicate, String> {
     }
     let (kind, value) = text
         .split_once(':')
-        .ok_or("expected dead, alive, position, health or mana")?;
+        .ok_or("expected dead, alive, position, health, mana or kind")?;
     match normalized(kind).as_str() {
         "position" => {
             let (value, within) = if let Some((value, suffix)) =
@@ -416,6 +427,15 @@ fn parse_predicate(text: &str) -> Result<Predicate, String> {
                 within,
             })
         }
+        "kind" => {
+            let kind = match normalized(value).as_str() {
+                "melee" => MinionKind::Melee,
+                "mage" => MinionKind::Mage,
+                "archer" => MinionKind::Archer,
+                _ => return Err("expected melee, mage or archer".into()),
+            };
+            Ok(Predicate::MinionKind(kind))
+        }
         "health" | "mana" => {
             let groups = value
                 .split("||")
@@ -426,7 +446,7 @@ fn parse_predicate(text: &str) -> Result<Predicate, String> {
                 groups,
             })
         }
-        _ => Err("expected dead, alive, position, health or mana".into()),
+        _ => Err("expected dead, alive, position, health, mana or kind".into()),
     }
 }
 
@@ -441,6 +461,7 @@ pub struct Observed {
     alive: bool,
     health: f32,
     mana: Option<f32>,
+    minion_kind: Option<MinionKind>,
 }
 
 impl Observed {
@@ -459,6 +480,7 @@ impl Observed {
             alive: body.is_alive(),
             health: body.health(),
             mana: body.mana(),
+            minion_kind: None,
         }
     }
 
@@ -491,6 +513,7 @@ impl CheckState {
                     alive: false,
                     health: 0.0,
                     mana: None,
+                    minion_kind: None,
                 },
             );
             if let Combatant::Hero { id: hero, .. } = death.killer {
@@ -541,6 +564,8 @@ mod tests {
             "tower=Left4: dead",
             "minion=nth=0: alive",
             "minion=nearest: mana: >= 2",
+            "minion=nearest: kind: cannon",
+            "player=self: kind: melee",
             "player=self: mana: > NaN",
             "player=self: health: == 800 ||",
             "player=self: position: x=1 y=2 within=-1",
