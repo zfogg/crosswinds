@@ -391,7 +391,6 @@ impl History {
         self.replaying && !self.playback.is_empty()
     }
 
-    #[cfg(debug_assertions)]
     pub(crate) fn stop_replay(&mut self) {
         self.playback.clear();
         self.replaying = false;
