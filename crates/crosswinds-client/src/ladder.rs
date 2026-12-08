@@ -5,7 +5,6 @@ use std::{
 
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
-    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
     ui_widgets::Button,
@@ -18,8 +17,12 @@ use gotel::{
 use serde::de::DeserializeOwned;
 
 use crate::{
-    campaign_api::matchmaker_endpoint, campaign_identity::Identity, hero_picker::ScrollPanel,
-    menu::Screen, net::Online, ui_style as style,
+    campaign_api::matchmaker_endpoint,
+    campaign_identity::Identity,
+    menu::Screen,
+    net::Online,
+    player_context::{PlayerContext, PlayerTarget},
+    ui_style as style,
 };
 
 pub(crate) struct CampaignLadder;
@@ -42,15 +45,13 @@ impl Plugin for CampaignLadder {
             )
             .add_systems(
                 Update,
-                (controls, collect, render, update_search, update_buttons)
-                    .chain()
-                    .run_if(|screen: Res<State<Screen>>| {
-                        matches!(screen.get(), Screen::Leaderboard(_))
-                    }),
+                (controls, collect, render, update_search).chain().run_if(
+                    |screen: Res<State<Screen>>| matches!(screen.get(), Screen::Leaderboard(_)),
+                ),
             )
             .add_systems(
                 Update,
-                (poll_result, result_label)
+                (poll_result, result_label, result_players)
                     .chain()
                     .run_if(in_state(Screen::Results)),
             );
@@ -80,7 +81,7 @@ type Reply = Result<Payload, RequestError>;
 type Fetch = Mutex<mpsc::Receiver<Reply>>;
 
 #[derive(Resource, Default)]
-struct Ladder {
+pub(crate) struct Ladder {
     page: Option<Page>,
     history: Vec<Page>,
     request: Option<Fetch>,
@@ -89,6 +90,8 @@ struct Ladder {
     editing: bool,
     redraw: bool,
     match_request_after: f64,
+    external: Option<(Screen, String)>,
+    return_screen: Option<Screen>,
 }
 
 #[derive(Resource, Default)]
@@ -288,6 +291,28 @@ fn top() -> Page {
 }
 
 impl Ladder {
+    pub(crate) fn open_player(
+        &mut self,
+        tag: String,
+        origin: Screen,
+        identity: Option<&Identity>,
+        next: &mut NextState<Screen>,
+    ) {
+        if matches!(origin, Screen::Leaderboard(_)) {
+            self.push(Page::Player(tag), identity);
+        } else {
+            self.external = Some((origin, tag));
+            next.set(Screen::Leaderboard(false));
+        }
+    }
+
+    fn push(&mut self, page: Page, identity: Option<&Identity>) {
+        if let Some(previous) = self.page.clone() {
+            self.history.push(previous);
+        }
+        self.show(page, identity);
+    }
+
     fn show(&mut self, page: Page, identity: Option<&Identity>) {
         self.request = Some(fetch(&page, identity));
         if let Page::Top { search, .. } = &page {
@@ -301,8 +326,14 @@ impl Ladder {
 }
 
 fn open_top(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>) {
+    let external = ladder.external.take();
     *ladder = Ladder::default();
-    ladder.show(top(), identity.as_deref());
+    if let Some((origin, tag)) = external {
+        ladder.return_screen = Some(origin);
+        ladder.show(Page::Player(tag), identity.as_deref());
+    } else {
+        ladder.show(top(), identity.as_deref());
+    }
 }
 
 fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<Res<Identity>>) {
@@ -358,9 +389,14 @@ fn controls(
     identity: Option<Res<Identity>>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
-    transition: Option<Res<crate::view_transition::ViewTransition>>,
+    (transition, context): (
+        Option<Res<crate::view_transition::ViewTransition>>,
+        Option<Res<PlayerContext>>,
+    ),
 ) {
-    if transition.as_ref().is_some_and(|fade| fade.blocks_input()) {
+    if transition.as_ref().is_some_and(|fade| fade.blocks_input())
+        || context.is_some_and(|context| context.is_open())
+    {
         events.clear();
         sync_search_modifiers(&mut modifiers, &keys);
         return;
@@ -408,22 +444,23 @@ fn controls(
             );
         }
         Some(Control::Open(page)) => {
-            if matches!(&page, Page::Player(_) | Page::Match(_))
-                && let Some(previous) = ladder.page.clone()
-            {
-                ladder.history.push(previous);
+            if matches!(&page, Page::Player(_) | Page::Match(_)) {
+                ladder.push(page, identity);
+            } else {
+                ladder.show(page, identity);
             }
-            ladder.show(page, identity);
         }
         Some(Control::Back) => {
             if let Some(previous) = ladder.history.pop() {
                 ladder.show(previous, identity);
             } else {
-                next.set(if *screen.get() == Screen::Leaderboard(true) {
-                    Screen::Results
-                } else {
-                    Screen::Title
-                });
+                next.set(ladder.return_screen.unwrap_or(
+                    if *screen.get() == Screen::Leaderboard(true) {
+                        Screen::Results
+                    } else {
+                        Screen::Title
+                    },
+                ));
             }
         }
         None => {}
@@ -508,8 +545,8 @@ fn render(
             BackgroundColor(style::INK),
         ))
         .with_children(|root| {
-            root.spawn((
-                ScrollPanel,
+            style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(920.0),
@@ -518,140 +555,131 @@ fn render(
                     row_gap: Val::Px(9.0),
                     ..default()
                 },
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    Text::new(label),
-                    style::heading(38.0),
-                    TextColor(style::CREAM),
-                ));
-                panel
-                    .spawn(crate::hero_picker::list())
-                    .with_children(|row| {
-                        button(row, Control::Back, "Back");
-                        button(row, Control::Open(top()), "Top");
-                        if identity.as_deref().and_then(Identity::token).is_some() {
-                            button(
-                                row,
-                                Control::Open(Page::Top {
-                                    offset: 0,
-                                    search: String::new(),
-                                    around_me: true,
-                                }),
-                                "Around me",
-                            );
+                (),
+                |panel| {
+                    panel.spawn((
+                        Text::new(label),
+                        style::heading(38.0),
+                        TextColor(style::CREAM),
+                    ));
+                    panel
+                        .spawn(crate::hero_picker::list())
+                        .with_children(|row| {
+                            button(row, Control::Back, "Back");
+                            button(row, Control::Open(top()), "Top");
+                            if identity.as_deref().and_then(Identity::token).is_some() {
+                                button(
+                                    row,
+                                    Control::Open(Page::Top {
+                                        offset: 0,
+                                        search: String::new(),
+                                        around_me: true,
+                                    }),
+                                    "Around me",
+                                );
+                            }
+                            row.spawn((
+                                Button,
+                                style::HoverMotion::button(false),
+                                Control::Edit,
+                                button_node(),
+                                BackgroundColor(style::SURFACE),
+                            ))
+                            .with_child((
+                                SearchLabel,
+                                Text::default(),
+                                style::text(16.0),
+                                TextColor(style::MUTED),
+                            ));
+                            button(row, Control::Search, "Search");
+                        });
+                    match &ladder.payload {
+                        Some(Ok(Payload::Standings(page))) => {
+                            let (year, quarter) = (page.season / 10, page.season % 10);
+                            line(panel, format!("{year} · Season {quarter}"));
+                            if page.rows.is_empty() {
+                                line(panel, "No standings match this view.");
+                            }
+                            if !page.rows.is_empty() {
+                                panel.spawn(standing_columns()).with_children(|header| {
+                                    for title in ["Rank", "Player", "Score", "W–L"] {
+                                        header.spawn((
+                                            Text::new(title),
+                                            style::heading(13.0),
+                                            TextColor(style::MUTED),
+                                        ));
+                                    }
+                                });
+                            }
+                            for row in &page.rows {
+                                standing_row(panel, row, page.placement_matches);
+                            }
+                            let search = match &ladder.page {
+                                Some(Page::Top { search, .. }) => search.clone(),
+                                _ => String::new(),
+                            };
+                            if page.offset > 0 {
+                                button(
+                                    panel,
+                                    Control::Open(Page::Top {
+                                        offset: (page.offset - 25).max(0),
+                                        search: search.clone(),
+                                        around_me: false,
+                                    }),
+                                    "Previous page",
+                                );
+                            }
+                            if page.has_more {
+                                button(
+                                    panel,
+                                    Control::Open(Page::Top {
+                                        offset: page.offset + 25,
+                                        search,
+                                        around_me: false,
+                                    }),
+                                    "Next page",
+                                );
+                            }
                         }
-                        row.spawn((
-                            Button,
-                            Hovered::default(),
-                            Control::Edit,
-                            button_node(),
-                            BackgroundColor(style::SURFACE),
-                        ))
-                        .with_child((
-                            SearchLabel,
-                            Text::default(),
-                            style::text(16.0),
-                            TextColor(style::MUTED),
-                        ));
-                        button(row, Control::Search, "Search");
-                    });
-                match &ladder.payload {
-                    Some(Ok(Payload::Standings(page))) => {
-                        let (year, quarter) = (page.season / 10, page.season % 10);
-                        line(panel, format!("{year} · Season {quarter}"));
-                        if page.rows.is_empty() {
-                            line(panel, "No standings match this view.");
-                        }
-                        if !page.rows.is_empty() {
-                            panel.spawn(standing_columns()).with_children(|header| {
-                                for title in ["Rank", "Player", "Score", "W–L"] {
-                                    header.spawn((
-                                        Text::new(title),
-                                        style::heading(13.0),
-                                        TextColor(style::MUTED),
-                                    ));
+                        Some(Ok(Payload::Player(profile))) => profile_cards(panel, profile),
+                        Some(Ok(Payload::Match(game))) => {
+                            panel
+                                .spawn((style::card(), BackgroundColor(style::CARD)))
+                                .with_children(|card| {
+                                    section_heading(card, "Bridge Stories");
+                                    for text in bridge_lines(game) {
+                                        line(card, text);
+                                    }
+                                });
+                            section_heading(panel, "Score changes");
+                            for seat in &game.seats {
+                                let delta = seat
+                                    .score_after
+                                    .zip(seat.score_before)
+                                    .map(|(after, before)| format!("{:+}", after - before))
+                                    .unwrap_or_else(|| "—".into());
+                                let handle = seat.handle.as_deref().unwrap_or("Unclaimed player");
+                                let label = format!("{:?} · {handle} · {delta}", seat.team);
+                                if let Some(tag) = &seat.player {
+                                    data_link(
+                                        panel,
+                                        Control::Open(Page::Player(tag.clone())),
+                                        &label,
+                                        style::MINT,
+                                    )
+                                    .insert(PlayerTarget::new(tag, handle));
+                                } else {
+                                    line(panel, label);
                                 }
-                            });
+                            }
                         }
-                        for row in &page.rows {
-                            standing_row(panel, row, page.placement_matches);
-                        }
-                        let search = match &ladder.page {
-                            Some(Page::Top { search, .. }) => search.clone(),
-                            _ => String::new(),
-                        };
-                        if page.offset > 0 {
-                            button(
-                                panel,
-                                Control::Open(Page::Top {
-                                    offset: (page.offset - 25).max(0),
-                                    search: search.clone(),
-                                    around_me: false,
-                                }),
-                                "Previous page",
-                            );
-                        }
-                        if page.has_more {
-                            button(
-                                panel,
-                                Control::Open(Page::Top {
-                                    offset: page.offset + 25,
-                                    search,
-                                    around_me: false,
-                                }),
-                                "Next page",
-                            );
-                        }
+                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
+                        Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
+                        Some(Err(error)) => line(panel, error.message.as_str()),
+                        None => line(panel, "Loading…"),
                     }
-                    Some(Ok(Payload::Player(profile))) => {
-                        if let Some(row) = &profile.standing {
-                            line(panel, standing(row, 10));
-                        }
-                        line(
-                            panel,
-                            format!(
-                                "{} wins · {} losses across Campaign",
-                                profile.wins, profile.losses
-                            ),
-                        );
-                        line(panel, "Recent matches");
-                        for game in &profile.matches {
-                            button(
-                                panel,
-                                Control::Open(Page::Match(game.match_id.clone())),
-                                &format!("{:?} won · {}", game.winner, game.recorded_at),
-                            );
-                        }
-                    }
-                    Some(Ok(Payload::Match(game))) => {
-                        line(panel, "Bridge Stories");
-                        for text in bridge_lines(game) {
-                            line(panel, text);
-                        }
-                        line(panel, "Score changes");
-                        for seat in &game.seats {
-                            let delta = seat
-                                .score_after
-                                .zip(seat.score_before)
-                                .map(|(after, before)| format!("{:+}", after - before))
-                                .unwrap_or_else(|| "—".into());
-                            line(
-                                panel,
-                                format!(
-                                    "{:?} · {} · {delta}",
-                                    seat.team,
-                                    seat.handle.as_deref().unwrap_or("Unclaimed player")
-                                ),
-                            );
-                        }
-                    }
-                    Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
-                    Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
-                    Some(Err(error)) => line(panel, error.message.as_str()),
-                    None => line(panel, "Loading…"),
-                }
-            });
+                },
+            );
         });
 }
 
@@ -665,9 +693,7 @@ fn standing_columns() -> Node {
             GridTrack::px(62.0),
         ],
         column_gap: Val::Px(8.0),
-        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
-        border_radius: BorderRadius::all(Val::Px(6.0)),
-        ..default()
+        ..style::card()
     }
 }
 
@@ -683,9 +709,14 @@ fn standing_row(
     panel
         .spawn((
             Button,
+            PlayerTarget::new(&row.public_tag, &row.handle),
+            style::HoverMotion::data(),
             Control::Open(Page::Player(row.public_tag.clone())),
-            standing_columns(),
-            BackgroundColor(style::SURFACE),
+            Node {
+                border: UiRect::all(Val::Px(1.0)),
+                ..standing_columns()
+            },
+            BackgroundColor(style::CARD),
         ))
         .with_children(|cells| {
             for (text, color) in [
@@ -714,6 +745,134 @@ fn line(panel: &mut ChildSpawnerCommands, text: impl Into<String>) {
     panel.spawn((Text::new(text), style::text(17.0), TextColor(style::CREAM)));
 }
 
+fn section_heading(panel: &mut ChildSpawnerCommands, title: &str) {
+    panel.spawn((
+        Text::new(title),
+        style::heading(23.0),
+        TextColor(style::CREAM),
+    ));
+}
+
+fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
+    let recent = &profile.recent;
+    panel
+        .spawn((style::card(), BackgroundColor(style::CARD)))
+        .with_children(|card| {
+            section_heading(card, "Campaign · Last 30 days");
+            let recorded = recent.tracked_matches > 0;
+            let metrics = [
+                ("Matches", (recent.wins + recent.losses).to_string()),
+                ("Win–loss", format!("{}–{}", recent.wins, recent.losses)),
+                (
+                    "Kills / Deaths / Assists",
+                    if recorded {
+                        format!("{} / {} / {}", recent.kills, recent.deaths, recent.assists)
+                    } else {
+                        "—".into()
+                    },
+                ),
+                (
+                    "Playtime",
+                    if recorded {
+                        format!(
+                            "{}h {}m",
+                            recent.playtime_seconds / 3600,
+                            recent.playtime_seconds / 60 % 60
+                        )
+                    } else {
+                        "—".into()
+                    },
+                ),
+            ];
+            card.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(34.0),
+                row_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (label, value) in metrics {
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(3.0),
+                        ..default()
+                    })
+                    .with_children(|metric| {
+                        metric.spawn((
+                            Text::new(label),
+                            style::text(14.0),
+                            TextColor(style::MUTED),
+                        ));
+                        metric.spawn((
+                            Text::new(value),
+                            style::heading(22.0),
+                            TextColor(style::CREAM),
+                        ));
+                    });
+                }
+            });
+            if recent.tracked_matches < recent.wins + recent.losses {
+                line(
+                    card,
+                    format!(
+                        "Combat and playtime recorded for {} of {} matches.",
+                        recent.tracked_matches,
+                        recent.wins + recent.losses
+                    ),
+                );
+            }
+        });
+    panel
+        .spawn((style::card(), BackgroundColor(style::CARD)))
+        .with_children(|card| {
+            section_heading(card, "Campaign record");
+            if let Some(row) = &profile.standing {
+                line(card, standing(row, 10));
+            }
+            line(
+                card,
+                format!("{} wins · {} losses overall", profile.wins, profile.losses),
+            );
+        });
+    section_heading(panel, "Match history");
+    if profile.matches.is_empty() {
+        line(panel, "No Campaign matches yet.");
+    }
+    for game in &profile.matches {
+        let (outcome, color) = match game.player_won {
+            Some(true) => ("Victory".to_owned(), style::MINT),
+            Some(false) => ("Defeat".to_owned(), style::LOSS),
+            None => (format!("{:?} won", game.winner), style::MUTED),
+        };
+        data_link(
+            panel,
+            Control::Open(Page::Match(game.match_id.clone())),
+            &format!("{outcome} · {}", game.recorded_at),
+            color,
+        );
+    }
+}
+
+fn data_link<'a>(
+    panel: &'a mut ChildSpawnerCommands,
+    control: Control,
+    label: &str,
+    ink: Color,
+) -> EntityCommands<'a> {
+    let mut row = panel.spawn((
+        Button,
+        control,
+        style::HoverMotion::data(),
+        BackgroundColor(style::CARD),
+        Node {
+            border: UiRect::all(Val::Px(1.0)),
+            ..style::card()
+        },
+    ));
+    row.with_child((Text::new(label), style::text(16.0), TextColor(ink)));
+    row
+}
+
 fn button_node() -> Node {
     Node {
         padding: UiRect::axes(Val::Px(12.0), Val::Px(7.0)),
@@ -726,23 +885,12 @@ fn button(panel: &mut ChildSpawnerCommands, control: Control, text: &str) {
     panel
         .spawn((
             Button,
-            Hovered::default(),
+            style::HoverMotion::button(false),
             control,
             button_node(),
             BackgroundColor(style::SURFACE),
         ))
         .with_child((Text::new(text), style::text(16.0), TextColor(style::CREAM)));
-}
-
-fn update_buttons(
-    mut buttons: Query<(&Hovered, Option<&Pressed>, &mut BackgroundColor), With<Control>>,
-) {
-    for (hovered, pressed, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(style::control_color(
-            false,
-            hovered.get() || pressed.is_some(),
-        )));
-    }
 }
 
 fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>) {
@@ -757,6 +905,27 @@ fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>)
 
 fn cancel_result_request(mut published: ResMut<Published>) {
     published.request = None;
+}
+
+fn result_players(
+    mut commands: Commands,
+    published: Res<Published>,
+    rows: Query<(Entity, &crate::debrief::ResultSeat), Without<PlayerTarget>>,
+) {
+    let Some(Ok(Payload::Match(game))) = &published.payload else {
+        return;
+    };
+    for (entity, row) in &rows {
+        if let Some(seat) = game.seats.get(row.0)
+            && let (Some(tag), Some(handle)) = (&seat.player, &seat.handle)
+        {
+            commands.entity(entity).insert((
+                Button,
+                PlayerTarget::new(tag, handle),
+                style::HoverMotion::data(),
+            ));
+        }
+    }
 }
 
 fn poll_result(
@@ -957,6 +1126,7 @@ mod tests {
         let token = "test-participant-token";
         let game = PublicMatch {
             summary: MatchSummary {
+                player_won: None,
                 match_id: id.into(),
                 winner: Team::Gale,
                 season: Some(20264),
@@ -1068,6 +1238,7 @@ mod tests {
         assert_eq!(reply(transient), "Waiting for the matchmaker…");
         let text = reply(Ok(Payload::Match(PublicMatch {
             summary: MatchSummary {
+                player_won: None,
                 match_id: id.into(),
                 winner: Team::Gale,
                 season: Some(20264),
@@ -1106,6 +1277,7 @@ mod tests {
     fn bridge_story_orders_same_tick_events_and_keeps_empty_openings_visible() {
         let result = PublicMatch {
             summary: MatchSummary {
+                player_won: None,
                 match_id: String::new(),
                 winner: Team::Gale,
                 season: Some(20264),

@@ -2,10 +2,11 @@ use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::{
     input::InputSystems,
     input_focus::{FocusCause, InputFocus},
+    picking::hover::Hovered,
     prelude::*,
     text::{FontSize, FontWeight},
     ui::{InteractionDisabled, Pressed, UiScale, UiStack},
-    ui_widgets::{Button, Slider},
+    ui_widgets::{Button, ControlOrientation, Scrollbar, ScrollbarThumb, Slider},
 };
 use std::path::{Path, PathBuf};
 
@@ -13,16 +14,22 @@ pub(crate) const INK: Color = Color::srgb(0.105, 0.09, 0.16);
 pub(crate) const PANEL: Color = Color::srgb(0.105, 0.105, 0.17);
 pub(crate) const SURFACE: Color = Color::srgb(0.18, 0.17, 0.25);
 pub(crate) const SURFACE_HOVER: Color = Color::srgb(0.26, 0.23, 0.34);
+pub(crate) const CARD: Color = Color::srgb(0.074, 0.064, 0.113);
+const CARD_HOVER: Color = Color::srgb(0.14, 0.12, 0.21);
 pub(crate) const CREAM: Color = Color::srgb(1.0, 0.96, 0.89);
 pub(crate) const MUTED: Color = Color::srgb(0.79, 0.77, 0.86);
 pub(crate) const PINK: Color = Color::srgb(1.0, 0.72, 0.82);
 pub(crate) const PINK_HOVER: Color = Color::srgb(1.0, 0.84, 0.9);
 pub(crate) const MINT: Color = Color::srgb(0.69, 0.94, 0.83);
 pub(crate) const PEACH: Color = Color::srgb(1.0, 0.79, 0.67);
+pub(crate) const LOSS: Color = Color::srgb(1.0, 0.51, 0.58);
 pub(crate) const RULE: Color = Color::srgb(0.36, 0.32, 0.42);
 
 #[derive(Component)]
 pub(crate) struct FocusScope;
+
+#[derive(Component)]
+struct VerticalScrollTrack;
 
 #[derive(Default)]
 struct KeyboardFocus {
@@ -34,6 +41,41 @@ struct KeyboardFocus {
 struct InterfaceFont(Handle<Font>);
 
 pub(crate) struct InterfaceStyle;
+
+#[derive(Component)]
+#[require(Hovered, BackgroundColor, BorderColor, UiTransform)]
+pub(crate) struct HoverMotion {
+    kind: HoverKind,
+    progress: f32,
+    selected: bool,
+}
+
+enum HoverKind {
+    Button(bool),
+    Data,
+}
+
+impl HoverMotion {
+    pub(crate) fn button(primary: bool) -> Self {
+        Self {
+            kind: HoverKind::Button(primary),
+            progress: 0.0,
+            selected: false,
+        }
+    }
+
+    pub(crate) fn data() -> Self {
+        Self {
+            kind: HoverKind::Data,
+            progress: 0.0,
+            selected: false,
+        }
+    }
+
+    pub(crate) fn select(&mut self, selected: bool) {
+        self.selected = selected;
+    }
+}
 
 impl Plugin for InterfaceStyle {
     fn build(&self, app: &mut App) {
@@ -67,7 +109,15 @@ impl Plugin for InterfaceStyle {
             Update,
             (crate::hero_picker::scroll_panels, sync_interface_scale),
         )
-        .add_systems(PreUpdate, navigate_menu.after(InputSystems));
+        .add_systems(PreUpdate, navigate_menu.after(InputSystems))
+        .add_systems(
+            PostUpdate,
+            animate_hover.before(bevy::ui::UiSystems::Prepare),
+        )
+        .add_systems(
+            PostUpdate,
+            show_scroll_tracks.after(bevy::ui::UiSystems::Layout),
+        );
     }
 }
 
@@ -92,7 +142,11 @@ fn navigate_menu(
             Without<InteractionDisabled>,
         ),
     >,
-    (scopes, parents): (Query<(), With<FocusScope>>, Query<&ChildOf>),
+    (scopes, parents, context): (
+        Query<(), With<FocusScope>>,
+        Query<&ChildOf>,
+        Query<Entity, With<crate::player_context::ContextOverlay>>,
+    ),
     (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
@@ -112,13 +166,14 @@ fn navigate_menu(
     if transition.is_some_and(|transition| transition.blocks_input()) {
         return;
     }
+    let overlay = context.single().ok();
     let eligible = |entity| {
         buttons
             .get(entity)
             .is_ok_and(|(node, visible, _)| visible.get() && node.size().cmpgt(Vec2::ZERO).all())
-            && parents
-                .iter_ancestors(entity)
-                .any(|parent| scopes.contains(parent))
+            && parents.iter_ancestors(entity).any(|parent| {
+                overlay.map_or_else(|| scopes.contains(parent), |overlay| overlay == parent)
+            })
     };
     if keys.just_pressed(KeyCode::Tab) {
         let options = stack
@@ -186,5 +241,186 @@ pub(crate) fn control_color(primary: bool, active: bool) -> Color {
         (true, false) => PINK,
         (false, true) => SURFACE_HOVER,
         (false, false) => SURFACE,
+    }
+}
+
+pub(crate) fn card() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(Val::Px(12.0)),
+        row_gap: Val::Px(7.0),
+        border_radius: BorderRadius::all(Val::Px(12.0)),
+        ..default()
+    }
+}
+
+/// Add a draggable track beside the clipped content. Reserve its gutter so
+/// showing a scrollbar never changes the measured width of a text row.
+pub(crate) fn scroll_panel(
+    parent: &mut ChildSpawnerCommands,
+    node: Node,
+    surface: impl Bundle,
+    contents: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let shell = Node {
+        width: node.width,
+        max_width: node.max_width,
+        height: node.height,
+        max_height: node.max_height,
+        min_height: Val::Px(0.0),
+        border_radius: node.border_radius,
+        flex_direction: FlexDirection::Column,
+        ..default()
+    };
+    let padding_right = match node.padding.right {
+        Val::Px(px) => Val::Px(px.max(19.0)),
+        Val::Auto | Val::Percent(0.0) => Val::Px(19.0),
+        other => other,
+    };
+    let scrollable = Node {
+        width: Val::Percent(100.0),
+        max_width: Val::Auto,
+        height: Val::Auto,
+        max_height: Val::Percent(100.0),
+        min_height: Val::Px(0.0),
+        flex_grow: 1.0,
+        padding: UiRect {
+            right: padding_right,
+            ..node.padding
+        },
+        ..node
+    };
+    parent.spawn((shell, surface)).with_children(|wrapper| {
+        let target = wrapper
+            .spawn((scrollable, crate::hero_picker::ScrollPanel))
+            .with_children(contents)
+            .id();
+        wrapper
+            .spawn((
+                VerticalScrollTrack,
+                Scrollbar::new(target, ControlOrientation::Vertical, 28.0),
+                Visibility::Hidden,
+                ZIndex(1),
+                BackgroundColor(CARD),
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(7.0),
+                    bottom: Val::Px(7.0),
+                    right: Val::Px(5.0),
+                    width: Val::Px(9.0),
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    ..default()
+                },
+            ))
+            .with_child((
+                ScrollbarThumb {
+                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    ..default()
+                },
+                BackgroundColor(MUTED),
+            ));
+    });
+}
+
+fn show_scroll_tracks(
+    mut tracks: Query<(&Scrollbar, &mut Visibility), With<VerticalScrollTrack>>,
+    panels: Query<&ComputedNode, With<crate::hero_picker::ScrollPanel>>,
+) {
+    for (bar, mut visibility) in &mut tracks {
+        let overflows = panels
+            .get(bar.target)
+            .is_ok_and(|panel| panel.content_size().y > panel.size().y + 1.0);
+        visibility.set_if_neq(if overflows {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn animate_hover(
+    time: Res<Time<Real>>,
+    mut controls: Query<(
+        &Hovered,
+        Has<Pressed>,
+        Has<InteractionDisabled>,
+        &mut HoverMotion,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        &mut UiTransform,
+    )>,
+) {
+    use bevy::color::Mix;
+
+    for (hovered, pressed, disabled, mut motion, mut fill, mut edge, mut transform) in &mut controls
+    {
+        let active = !disabled && (hovered.get() || pressed || motion.selected);
+        let target = if active { 1.0 } else { 0.0 };
+        let duration = match motion.kind {
+            HoverKind::Button(_) => 0.12,
+            HoverKind::Data => 0.16,
+        };
+        let advance = time.delta_secs() / duration;
+        let progress = motion.progress + (target - motion.progress).clamp(-advance, advance);
+        let ease = 1.0 - (1.0 - progress).powi(3);
+        let (base, highlight, scale) = match motion.kind {
+            HoverKind::Button(primary) => (
+                control_color(primary, false),
+                control_color(primary, true),
+                if pressed && !disabled {
+                    0.98
+                } else if !motion.selected {
+                    1.0 + 0.025 * ease
+                } else {
+                    1.0
+                },
+            ),
+            HoverKind::Data => {
+                edge.set_if_neq(BorderColor::all(CARD.mix(&MINT, 0.4 * ease)));
+                (CARD, CARD_HOVER, 1.0)
+            }
+        };
+        if motion.progress != progress {
+            motion.progress = progress;
+        }
+        fill.set_if_neq(BackgroundColor(base.mix(&highlight, ease)));
+        let from = transform.scale.x;
+        let max_delta = 0.06 * advance;
+        let next = from + (scale - from).clamp(-max_delta, max_delta);
+        if from != next {
+            transform.scale = Vec2::splat(next);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_scale_but_data_rows_tint_in_place() {
+        let mut world = World::new();
+        let mut clock = Time::<Real>::default();
+        clock.advance_by(std::time::Duration::from_millis(60));
+        world.insert_resource(clock);
+        let button = world
+            .spawn((
+                HoverMotion::button(false),
+                Hovered(true),
+                BackgroundColor(SURFACE),
+            ))
+            .id();
+        let row = world
+            .spawn((HoverMotion::data(), Hovered(true), BackgroundColor(CARD)))
+            .id();
+        world.run_system_cached(animate_hover).unwrap();
+        assert!(world.get::<UiTransform>(button).unwrap().scale.x > 1.0);
+        assert_eq!(world.get::<UiTransform>(row).unwrap().scale, Vec2::ONE);
+        assert_ne!(world.get::<BackgroundColor>(row).unwrap().0, CARD);
+        world.entity_mut(button).insert(Hovered(false));
+        world.entity_mut(row).insert(Hovered(false));
+        world.run_system_cached(animate_hover).unwrap();
+        assert_eq!(world.get::<UiTransform>(button).unwrap().scale, Vec2::ONE);
+        assert_eq!(world.get::<BackgroundColor>(row).unwrap().0, CARD);
     }
 }

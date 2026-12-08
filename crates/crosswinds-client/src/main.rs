@@ -37,6 +37,7 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod player_context;
 mod practice;
 mod recording;
 mod renderer;
@@ -227,6 +228,7 @@ fn run() -> Result<AppExit, clap::Error> {
         campaign_queue::CampaignQueueMenu,
         ladder::CampaignLadder,
         social::FriendsParty,
+        player_context::PlayerContexts,
         ui_style::InterfaceStyle,
     ))
     .add_plugins(ui::arena_hud::ArenaHud)

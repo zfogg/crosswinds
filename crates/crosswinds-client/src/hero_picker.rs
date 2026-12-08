@@ -1,6 +1,5 @@
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
-    picking::hover::Hovered,
     prelude::*,
     ui_widgets::Button,
 };
@@ -72,7 +71,7 @@ pub(crate) fn card(
     row.spawn((
         control,
         Button,
-        Hovered::default(),
+        style::HoverMotion::button(false),
         BackgroundColor(style::SURFACE),
         BorderColor::all(style::RULE),
         Node {

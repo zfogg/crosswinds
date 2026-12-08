@@ -1,6 +1,5 @@
 use bevy::{
     input::ButtonState,
-    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
     window::{CursorOptions, PrimaryWindow, WindowEvent},
@@ -59,9 +58,7 @@ type DashboardButtons<'w, 's> = Query<
     's,
     (
         &'static Control,
-        &'static Hovered,
         Option<Ref<'static, Pressed>>,
-        &'static mut BackgroundColor,
         &'static mut Node,
     ),
 >;
@@ -99,17 +96,13 @@ fn control(
             };
         }
     }
-    for (&action, hover, pressed, mut color, mut node) in &mut buttons {
+    for (&action, pressed, mut node) in &mut buttons {
         let visible = matches!(action, Control::Stop) || !online;
         node.display = if visible {
             Display::Flex
         } else {
             Display::None
         };
-        color.set_if_neq(BackgroundColor(modal::button_color(
-            hover.get(),
-            pressed.is_some(),
-        )));
         if interactive && visible && pressed.is_some_and(|pressed| pressed.is_added()) {
             selected = Some(action);
         }
@@ -277,7 +270,7 @@ fn spawn(
                     row.spawn((
                         Control::Pause,
                         bevy::ui_widgets::Button,
-                        Hovered::default(),
+                        crate::ui_style::HoverMotion::button(false),
                         BackgroundColor(modal::BUTTON),
                         Node {
                             min_height: Val::Px(30.0),

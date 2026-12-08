@@ -1,7 +1,6 @@
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
     input_focus::{FocusCause, InputFocus},
-    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
     ui_widgets::Button,
@@ -237,7 +236,7 @@ pub(super) fn spawn(mut commands: Commands, mut form: ResMut<Form>, identity: Re
                         .spawn((
                             action,
                             Button,
-                            Hovered::default(),
+                            style::HoverMotion::button(false),
                             Node {
                                 min_height: Val::Px(29.0),
                                 padding: UiRect::horizontal(Val::Px(8.0)),
@@ -437,18 +436,8 @@ fn append_input(value: &mut String, text: &str) {
     value.extend(text.chars().filter(|ch| !ch.is_control()).take(remaining));
 }
 
-type AccountControlStyle<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Control,
-        &'static Hovered,
-        &'static Children,
-        &'static mut Node,
-        &'static mut BackgroundColor,
-    ),
-    Without<AccountPanel>,
->;
+type AccountControlStyle<'w, 's> =
+    Query<'w, 's, (&'static Control, &'static Children, &'static mut Node), Without<AccountPanel>>;
 
 pub(super) fn render(
     identity: Res<Identity>,
@@ -479,13 +468,12 @@ pub(super) fn render(
             Readout::Button => (),
         }
     }
-    for (&control, hover, children, mut node, mut color) in &mut controls {
+    for (&control, children, mut node) in &mut controls {
         node.display = if control.shown(&identity, &form) {
             Display::Flex
         } else {
             Display::None
         };
-        color.0 = style::control_color(false, hover.get());
         if let Some(child) = children.first()
             && let Ok((_, mut text)) = readouts.get_mut(*child)
         {

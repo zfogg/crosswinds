@@ -321,9 +321,10 @@ async fn player(
         .bind(id)
         .fetch_one(&pool)
         .await?;
-    let matches: Vec<(Uuid, i16, Option<i32>, String)> = sqlx::query_as(
+    let matches: Vec<(Uuid, i16, Option<i32>, String, bool)> = sqlx::query_as(
         "SELECT m.match_id,m.winning_team,r.season_id,
-                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
+                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+                (array_position(m.seats,$1) <= 5) = (m.winning_team=0)
          FROM match_results m JOIN reservations r ON r.id=m.match_id
          WHERE m.seats @> ARRAY[$1]::uuid[]
          ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
@@ -349,7 +350,10 @@ async fn player(
         },
         matches: matches
             .into_iter()
-            .map(|(id, winner, season, recorded)| summary(id, winner, season, recorded))
+            .map(|(id, winner, season, recorded, won)| MatchSummary {
+                player_won: Some(won),
+                ..summary(id, winner, season, recorded)
+            })
             .collect(),
     }))
 }
@@ -439,6 +443,7 @@ fn summary(id: Uuid, winner: i16, season: Option<i32>, recorded_at: String) -> M
         winner: team(winner),
         season,
         recorded_at,
+        player_won: None,
     }
 }
 

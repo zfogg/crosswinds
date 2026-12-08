@@ -1,4 +1,4 @@
-use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button};
+use bevy::{prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus, ReadyAnswer};
 use crosswinds_sim::TeamRole;
 
@@ -307,7 +307,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
                                     .spawn((
                                         action,
                                         Button,
-                                        Hovered::default(),
+                                        style::HoverMotion::button(action.highlight()),
                                         Node {
                                             display: if action.shown(&queue) {
                                                 Display::Flex
@@ -473,10 +473,8 @@ type QueueButtons<'w, 's> = Query<
     's,
     (
         &'static QueueControl,
-        &'static Hovered,
         Option<Ref<'static, Pressed>>,
         &'static Children,
-        &'static mut BackgroundColor,
         &'static mut Node,
     ),
 >;
@@ -502,13 +500,9 @@ fn controls(
     }
     let allow_input = !transition.blocks_input();
     let mut selected = None;
-    for (&action, hovered, pressed, _, mut color, mut node) in &mut buttons {
+    for (&action, pressed, _, mut node) in &mut buttons {
         let shown = action.shown(&queue);
         node.display = if shown { Display::Flex } else { Display::None };
-        color.set_if_neq(BackgroundColor(style::control_color(
-            action.highlight(),
-            hovered.get(),
-        )));
         if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
             selected = Some(action);
         }

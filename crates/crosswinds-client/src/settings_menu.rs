@@ -8,7 +8,7 @@ use crate::{
 };
 use bevy::{
     a11y::AccessibilityNode,
-    picking::{Pickable, hover::Hovered},
+    picking::Pickable,
     prelude::*,
     ui::Pressed,
     ui_widgets::{
@@ -168,7 +168,7 @@ fn button(
     parent
         .spawn((
             Button,
-            Hovered::default(),
+            crate::ui_style::HoverMotion::button(false),
             action,
             BackgroundColor(modal::BUTTON),
             Node {
@@ -547,7 +547,7 @@ fn refresh(
     screen: Res<State<Screen>>,
     mut pages: Query<(&Page, &mut Node), Without<Label>>,
     mut labels: Query<(&Label, &mut Text, Option<&mut Node>)>,
-    mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
+    mut buttons: Query<(&Action, &mut crate::ui_style::HoverMotion)>,
 ) {
     let (Screen::TitleSettings(active) | Screen::MatchSettings(active)) = *screen.get() else {
         return;
@@ -605,17 +605,14 @@ fn refresh(
             **text = value;
         }
     }
-    for (action, hovered, pressed, mut color) in &mut buttons {
+    for (action, mut motion) in &mut buttons {
         let selected = match *action {
             Action::Page(tab) => active == tab,
             Action::Mode(mode) => values.window_mode == mode,
             Action::Bind(control) => page.rebinding == Some(control),
             _ => false,
         };
-        let desired = modal::button_color(hovered.get(), selected || pressed);
-        if color.0 != desired {
-            color.0 = desired;
-        }
+        motion.select(selected);
     }
 }
 

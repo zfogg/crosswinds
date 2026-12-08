@@ -1,4 +1,4 @@
-use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui_widgets::Button};
+use bevy::{prelude::*, text::FontSize, ui_widgets::Button};
 
 pub(crate) const PANEL: Color = crate::ui_style::PANEL;
 const VEIL: Color = Color::srgba(0.02, 0.05, 0.08, 0.24);
@@ -29,8 +29,8 @@ pub(crate) fn spawn(
             },
         ))
         .with_children(|root| {
-            root.spawn((
-                BackgroundColor(PANEL),
+            crate::ui_style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(width),
@@ -42,9 +42,9 @@ pub(crate) fn spawn(
                     flex_direction: FlexDirection::Column,
                     ..default()
                 },
-                crate::hero_picker::ScrollPanel,
-            ))
-            .with_children(contents);
+                BackgroundColor(PANEL),
+                contents,
+            );
         });
 }
 
@@ -52,22 +52,12 @@ pub(crate) fn font(size: f32) -> TextFont {
     TextFont::from_font_size(FontSize::Px(size))
 }
 
-pub(crate) fn button_color(hovered: bool, pressed: bool) -> Color {
-    if pressed {
-        Color::srgb(0.32, 0.26, 0.39)
-    } else if hovered {
-        crate::ui_style::SURFACE_HOVER
-    } else {
-        BUTTON
-    }
-}
-
 pub(crate) fn button(parent: &mut ChildSpawnerCommands, action: impl Component, text: &str) {
     parent
         .spawn((
             action,
             Button,
-            Hovered::default(),
+            crate::ui_style::HoverMotion::button(false),
             BackgroundColor(BUTTON),
             Node {
                 min_height: Val::Px(30.0),

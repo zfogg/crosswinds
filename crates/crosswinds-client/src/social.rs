@@ -5,7 +5,6 @@ use std::{
 
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
-    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
     ui_widgets::Button,
@@ -19,8 +18,8 @@ use gotel::process::Span;
 use crate::{
     campaign_api::{matchmaker_endpoint, measure_regions},
     campaign_identity::Identity,
-    hero_picker::ScrollPanel,
     menu::Screen,
+    player_context::{PlayerContext, PlayerTarget},
     ui_style as style,
 };
 
@@ -35,15 +34,12 @@ impl Plugin for FriendsParty {
             .add_systems(Update, update.after(input))
             .add_systems(
                 Update,
-                (render, hover)
-                    .chain()
-                    .after(update)
-                    .run_if(in_state(Screen::Social)),
+                render.after(update).run_if(in_state(Screen::Social)),
             );
     }
 }
 
-type Reply = Result<SocialState, String>;
+pub(crate) type Reply = Result<SocialState, String>;
 
 #[derive(Resource, Default)]
 pub(crate) struct Social {
@@ -77,6 +73,34 @@ impl Social {
             .as_ref()
             .is_some_and(|state| state.party.is_some())
     }
+
+    pub(crate) fn mute(&self, tag: &str) -> (bool, bool) {
+        self.state
+            .as_ref()
+            .and_then(|state| state.mutes.iter().find(|mute| mute.tag == tag))
+            .map_or((false, false), |mute| (mute.text, mute.voice))
+    }
+
+    pub(crate) fn party_matchmaking(&self) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|state| state.party.as_ref())
+            .is_some_and(|party| party.queued || party.check.is_some())
+    }
+
+    pub(crate) fn refresh_mutes(&mut self, state: SocialState) {
+        if let Some(current) = self.state.as_mut() {
+            current.mutes = state.mutes;
+        } else {
+            self.state = Some(state);
+            self.redraw = true;
+        }
+        // Discard a poll started before the moderation request committed.
+        if !self.submitting {
+            self.request = None;
+            self.poll_at = 0.0;
+        }
+    }
 }
 
 #[derive(Component)]
@@ -84,9 +108,6 @@ struct Panel;
 
 #[derive(Component)]
 struct HandleLabel;
-
-#[derive(Component)]
-struct SocialButton(bool);
 
 #[derive(Clone, Component)]
 enum Control {
@@ -115,7 +136,7 @@ fn clear(mut commands: Commands, panels: Query<Entity, With<Panel>>) {
     }
 }
 
-fn fetch(token: String, action: Option<SocialAction>) -> Mutex<mpsc::Receiver<Reply>> {
+pub(crate) fn fetch(token: String, action: Option<SocialAction>) -> Mutex<mpsc::Receiver<Reply>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = sender.send(request(&token, action));
@@ -272,12 +293,17 @@ fn update(
 
 fn input(
     mut social: ResMut<Social>,
+    context: Option<Res<PlayerContext>>,
     mut keys: MessageReader<KeyboardInput>,
     mut labels: Query<&mut Text, With<HandleLabel>>,
     buttons: Query<(Ref<Pressed>, &Control)>,
     identity: Option<Res<Identity>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
+    if context.is_some_and(|context| context.is_open()) {
+        keys.clear();
+        return;
+    }
     let clicked = buttons
         .iter()
         .find_map(|(pressed, control)| pressed.is_added().then(|| control.clone()));
@@ -373,81 +399,80 @@ fn render(mut commands: Commands, mut social: ResMut<Social>, panels: Query<Enti
             },
         ))
         .with_children(|root| {
-            root.spawn((
-                ScrollPanel,
+            style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(1020.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(14.0),
                     overflow: Overflow::scroll_y(),
+                    row_gap: Val::Px(14.0),
                     ..default()
                 },
-            ))
-            .with_children(|panel| {
-                control(panel, "Back", Control::Back, false);
-                heading(panel, "Friends & Party", 35.0);
-                if let Some(message) = &social.message {
-                    text(panel, message, style::PEACH);
-                }
-                if social.viewer.is_none() {
-                    text(
-                        panel,
-                        "Sign in to invite friends and play Campaign together.",
-                        style::MUTED,
-                    );
-                    control(panel, "Open Campaign sign-in", Control::Campaign, true);
-                    return;
-                }
-                let Some(state) = &social.state else {
-                    text(panel, "Loading friends and party…", style::MUTED);
-                    return;
-                };
-                panel
-                    .spawn(Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(28.0),
-                        row_gap: Val::Px(16.0),
-                        ..default()
-                    })
-                    .with_children(|columns| {
-                        columns
-                            .spawn(column(470.0))
-                            .with_children(|party| party_view(party, &social, state));
-                        columns
-                            .spawn(column(330.0))
-                            .with_children(|friends| friends_view(friends, &social, state));
-                    });
-            });
+                (),
+                |panel| {
+                    control(panel, "Back", Control::Back, false);
+                    heading(panel, "Friends & Party", 35.0);
+                    if let Some(message) = &social.message {
+                        text(panel, message, style::PEACH);
+                    }
+                    if social.viewer.is_none() {
+                        text(
+                            panel,
+                            "Sign in to invite friends and play Campaign together.",
+                            style::MUTED,
+                        );
+                        control(panel, "Open Campaign sign-in", Control::Campaign, true);
+                        return;
+                    }
+                    let Some(state) = &social.state else {
+                        text(panel, "Loading friends and party…", style::MUTED);
+                        return;
+                    };
+                    panel
+                        .spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(28.0),
+                            row_gap: Val::Px(16.0),
+                            ..default()
+                        })
+                        .with_children(|columns| {
+                            columns
+                                .spawn(column(470.0))
+                                .with_children(|party| party_view(party, &social, state));
+                            columns
+                                .spawn(column(330.0))
+                                .with_children(|friends| friends_view(friends, &social, state));
+                        });
+                },
+            );
         });
 }
 
 fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialState) {
     heading(panel, "Party", 24.0);
     for invite in &state.invites {
-        panel
-            .spawn(crate::hero_picker::list())
-            .with_children(|row| {
-                text(row, format!("{} invited you", invite.handle), style::CREAM);
-                if state.party.is_none() {
-                    operation(
-                        row,
-                        "Join",
-                        SocialAction::AcceptInvite {
-                            tag: invite.tag.clone(),
-                        },
-                        true,
-                    );
-                }
+        panel.spawn(data_row(invite)).with_children(|row| {
+            text(row, format!("{} invited you", invite.handle), style::CREAM);
+            if state.party.is_none() {
                 operation(
                     row,
-                    "Decline",
-                    SocialAction::DeclineInvite {
+                    "Join",
+                    SocialAction::AcceptInvite {
                         tag: invite.tag.clone(),
                     },
-                    false,
+                    true,
                 );
-            });
+            }
+            operation(
+                row,
+                "Decline",
+                SocialAction::DeclineInvite {
+                    tag: invite.tag.clone(),
+                },
+                false,
+            );
+        });
     }
     let Some(party) = &state.party else {
         operation(panel, "Create party", SocialAction::CreateParty, true);
@@ -468,82 +493,85 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
         (0, "Unassigned"),
     ] {
         let member = party.members.iter().find(|member| member.role == role);
-        panel
-            .spawn((
-                BackgroundColor(style::SURFACE),
-                Node {
-                    padding: UiRect::all(Val::Px(9.0)),
-                    border_radius: BorderRadius::all(Val::Px(6.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
-                    ..default()
-                },
-            ))
-            .with_children(|slot| {
-                slot.spawn(crate::hero_picker::list()).with_children(|row| {
-                    text(row, label, style::MUTED);
-                    if let Some(member) = member {
-                        text(row, &member.player.handle, style::CREAM);
-                        if member.leader {
-                            text(row, "Leader", style::MINT);
-                        }
-                        if party.check.is_some() && role != 0 {
-                            text(
-                                row,
-                                if member.ready { "Ready" } else { "Waiting" },
-                                if member.ready {
-                                    style::MINT
-                                } else {
-                                    style::MUTED
-                                },
-                            );
-                        }
-                    } else if !party.queued {
-                        operation(
+        let mut slot = panel.spawn((
+            BackgroundColor(style::CARD),
+            Node {
+                border: UiRect::all(Val::Px(1.0)),
+                ..style::card()
+            },
+        ));
+        if let Some(member) = member {
+            slot.insert((
+                Button,
+                style::HoverMotion::data(),
+                PlayerTarget::new(&member.player.tag, &member.player.handle),
+            ));
+        }
+        slot.with_children(|slot| {
+            slot.spawn(crate::hero_picker::list()).with_children(|row| {
+                text(row, label, style::MUTED);
+                if let Some(member) = member {
+                    text(row, &member.player.handle, style::CREAM);
+                    if member.leader {
+                        text(row, "Leader", style::MINT);
+                    }
+                    if party.check.is_some() && role != 0 {
+                        text(
                             row,
-                            if role == 0 { "Move here" } else { "Claim" },
-                            SocialAction::Claim { role },
-                            false,
+                            if member.ready { "Ready" } else { "Waiting" },
+                            if member.ready {
+                                style::MINT
+                            } else {
+                                style::MUTED
+                            },
                         );
                     }
-                });
-                if let Some(member) = member
-                    && role > 0
-                    && has_bench
-                    && !party.queued
-                    && (leader || Some(&member.player.tag) == social.viewer.as_ref())
-                {
+                } else if !party.queued {
                     operation(
-                        slot,
-                        "Swap with Unassigned",
-                        SocialAction::SwapWithBench { role },
+                        row,
+                        if role == 0 { "Move here" } else { "Claim" },
+                        SocialAction::Claim { role },
                         false,
                     );
                 }
-                if let Some(member) = member
-                    && leader
-                    && !member.leader
-                {
-                    slot.spawn(crate::hero_picker::list()).with_children(|row| {
-                        operation(
-                            row,
-                            "Make leader",
-                            SocialAction::Promote {
-                                tag: member.player.tag.clone(),
-                            },
-                            false,
-                        );
-                        operation(
-                            row,
-                            "Remove",
-                            SocialAction::RemoveMember {
-                                tag: member.player.tag.clone(),
-                            },
-                            false,
-                        );
-                    });
-                }
             });
+            if let Some(member) = member
+                && role > 0
+                && has_bench
+                && !party.queued
+                && (leader || Some(&member.player.tag) == social.viewer.as_ref())
+            {
+                operation(
+                    slot,
+                    "Swap with Unassigned",
+                    SocialAction::SwapWithBench { role },
+                    false,
+                );
+            }
+            if let Some(member) = member
+                && leader
+                && !member.leader
+            {
+                slot.spawn(crate::hero_picker::list()).with_children(|row| {
+                    operation(
+                        row,
+                        "Make leader",
+                        SocialAction::Promote {
+                            tag: member.player.tag.clone(),
+                        },
+                        false,
+                    );
+                    operation(
+                        row,
+                        "Remove",
+                        SocialAction::RemoveMember {
+                            tag: member.player.tag.clone(),
+                        },
+                        false,
+                    );
+                });
+            }
+        });
     }
     panel
         .spawn(crate::hero_picker::list())
@@ -618,6 +646,7 @@ fn friends_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &Socia
         .with_children(|row| {
             row.spawn((
                 Button,
+                style::HoverMotion::button(false),
                 Control::Edit,
                 control_node(),
                 BackgroundColor(style::SURFACE),
@@ -688,12 +717,25 @@ fn friend_row(
     player: &SocialPlayer,
     actions: impl FnOnce(&mut ChildSpawnerCommands, String),
 ) {
-    panel
-        .spawn(crate::hero_picker::list())
-        .with_children(|row| {
-            text(row, &player.handle, style::CREAM);
-            actions(row, player.tag.clone());
-        });
+    panel.spawn(data_row(player)).with_children(|row| {
+        text(row, &player.handle, style::CREAM);
+        actions(row, player.tag.clone());
+    });
+}
+
+fn data_row(player: &SocialPlayer) -> impl Bundle {
+    (
+        Button,
+        PlayerTarget::new(&player.tag, &player.handle),
+        style::HoverMotion::data(),
+        BackgroundColor(style::CARD),
+        Node {
+            border: UiRect::all(Val::Px(1.0)),
+            padding: UiRect::all(Val::Px(9.0)),
+            border_radius: BorderRadius::all(Val::Px(12.0)),
+            ..crate::hero_picker::list()
+        },
+    )
 }
 
 fn column(basis: f32) -> Node {
@@ -718,22 +760,6 @@ fn text(panel: &mut ChildSpawnerCommands, label: impl Into<String>, color: Color
     panel.spawn((Text::new(label), style::text(15.0), TextColor(color)));
 }
 
-fn hover(
-    mut buttons: Query<(
-        &SocialButton,
-        &Hovered,
-        Option<&Pressed>,
-        &mut BackgroundColor,
-    )>,
-) {
-    for (button, hovered, pressed, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(style::control_color(
-            button.0,
-            hovered.get() || pressed.is_some(),
-        )));
-    }
-}
-
 fn control_node() -> Node {
     Node {
         padding: UiRect::axes(Val::Px(10.0), Val::Px(7.0)),
@@ -755,7 +781,7 @@ fn control(panel: &mut ChildSpawnerCommands, label: &str, control: Control, prim
     panel
         .spawn((
             Button,
-            SocialButton(primary),
+            style::HoverMotion::button(primary),
             control,
             control_node(),
             BackgroundColor(fill),

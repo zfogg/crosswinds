@@ -395,7 +395,8 @@ fn show_menu(
             BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
-            root.spawn((
+            style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(
@@ -414,9 +415,8 @@ fn show_menu(
                     ..default()
                 },
                 BackgroundColor(style::PANEL),
-                hero_picker::ScrollPanel,
-            ))
-            .with_children(contents);
+                contents,
+            );
         });
 }
 
@@ -511,7 +511,7 @@ fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, labe
     panel
         .spawn((
             Button,
-            Hovered::default(),
+            style::HoverMotion::button(primary),
             action,
             Node {
                 min_height: Val::Px(35.0),
@@ -576,7 +576,6 @@ type MenuButtons<'w, 's> = Query<
         &'static Hovered,
         Option<Ref<'static, Pressed>>,
         &'static Action,
-        &'static mut BackgroundColor,
         Option<&'static mut BorderColor>,
     ),
 >;
@@ -600,7 +599,7 @@ fn menu_input(
         return;
     }
     let mut click = None;
-    for (hovered, pressed, &action, mut color, border) in &mut buttons {
+    for (hovered, pressed, &action, border) in &mut buttons {
         let active = hovered.get() || pressed.is_some();
         if let Some(mut border) = border {
             border.set_if_neq(BorderColor::all(if active {
@@ -609,17 +608,6 @@ fn menu_input(
                 style::RULE
             }));
         }
-        color.set_if_neq(BackgroundColor(style::control_color(
-            matches!(
-                action,
-                Action::Heroes
-                    | Action::Resume
-                    | Action::QueueAgain
-                    | Action::Rematch
-                    | Action::CancelLeave
-            ),
-            active,
-        )));
         if pressed.is_some_and(|state| state.is_added()) {
             click = Some(action);
         }

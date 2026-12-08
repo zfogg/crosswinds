@@ -128,6 +128,10 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         let profile: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
         assert!(profile.handle.starts_with("Sunbird#"));
         assert_eq!(profile.matches[0].match_id, match_id.to_string());
+        assert_eq!(profile.matches[0].player_won, Some(seat < 5));
+        let opponent = published.seats.iter().find(|opponent| opponent.team != published.seats[seat].team).unwrap();
+        let opponent: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", opponent.player.as_deref().unwrap()), None).await;
+        assert_eq!(opponent.matches[0].player_won, Some(seat >= 5));
         assert_eq!(profile.wins + profile.losses, 1);
         assert_eq!(profile.recent.wins, i64::from(seat < 5));
         assert_eq!(profile.recent.losses, i64::from(seat >= 5));

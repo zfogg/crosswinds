@@ -94,6 +94,9 @@ pub struct MatchSummary {
     pub winner: Team,
     pub season: Option<i32>,
     pub recorded_at: String,
+    /// Outcome for the viewed player when listed in their match history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_won: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

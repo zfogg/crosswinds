@@ -21,7 +21,18 @@ function section(title) {
   document.title = title + ' · Crosswinds';
   root.replaceChildren();
   if (['players', 'matches'].includes(parts[0])) {
-    add(root, 'a', 'Back to standings', { class: 'back', href: pageLink('/standings', { season: selected }) });
+    const fallback = pageLink('/standings', { season: selected });
+    const origin = document.referrer && new URL(document.referrer);
+    const labels = { standings: 'standings', players: 'profile', matches: 'match' };
+    const previousPage = origin && origin.pathname.split('/')[1];
+    const label = origin && origin.origin === location.origin && origin.href !== location.href && Object.hasOwn(labels, previousPage)
+      ? labels[previousPage] : null;
+    const back = add(root, 'a', 'Back to ' + (label || 'standings'), { class: 'back', href: label ? origin.pathname + origin.search : fallback });
+    if (label && history.length > 1) back.addEventListener('click', (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      history.back();
+    });
   }
   add(root, 'h1', title);
 }
@@ -42,8 +53,8 @@ function clock(tick) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
 }
 
-function table(labels) {
-  const table = add(root, 'table');
+function table(labels, className) {
+  const table = add(root, 'table', null, { class: className });
   const headings = add(add(table, 'thead'), 'tr');
   for (const label of labels) add(headings, 'th', label, { scope: 'col' });
   return add(table, 'tbody');
@@ -67,7 +78,7 @@ async function standings() {
     add(empty, 'p', search.value ? 'No players matched that search.' : 'Nobody has placed in this season yet.');
     if (search.value) add(empty, 'a', 'Clear search', { class: 'clear', href: pageLink('/standings', { season: page.season }) });
   } else {
-    const body = table(['Rank', 'Player', 'Score', 'W–L']);
+    const body = table(['Rank', 'Player', 'Score', 'W–L'], 'standings-table');
     for (const row of page.rows) {
       const tr = add(body, 'tr');
       add(tr, 'td', row.rank ?? (row.wins + row.losses) + '/' + page.placement_matches, { class: 'rank' });
@@ -86,23 +97,44 @@ async function standings() {
 async function player() {
   const profile = await get(pageLink('/v1/players/' + encodeURIComponent(parts[1]), { season: selected }));
   section(profile.handle);
+  const recent = profile.recent ?? {};
+  const matchCount = (recent.wins ?? 0) + (recent.losses ?? 0);
+  const tracked = recent.tracked_matches ?? 0;
+  const stats = add(root, 'section', null, { class: 'data-card' });
+  add(stats, 'h2', 'Campaign · Last 30 days');
+  const seconds = recent.playtime_seconds ?? 0;
+  metrics(stats, [
+    ['Matches', matchCount],
+    ['Win–loss', (recent.wins ?? 0) + '–' + (recent.losses ?? 0)],
+    ['Kills / Deaths / Assists', tracked ? [recent.kills, recent.deaths, recent.assists].join(' / ') : '—'],
+    ['Playtime', tracked ? Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds / 60) % 60 + 'm' : '—'],
+  ]);
+  if (tracked < matchCount) add(stats, 'p', 'Combat and playtime recorded for ' + tracked + ' of ' + matchCount + ' matches.', { class: 'muted' });
+  const record = add(root, 'section', null, { class: 'data-card' });
+  add(record, 'h2', 'Campaign record');
   const season = profile.standing;
   if (season) {
-    const stats = add(root, 'dl', null, { class: 'profile-stats' });
-    for (const [label, value] of [['Season rank', season.rank ?? 'Placing'], ['Score', season.score], ['Wins–losses', season.wins + '–' + season.losses]]) {
-      const group = add(stats, 'div');
-      add(group, 'dt', label);
-      add(group, 'dd', value);
-    }
-  } else add(root, 'p', 'No standings for this season.');
-  add(root, 'p', profile.wins + ' wins · ' + profile.losses + ' losses across Campaign');
-  add(root, 'h2', 'Recent matches');
+    metrics(record, [['Season rank', season.rank ?? 'Placing'], ['Score', season.score], ['Season win–loss', season.wins + '–' + season.losses]]);
+  } else add(record, 'p', 'No standings for this season.');
+  add(record, 'p', profile.wins + ' wins · ' + profile.losses + ' losses overall');
+  add(root, 'h2', 'Match history');
   if (!profile.matches.length) { add(root, 'p', 'No published matches yet.'); return; }
   const list = add(root, 'ul', null, { class: 'match-list', role: 'list' });
   for (const match of profile.matches) {
     const item = link(add(list, 'li'), null, matchPath(match.match_id, selected ?? match.season));
-    add(item, 'span', match.winner + ' won', { class: match.winner.toLowerCase() });
+    const outcome = match.player_won === true ? 'Victory' : match.player_won === false ? 'Defeat' : match.winner + ' won';
+    const color = match.player_won === true ? 'victory' : match.player_won === false ? 'defeat' : 'muted';
+    add(item, 'span', outcome, { class: color });
     add(item, 'time', date(match.recorded_at), { class: 'muted', datetime: match.recorded_at });
+  }
+}
+
+function metrics(section, values) {
+  const stats = add(section, 'dl', null, { class: 'profile-stats' });
+  for (const [label, value] of values) {
+    const group = add(stats, 'div');
+    add(group, 'dt', label);
+    add(group, 'dd', value);
   }
 }
 
@@ -141,7 +173,7 @@ async function match() {
     }
   }
   add(root, 'h2', 'Score changes');
-  const body = table(['Team', 'Player', 'Change']);
+  const body = table(['Team', 'Player', 'Change'], 'score-table');
   for (const seat of match.seats) {
     const tr = add(body, 'tr');
     add(tr, 'td', seat.team);
