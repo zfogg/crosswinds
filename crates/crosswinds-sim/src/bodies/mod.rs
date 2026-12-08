@@ -13,8 +13,9 @@ pub use friend::Friend;
 pub use minions::geometry as minion_geometry;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion, MinionKind};
 pub use player::{
-    AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, HERO_RESPAWN_SECONDS,
-    HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats, Player, StatusEffect,
+    AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
+    HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats, Player,
+    StatusEffect,
 };
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 

@@ -133,7 +133,7 @@ impl Terrain {
         self.queries().wall_overlaps_cover(footprint)
     }
 
-    pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
+    pub fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
         if self.arena.is_some() {
             return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
                 .then(|| point.with_y(0.0));

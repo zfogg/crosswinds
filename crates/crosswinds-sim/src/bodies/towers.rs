@@ -1,9 +1,9 @@
-use glam::Vec3;
+use glam::{Vec3, Vec3Swizzles};
 use serde::Deserialize;
 
 use crate::{
-    BodyUnpushable, CollisionFootprint, CombatBody, Combatant, Foe, HorizontalCollider, Hurtbox,
-    MINION_MODEL_LIFT, Minion, Player, Team, Terrain,
+    BodyUnpushable, CollisionFootprint, CombatBody, Combatant, Foe, HeroInstanceId,
+    HorizontalCollider, Hurtbox, MINION_MODEL_LIFT, Minion, Player, Team, Terrain,
     physics::projectiles::{BOLT_RADIUS, Bolt, intercept, tracked_velocity},
     terrain::TowerSite,
 };
@@ -33,7 +33,14 @@ pub struct Tower {
     pub(crate) spawn_guard: bool,
     range: f32,
     cooldown: f32,
-    charging: Option<(f32, Vec3)>,
+    charging: Option<Charge>,
+}
+
+#[derive(Debug)]
+struct Charge {
+    remaining: f32,
+    aim: Vec3,
+    hero: Option<HeroInstanceId>,
 }
 
 impl CombatBody for Tower {
@@ -81,18 +88,27 @@ impl Tower {
         self.range
     }
 
+    pub fn in_attack_range(&self, target: Vec3) -> bool {
+        self.position.xz().distance_squared(target.xz()) <= self.range * self.range
+    }
+
     pub fn muzzle(&self) -> Vec3 {
         self.position + Vec3::Y * (1.46 - TOWER_RADIUS)
     }
 
     pub fn attack_telegraph(&self) -> Option<(Vec3, f32)> {
         self.charging
-            .map(|(remaining, target)| (target, 1.0 - remaining / CHARGE))
+            .as_ref()
+            .map(|charge| (charge.aim, 1.0 - charge.remaining / CHARGE))
     }
 
     pub(crate) fn mirror(&mut self, health: f32, telegraph: Option<(Vec3, f32)>) {
         self.health = health;
-        self.charging = telegraph.map(|(target, pose)| ((1.0 - pose) * CHARGE, target));
+        self.charging = telegraph.map(|(aim, pose)| Charge {
+            remaining: (1.0 - pose) * CHARGE,
+            aim,
+            hero: None,
+        });
     }
 
     pub(crate) fn new(site: &TowerSite, id: u32) -> Self {
@@ -120,15 +136,25 @@ impl Tower {
             return None;
         }
         self.cooldown = (self.cooldown - dt).max(0.0);
-        if let Some((remaining, target)) = self.charging {
-            let remaining = remaining - dt;
-            if remaining > 0.0 {
-                self.charging = Some((remaining, target));
+        let mut heroes = heroes.into_iter();
+        if let Some(mut charge) = self.charging.take() {
+            if let Some(target) = charge.hero
+                && !heroes.any(|hero| {
+                    hero.instance_id() == target
+                        && hero.is_alive()
+                        && self.in_attack_range(hero.position())
+                })
+            {
+                self.cooldown = 0.0;
                 return None;
             }
-            self.charging = None;
+            charge.remaining -= dt;
+            if charge.remaining > 0.0 {
+                self.charging = Some(charge);
+                return None;
+            }
             let origin = self.muzzle();
-            let offset = target - origin;
+            let offset = charge.aim - origin;
             return Some(Bolt {
                 id: 0,
                 team: self.team,
@@ -147,14 +173,12 @@ impl Tower {
         if self.cooldown > 0.0 {
             return None;
         }
-        let range = self.attack_range();
         let origin = self.muzzle();
         let clear = |point: Vec3| {
             map.sphere_cast(origin.to_array(), point.to_array(), BOLT_RADIUS)
                 .is_none()
         };
-        let can_target =
-            |point: Vec3| self.position.distance_squared(point) <= range * range && clear(point);
+        let can_target = |point: Vec3| self.in_attack_range(point) && clear(point);
         let minion = minions
             .iter()
             .filter(|unit| {
@@ -173,11 +197,10 @@ impl Tower {
                 let velocity = tracked_velocity(unit.position - unit.previous_position(), dt);
                 let target = unit.position + Vec3::Y * MINION_MODEL_LIFT;
                 let lead = intercept(origin, target, velocity, CHARGE, BOLT_SPEED);
-                if clear(lead) { lead } else { target }
+                (if clear(lead) { lead } else { target }, None)
             })
             .or_else(|| {
                 heroes
-                    .into_iter()
                     .filter(|hero| {
                         hero.is_foe_of(self.team) && hero.is_alive() && can_target(hero.position())
                     })
@@ -186,9 +209,13 @@ impl Tower {
                             .distance_squared(a.position())
                             .total_cmp(&self.position.distance_squared(b.position()))
                     })
-                    .map(Player::position)
+                    .map(|hero| (hero.position(), Some(hero.instance_id())))
             })?;
-        self.charging = Some((CHARGE, target));
+        self.charging = Some(Charge {
+            remaining: CHARGE,
+            aim: target.0,
+            hero: target.1,
+        });
         self.cooldown = COOLDOWN;
         None
     }
@@ -205,9 +232,85 @@ impl BodyUnpushable for Tower {}
 
 #[cfg(test)]
 mod tests {
-    use crate::{HeroId, HeroState, MatchState, SimEvent};
+    use crate::{HeroId, HeroState, MATCH_TICK_SECONDS, MatchState, SimEvent};
 
     use super::*;
+
+    // Screen pixels in the perspective camera vary with depth. Use a 100 px/unit
+    // top-down projection for deterministic sub-unit boundary tests.
+    const ONE_PIXEL: f32 = 1.0 / 100.0;
+    const TEST_RANGE: f32 = 6.0;
+
+    fn range_test_match() -> MatchState {
+        let mut game = MatchState::on_map(HeroId::Sable, crate::test_arena());
+        game.towers = vec![Tower::new(
+            &TowerSite {
+                team: Team::Gale,
+                line: TowerLine::Outer,
+                lane: None,
+                position: [0.0, 0.0, 0.0],
+                range: TEST_RANGE,
+            },
+            0,
+        )];
+        game.hero.position = Vec3::new(0.0, 1.0, TEST_RANGE + ONE_PIXEL);
+        game
+    }
+
+    #[test]
+    fn one_pixel_inside_tower_range_starts_a_charge_and_deals_damage() {
+        let mut game = range_test_match();
+        let health = game.hero.health;
+        for _ in 0..60 {
+            game.tick(MATCH_TICK_SECONDS);
+            assert!(game.towers[0].attack_telegraph().is_none());
+            assert!(game.bolt_positions().next().is_none());
+            assert_eq!(game.hero.health, health);
+        }
+        game.hero.position.z = TEST_RANGE - ONE_PIXEL;
+        game.tick(MATCH_TICK_SECONDS);
+        assert!(game.towers[0].attack_telegraph().is_some());
+        assert!((0..60).any(|_| {
+            game.tick(MATCH_TICK_SECONDS);
+            game.bolt_positions().next().is_some()
+        }));
+        assert!((0..40).any(|_| {
+            game.tick(MATCH_TICK_SECONDS);
+            game.events.iter().any(|event| {
+                matches!(event, SimEvent::Damage(hit)
+                    if hit.source == game.towers[0].combatant()
+                        && hit.target == game.hero.combatant())
+            })
+        }));
+        assert_eq!(game.hero.health, health - DAMAGE);
+    }
+
+    #[test]
+    fn one_pixel_outside_tower_range_cancels_a_charge_and_avoids_a_fired_bolt() {
+        for leave_after_launch in [false, true] {
+            let mut game = range_test_match();
+            let health = game.hero.health;
+            game.hero.position.z = TEST_RANGE - ONE_PIXEL;
+            game.tick(MATCH_TICK_SECONDS);
+            assert!(game.towers[0].attack_telegraph().is_some());
+            if leave_after_launch {
+                assert!((0..60).any(|_| {
+                    game.tick(MATCH_TICK_SECONDS);
+                    game.bolt_positions().next().is_some()
+                }));
+            }
+            game.hero.position.z = TEST_RANGE + ONE_PIXEL;
+            for _ in 0..90 {
+                game.tick(MATCH_TICK_SECONDS);
+                assert!(game.towers[0].attack_telegraph().is_none());
+                assert_eq!(game.hero.health, health);
+                if !leave_after_launch {
+                    assert!(game.bolt_positions().next().is_none());
+                }
+            }
+            assert!(game.bolt_positions().next().is_none());
+        }
+    }
 
     #[test]
     fn tower_bolt_intercepts_a_marching_minion_while_a_hero_is_closer() {

@@ -4,8 +4,8 @@ use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
     camera::Exposure,
     image::{CompressedImageFormats, ImageSampler, ImageType},
-    light::Skybox,
-    mesh::PrimitiveTopology,
+    light::{NotShadowCaster, Skybox},
+    mesh::{PrimitiveTopology, VertexAttributeValues},
     prelude::*,
     render::render_resource::{TextureViewDescriptor, TextureViewDimension},
 };
@@ -16,6 +16,7 @@ use crate::{
     art_textures::{PropTextures, build_mips},
     loading::{InitialScene, scene_ready},
     menu::{DebugOrigin, Screen},
+    structure_markings,
 };
 
 pub(crate) fn storm_sky(images: &mut Assets<Image>) -> Skybox {
@@ -321,6 +322,12 @@ pub(crate) fn build_cores(
     textures: &PropTextures,
     maps: [(&Terrain, Entity, MapLayer); 2],
 ) {
+    let marking = materials.add(structure_markings::material());
+    for (_, parent, layer) in maps {
+        if layer == MapLayer::Arena {
+            structure_markings::spawn_arena_healing_mark(commands, parent, meshes, marking.clone());
+        }
+    }
     let stone = materials.add(StandardMaterial {
         base_color: Color::srgb(0.78, 0.84, 0.93),
         base_color_texture: Some(textures.stone.clone()),
@@ -367,17 +374,7 @@ pub(crate) fn build_cores(
         ],
         8,
     ));
-    let crystal = meshes.add(profile_mesh(
-        &[
-            (-0.95, 0.0),
-            (-0.53, 0.31),
-            (-0.26, 0.49),
-            (0.34, 0.46),
-            (0.53, 0.39),
-            (0.98, 0.0),
-        ],
-        12,
-    ));
+    let crystal = meshes.add(crystal_mesh(Vec3::new(0.53, 0.93, 0.47)));
     let orbit = meshes.add(
         Torus::new(0.79, 0.85)
             .mesh()
@@ -385,19 +382,18 @@ pub(crate) fn build_cores(
             .minor_resolution(10),
     );
     let ward_shape = meshes.add(Sphere::new(1.0));
-    for (site, parent, layer) in maps
-        .into_iter()
-        .flat_map(|(map, parent, layer)| map.cores.iter().map(move |site| (site, parent, layer)))
-    {
+    for (site, map, parent, layer) in maps.into_iter().flat_map(|(map, parent, layer)| {
+        map.cores.iter().map(move |site| (site, map, parent, layer))
+    }) {
         let color = match site.team {
             Team::Tide => [0.08, 0.82, 1.0],
             Team::Gale => [1.0, 0.24, 0.10],
         };
-        let prism = materials.add(structure_lens(textures, color, 1.3));
+        let prism = materials.add(structure_lens(textures, color));
         let ward = materials.add(StandardMaterial {
-            base_color: Color::srgba(color[0], color[1], color[2], 0.16),
-            emissive: LinearRgba::rgb(color[0] * 0.8, color[1] * 0.8, color[2] * 0.8),
-            alpha_mode: AlphaMode::Blend,
+            base_color: Color::srgba(color[0], color[1], color[2], 0.11),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
             ..default()
         });
         let mut position = Vec3::from_array(site.position);
@@ -419,7 +415,18 @@ pub(crate) fn build_cores(
         if layer == MapLayer::Campaign {
             core.insert(CoreModel(site.team));
         }
+        let healing = (layer == MapLayer::Campaign)
+            .then(|| meshes.add(structure_markings::healing_mark(Some((map, position)))));
         core.with_children(|core| {
+            if let Some(healing) = healing {
+                core.spawn((
+                    Name::new("Core healing boundary"),
+                    Mesh3d(healing),
+                    MeshMaterial3d(marking.clone()),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                ));
+            }
             core.spawn((
                 Mesh3d(pedestal.clone()),
                 MeshMaterial3d(stone.clone()),
@@ -441,7 +448,8 @@ pub(crate) fn build_cores(
                     CoreWard(site.team),
                     Mesh3d(ward_shape.clone()),
                     MeshMaterial3d(ward),
-                    Transform::from_xyz(0.0, 1.15, 0.0).with_scale(Vec3::new(1.34, 1.22, 1.34)),
+                    Transform::from_xyz(0.0, 1.25, 0.0).with_scale(Vec3::new(1.34, 1.33, 1.34)),
+                    NotShadowCaster,
                 ));
             }
             for tilt in [-0.30, 0.30] {
@@ -465,20 +473,42 @@ pub(crate) fn build_cores(
     }
 }
 
-pub(crate) fn structure_lens(
-    textures: &PropTextures,
-    [r, g, b]: [f32; 3],
-    glow: f32,
-) -> StandardMaterial {
+pub(crate) fn structure_lens(textures: &PropTextures, [r, g, b]: [f32; 3]) -> StandardMaterial {
     StandardMaterial {
         base_color: Color::srgb(r, g, b),
         base_color_texture: Some(textures.crystal.clone()),
-        emissive: LinearRgba::rgb(r * glow, g * glow, b * glow),
+        emissive: LinearRgba::rgb(r * 0.16, g * 0.16, b * 0.16),
         emissive_texture: Some(textures.crystal.clone()),
-        metallic: 0.26,
-        perceptual_roughness: 0.36,
+        metallic: 0.08,
+        reflectance: 0.62,
+        perceptual_roughness: 0.23,
         ..default()
     }
+}
+
+/// Keep a pointed silhouette while giving the polished faces continuous normals.
+pub(crate) fn crystal_mesh(size: Vec3) -> Mesh {
+    let mut mesh = Sphere::new(1.0).mesh().uv(48, 32);
+    let Some(VertexAttributeValues::Float32x3(vertices)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    else {
+        unreachable!("UV sphere positions");
+    };
+    const EXPONENT: f32 = 1.32;
+    let mut normals = Vec::with_capacity(vertices.len());
+    for vertex in vertices {
+        let unit = Vec3::from_array(*vertex);
+        let radial = Vec3::new(unit.x, 0.0, unit.z);
+        let direction = radial.normalize_or_zero();
+        let radius = radial.length().powf(2.0 / EXPONENT);
+        let height = unit.y.abs().powf(2.0 / EXPONENT).copysign(unit.y);
+        *vertex = ((direction * radius + Vec3::Y * height) * size).to_array();
+        let slope = height.abs().powf(EXPONENT - 1.0).copysign(height);
+        let gradient = direction * radius.powf(EXPONENT - 1.0) + Vec3::Y * slope;
+        normals.push((gradient / size).normalize().to_array());
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh
 }
 
 /// Revolve an ordered (height, radius) profile with distinct facets and continuous UVs.

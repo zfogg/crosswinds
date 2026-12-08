@@ -34,10 +34,10 @@ mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
-    AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_RADIUS, Foe,
-    Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats,
-    MINION_RADIUS, Minion, MinionKind, Player, StatusEffect, TOWER_RADIUS, Team, Tower, TowerLine,
-    minion_geometry,
+    AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
+    CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId,
+    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, StatusEffect, TOWER_RADIUS,
+    Team, Tower, TowerLine, minion_geometry,
 };
 use bodies::{
     minions::Waves,
@@ -434,12 +434,7 @@ impl MatchState {
             .into_iter()
             .chain(&mut self.other_heroes)
         {
-            let home = if arena_site.is_some() {
-                hero.spawn
-            } else {
-                self.map.core_position(hero.team) + Vec3::Y
-            };
-            hero.tick_vitals(dt, home);
+            hero.tick_vitals(dt, hero.healing_center(&terrain));
         }
         if self.map.anchor_site().is_some() {
             self.anchor.update(
@@ -476,6 +471,7 @@ impl MatchState {
         self.advance_basic_attack(self.hero.instance, dt);
         self.advance_cast_for(self.hero.instance);
         for tower in &mut self.towers {
+            let charging = tower.attack_telegraph().is_some();
             if let Some(bolt) = tower.shoot(
                 dt,
                 &self.map,
@@ -485,6 +481,10 @@ impl MatchState {
                 &self.waves.units,
             ) {
                 self.bolts.push(bolt);
+            } else if charging && tower.attack_telegraph().is_none() {
+                self.events.push(SimEvent::AttackCanceled {
+                    source: tower.combatant(),
+                });
             }
         }
         self.advance_basic_attack(self.enemy.instance, dt);
@@ -1226,8 +1226,13 @@ impl MatchState {
             let target_team = bolt.team.opponent();
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active);
             loop {
+            let firing_tower = match bolt.source {
+                Combatant::Tower { id, team } => self.towers.iter().find(|tower| tower.id == id && tower.team == team),
+                _ => None,
+            };
             let hero_hits = heroes.iter()
                 .filter(|hero| bolt.effect.can_hit_hero(hero.instance))
+                .filter(|hero| firing_tower.is_none_or(|tower| tower.in_attack_range(hero.position)))
                 .filter_map(|hero| {
                     hero.swept_hit(bolt.team, bolt.position, end, hero.previous_position, fraction)
                         .map(|hit| (hit, BasicTarget::Hero(hero.instance)))

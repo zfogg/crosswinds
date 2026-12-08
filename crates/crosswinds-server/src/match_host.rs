@@ -211,7 +211,7 @@ impl LiveRound {
         });
         let mut effects = Vec::new();
         for event in &self.sim.events {
-            play_telemetry::objective(event, self.sim.time, || self.trace_parent.clone());
+            play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick

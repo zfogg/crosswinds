@@ -5,8 +5,8 @@ use bevy::{
     prelude::*,
 };
 use crosswinds_sim::{
-    AbilityId, Foe, Friend, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand,
-    MatchOutcome, MatchState, Player, SimEvent, Team, Terrain,
+    AbilityId, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand, MatchOutcome, MatchState,
+    Player, SimEvent, Team, Terrain,
 };
 
 mod action_recording;
@@ -51,6 +51,7 @@ mod shoulder;
 mod sound;
 mod status_visual;
 mod storm_bridge;
+mod structure_markings;
 mod team_hud;
 mod ui;
 mod ui_style;
@@ -270,6 +271,7 @@ fn run() -> Result<AppExit, clap::Error> {
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
+            structure_markings::place_arena_healing_mark,
             reticle::update_reticle,
             sound::mix_ambience,
             shoulder::apply_shake
@@ -680,7 +682,7 @@ fn tick(
     let observe_game = !replaying && gotel::process::application().is_some();
     for event in &game.0.events {
         if observe_game {
-            play_telemetry::objective(event, game.0.time, gotel::opentelemetry::Context::current);
+            play_telemetry::match_event(event, game.0.time, gotel::opentelemetry::Context::current);
         }
         if let SimEvent::HeroRespawned(team) = event {
             if *team == game.0.hero.team {
@@ -958,6 +960,7 @@ fn spawn_towers(
     textures: &art_textures::PropTextures,
     maps: [(&Terrain, Entity, scenery::MapLayer); 2],
 ) {
+    let marking = materials.add(structure_markings::material());
     let stone = materials.add(StandardMaterial {
         base_color_texture: Some(textures.stone.clone()),
         perceptual_roughness: 0.76,
@@ -969,8 +972,8 @@ fn spawn_towers(
         perceptual_roughness: 0.52,
         ..default()
     });
-    let tide = materials.add(scenery::structure_lens(textures, [0.10, 0.70, 0.95], 1.3));
-    let gale = materials.add(scenery::structure_lens(textures, [0.95, 0.24, 0.10], 1.3));
+    let tide = materials.add(scenery::structure_lens(textures, [0.10, 0.70, 0.95]));
+    let gale = materials.add(scenery::structure_lens(textures, [0.95, 0.24, 0.10]));
     let base = meshes.add(scenery::profile_mesh(
         &[
             (0.0, 0.70),
@@ -1014,36 +1017,40 @@ fn spawn_towers(
             .major_resolution(36)
             .minor_resolution(8),
     );
-    let prism = meshes.add(scenery::profile_mesh(
-        &[
-            (-0.29, 0.0),
-            (-0.12, 0.19),
-            (-0.045, 0.238),
-            (0.12, 0.211),
-            (0.30, 0.0),
-        ],
-        10,
-    ));
-    for (index, (site, parent, layer)) in maps.into_iter().flat_map(|(terrain, parent, layer)| {
-        terrain
-            .towers
-            .iter()
-            .enumerate()
-            .map(move |(index, site)| (index, (site, parent, layer)))
-    }) {
+    let prism = meshes.add(scenery::crystal_mesh(Vec3::new(0.24, 0.30, 0.24)));
+    for (index, (site, terrain, parent, layer)) in
+        maps.into_iter().flat_map(|(terrain, parent, layer)| {
+            terrain
+                .towers
+                .iter()
+                .enumerate()
+                .map(move |(index, site)| (index, (site, terrain, parent, layer)))
+        })
+    {
         let color = if site.team == Team::Tide {
             &tide
         } else {
             &gale
         };
+        let center = Vec3::from_array(site.position);
+        let boundary = meshes.add(structure_markings::tower_mark(
+            terrain, center, site.range, site.team,
+        ));
         commands
             .spawn((
                 TowerVisual(index, layer),
                 ChildOf(parent),
-                Transform::from_translation(Vec3::from_array(site.position)),
+                Transform::from_translation(center),
                 Visibility::Inherited,
             ))
             .with_children(|tower| {
+                tower.spawn((
+                    Name::new("Tower attack boundary"),
+                    Mesh3d(boundary),
+                    MeshMaterial3d(marking.clone()),
+                    Transform::IDENTITY,
+                    bevy::light::NotShadowCaster,
+                ));
                 for (mesh, material, height) in [
                     (&base, &stone, 0.0),
                     (&column, &stone, 0.24),
@@ -1105,21 +1112,6 @@ fn present_towers(
                 Vec3::from_array(tower.muzzle().to_array()),
                 Vec3::from_array(target.to_array()),
                 Color::srgba(1.0, 0.48 + 0.36 * buildup, 0.18, 0.24 + 0.66 * buildup),
-            );
-        }
-        let range = tower.attack_range();
-        let distance = tower.position.distance(game.0.hero.position);
-        if tower.is_foe_of(game.0.hero.team()) && distance < range + 2.5 {
-            let center = Vec3::from_array(tower.position.to_array())
-                - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
-            let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
-            cast_visual::ground_ring(
-                &mut gizmos,
-                game.0.terrain(),
-                center,
-                range,
-                Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
-                game.0.shortcut_active(),
             );
         }
     }

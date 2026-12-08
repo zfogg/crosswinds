@@ -495,10 +495,18 @@ impl HorizontalCollider for HeroState {
 }
 
 const MANA_PER_SECOND: f32 = 8.0;
-const CORE_HEAL_RADIUS: f32 = 2.0;
+pub const CORE_HEAL_RADIUS: f32 = 2.0;
 const CORE_HEAL_PER_SECOND: f32 = 46.0;
 
 impl HeroState {
+    pub fn healing_center(&self, terrain: &Terrain) -> Vec3 {
+        if terrain.arena_site().is_some() {
+            self.spawn
+        } else {
+            terrain.core_position(self.team) + Vec3::Y
+        }
+    }
+
     pub(crate) fn tick_vitals(&mut self, dt: f32, home: Vec3) {
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
         for state in &mut self.ability_states {
