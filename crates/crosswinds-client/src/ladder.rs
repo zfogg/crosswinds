@@ -578,6 +578,8 @@ fn render(
                                 TextColor(style::CREAM),
                                 Node {
                                     min_width: Val::Px(0.0),
+                                    flex_grow: 1.0,
+                                    flex_basis: Val::Px(0.0),
                                     flex_shrink: 1.0,
                                     ..default()
                                 },
@@ -617,13 +619,13 @@ fn render(
                     match &ladder.payload {
                         Some(Ok(Payload::Standings(page))) => {
                             let (year, quarter) = (page.season / 10, page.season % 10);
-                            line(panel, format!("{year} Â· Season {quarter}"));
+                            line(panel, format!("{year} · Season {quarter}"));
                             if page.rows.is_empty() {
                                 line(panel, "No standings match this view.");
                             }
                             if !page.rows.is_empty() {
                                 panel.spawn(standing_columns()).with_children(|header| {
-                                    for title in ["Rank", "Player", "Score", "Wâ€“L"] {
+                                    for title in ["Rank", "Player", "Score", "W–L"] {
                                         header.spawn((
                                             Text::new(title),
                                             style::heading(13.0),
@@ -685,10 +687,10 @@ fn render(
                                     .score_after
                                     .zip(seat.score_before)
                                     .map(|(after, before)| format!("{:+}", after - before))
-                                    .unwrap_or_else(|| "â€”".into());
+                                    .unwrap_or_else(|| "—".into());
                                 let handle = seat.handle.as_deref().unwrap_or("Unclaimed player");
                                 let label = format!(
-                                    "{:?} Â· {handle} Â· {} Â· {delta}",
+                                    "{:?} · {handle} · {} · {delta}",
                                     seat.team,
                                     seat.hero_name.as_deref().unwrap_or("Hero unavailable")
                                 );
@@ -705,10 +707,10 @@ fn render(
                                 }
                             }
                         }
-                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updatingâ€¦"),
+                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
                         Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
                         Some(Err(error)) => line(panel, error.message.as_str()),
-                        None => line(panel, "Loadingâ€¦"),
+                        None => line(panel, "Loading…"),
                     }
                 },
             );
@@ -755,7 +757,7 @@ fn standing_row(
                 (rank, style::MUTED),
                 (row.handle.clone(), style::MINT),
                 (row.score.to_string(), style::CREAM),
-                (format!("{}â€“{}", row.wins, row.losses), style::CREAM),
+                (format!("{}–{}", row.wins, row.losses), style::CREAM),
             ]
             .into_iter()
             .enumerate()
@@ -790,7 +792,7 @@ fn standing(row: &crosswinds_protocol::campaign_result::Standing, threshold: i32
         |rank| format!("#{rank}"),
     );
     format!(
-        "{rank}   {}   Â·   {} score   Â·   {}â€“{}",
+        "{rank}   {}   ·   {} score   ·   {}–{}",
         row.handle, row.score, row.wins, row.losses
     )
 }
@@ -818,17 +820,17 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             BackgroundColor(style::CARD),
         ))
         .with_children(|card| {
-            section_heading(card, "Campaign Â· Last 30 days");
+            section_heading(card, "Campaign · Last 30 days");
             let recorded = recent.tracked_matches > 0;
             let metrics = [
                 ("Matches", (recent.wins + recent.losses).to_string()),
-                ("Winâ€“loss", format!("{}â€“{}", recent.wins, recent.losses)),
+                ("Win–loss", format!("{}–{}", recent.wins, recent.losses)),
                 (
                     "Kills / Deaths / Assists",
                     if recorded {
                         format!("{} / {} / {}", recent.kills, recent.deaths, recent.assists)
                     } else {
-                        "â€”".into()
+                        "—".into()
                     },
                 ),
                 (
@@ -840,7 +842,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
                             recent.playtime_seconds / 60 % 60
                         )
                     } else {
-                        "â€”".into()
+                        "—".into()
                     },
                 ),
             ];
@@ -897,7 +899,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             }
             line(
                 card,
-                format!("{} wins Â· {} losses overall", profile.wins, profile.losses),
+                format!("{} wins · {} losses overall", profile.wins, profile.losses),
             );
         });
     section_heading(panel, "Match history");
@@ -911,7 +913,7 @@ fn profile_cards(panel: &mut ChildSpawnerCommands, profile: &PublicPlayer) {
             None => (format!("{:?} won", game.winner), style::MUTED),
         };
         let metadata = format!(
-            "{} Â· {} Â· {}",
+            "{} · {} · {}",
             game.map_name.as_deref().unwrap_or("Map unavailable"),
             game.hero_name.as_deref().unwrap_or("Hero unavailable"),
             game.recorded_at
@@ -1044,7 +1046,7 @@ fn result_label(
                 .and_then(|seat| seat.score_after.zip(seat.score_before))
                 .map_or_else(
                     || "Campaign result published".into(),
-                    |(after, before)| format!("Campaign score {:+} Â· {after}", after - before),
+                    |(after, before)| format!("Campaign score {:+} · {after}", after - before),
                 );
             let lead = game
                 .bridge_story
@@ -1069,10 +1071,10 @@ fn result_label(
             format!("{delta}\n{lead}")
         }
         Some(reply @ Err(_)) if result_retry_delay(reply).is_some() => {
-            "Waiting for the matchmakerâ€¦".into()
+            "Waiting for the matchmaker…".into()
         }
         Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
-        _ => "Standings are updatingâ€¦".into(),
+        _ => "Standings are updating…".into(),
     };
     for mut label in &mut labels {
         label.set_if_neq(Text::new(text.clone()));
@@ -1110,7 +1112,7 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
     let mut lines = Vec::new();
     for opening in story {
         lines.push(format!(
-            "{} Â· {:?} opened the bridge",
+            "{} · {:?} opened the bridge",
             clock(opening.opened),
             opening.team
         ));
@@ -1143,7 +1145,7 @@ fn bridge_lines(game: &PublicMatch) -> Vec<String> {
         lines.extend(
             events
                 .into_iter()
-                .map(|(tick, _, text)| format!("{} Â· {text}", clock(tick))),
+                .map(|(tick, _, text)| format!("{} · {text}", clock(tick))),
         );
         if opening.crossings.is_empty() {
             lines.push("Neither team completed a crossing.".into());
@@ -1308,13 +1310,13 @@ mod tests {
             app.update();
             app.world().get::<Text>(label).unwrap().0.clone()
         };
-        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updatingâ€¦");
+        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updating…");
         let transient = Err(RequestError {
             kind: "ladder.network",
             message: "Could not reach the Campaign matchmaker.".into(),
         });
         assert_eq!(result_retry_delay(&transient), Some(5.0));
-        assert_eq!(reply(transient), "Waiting for the matchmakerâ€¦");
+        assert_eq!(reply(transient), "Waiting for the matchmaker…");
         let text = reply(Ok(Payload::Match(PublicMatch {
             summary: MatchSummary {
                 map_name: None,
@@ -1335,7 +1337,7 @@ mod tests {
             }],
             bridge_story: None,
         })));
-        assert!(text.starts_with("Campaign score +8 Â· 945"));
+        assert!(text.starts_with("Campaign score +8 · 945"));
         assert_eq!(
             reply(Ok(Payload::Missing)),
             "The score update is unavailable."
@@ -1400,11 +1402,11 @@ mod tests {
         assert_eq!(
             bridge_lines(&result),
             [
-                "0:10 Â· Tide opened the bridge",
-                "0:12 Â· Tide lost its Low Docks outer tower",
-                "0:12 Â· The bridge closed",
-                "0:12 Â· Gale crossed first after closing",
-                "0:20 Â· Gale opened the bridge",
+                "0:10 · Tide opened the bridge",
+                "0:12 · Tide lost its Low Docks outer tower",
+                "0:12 · The bridge closed",
+                "0:12 · Gale crossed first after closing",
+                "0:20 · Gale opened the bridge",
                 "Neither team completed a crossing.",
             ]
         );
