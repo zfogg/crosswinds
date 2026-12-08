@@ -60,6 +60,7 @@ impl Screenshots {
 pub(crate) fn cli() -> Command {
     let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
+        .arg(crate::recording::arg())
         .arg(
             Arg::new("invite")
                 .long("invite")
@@ -209,6 +210,10 @@ pub(crate) struct CapturePlan {
 }
 
 impl CapturePlan {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     fn path_for(&self, label: &str) -> PathBuf {
         self.directory.join(crate::capture_file::name(label, "png"))
     }
@@ -234,7 +239,14 @@ impl Plugin for Screenshots {
             .insert_resource(start.clone())
             .init_resource::<ScreenshotClipboard>()
             .add_systems(Update, (poll_print_screen, expire_toast))
-            .add_systems(Last, request_screenshot);
+            .add_systems(
+                Last,
+                (
+                    request_screenshot,
+                    crate::recording::finish.run_if(resource_exists::<crate::recording::Recorder>),
+                )
+                    .chain(),
+            );
         if !self.0.pending.is_empty() {
             app.sub_app_mut(RenderApp)
                 .insert_resource(start)
@@ -387,6 +399,8 @@ fn request_screenshot(
     mut commands: Commands,
     start: Res<FirstMatchFrame>,
     mut plan: ResMut<CapturePlan>,
+    mut recorder: Option<ResMut<crate::recording::Recorder>>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     toasts: Query<Entity, With<ScreenshotToast>>,
 ) {
     if let Some((deadline, entity)) = plan.script_deadline
@@ -397,6 +411,12 @@ fn request_screenshot(
         plan.script_completed = plan.script_submitted;
         plan.script_deadline = None;
         show_toast(&mut commands, &toasts, "Screenshot timed out".into());
+    }
+    if recorder
+        .as_mut()
+        .is_some_and(|recorder| recorder.submit(&mut commands, window.single().ok()))
+    {
+        return;
     }
     if plan.hotkey_requests > 0 {
         plan.hotkey_requests -= 1;

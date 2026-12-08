@@ -54,6 +54,8 @@ enum Instruction {
     Sleep(f64),
     Speed(speed::Speed),
     Screenshot,
+    RecordStart(crate::recording::RecordingSpec),
+    RecordStop,
     Assert(checks::Condition),
     Wait(checks::Condition, f32),
     Navigate { point: Vec2, wait: bool },
@@ -221,6 +223,12 @@ impl Script {
         ))
     }
 
+    pub(crate) fn has_recording(&self) -> bool {
+        self.0
+            .iter()
+            .any(|command| matches!(command, Instruction::RecordStart(_)))
+    }
+
     pub(crate) fn has_screenshots(&self) -> bool {
         self.0.contains(&Instruction::Screenshot)
     }
@@ -232,6 +240,9 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             && command.eq_ignore_ascii_case("sleep")
         {
             return parse_sleep(value);
+        }
+        if line.eq_ignore_ascii_case("record stop") {
+            return Ok(Instruction::RecordStop);
         }
         return if line.eq_ignore_ascii_case("screenshot")
             || line.eq_ignore_ascii_case("PrintScreen")
@@ -256,6 +267,9 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "mouse move" => parse_point(value, ["x", "y"]).map(Instruction::MouseMove),
         "mouse delta" => parse_point(value, ["x", "y"]).map(Instruction::MouseDelta),
         "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
+        "record start" => {
+            crate::recording::RecordingSpec::parse_script(value).map(Instruction::RecordStart)
+        }
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
             "game" => Ok(Instruction::QuitGame),
@@ -605,6 +619,8 @@ struct GameSession<'w> {
     player_input: ResMut<'w, PlayerInput>,
     shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
     online: Option<Res<'w, crate::net::Online>>,
+    captures: Option<ResMut<'w, screenshots::CapturePlan>>,
+    recorder: Option<ResMut<'w, crate::recording::Recorder>>,
 }
 
 fn play_script(
@@ -613,7 +629,6 @@ fn play_script(
     mut session: GameSession,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
     mut input: VirtualInput,
-    mut captures: Option<ResMut<screenshots::CapturePlan>>,
     mut fixed: ResMut<Time<Fixed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
@@ -667,7 +682,8 @@ fn play_script(
         script.end_batch(&mut fixed, on_tick);
         return;
     }
-    if captures
+    if session
+        .captures
         .as_deref()
         .is_some_and(screenshots::CapturePlan::script_captures_pending)
     {
@@ -683,6 +699,13 @@ fn play_script(
         return;
     }
     script.exit_capture_deadline = None;
+    if session
+        .recorder
+        .as_ref()
+        .is_some_and(|recorder| recorder.frame_due())
+    {
+        return;
+    }
     if transition
         .as_ref()
         .is_some_and(|transition| transition.blocks_input())
@@ -854,8 +877,26 @@ fn play_script(
             }
         }
         Some(Instruction::Screenshot) => {
-            if let Some(captures) = captures.as_deref_mut() {
+            if let Some(captures) = session.captures.as_deref_mut() {
                 captures.request_from_script();
+            }
+            script.end_batch(&mut fixed, on_tick);
+        }
+        Some(Instruction::RecordStart(spec)) => {
+            let result = match (session.recorder.as_deref_mut(), session.captures.as_deref()) {
+                (Some(recorder), Some(captures)) if screen.get().match_is_live() => {
+                    recorder.start_script(spec, captures.directory())
+                }
+                _ => Err("recording requires a rendered local match".into()),
+            };
+            if let Err(error) = result {
+                script.fail(session.game.0.time, error);
+            }
+            script.end_batch(&mut fixed, on_tick);
+        }
+        Some(Instruction::RecordStop) => {
+            if let Some(recorder) = &mut session.recorder {
+                recorder.stop();
             }
             script.end_batch(&mut fixed, on_tick);
         }
@@ -1069,11 +1110,17 @@ pub(crate) fn can_tick(
     script: Option<Res<ScriptInput>>,
     online: Option<Res<crate::net::Online>>,
     history: Option<Res<crate::action_recording::History>>,
-    captures: Option<Res<screenshots::CapturePlan>>,
+    (captures, recorder): (
+        Option<Res<screenshots::CapturePlan>>,
+        Option<Res<crate::recording::Recorder>>,
+    ),
     screen: Option<Res<State<Screen>>>,
     batch: Option<Res<batch::LocalScripts>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) -> bool {
+    if recorder.is_some_and(|recorder| recorder.frame_due()) {
+        return false;
+    }
     if batch.is_some_and(|batch| batch.active())
         && captures
             .as_ref()

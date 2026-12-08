@@ -230,7 +230,36 @@ You can use scheduled captures in the same run. In this example, one PNG comes f
 cargo run -p crosswinds-client -- --script-file share/scripts/examples/walk.crosswinds-script --screenshot --screenshot 2.5 --screenshot-dir "./captures"
 ```
 
-All captures use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a UTC timestamp like `2026-12-05T09-40-38.369Z` and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
+All screenshots use `--screenshot-dir`. Relative paths are based on the launch directory and quoted `~/...` and `$HOME/...` are expanded by the client. The default is `crosswinds` inside the system Pictures folder. Each filename includes a UTC timestamp like `2026-12-05T09-40-38.369Z` and a random hex ID. Script captures end in `-script-001.png`, `-script-002.png`, and so on. Timed captures have their delay in the filename.
+
+## Record GIFs and MP4s
+
+Use `--record FILE [START [STOP]]` to record the rendered camera and HUD in a local match. The flag works with a script or when you start a Bot Match from the menu.
+
+```sh
+crosswinds-client --record match.mp4
+crosswinds-client --script-file demo.crosswinds-script --record fight.gif 8.5 13.5
+```
+
+Both times are game seconds from the first rendered gameplay tick. Start defaults to zero. The client samples frames at or after START and before STOP, rounding each boundary up to a simulation tick. With no stop time, the clip ends when the script completes, the match ends, or you quit. The example records a five-second GIF regardless of script speed. A relative CLI output path is relative to the launch directory.
+
+Use `record start` and `record stop` inside a script to choose the clip boundaries by gameplay action.
+
+```text
+new game: bot-match
+navigate: x=-161.256 y=-58.189
+record start: stormway.mp4 fps=30
+engage: bot
+sleep: 1
+record stop
+quit: crosswinds
+```
+
+Script filenames are relative to the screenshot directory unless they are absolute. Use `--screenshot-dir` to choose that directory and double quotes around script filenames with spaces. Only one clip can be active at a time. Script commands work in single-player local scripts. The timed flag also works alongside a local seat batch. Recording needs a renderer and is available in local matches.
+
+GIFs loop at 20 FPS by default. MP4s use silent H.264 at 30 FPS by default. A script can override the FPS with a divisor of 60, up to 30 for GIF or 60 for MP4. A clip's duration is rounded to whole output frames. Keep the window resolution fixed during capture. MP4 supports up to 3840 × 2160 and crops the right or bottom edge by one pixel when needed for even dimensions. The client queues GPU readbacks and encodes on a background thread. Gameplay continues while the encoder drains its queue, including after `record stop`. A normal application exit waits for the clips to finish. The client encodes both formats directly and publishes the file once it has finished writing it. Choose a fresh filename for each clip.
+
+The frame buffer grows as needed. It can use up to 16 GiB across recordings, subject to available physical memory, available commit on Windows, and the frame count for a timed clip. Long clips stream to disk and can exceed the buffer in total size. If the buffer fills, the client stops that clip and saves the frames it already captured.
 
 ## Troubleshooting
 
