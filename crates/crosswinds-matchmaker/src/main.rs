@@ -861,7 +861,46 @@ async fn match_waiting(
         };
         let context = Context::current();
         let role_gap = metrics.map(|metrics| metrics.role_gap.clone());
-        let limits = service.quality_limits;
+        let automatic = if candidate_count >= crosswinds_matchmaker::ratings::MATCH_SIZE
+            && !matches!(mode, PairingMode::Overall)
+        {
+            db(
+                "quality_calibration",
+                storage::automatic_quality_limits(&service.pool),
+            )
+            .await?
+        } else {
+            pairing::QualityLimits::default()
+        };
+        let limits = pairing::QualityLimits {
+            win_odds_gap: service
+                .quality_limits
+                .win_odds_gap
+                .or(automatic.win_odds_gap),
+            role_rating_gap: service
+                .quality_limits
+                .role_rating_gap
+                .or(automatic.role_rating_gap),
+        };
+        if candidate_count >= crosswinds_matchmaker::ratings::MATCH_SIZE
+            && !matches!(mode, PairingMode::Overall)
+        {
+            let calibration = Operation::start("queue.quality_calibration");
+            if let Some(value) = limits.win_odds_gap {
+                calibration.attribute("queue.win_odds_limit", value);
+            }
+            if let Some(value) = limits.role_rating_gap {
+                calibration.attribute("queue.role_gap_limit", value);
+            }
+            calibration.finish(
+                if automatic.win_odds_gap.is_some() {
+                    "calibrated"
+                } else {
+                    "learning"
+                },
+                None,
+            );
+        }
         let (pair, stats) = tokio::task::spawn_blocking(move || {
             let _guard = context.attach();
             compare_pairing(&waiting, storage::now(), mode, &history, limits, role_gap)

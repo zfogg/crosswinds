@@ -468,6 +468,38 @@ fn fuzz_role_aware_pairing_against_exhaustive_feasibility() {
 }
 
 #[tokio::test]
+async fn postgres_quality_limits_activate_only_after_diverse_established_matches() {
+    test_database::run(|pool| async move {
+        let mut players = Vec::new();
+        for _ in 0..40 {
+            players.push(storage::identify(&pool, Uuid::new_v4()).await?);
+        }
+        for i in 0..100 {
+            let room = Uuid::new_v4();
+            let seats: Vec<_> = (0..10).map(|j| players[(i * 10 + j) % 40]).collect();
+            sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,'near',0,'finished')")
+                .bind(room).execute(&pool).await?;
+            sqlx::query("INSERT INTO match_results (match_id,winning_team,seats) VALUES ($1,0,$2)")
+                .bind(room).bind(&seats).execute(&pool).await?;
+            sqlx::query("INSERT INTO matchmaking_quality_samples (match_id,win_odds_gap,role_gap,players) VALUES ($1,$2,$3,$4)")
+                .bind(room).bind(0.16_f64).bind(9.0_f64).bind(&seats).execute(&pool).await?;
+            if i == 98 {
+                let limits = storage::automatic_quality_limits(&pool).await?;
+                assert!(limits.win_odds_gap.is_none());
+                assert!(limits.role_rating_gap.is_none());
+            }
+        }
+        let limits = storage::automatic_quality_limits(&pool).await?;
+        assert_eq!(limits.win_odds_gap, Some(0.16));
+        assert_eq!(limits.role_rating_gap, Some(9.0));
+        sqlx::query("UPDATE matchmaking_quality_samples SET players=$1")
+            .bind(&players[..10]).execute(&pool).await?;
+        assert!(storage::automatic_quality_limits(&pool).await?.win_odds_gap.is_none());
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn postgres_autofill_protection_follows_completed_games() {
     test_database::run(|pool| async move {
         let mut players = Vec::new();

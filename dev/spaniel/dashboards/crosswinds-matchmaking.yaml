@@ -350,3 +350,25 @@ panels:
       w: 12
       h: 1
     position: 8
+
+  - title: Automatic quality calibration
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS evaluations,
+        avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_limit"') AS DOUBLE)) AS avg_win_odds_limit,
+        avg(try_cast(json_extract_string(attributes, '$."queue.role_gap_limit"') AS DOUBLE)) AS avg_role_gap_limit
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'queue.quality_calibration'
+      GROUP BY 1
+      ORDER BY 1
+    settings: {}
+    layout:
+      x: 1
+      y: 6
+      w: 12
+      h: 1
+    position: 9

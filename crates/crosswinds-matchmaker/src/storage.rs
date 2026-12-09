@@ -774,6 +774,79 @@ fn record_teammates(history: &mut History, teams: [[Uuid; TEAM_SIZE]; 2], winner
     history.observe(teams[1], -residual);
 }
 
+const CALIBRATION_SAMPLE: usize = 500;
+const CALIBRATION_MIN_MATCHES: usize = 100;
+const CALIBRATION_MIN_PLAYERS: usize = 40;
+
+fn calibration_sample(
+    seats: &[Uuid],
+    ratings: &[WengLinRating; MATCH_SIZE],
+    adjusted: &[WengLinRating; MATCH_SIZE],
+    history: &[Option<RoleRating>; MATCH_SIZE],
+) -> Option<(f64, f64, Vec<Uuid>)> {
+    if !history.iter().all(|role| {
+        role.is_some_and(|role| {
+            role.games >= 8 && role.uncertainty < WengLinRating::new().uncertainty
+        })
+    }) {
+        return None;
+    }
+    let worst = (0..TEAM_SIZE)
+        .map(|role| (ratings[role].rating - ratings[TEAM_SIZE + role].rating).abs())
+        .fold(0.0, f64::max);
+    Some(((tide_odds(adjusted) - 0.5).abs(), worst, seats.to_vec()))
+}
+
+async fn save_calibration(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    sample: Option<(f64, f64, Vec<Uuid>)>,
+) -> sqlx::Result<()> {
+    if let Some((odds, gap, seats)) = sample {
+        sqlx::query(
+            "INSERT INTO matchmaking_quality_samples (match_id, win_odds_gap, role_gap, players)
+             VALUES ($1,$2,$3,$4) ON CONFLICT (match_id) DO UPDATE
+             SET win_odds_gap=EXCLUDED.win_odds_gap, role_gap=EXCLUDED.role_gap, players=EXCLUDED.players",
+        )
+        .bind(room).bind(odds).bind(gap).bind(seats)
+        .execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Calibrate conservatively from a recent, diverse sample of completed games.
+/// An insufficient or non-diverse sample leaves the limits disabled.
+pub async fn automatic_quality_limits(
+    pool: &PgPool,
+) -> sqlx::Result<crate::pairing::QualityLimits> {
+    let rows: Vec<(f64, f64, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT s.win_odds_gap,s.role_gap,s.players
+         FROM matchmaking_quality_samples s JOIN match_results r ON r.match_id=s.match_id
+         ORDER BY r.recorded_at DESC,r.match_id DESC LIMIT $1",
+    )
+    .bind(CALIBRATION_SAMPLE as i64)
+    .fetch_all(pool)
+    .await?;
+    let players: std::collections::BTreeSet<_> = rows
+        .iter()
+        .flat_map(|(_, _, players)| players.iter().copied())
+        .collect();
+    if rows.len() < CALIBRATION_MIN_MATCHES || players.len() < CALIBRATION_MIN_PLAYERS {
+        return Ok(crate::pairing::QualityLimits::default());
+    }
+    let mut odds: Vec<_> = rows.iter().map(|row| row.0).collect();
+    let mut gaps: Vec<_> = rows.iter().map(|row| row.1).collect();
+    odds.sort_by(f64::total_cmp);
+    gaps.sort_by(f64::total_cmp);
+    // A generous 90th percentile avoids a feedback loop that steadily tightens
+    // limits when the matcher starts filtering out worse candidates.
+    let index = (rows.len() - 1) * 9 / 10;
+    Ok(crate::pairing::QualityLimits {
+        win_odds_gap: Some(odds[index].clamp(0.10, 0.40)),
+        role_rating_gap: Some(gaps[index].clamp(5.0, 30.0)),
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct RoleReplay {
     pub teammate_groups: usize,
@@ -811,21 +884,22 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
     let mut tx = edit(pool).await?;
     let pending: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM match_results WHERE NOT role_ratings_recorded)
-              OR EXISTS(SELECT 1 FROM match_results WHERE NOT teammate_ratings_recorded)",
+              OR EXISTS(SELECT 1 FROM match_results WHERE NOT teammate_ratings_recorded)
+              OR EXISTS(SELECT 1 FROM match_results WHERE NOT quality_sample_recorded)",
     )
     .fetch_one(&mut *tx)
     .await?;
     let mut report = RoleReplay::default();
     if pending {
-        let results: Vec<(i16, Vec<Uuid>)> = sqlx::query_as(
-            "SELECT winning_team,seats FROM match_results ORDER BY recorded_at,match_id",
+        let results: Vec<(Uuid, i16, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT match_id,winning_team,seats FROM match_results ORDER BY recorded_at,match_id",
         )
         .fetch_all(&mut *tx)
         .await?;
         let mut overall = BTreeMap::new();
         let mut roles = BTreeMap::new();
         let mut teammates = History::default();
-        for (winner, seats) in results {
+        for (match_id, winner, seats) in results {
             let baseline =
                 std::array::from_fn(|i| overall.get(&seats[i]).copied().unwrap_or_default());
             let history = std::array::from_fn(|i| roles.get(&(seats[i], seat_role(i))).copied());
@@ -833,6 +907,12 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
             let teams = match_teams(&seats);
             let effects = teams.map(|team| teammates.team(team));
             let adjusted = ratings::with_teammates(&effective, effects);
+            save_calibration(
+                &mut tx,
+                match_id,
+                calibration_sample(&seats, &effective, &adjusted, &history),
+            )
+            .await?;
             report.record(&baseline, &adjusted, winner);
             let next_overall = ratings::update_with_teammates(&baseline, winner, effects);
             let next_roles =
@@ -854,8 +934,8 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
         save_teammates(&mut tx, &teammates).await?;
         report.teammate_groups = teammates.groups.len();
         sqlx::query(
-            "UPDATE match_results SET role_ratings_recorded=true, teammate_ratings_recorded=true
-             WHERE NOT role_ratings_recorded OR NOT teammate_ratings_recorded",
+            "UPDATE match_results SET role_ratings_recorded=true, teammate_ratings_recorded=true, quality_sample_recorded=true
+             WHERE NOT role_ratings_recorded OR NOT teammate_ratings_recorded OR NOT quality_sample_recorded",
         )
         .execute(&mut *tx)
         .await?;
@@ -942,14 +1022,20 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
     record_teammates(&mut teammates, teams, winner, tide_odds(&adjusted));
 
     sqlx::query(
-        "INSERT INTO match_results (match_id,winning_team,seats,role_ratings_recorded,teammate_ratings_recorded)
-         VALUES ($1,$2,$3,true,true)",
+        "INSERT INTO match_results (match_id,winning_team,seats,role_ratings_recorded,teammate_ratings_recorded,quality_sample_recorded)
+         VALUES ($1,$2,$3,true,true,true)",
     )
         .bind(room)
         .bind(winner)
         .bind(&seats)
         .execute(&mut *tx)
         .await?;
+    save_calibration(
+        &mut tx,
+        room,
+        calibration_sample(&seats, &effective, &adjusted, &history),
+    )
+    .await?;
     save_teammates(&mut tx, &teammates).await?;
     save_role_ratings(
         &mut tx,
