@@ -1,7 +1,8 @@
 mod common;
 
 use crosswinds_sim::{
-    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, Player, StatusEffect, Team,
+    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, Player, SimEvent, StatusEffect,
+    Team,
 };
 use glam::Vec3;
 
@@ -25,6 +26,42 @@ fn piercing_shot_passes_through_a_minion_and_hits_a_hero_once() {
     assert!(
         (game.enemy.health - (health - game.hero.definition.attack_damage * 1.65)).abs() < 0.001
     );
+}
+
+#[test]
+fn sidestep_uses_aim_updated_during_the_windup() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    let player = game.hero.instance;
+    let ability = AbilityId::SableSidestep;
+    let start = game.hero.position;
+    game.step_campaign([
+        (
+            player,
+            MatchCommand::Aim {
+                direction: Vec3::X.to_array(),
+            },
+        ),
+        (player, MatchCommand::Cast { ability }),
+    ]);
+    game.step_campaign([(
+        player,
+        MatchCommand::Aim {
+            direction: Vec3::Z.to_array(),
+        },
+    )]);
+    for _ in 0..10 {
+        if game.events.contains(&SimEvent::AbilityReleased(ability)) {
+            break;
+        }
+        game.step_campaign([]);
+    }
+    assert!(game.events.contains(&SimEvent::AbilityReleased(ability)));
+    let moved = game.hero.position - start;
+    assert!(
+        moved.x < -1.0,
+        "sidestep did not follow the updated aim: {moved:?}"
+    );
+    assert!(moved.z.abs() < 0.01);
 }
 
 #[test]
