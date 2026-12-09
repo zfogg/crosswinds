@@ -39,6 +39,8 @@ fn app(pool: PgPool, allow_legacy_credentials: bool) -> Router {
             server: PathBuf::new(),
             room_dir: PathBuf::new(),
             allow_legacy_credentials,
+            pairing_mode: crate::PairingMode::Role,
+            quality_limits: pairing::QualityLimits::default(),
         }),
         StubVerifier,
     )

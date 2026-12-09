@@ -12,11 +12,17 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use crosswinds_matchmaker::{accounts, auth_api, finish_span, logging, pairing, storage};
+use crosswinds_matchmaker::{
+    accounts, auth_api, finish_span, logging, pairing, storage, teammates::History,
+};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use gotel::{
     metrics::WindowGauge,
-    opentelemetry::{Context, trace::SpanKind},
+    opentelemetry::{
+        Context,
+        logs::{LogRecord, Logger, LoggerProvider, Severity},
+        trace::{SpanKind, TraceContextExt},
+    },
     process::Span as Operation,
     propagation::TraceHeaders,
     tracers::axum as otel_axum,
@@ -57,9 +63,57 @@ enum Command {
         /// Temporary compatibility for legacy installation bearers during rollout.
         #[arg(long, env = "CROSSWINDS_ALLOW_LEGACY_CREDENTIALS")]
         allow_legacy_credentials: bool,
+        /// Choose which rating policy reserves matches. Shadow observes both policies.
+        #[arg(
+            long,
+            env = "CROSSWINDS_PAIRING_MODE",
+            value_enum,
+            default_value = "role"
+        )]
+        pairing_mode: PairingMode,
+        /// Maximum deviation from 50% win odds for established teams at the start of a search.
+        #[arg(long, env = "CROSSWINDS_MAX_WIN_ODDS_GAP", value_parser = parse_win_odds_gap)]
+        max_win_odds_gap: Option<f64>,
+        /// Maximum opposing-role rating gap for established roles at the start of a search.
+        #[arg(long, env = "CROSSWINDS_MAX_ROLE_RATING_GAP", value_parser = parse_role_rating_gap)]
+        max_role_rating_gap: Option<f64>,
     },
     /// Replay timestamped tickets from a JSON array and print one JSON record per match.
     Replay { input: PathBuf },
+}
+
+fn parse_role_rating_gap(input: &str) -> Result<f64, String> {
+    input
+        .parse::<f64>()
+        .ok()
+        .filter(|gap| gap.is_finite() && *gap >= 0.0)
+        .ok_or_else(|| "expected a finite, nonnegative rating gap".into())
+}
+
+fn parse_win_odds_gap(input: &str) -> Result<f64, String> {
+    let gap = parse_role_rating_gap(input)?;
+    if gap <= 0.5 {
+        Ok(gap)
+    } else {
+        Err("expected a win odds gap between 0 and 0.5".into())
+    }
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum PairingMode {
+    Role,
+    Overall,
+    Shadow,
+}
+
+impl PairingMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Role => "role",
+            Self::Overall => "overall",
+            Self::Shadow => "shadow",
+        }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -78,6 +132,8 @@ struct Service {
     server: PathBuf,
     room_dir: PathBuf,
     allow_legacy_credentials: bool,
+    pairing_mode: PairingMode,
+    quality_limits: pairing::QualityLimits,
 }
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
@@ -112,6 +168,9 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             room_dir,
             playfab_title_id,
             allow_legacy_credentials,
+            pairing_mode,
+            max_win_odds_gap,
+            max_role_rating_gap,
         } => {
             let playfab_secret_key = match std::env::var("CROSSWINDS_PLAYFAB_SECRET_KEY") {
                 Ok(secret) => Some(secret),
@@ -144,6 +203,50 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             if !owns_worker {
                 return Err("Another matchmaker is already running against this database".into());
             }
+            let backfill = Operation::start("rating.roles.backfill");
+            let report = storage::backfill_role_ratings(&pool).await;
+            match &report {
+                Ok(report) if report.matches > 0 => {
+                    let count = report.matches as f64;
+                    let overall_brier = report.overall_squared_error / count;
+                    let role_brier = report.role_squared_error / count;
+                    backfill.attribute("rating.matches", report.matches as i64);
+                    backfill.attribute("rating.teammate_groups", report.teammate_groups as i64);
+                    backfill.attribute("rating.overall_brier", overall_brier);
+                    backfill.attribute("rating.role_teammate_brier", role_brier);
+                    let message = format!(
+                        "Replayed {} Campaign results for role and teammate ratings (overall Brier {:.4}, role and teammate Brier {:.4})",
+                        report.matches, overall_brier, role_brier
+                    );
+                    eprintln!("{message}");
+                    if let Some(app) = gotel::process::application() {
+                        let logger = app.logger_provider().logger("crosswinds");
+                        let mut record = logger.create_log_record();
+                        let context = backfill.context();
+                        let span = context.span();
+                        let trace = span.span_context();
+                        record.set_event_name("rating.roles.backfill");
+                        record.set_severity_number(Severity::Info);
+                        record.set_timestamp(std::time::SystemTime::now());
+                        record.set_body(message.into());
+                        record.add_attribute("rating.matches", report.matches as i64);
+                        record
+                            .add_attribute("rating.teammate_groups", report.teammate_groups as i64);
+                        record.add_attribute("rating.overall_brier", overall_brier);
+                        record.add_attribute("rating.role_teammate_brier", role_brier);
+                        record.set_trace_context(
+                            trace.trace_id(),
+                            trace.span_id(),
+                            Some(trace.trace_flags()),
+                        );
+                        logger.emit(record);
+                    }
+                    backfill.finish("rebuilt", None);
+                }
+                Ok(_) => backfill.finish("current", None),
+                Err(_) => backfill.finish("failed", Some("rating.roles.backfill")),
+            }
+            report?;
             std::fs::create_dir_all(&room_dir)?;
             let state = Arc::new(Service {
                 pool,
@@ -151,6 +254,11 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
+                pairing_mode,
+                quality_limits: pairing::QualityLimits {
+                    win_odds_gap: max_win_odds_gap,
+                    role_rating_gap: max_role_rating_gap,
+                },
             });
             let mut app = campaign_router(state.clone(), playfab);
             if let Some(otel) = gotel::process::application() {
@@ -535,6 +643,9 @@ struct QueueMetrics {
     players: gotel::opentelemetry::metrics::Gauge<u64>,
     oldest: WindowGauge,
     search: gotel::opentelemetry::metrics::Histogram<f64>,
+    role_gap: gotel::opentelemetry::metrics::Histogram<f64>,
+    budget_hits: gotel::opentelemetry::metrics::Counter<u64>,
+    quality_rejections: gotel::opentelemetry::metrics::Counter<u64>,
     lag: gotel::opentelemetry::metrics::Histogram<f64>,
     cycle: gotel::opentelemetry::metrics::Histogram<f64>,
     pool_size: gotel::opentelemetry::metrics::Gauge<u64>,
@@ -568,6 +679,11 @@ impl QueueMetrics {
                 .with_unit("{connection}")
                 .build(),
             conflicts: meter.u64_counter("queue.reserve_conflicts").build(),
+            role_gap: meter.f64_histogram("queue.pairing.role_gap").build(),
+            budget_hits: meter.u64_counter("queue.pairing.budget_hits").build(),
+            quality_rejections: meter
+                .u64_counter("queue.pairing.quality_rejections")
+                .build(),
             search: meter
                 .f64_histogram("queue.pairing.duration")
                 .with_unit("s")
@@ -590,6 +706,126 @@ impl QueueMetrics {
             self.oldest.clear();
         }
     }
+}
+
+fn record_pairing_evaluation(
+    policy: &'static str,
+    pair: Option<&pairing::Pairing>,
+    tickets: &[pairing::Ticket],
+    history: &History,
+    stats: &pairing::SearchStats,
+    role_gap: &gotel::opentelemetry::metrics::Histogram<f64>,
+) {
+    let evaluation = Operation::start("queue.pairing.evaluation");
+    evaluation.attribute("queue.policy", policy);
+    evaluation.attribute(
+        "queue.budget_hits",
+        stats.budget_hits.min(i64::MAX as u64) as i64,
+    );
+    evaluation.attribute(
+        "queue.quality_rejections",
+        stats.quality_rejections.min(i64::MAX as u64) as i64,
+    );
+    if let Some(pair) = pair {
+        let quality = pairing::quality_details(pair, tickets, history);
+        evaluation.attribute("queue.teammate_gap", pairing::history_gap(pair, history));
+        let odds_gap = (quality.odds - 0.5).abs();
+        evaluation.attribute("queue.win_odds_gap", odds_gap);
+        if quality.established_role_pairs == crosswinds_protocol::TEAM_SIZE {
+            evaluation.attribute("queue.established_win_odds_gap", odds_gap);
+        }
+        if let Some(gap) = quality.worst_established_role_gap {
+            evaluation.attribute("queue.worst_established_role_gap", gap);
+        }
+        evaluation.attribute(
+            "queue.established_role_pairs",
+            quality.established_role_pairs as i64,
+        );
+        let mean_role_gap = quality.total_role_gap / crosswinds_protocol::TEAM_SIZE as f64;
+        evaluation.attribute("queue.role_gap", mean_role_gap);
+        evaluation.attribute("queue.worst_role_gap", quality.worst_role_gap);
+        evaluation.attribute(
+            "queue.autofill_role_mismatches",
+            pair.autofill_role_mismatches as i64,
+        );
+        evaluation.attribute("queue.primary_roles", pair.primary_roles as i64);
+        evaluation.attribute("queue.secondary_roles", pair.secondary_roles as i64);
+        evaluation.attribute(
+            "queue.autofill_gap",
+            pair.autofill_by_team[0].abs_diff(pair.autofill_by_team[1]) as i64,
+        );
+        evaluation.attribute(
+            "queue.provisional_gap",
+            pair.provisional_by_team[0].abs_diff(pair.provisional_by_team[1]) as i64,
+        );
+        evaluation.attribute("queue.max_ping_ms", i64::from(pair.max_ping_ms));
+        evaluation.attribute(
+            "queue.max_wait_secs",
+            pair.waits_secs.into_iter().max().unwrap_or(0),
+        );
+        evaluation.attribute(
+            "queue.mean_wait_secs",
+            pair.waits_secs.iter().map(|&wait| wait as f64).sum::<f64>() / pair.seats.len() as f64,
+        );
+        role_gap.record(
+            mean_role_gap,
+            &[gotel::opentelemetry::KeyValue::new("policy", policy)],
+        );
+    }
+    let outcome = if pair.is_some() {
+        "matched"
+    } else if stats.quality_rejections > 0 {
+        "quality_limited"
+    } else {
+        "unmatched"
+    };
+    evaluation.finish(outcome, None);
+}
+
+fn compare_pairing(
+    tickets: &[pairing::Ticket],
+    now: i64,
+    mode: PairingMode,
+    history: &History,
+    limits: pairing::QualityLimits,
+    role_gap: Option<gotel::opentelemetry::metrics::Histogram<f64>>,
+) -> (Option<pairing::Pairing>, pairing::SearchStats) {
+    let enough = tickets
+        .iter()
+        .map(|ticket| ticket.players.len())
+        .sum::<usize>()
+        >= crosswinds_matchmaker::ratings::MATCH_SIZE;
+    if !enough {
+        return (None, pairing::SearchStats::default());
+    }
+    if matches!(mode, PairingMode::Role) {
+        let (role, stats) = pairing::find_with_limits(tickets, now, history, limits);
+        if let Some(role_gap) = role_gap {
+            record_pairing_evaluation("role", role.as_ref(), tickets, history, &stats, &role_gap);
+        }
+        return (role, stats);
+    }
+    let overall = pairing::find_overall(tickets, now);
+    let baseline = pairing::SearchStats::default();
+    if matches!(mode, PairingMode::Shadow)
+        && let Some(role_gap) = role_gap
+    {
+        let operation = Operation::start("queue.pairing.shadow");
+        let _guard = operation.context().attach();
+        let (role, stats) = pairing::find_with_limits(tickets, now, history, limits);
+        record_pairing_evaluation(
+            "overall",
+            overall.as_ref(),
+            tickets,
+            history,
+            &baseline,
+            &role_gap,
+        );
+        record_pairing_evaluation("role", role.as_ref(), tickets, history, &stats, &role_gap);
+        operation.finish("compared", None);
+        return (overall, stats);
+    }
+    (overall, baseline)
 }
 
 async fn match_waiting(
@@ -616,19 +852,88 @@ async fn match_waiting(
             .map(|ticket| ticket.players.len())
             .sum::<usize>();
         let started = std::time::Instant::now();
-        let pair =
-            tokio::task::spawn_blocking(move || pairing::find(&waiting, storage::now())).await?;
+        let mode = service.pairing_mode;
+        let history = if matches!(mode, PairingMode::Overall) {
+            History::default()
+        } else {
+            db(
+                "teammate_history",
+                storage::teammate_history(&service.pool, &waiting),
+            )
+            .await?
+        };
+        let context = Context::current();
+        let role_gap = metrics.map(|metrics| metrics.role_gap.clone());
+        let automatic = if candidate_count >= crosswinds_matchmaker::ratings::MATCH_SIZE
+            && !matches!(mode, PairingMode::Overall)
+        {
+            db(
+                "quality_calibration",
+                storage::automatic_quality_limits(&service.pool),
+            )
+            .await?
+        } else {
+            pairing::QualityLimits::default()
+        };
+        let limits = pairing::QualityLimits {
+            win_odds_gap: service
+                .quality_limits
+                .win_odds_gap
+                .or(automatic.win_odds_gap),
+            role_rating_gap: service
+                .quality_limits
+                .role_rating_gap
+                .or(automatic.role_rating_gap),
+        };
+        if candidate_count >= crosswinds_matchmaker::ratings::MATCH_SIZE
+            && !matches!(mode, PairingMode::Overall)
+        {
+            let calibration = Operation::start("queue.quality_calibration");
+            if let Some(value) = limits.win_odds_gap {
+                calibration.attribute("queue.win_odds_limit", value);
+            }
+            if let Some(value) = limits.role_rating_gap {
+                calibration.attribute("queue.role_gap_limit", value);
+            }
+            calibration.finish(
+                if automatic.win_odds_gap.is_some() {
+                    "calibrated"
+                } else {
+                    "learning"
+                },
+                None,
+            );
+        }
+        let (pair, stats) = tokio::task::spawn_blocking(move || {
+            let _guard = context.attach();
+            compare_pairing(&waiting, storage::now(), mode, &history, limits, role_gap)
+        })
+        .await?;
         if let Some(metrics) = metrics {
+            let policy = [gotel::opentelemetry::KeyValue::new("policy", mode.name())];
+            if stats.budget_hits > 0 {
+                metrics.budget_hits.add(stats.budget_hits, &policy);
+            }
+            if stats.quality_rejections > 0 {
+                metrics
+                    .quality_rejections
+                    .add(stats.quality_rejections, &policy);
+            }
             let outcome = if pair.is_some() {
                 "matched"
             } else if candidate_count < crosswinds_protocol::TEAM_SIZE * 2 {
                 "candidate_shortage"
+            } else if stats.quality_rejections > 0 && matches!(mode, PairingMode::Role) {
+                "quality_limited"
             } else {
                 "incompatible"
             };
             metrics.search.record(
                 started.elapsed().as_secs_f64(),
-                &[gotel::opentelemetry::KeyValue::new("outcome", outcome)],
+                &[
+                    gotel::opentelemetry::KeyValue::new("outcome", outcome),
+                    gotel::opentelemetry::KeyValue::new("policy", mode.name()),
+                ],
             );
         }
         let Some(pair) = pair else { break };

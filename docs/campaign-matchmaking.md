@@ -35,7 +35,19 @@ Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and lau
 
 For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database with permission to create its schema. Put HTTPS in front of the matchmaking API and set `CROSSWINDS_MATCHMAKER` to its HTTPS URL. Players need UDP access to the configured room ports. Each probe URL should terminate in its room's region. The client measures HTTP round-trip times to the probes as an estimate of game latency. The matchmaker enforces each player's cap against those measurements. The worker launches Campaign servers on local interfaces. Keep the database and the room directory across restarts, and limit write access to the matchmaker and its Campaign server processes.
 
-The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates both teams' hidden ratings in the same transaction.
+The Campaign process writes the authoritative result to its room directory. The worker records it by reservation UUID and updates each player's hidden overall rating and assigned-role rating in the same transaction. The matchmaker uses assigned-role ratings for team win odds and opposing-role skill gaps. An unfamiliar role inherits the player's overall rating with higher uncertainty. With more games in that role, its own history has more influence.
+
+The matchmaker also learns shared performance for pairs and recurring five-player lineups using the player IDs on each team. This applies to all Campaign teammates, including players who queued solo. The shared adjustment applies only when those players are on the same candidate team, and individual rating updates have less weight when players repeatedly play alongside the same teammates.
+
+At startup after migration, the matchmaker replays existing results in chronological order using the recorded team and role seat order to rebuild role and teammate history. It preserves live overall ratings and logs both models' pre-match Brier scores (mean squared probability error) if there was history to replay. Lower scores indicate better historical predictions. This measures predictions for games already played.
+
+The default `--pairing-mode role` reserves role-aware matches. Use `--pairing-mode shadow` (or `CROSSWINDS_PAIRING_MODE=shadow`) to reserve matches using overall ratings while evaluating both policies against the same queue snapshot. The matchmaking dashboard shows candidate availability, role skill gaps, teammate rating gaps, predicted win odds, preference fulfillment, and elapsed wait for each policy. Use `overall` to run the overall-rating policy alone. All modes keep collecting role history.
+
+The role-aware search anchors on the oldest viable ticket and prioritizes candidate tickets that add role coverage, share a low-ping region, or fit with the anchor's party size. It prunes combinations that cannot fill two teams of five with the parties intact. Final scoring favors similar numbers of provisional players and matching involuntary autofills by side and role. Players are provisional for their first eight rated games or while their overall uncertainty remains high. Completing an off-role game gives extra weight to the player's primary preference in future searches. Completing a preferred role clears that protection. Flex games and canceled queues leave it in place.
+
+Quality limits calibrate automatically from the most recent 500 completed matches with established ratings in all ten assigned roles. Calibration starts after at least 100 such matches involving at least 40 distinct players. It uses the 90th percentile of pre-match win-odds and worst opposing-role gaps, bounded to avoid extreme limits. Until then, extra limits remain disabled. The team limit applies only when all ten assigned roles have established ratings, and the role limit applies only where both opposing roles have established ratings. Both limits relax as the oldest ticket waits and stop restricting the search at three minutes. Player ping caps and party integrity still apply. Operators can override either automatic limit with `CROSSWINDS_MAX_WIN_ODDS_GAP` or `CROSSWINDS_MAX_ROLE_RATING_GAP`.
+
+Use shadow mode before enabling calibrated limits in the reserving policy. Compare worst role gap, win odds, search-budget hits, rejected candidate assignments, autofill gap, provisional gap, and wait in Spaniel. The dashboard reports gaps for established role matchups separately so that low-data games do not determine a limit. A shadow evaluation compares proposed matches on the same queue snapshot. Completed matches are needed to measure actual outcome quality.
 
 ## Campaign accounts
 
@@ -146,7 +158,7 @@ accounts and a test matchmaker:
 
 `crosswinds-matchmaker replay arrivals.json` accepts an array of tickets. Each ticket has an `id` UUID, a `queued_at` timestamp in seconds, and a `players` array. A single player is a solo ticket. Two to five players in one ticket are a party.
 
-Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profiles start at 25 and 25/3), and an `entry` containing their preferences. This player prefers Mid, has Support as a fallback, and accepts regions within 80 ms.
+Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profiles start at 25 and 25/3), and an `entry` containing their preferences. Optional `role_ratings` is an array of five entries in role order, each either `null` or an object with `rating`, `uncertainty`, and `games`. This player prefers Mid, has Support as a fallback, and accepts regions within 80 ms.
 
 ```json
 {
