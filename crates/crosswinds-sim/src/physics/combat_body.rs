@@ -2,7 +2,9 @@ use glam::Vec3;
 
 use super::hit_geometry::{body_contact, visit_hit_shapes};
 
-use crate::{Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team};
+use crate::{
+    AbilityId, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combatant {
@@ -73,6 +75,7 @@ pub struct Damage {
     pub target: Combatant,
     pub position: Vec3,
     pub amount: f32,
+    pub ability: Option<AbilityId>,
     /// Fraction of the fixed step when the hit made contact.
     pub tick_fraction: f32,
 }
@@ -114,6 +117,27 @@ pub trait CombatBody: HorizontalCollider {
         tick_fraction: f32,
         events: &mut Vec<SimEvent>,
     ) {
+        self.receive_hit_with_ability_at(killer, amount, None, tick_fraction, events);
+    }
+
+    fn receive_ability_hit(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        ability: AbilityId,
+        events: &mut Vec<SimEvent>,
+    ) {
+        self.receive_hit_with_ability_at(killer, amount, Some(ability), 1.0, events);
+    }
+
+    fn receive_hit_with_ability_at(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        ability: Option<AbilityId>,
+        tick_fraction: f32,
+        events: &mut Vec<SimEvent>,
+    ) {
         if !self.is_alive() {
             return;
         }
@@ -122,6 +146,7 @@ pub trait CombatBody: HorizontalCollider {
             target: self.combatant(),
             position: self.hurtbox().position,
             amount: self.take_damage(amount),
+            ability,
             tick_fraction,
         };
         events.push(SimEvent::Damage(damage));

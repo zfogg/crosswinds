@@ -9,4 +9,5 @@ mod metrics;
 mod play_telemetry;
 mod reconnect;
 mod replication;
+mod round_metrics;
 pub mod transport;

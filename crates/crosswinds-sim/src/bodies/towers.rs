@@ -156,6 +156,7 @@ impl Tower {
             let origin = self.muzzle();
             let offset = charge.aim - origin;
             return Some(Bolt {
+                ability: None,
                 id: 0,
                 team: self.team,
                 source: self.combatant(),

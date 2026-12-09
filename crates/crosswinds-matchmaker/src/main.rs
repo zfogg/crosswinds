@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod queue_auth_tests;
+mod queue_statistics;
 mod room_process;
 #[cfg(test)]
 #[path = "../tests/support/postgres.rs"]
@@ -276,7 +277,8 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             );
             tokio::select! {
                 result = axum::serve(socket, app).with_graceful_shutdown(shutdown_signal()) => result?,
-                result = worker(state, lock) => result?,
+                result = worker(state.clone(), lock) => result?,
+                () = queue_statistics::observe_leaderboard(&state.pool) => {},
             }
         }
     }
@@ -640,6 +642,7 @@ async fn worker(
 }
 
 struct QueueMetrics {
+    statistics: queue_statistics::QueueStatistics,
     players: gotel::opentelemetry::metrics::Gauge<u64>,
     oldest: WindowGauge,
     search: gotel::opentelemetry::metrics::Histogram<f64>,
@@ -657,6 +660,7 @@ impl QueueMetrics {
     fn new() -> Option<Self> {
         let meter = gotel::process::meter("crosswinds")?;
         Some(Self {
+            statistics: queue_statistics::QueueStatistics::new(&meter),
             players: meter
                 .u64_gauge("queue.players")
                 .with_unit("{player}")
@@ -846,6 +850,7 @@ async fn match_waiting(
             && let Some(metrics) = metrics
         {
             metrics.record(&waiting);
+            metrics.statistics.waiting(&waiting);
         }
         let candidate_count = waiting
             .iter()
@@ -937,7 +942,16 @@ async fn match_waiting(
             );
         }
         let Some(pair) = pair else { break };
-        let reservation = db("reserve", storage::reserve(&service.pool, &pair)).await?;
+        let reservation = db("reserve", storage::reserve(&service.pool, &pair)).await;
+        if let Some(metrics) = metrics {
+            let outcome = match &reservation {
+                Ok(Some(_)) => "reserved",
+                Ok(None) => "conflict",
+                Err(_) => "failed",
+            };
+            metrics.statistics.reservation(&pair, outcome, mode.name());
+        }
+        let reservation = reservation?;
         queue_decision(
             "reserve",
             if reservation.is_some() {
