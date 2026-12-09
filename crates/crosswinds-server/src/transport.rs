@@ -99,7 +99,7 @@ pub fn serve(config: Config) -> io::Result<()> {
         Ok(mut app) => {
             {
                 let _context = startup.context().attach();
-                bevy_log::info!(name: "room.ready", outcome = "ready", "Campaign room ready");
+                bevy_log::info!(name: "room.ready", { outcome = "ready" }, "Campaign room ready");
             }
             let running = startup.context();
             startup.finish("ready", None);
@@ -114,7 +114,7 @@ pub fn serve(config: Config) -> io::Result<()> {
             Ok(())
         }
         Err(error) => {
-            crate::logging::finish_span!(startup, "room.start", "failed", Some("room.start"));
+            crate::finish_span!(startup, "room.start", "failed", Some("room.start"));
             Err(error)
         }
     }
@@ -851,12 +851,7 @@ fn managed_room(
                 write.finish("committed", None);
             }
             Err(error) => {
-                crate::logging::finish_span!(
-                    write,
-                    "room.result_write",
-                    "failed",
-                    Some("room.result_write")
-                );
+                crate::finish_span!(write, "result.write", "failed", Some("room.result_write"));
                 bevy_log::warn!(%error, "Could not publish the Campaign result");
             }
         }

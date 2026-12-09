@@ -12,7 +12,9 @@ use axum::{
     routing::{get, post},
 };
 use clap::{Parser, Subcommand};
-use crosswinds_matchmaker::{accounts, auth_api, pairing, storage, teammates::History};
+use crosswinds_matchmaker::{
+    accounts, auth_api, finish_span, logging, pairing, storage, teammates::History,
+};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
 use gotel::{
     metrics::WindowGauge,
@@ -136,8 +138,6 @@ struct Service {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
 
-#[path = "../../logging.rs"]
-mod logging;
 #[path = "../../telemetry_config.rs"]
 mod telemetry_config;
 
@@ -269,8 +269,11 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 ));
             }
             let socket = tokio::net::TcpListener::bind(bind).await?;
-            bevy_log::info!(name: "matchmaker.listening", "Campaign matchmaking listening");
-            bevy_log::debug!(address = %socket.local_addr()?, "Campaign matchmaking bound");
+            bevy_log::info!(
+                name: "matchmaker.listening",
+                { port = socket.local_addr()?.port() },
+                "Campaign matchmaking listening"
+            );
             tokio::select! {
                 result = axum::serve(socket, app).with_graceful_shutdown(shutdown_signal()) => result?,
                 result = worker(state, lock) => result?,
@@ -330,7 +333,7 @@ pub(crate) async fn db<T>(
         sqlx::Error::Io(_) => "db.io",
         _ => "db.query",
     });
-    logging::finish_span!(
+    finish_span!(
         operation,
         "db.query_failed",
         if error.is_some() { "failed" } else { "ok" },
@@ -354,7 +357,7 @@ fn queue_decision(action: &'static str, outcome: &'static str, reason: Option<&'
 }
 
 fn cycle_failure(error: &'static str) {
-    logging::finish_span!(
+    finish_span!(
         Operation::start("queue.cycle_failure"),
         "queue.cycle_failure",
         "failed",
@@ -547,7 +550,7 @@ async fn leave_assignment(
             .join(room.to_string())
             .join(format!("leave-{seat}"));
         tokio::fs::write(path, b"").await.map_err(|error| {
-            eprintln!("Could not request Campaign room leave: {error}");
+            bevy_log::warn!("Could not request Campaign room leave: {error}");
             (StatusCode::SERVICE_UNAVAILABLE, "Campaign room unavailable")
         })?;
     }
@@ -588,7 +591,7 @@ async fn ready(
 }
 
 fn database_error(error: sqlx::Error) -> (StatusCode, &'static str) {
-    eprintln!("Campaign database request failed: {error}");
+    bevy_log::warn!("Campaign database request failed: {error}");
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "Campaign queue is temporarily unavailable",
@@ -622,12 +625,12 @@ async fn worker(
         if scheduled >= next_session_cleanup {
             next_session_cleanup = scheduled + Duration::from_secs(60);
             if let Err(error) = accounts::expire_sessions(&service.pool, storage::now()).await {
-                eprintln!("Campaign session cleanup failed: {error}");
+                bevy_log::warn!("Campaign session cleanup failed: {error}");
             }
         }
         if let Err(error) = match_waiting(&service, queue.as_ref()).await {
             cycle_failure("queue.update");
-            eprintln!("Campaign queue update failed: {error}");
+            bevy_log::warn!("Campaign queue update failed: {error}");
         }
         rooms.update(&service).await;
         if let Some(queue) = &queue {

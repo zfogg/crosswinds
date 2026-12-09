@@ -37,6 +37,7 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod ocean_fft;
 mod practice;
 mod recording;
 mod renderer;

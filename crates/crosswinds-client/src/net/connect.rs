@@ -167,16 +167,11 @@ impl Online {
     }
 
     fn fail_connection(&mut self, reason: &'static str) {
-        for operation in [self.connection_span.take(), self.reconnect_span.take()]
-            .into_iter()
-            .flatten()
-        {
-            crate::logging::finish_span!(
-                operation,
-                "campaign.connection_failed",
-                "failed",
-                Some(reason)
-            );
+        if let Some(connection) = self.connection_span.take() {
+            crate::finish_span!(connection, "client.connect", "failed", Some(reason));
+        }
+        if let Some(reconnect) = self.reconnect_span.take() {
+            crate::finish_span!(reconnect, "client.reconnect", "failed", Some(reason));
         }
     }
 
@@ -405,7 +400,7 @@ pub(super) fn exchange(
                 online.status = "Connected".into();
                 if let Some(connection) = online.connection_span.take() {
                     let _context = connection.context().attach();
-                    info!(name: "campaign.join_confirmed", outcome = "connected", "Campaign join confirmed");
+                    info!(name: "campaign.join_confirmed", { outcome = "connected" }, "Campaign join confirmed");
                     connection.finish("connected", None);
                 }
                 if online.round.is_none()

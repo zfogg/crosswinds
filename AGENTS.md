@@ -22,6 +22,10 @@ diagnose the feature. Use stable unprefixed signal names and bounded attributes.
 Keep credentials, invite codes, script bodies, file paths, player identities, and
 raw errors out of telemetry. Keep export work off gameplay and network hot paths.
 
+Use the regular Bevy tracing macros for application logs. Give an event an explicit
+`name:` only after reviewing its message and fields for OTLP export. Unnamed
+diagnostics remain local, including diagnostics that need raw error details.
+
 Refactor instrumentation alongside its code. Keep the Spaniel dashboards and alerts
 in `dev/spaniel/` aligned when changing signal names, attributes, or behavior.
 
