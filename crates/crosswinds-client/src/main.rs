@@ -507,7 +507,7 @@ fn sample_input(
             });
         }
     }
-    let mouse_attack = mouse.just_pressed(MouseButton::Left) && !confirmed_cast;
+    let mouse_attack = mouse.just_pressed(MouseButton::Left) && !confirmed_cast && !cancel;
     let keyboard_attack = bindings.get(Control::Attack).just_pressed(keys);
     let position = if device.as_ref().is_some_and(|device| device.fixed) {
         Vec3::from_array(hero.position.to_array())
@@ -1697,6 +1697,61 @@ mod input_tests {
                 .iter()
                 .all(|command| !matches!(command, MatchCommand::Cast { .. }))
         );
+    }
+
+    #[test]
+    fn quick_cast_click_confirms_once_and_simultaneous_cancel_wins() {
+        for cancel in [false, true] {
+            let mut app = App::new();
+            let mut look = ShoulderLook::default();
+            look.captured = true;
+            let game = MatchState::new(HeroId::Sable);
+            app.insert_resource(look)
+                .insert_resource(positions(&game))
+                .insert_resource(Game(game))
+                .init_resource::<Time<Fixed>>()
+                .init_resource::<settings::ClientSettings>()
+                .init_resource::<PlayerInput>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .add_systems(Update, sample_input);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Digit1);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.press(MouseButton::Left);
+            if cancel {
+                mouse.press(MouseButton::Right);
+            }
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::Digit1);
+            app.update();
+            let input = app.world().resource::<PlayerInput>();
+            assert!(input.placement.is_none());
+            assert_eq!(
+                input
+                    .pending
+                    .iter()
+                    .filter(|command| matches!(command, MatchCommand::Cast { .. }))
+                    .count(),
+                usize::from(!cancel)
+            );
+            assert!(
+                !input
+                    .pending
+                    .iter()
+                    .any(|command| matches!(command, MatchCommand::BasicAttack))
+            );
+        }
     }
 
     #[test]
