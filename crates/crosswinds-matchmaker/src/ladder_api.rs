@@ -391,14 +391,15 @@ async fn player(
         bool,
         Option<String>,
         Option<String>,
+        bool,
     );
     let matches: Vec<HistoryRow> = sqlx::query_as(
         "SELECT m.match_id,m.winning_team,r.season_id,
                 to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                (array_position(m.seats,$1) <= 5) = (m.winning_team=0), m.map_name, c.hero_name
+                (array_position(m.seats,$1) <= 5) = (m.winning_team=0), m.map_name, c.hero_name, r.arena
          FROM match_results m JOIN reservations r ON r.id=m.match_id
          LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=$1
-         WHERE m.seats @> ARRAY[$1]::uuid[] AND NOT r.arena
+         WHERE m.seats @> ARRAY[$1]::uuid[]
          ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
     )
     .bind(id)
@@ -427,10 +428,17 @@ async fn player(
         matches: matches
             .into_iter()
             .map(
-                |(id, winner, season, recorded, won, map, hero_name)| MatchSummary {
-                    player_won: Some(won),
-                    hero_name,
-                    ..summary(id, winner, season, recorded, map, RoomMode::Campaign)
+                |(id, winner, season, recorded, won, map, hero_name, arena)| {
+                    let mode = if arena {
+                        RoomMode::Arena
+                    } else {
+                        RoomMode::Campaign
+                    };
+                    MatchSummary {
+                        player_won: Some(won),
+                        hero_name,
+                        ..summary(id, winner, season, recorded, map, mode)
+                    }
                 },
             )
             .collect(),

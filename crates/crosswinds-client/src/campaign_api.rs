@@ -146,7 +146,7 @@ pub(super) fn queue_state(status: &QueueStatus) -> &'static str {
         QueueStatus::Party { .. } => "party",
         QueueStatus::Searching { .. } => "searching",
         QueueStatus::Ready { .. } => "ready",
-        QueueStatus::Starting => "starting",
+        QueueStatus::Starting { .. } => "starting",
         QueueStatus::Assigned { .. } => "assigned",
     }
 }

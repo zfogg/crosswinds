@@ -134,7 +134,7 @@ async fn postgres_leaving_queue_preserves_party_invite_and_wait() {
         ));
         assert!(matches!(
             storage::status(&pool, second).await?,
-            QueueStatus::Party { joined: 1 }
+            QueueStatus::Party { joined: 1, .. }
         ));
         assert!(storage::waiting(&pool).await?.is_empty());
 

@@ -129,7 +129,7 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
             .await,
         )
         .await;
-        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        assert!(matches!(status, QueueStatus::Party { joined: 1, .. }));
         let status: QueueStatus = decode(
             request(
                 &app,
@@ -141,7 +141,7 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
             .await,
         )
         .await;
-        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        assert!(matches!(status, QueueStatus::Party { joined: 1, .. }));
         let status: QueueStatus = decode(
             request(
                 &app,

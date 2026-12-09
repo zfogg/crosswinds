@@ -306,17 +306,14 @@ async fn add_member(tx: &mut Tx<'_>, party: Uuid, player: Uuid) -> Result<(), Er
         .bind(slot)
         .execute(&mut **tx)
         .await?;
-    sqlx::query(
-        "INSERT INTO party_occasions (party_id,low_player,high_player,joined_at)
-         SELECT $1, least($2,player_id), greatest($2,player_id), $3
-         FROM social_members WHERE party_id=$1 AND player_id<>$2
-         ON CONFLICT DO NOTHING",
+    let peers: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT player_id FROM social_members WHERE party_id=$1 AND player_id<>$2",
     )
     .bind(party)
     .bind(player)
-    .bind(storage::now())
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    storage::record_party_join(tx, party, player, &peers, None).await?;
     sqlx::query("DELETE FROM social_invites WHERE player_id=$1")
         .bind(player)
         .execute(&mut **tx)

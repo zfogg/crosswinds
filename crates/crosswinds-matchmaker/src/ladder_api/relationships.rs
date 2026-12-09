@@ -68,9 +68,9 @@ pub(super) async fn for_player(
              WHERE seat.position<>m.own_position
                AND (pair.shared_assists>0 OR ((m.own_position-1)/5) <> ((seat.position-1)/5))
              UNION ALL
-             SELECT high_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE low_player=$1 AND joined_at >= $2 AND arena=$5
+             SELECT high_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE low_player=$1 AND joined_at >= $2 AND (shared OR arena=$5)
              UNION ALL
-             SELECT low_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE high_player=$1 AND joined_at >= $2 AND arena=$5
+             SELECT low_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE high_player=$1 AND joined_at >= $2 AND (shared OR arena=$5)
          ), runs AS (
              SELECT other,shared_assists>0 AS allies,
                     ordinal - row_number() OVER (PARTITION BY other,(shared_assists>0) ORDER BY ordinal) AS run

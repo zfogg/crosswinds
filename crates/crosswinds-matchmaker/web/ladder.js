@@ -143,7 +143,7 @@ async function player() {
     const color = match.player_won === true ? 'victory' : match.player_won === false ? 'defeat' : 'muted';
     const info = add(item, 'span', null, { class: 'history-entry' });
     add(info, 'strong', outcome, { class: color });
-    add(info, 'span', (match.map_name ?? 'Map unavailable') + ' · ' + (match.hero_name ?? 'Hero unavailable'), { class: 'muted' });
+    add(info, 'span', [match.mode ?? 'Campaign', match.map_name ?? 'Map unavailable', match.hero_name ?? 'Hero unavailable'].join(' · '), { class: 'muted' });
     add(item, 'time', date(match.recorded_at), { class: 'muted', datetime: match.recorded_at });
   }
 }

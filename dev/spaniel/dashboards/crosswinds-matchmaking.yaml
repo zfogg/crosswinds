@@ -286,6 +286,7 @@ panels:
         start_ns AS timestamp_ns,
         json_extract_string(attributes, '$."queue.previous_state"') AS previous_state,
         json_extract_string(attributes, '$."queue.state"') AS state,
+        json_extract_string(attributes, '$."game.mode"') AS mode,
         trace_id
       FROM telemetry_spans
       WHERE session_id = $session_id
@@ -328,3 +329,24 @@ panels:
       w: 12
       h: 1
     position: 8
+  - title: Party membership evidence
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."game.mode"') AS mode,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS joins,
+        sum(coalesce(try_cast(json_extract_string(attributes, '$."party.pairs_added"') AS BIGINT), 0)) AS pairs_added
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'party.membership_recorded'
+      GROUP BY 1, 2
+      ORDER BY mode, outcome
+    settings: {}
+    layout:
+      x: 1
+      y: 6
+      w: 12
+      h: 1
+    position: 9

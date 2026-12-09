@@ -230,7 +230,8 @@ pub(super) fn history_row(panel: &mut ChildSpawnerCommands, game: &MatchSummary)
         None => (format!("{:?} won", game.winner), style::MUTED),
     };
     let metadata = format!(
-        "{} · {} · {}",
+        "{} · {} · {} · {}",
+        game.mode.name(),
         game.map_name.as_deref().unwrap_or("Map unavailable"),
         game.hero_name.as_deref().unwrap_or("Hero unavailable"),
         game.recorded_at

@@ -8,7 +8,7 @@ use crosswinds_protocol::{
         BridgeOpening, CampaignCombat, CombatLink, CombatRecord, PublicMatch, PublicPlayer,
         StandingsPage,
     },
-    matchmaking::QueueEntry,
+    matchmaking::{QueueEntry, QueueStatus},
 };
 use serde::de::DeserializeOwned;
 use tokio::net::TcpListener;
@@ -55,11 +55,11 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
             players.push((account.id, account.profile().public_tag));
         }
         let profile_path = format!("/v1/players/{}", players[0].1);
+        let parties = [
+            format!("5-{}", uuid::Uuid::new_v4()),
+            format!("5-{}", uuid::Uuid::new_v4()),
+        ];
         for round in 1..=5 {
-            let parties = [
-                format!("5-{}", uuid::Uuid::new_v4()),
-                format!("5-{}", uuid::Uuid::new_v4()),
-            ];
             for (i, (id, _)) in players.iter().enumerate() {
                 assert!(
                     storage::join(
@@ -76,13 +76,42 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
                     )
                     .await?
                 );
+                if i == 0 {
+                    assert!(matches!(
+                        storage::status(&pool, *id).await?,
+                        QueueStatus::Party {
+                            mode: RoomMode::Arena,
+                            joined: 1
+                        }
+                    ));
+                }
             }
+            assert!(matches!(
+                storage::status(&pool, players[0].0).await?,
+                QueueStatus::Searching {
+                    mode: RoomMode::Arena,
+                    ..
+                }
+            ));
             let pairing = pairing::find(&storage::waiting(&pool).await?, storage::now()).unwrap();
             assert_eq!(pairing.mode, RoomMode::Arena);
             let room = storage::reserve(&pool, &pairing).await?.unwrap();
+            assert!(matches!(
+                storage::status(&pool, players[0].0).await?,
+                QueueStatus::Ready {
+                    mode: RoomMode::Arena,
+                    ..
+                }
+            ));
             for (id, _) in &players {
                 assert!(storage::answer(&pool, *id, room, true).await?);
             }
+            assert!(matches!(
+                storage::status(&pool, players[0].0).await?,
+                QueueStatus::Starting {
+                    mode: RoomMode::Arena
+                }
+            ));
             storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
             assert!(matches!(
                 storage::status(&pool, players[0].0).await?,
@@ -102,7 +131,10 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
             let combat = CampaignCombat {
                 duration_seconds: 120,
                 map_name: Some("The Bellring".into()),
-                seats: std::array::from_fn(|_| CombatRecord::default()),
+                seats: std::array::from_fn(|seat| CombatRecord {
+                    hero_name: (seat == usize::from(viewer)).then(|| "Sable".into()),
+                    ..Default::default()
+                }),
                 pairs: vec![
                     CombatLink {
                         first: viewer.min(ally),
@@ -123,7 +155,18 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
             assert!(storage::result_with_details(&pool, room, 0, None, Some(&combat)).await?);
             let profile: PublicPlayer = json(&endpoint, &profile_path, None).await;
             assert_eq!(profile.wins + profile.losses, 0);
-            assert!(profile.matches.is_empty());
+            assert_eq!(profile.recent.tracked_matches, 0);
+            assert_eq!(profile.matches.len(), round);
+            let entry = profile
+                .matches
+                .iter()
+                .find(|entry| entry.match_id == room.to_string())
+                .unwrap();
+            assert_eq!(entry.mode, RoomMode::Arena);
+            assert_eq!(entry.season, None);
+            assert_eq!(entry.player_won, Some(viewer < 5));
+            assert_eq!(entry.map_name.as_deref(), Some("The Bellring"));
+            assert_eq!(entry.hero_name.as_deref(), Some("Sable"));
             assert!(
                 profile.relationships.besties.is_empty() && profile.relationships.haters.is_empty()
             );
@@ -137,7 +180,7 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
                         arena.besties[0].shared_assists,
                         arena.besties[0].party_occasions
                     ),
-                    (5, 5)
+                    (5, 1)
                 );
                 assert_eq!(arena.haters[0].public_tag, players[5].1);
                 assert_eq!(

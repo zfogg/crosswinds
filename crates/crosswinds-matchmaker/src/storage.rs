@@ -133,6 +133,53 @@ pub fn party_code(code: &str) -> Option<(i16, Uuid)> {
         .then_some((size, Uuid::parse_str(code).ok()?))
 }
 
+/// Record when a pair first belongs to this party. Social parties span modes.
+pub(crate) async fn record_party_join(
+    tx: &mut Transaction<'_, Postgres>,
+    party: Uuid,
+    player: Uuid,
+    peers: &[Uuid],
+    mode: Option<RoomMode>,
+) -> sqlx::Result<()> {
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let event = gotel::process::Span::start("party.membership_recorded");
+    event.attribute("game.mode", mode.map_or("shared", RoomMode::name));
+    let result = sqlx::query(
+        "INSERT INTO party_occasions (party_id,low_player,high_player,joined_at,arena,shared)
+         SELECT $1,least($2,peer),greatest($2,peer),$3,$4,$5
+         FROM unnest($6::uuid[]) AS members(peer) WHERE peer<>$2
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(party)
+    .bind(player)
+    .bind(now())
+    .bind(mode == Some(RoomMode::Arena))
+    .bind(mode.is_none())
+    .bind(peers)
+    .execute(&mut **tx)
+    .await;
+    match result {
+        Ok(result) => {
+            event.attribute("party.pairs_added", result.rows_affected() as i64);
+            event.finish(
+                if result.rows_affected() > 0 {
+                    "recorded"
+                } else {
+                    "existing"
+                },
+                None,
+            );
+            Ok(())
+        }
+        Err(error) => {
+            event.finish("failed", Some("db.party_membership"));
+            Err(error)
+        }
+    }
+}
+
 pub async fn join(pool: &PgPool, player: Uuid, entry: QueueEntry) -> sqlx::Result<bool> {
     join_with_trace(pool, player, entry, None).await
 }
@@ -178,6 +225,14 @@ pub async fn join_with_trace(
     if expected != expected_size || count >= i64::from(expected) || incompatible {
         return Ok(false);
     }
+    if let Some(code) = code {
+        let peers: Vec<Uuid> =
+            sqlx::query_scalar("SELECT player_id FROM queue_players WHERE ticket_id=$1")
+                .bind(ticket)
+                .fetch_all(&mut *tx)
+                .await?;
+        record_party_join(&mut tx, code, player, &peers, Some(entry.mode)).await?;
+    }
     sqlx::query(
         "INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at,admission_traceparent) VALUES ($1,$2,$3,$4,$5)",
     )
@@ -217,7 +272,7 @@ pub async fn status(pool: &PgPool, player: Uuid) -> sqlx::Result<QueueStatus> {
     let row: Option<EntryStatus> = sqlx::query_as(
         "SELECT t.queued_at,t.expected_size,
            (SELECT count(*) FROM queue_players WHERE ticket_id=q.ticket_id) joined,
-           q.reservation_id,r.state,r.deadline,q.seat,q.accepted,q.invitation,coalesce(r.arena,false) AS arena,
+           q.reservation_id,r.state,r.deadline,q.seat,q.accepted,q.invitation,coalesce(r.arena,q.preferences->>'mode'='Arena',false) AS arena,
            (SELECT count(*) FROM queue_players WHERE reservation_id=q.reservation_id AND accepted) accepted_count
          FROM queue_players q JOIN tickets t ON t.id=q.ticket_id
          LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.player_id=$1",
@@ -229,9 +284,15 @@ pub async fn status(pool: &PgPool, player: Uuid) -> sqlx::Result<QueueStatus> {
         return Ok(QueueStatus::Idle);
     };
     let age_secs = time.saturating_sub(row.queued_at).max(0) as u64;
+    let mode = if row.arena {
+        RoomMode::Arena
+    } else {
+        RoomMode::Campaign
+    };
     Ok(
         match (row.state.as_deref(), row.reservation_id, row.invitation) {
             (Some("ready"), Some(id), _) => QueueStatus::Ready {
+                mode,
                 match_id: id.to_string(),
                 age_secs,
                 remaining_secs: row.deadline.unwrap_or(time).saturating_sub(time).max(0) as u64,
@@ -241,22 +302,19 @@ pub async fn status(pool: &PgPool, player: Uuid) -> sqlx::Result<QueueStatus> {
             (Some("assigned"), Some(id), Some(invitation)) => {
                 let seat = row.seat.expect("reservation has a seat") as u8;
                 QueueStatus::Assigned {
-                    mode: if row.arena {
-                        RoomMode::Arena
-                    } else {
-                        RoomMode::Campaign
-                    },
+                    mode,
                     match_id: id.to_string(),
                     role: seat % 5 + 1,
                     seat,
                     invitation,
                 }
             }
-            (Some(_), _, _) => QueueStatus::Starting,
+            (Some(_), _, _) => QueueStatus::Starting { mode },
             (None, _, _) if row.joined < i64::from(row.expected_size) => QueueStatus::Party {
+                mode,
                 joined: row.joined as u8,
             },
-            _ => QueueStatus::Searching { age_secs },
+            _ => QueueStatus::Searching { mode, age_secs },
         },
     )
 }
@@ -843,20 +901,7 @@ pub async fn result_with_details(
             .await?;
         }
     }
-    if arena {
-        sqlx::query(
-            "INSERT INTO party_occasions (party_id,low_player,high_player,joined_at,arena)
-             SELECT $1,first.player_id,second.player_id,$2,true
-             FROM queue_players first JOIN queue_players second ON first.ticket_id=second.ticket_id
-             WHERE first.reservation_id=$1 AND second.reservation_id=$1
-               AND first.player_id<second.player_id AND first.seat/5=second.seat/5
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(room)
-        .bind(now())
-        .execute(&mut *tx)
-        .await?;
-    } else {
+    if !arena {
         crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
         let ratings: Vec<_> = players
             .iter()

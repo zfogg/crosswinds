@@ -28,19 +28,28 @@ pub enum QueueStatus {
     #[default]
     Idle,
     Party {
+        #[serde(default)]
+        mode: RoomMode,
         joined: u8,
     },
     Searching {
+        #[serde(default)]
+        mode: RoomMode,
         age_secs: u64,
     },
     Ready {
+        #[serde(default)]
+        mode: RoomMode,
         match_id: String,
         age_secs: u64,
         remaining_secs: u64,
         accepted: u8,
         you_accepted: bool,
     },
-    Starting,
+    Starting {
+        #[serde(default)]
+        mode: RoomMode,
+    },
     Assigned {
         #[serde(default)]
         mode: RoomMode,
@@ -49,6 +58,19 @@ pub enum QueueStatus {
         seat: u8,
         invitation: Vec<u8>,
     },
+}
+
+impl QueueStatus {
+    pub fn mode(&self) -> Option<RoomMode> {
+        match *self {
+            Self::Idle => None,
+            Self::Party { mode, .. }
+            | Self::Searching { mode, .. }
+            | Self::Ready { mode, .. }
+            | Self::Starting { mode }
+            | Self::Assigned { mode, .. } => Some(mode),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
