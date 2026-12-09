@@ -32,7 +32,7 @@ macro_rules! finish_span {
             use gotel::opentelemetry::trace::TraceContextExt as _;
             context.span().set_status(gotel::opentelemetry::trace::Status::error(reason));
             let _guard = context.attach();
-            bevy_log::error!(name: $name, error.type = reason, outcome, "{reason}");
+            bevy_log::error!(name: $name, { error.type = reason, outcome }, "{reason}");
         }
         span.finish(outcome, None);
     }};

@@ -212,8 +212,8 @@ pub(crate) fn build(
     }
     let _guard = span.context().attach();
     info!(
-        name: "foliage.prepare", foliage.plants = count, foliage.triangles = triangles as i64,
-        duration_ms, "Campaign headland foliage prepared"
+        name: "foliage.prepare",
+        { foliage.plants = count, foliage.triangles = triangles as i64, duration_ms }, "Campaign headland foliage prepared"
     );
     span.finish("ready", None);
 }
