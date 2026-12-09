@@ -271,6 +271,64 @@ mod tests {
     }
 
     #[test]
+    fn cast_events_spawn_the_expected_audio_only_for_nearby_casters() {
+        let mut game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        game.enemy.position = game.hero.position + Vec3::X * 8.0;
+        let caster = game.enemy.instance;
+        let ability = crosswinds_sim::AbilityId::SablePiercingShot;
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<ClientSettings>()
+            .insert_resource(Game(game))
+            .add_systems(Startup, load)
+            .add_systems(Update, play);
+        app.update();
+        app.world_mut().resource_mut::<Game>().0.events = vec![
+            SimEvent::CastStarted { caster, ability },
+            SimEvent::CastEnded {
+                caster,
+                ability,
+                released: true,
+            },
+        ];
+        app.update();
+        let expected = {
+            let sounds = app.world().resource::<CombatSounds>();
+            [sounds.0[10].id(), sounds.0[ability_cue(ability)].id()]
+        };
+        let mut cues = app
+            .world_mut()
+            .query_filtered::<(&AudioPlayer, &PlaybackSettings), Without<CoastAmbience>>();
+        let played: Vec<_> = cues
+            .iter(app.world())
+            .map(|(player, settings)| (player.0.id(), settings.volume.to_linear()))
+            .collect();
+        assert_eq!(played.len(), 2);
+        assert!(
+            played
+                .iter()
+                .any(|(id, gain)| *id == expected[0] && *gain > 0.0)
+        );
+        assert!(
+            played
+                .iter()
+                .any(|(id, gain)| *id == expected[1] && *gain > 0.0)
+        );
+        let mut entities = app
+            .world_mut()
+            .query_filtered::<Entity, (With<AudioPlayer>, Without<CoastAmbience>)>();
+        let entities: Vec<_> = entities.iter(app.world()).collect();
+        for entity in entities {
+            app.world_mut().despawn(entity);
+        }
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.0.enemy.position = game.0.hero.position + Vec3::X * 20.0;
+        drop(game);
+        app.update();
+        assert_eq!(cues.iter(app.world()).count(), 0);
+    }
+
+    #[test]
     fn shipped_cues_decode_without_an_asset_directory() {
         let mut app = App::new();
         app.init_resource::<Assets<AudioSource>>()
