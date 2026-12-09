@@ -127,6 +127,7 @@ pub struct HeroState {
     pub(crate) pending_attack: Option<AttackWindup>,
     pub(crate) ability_action: Option<AbilityAction>,
     pub(crate) replica_cast: Option<CastView>,
+    pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
 }
 
@@ -182,7 +183,14 @@ pub trait Player: CombatBody + Friend {
             })
     }
 
+    fn replica_attack_pose(&self) -> Option<f32> {
+        None
+    }
+
     fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
+        if let Some(pose) = self.replica_attack_pose() {
+            return pose;
+        }
         if !self.is_alive() || self.attack_cooldown() <= 0.0 {
             return 0.0;
         }
@@ -228,6 +236,10 @@ pub trait Player: CombatBody + Friend {
 }
 
 impl Player for HeroState {
+    fn replica_attack_pose(&self) -> Option<f32> {
+        self.replica_attack_pose
+    }
+
     fn instance_id(&self) -> HeroInstanceId {
         self.instance
     }
@@ -389,6 +401,7 @@ impl HeroState {
             pending_attack: None,
             ability_action: None,
             replica_cast: None,
+            replica_attack_pose: None,
             cover_ride: None,
         }
     }

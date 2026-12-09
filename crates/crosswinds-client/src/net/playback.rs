@@ -375,6 +375,7 @@ impl Playback {
                             .lerp(Vec3::from_array(next.facing), blend)
                             .normalize_or(Vec3::NEG_Z),
                     );
+                    view.attack_pose += (next.attack_pose - view.attack_pose) * blend;
                     if let (Some(cast), Some(next_cast)) = (&mut view.cast, hero_view(next).cast)
                         && cast.ability == next_cast.ability
                         && cast.windup == next_cast.windup
@@ -573,6 +574,7 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         skill_points: frame.skill_points,
         respawn_seconds: frame.respawn_seconds,
         attack_cooldown: frame.attack_cooldown,
+        attack_pose: frame.attack_pose,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -799,8 +801,10 @@ mod tests {
     #[test]
     fn remote_cast_pose_and_aim_blend_between_authoritative_snapshots() {
         use crosswinds_protocol::CastFrame;
+        use crosswinds_sim::Player;
 
         let mut first = world(123);
+        first.heroes[1].attack_pose = 0.2;
         first.heroes[1].cast = Some(CastFrame {
             slot: AbilitySlot::First,
             direction: [1.0, 0.0, 0.0],
@@ -811,6 +815,7 @@ mod tests {
         let mut second = first.clone();
         second.tick = 129;
         second.time = 129.0 * MATCH_TICK_SECONDS;
+        second.heroes[1].attack_pose = 0.8;
         let cast = second.heroes[1].cast.as_mut().unwrap();
         cast.pose = 0.8;
         cast.direction = [0.0, 0.0, 1.0];
@@ -822,6 +827,15 @@ mod tests {
         assert!((cast.pose - 0.5).abs() < 0.001);
         assert!((cast.direction.x - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
         assert!((cast.direction.z - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        assert!(
+            (game
+                .hero_instance(PlayerId(5).into())
+                .unwrap()
+                .attack_pose(0.0)
+                - 0.5)
+                .abs()
+                < 0.001
+        );
     }
 
     #[test]

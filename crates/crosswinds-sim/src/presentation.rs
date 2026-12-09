@@ -23,6 +23,7 @@ pub struct HeroView {
     pub skill_points: u32,
     pub respawn_seconds: f32,
     pub attack_cooldown: f32,
+    pub attack_pose: f32,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
 }
@@ -85,6 +86,7 @@ impl MatchState {
             hero.skill_points = frame.skill_points;
             hero.respawn_at = (frame.health <= 0.0).then_some(self.time + frame.respawn_seconds);
             hero.attack_cooldown = frame.attack_cooldown;
+            hero.replica_attack_pose = Some(frame.attack_pose);
             for (state, view) in hero.ability_states.iter_mut().zip(frame.abilities) {
                 *state = view;
             }
