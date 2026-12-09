@@ -353,7 +353,7 @@ fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
 #[test]
 #[ignore = "fills selected seats in a running private room for a desktop smoke test"]
 fn desktop_smoke_peers() {
-    use crosswinds_protocol::{Aim, HeroPick, InputChannel};
+    use crosswinds_protocol::{AbilitySlot, Action, Aim, GameplayEvent, HeroPick, InputChannel};
 
     let path =
         PathBuf::from(std::env::var_os("CROSSWINDS_SMOKE_INVITES").expect("invitation directory"));
@@ -378,6 +378,7 @@ fn desktop_smoke_peers() {
         .collect();
     let finish = std::env::var_os("CROSSWINDS_SMOKE_FINISH").is_some();
     let reconnect_enabled = std::env::var_os("CROSSWINDS_SMOKE_RECONNECT").is_some();
+    let check_casts = std::env::var_os("CROSSWINDS_SMOKE_CASTS").is_some();
     let mut reconnect_started = false;
     let mut reconnected = false;
     let mut driver = CampaignDriver::new();
@@ -435,6 +436,21 @@ fn desktop_smoke_peers() {
             if let (Some(player), Some(snapshot), Some(phase)) =
                 (smoke.player, snapshot.as_ref(), smoke.phase)
             {
+                if check_casts {
+                    for event in &snapshot.events {
+                        match event.effect {
+                            GameplayEvent::AbilityStarted {
+                                player: PlayerId(0),
+                                slot: AbilitySlot::First,
+                            } => smoke.cast_start = Some((event.tick, event.ordinal)),
+                            GameplayEvent::AbilityReleased {
+                                player: PlayerId(0),
+                                slot: AbilitySlot::First,
+                            } => smoke.cast_release = Some((event.tick, event.ordinal)),
+                            _ => {}
+                        }
+                    }
+                }
                 match phase {
                     RoomPhase::Loading { match_id }
                         if match_id == snapshot.match_id && smoke.loaded != Some(match_id) =>
@@ -475,7 +491,10 @@ fn desktop_smoke_peers() {
                                     aim: Aim::Direction(facing),
                                     attack_held: (tick + u64::from(player.0) * 8)
                                         .is_multiple_of(120),
-                                    action: None,
+                                    action: (check_casts
+                                        && player == PlayerId(0)
+                                        && smoke.sequence == 20)
+                                        .then_some(Action::Cast(AbilitySlot::First)),
                                 }
                             };
                             smoke.sequence = smoke.sequence.wrapping_add(1);
@@ -544,6 +563,38 @@ fn desktop_smoke_peers() {
         "Ten queue-assigned clients did not reach a shared result in time"
     );
     assert!(clients.iter().all(|(_, smoke)| smoke.sequence > 0));
+    if check_casts {
+        let allies: Vec<_> = clients
+            .iter()
+            .filter(|(_, smoke)| smoke.player.is_some_and(|player| player.0 < 5))
+            .collect();
+        assert!(
+            allies.len() >= 2,
+            "the cast check needs at least two allied seats"
+        );
+        let start = allies[0]
+            .1
+            .cast_start
+            .expect("no cast-start event observed");
+        let release = allies[0]
+            .1
+            .cast_release
+            .expect("no cast-release event observed");
+        assert!(release.0 > start.0, "the cast had no wind-up");
+        assert!(
+            allies
+                .iter()
+                .all(|(_, smoke)| smoke.cast_start == Some(start)
+                    && smoke.cast_release == Some(release)),
+            "allies disagreed on cast events"
+        );
+        println!(
+            "All {} allied peers observed cast start at tick {} and release at tick {}.",
+            allies.len(),
+            start.0,
+            release.0
+        );
+    }
     assert!(
         !reconnect_enabled || reconnected,
         "the first seat did not rejoin"
@@ -562,6 +613,8 @@ struct SmokeState {
     last_received: Option<Instant>,
     last_sent: ServerTick,
     sequence: u32,
+    cast_start: Option<(ServerTick, u16)>,
+    cast_release: Option<(ServerTick, u16)>,
 }
 
 #[test]
