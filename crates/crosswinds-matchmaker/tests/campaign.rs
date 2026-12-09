@@ -10,6 +10,7 @@ mod test_database;
 
 fn entry(primary: Option<u8>, party: Option<String>) -> QueueEntry {
     QueueEntry {
+        mode: crosswinds_protocol::RoomMode::Campaign,
         primary,
         secondary: None,
         max_ping_ms: 90,
@@ -28,6 +29,31 @@ fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
         entry,
         locked_role: None,
     }
+}
+
+#[test]
+fn arena_and_campaign_players_do_not_share_a_match() {
+    let mut tickets: Vec<_> = (0..10)
+        .map(|i| {
+            let mut player = player(i + 1, (i % 5 + 1) as u8, 25);
+            if i < 5 {
+                player.entry.mode = crosswinds_protocol::RoomMode::Arena;
+            }
+            pairing::Ticket {
+                id: player.id,
+                queued_at: 0,
+                players: vec![player],
+            }
+        })
+        .collect();
+    assert!(pairing::find(&tickets, 20).is_none());
+    for ticket in &mut tickets {
+        ticket.players[0].entry.mode = crosswinds_protocol::RoomMode::Arena;
+    }
+    assert_eq!(
+        pairing::find(&tickets, 20).unwrap().mode,
+        crosswinds_protocol::RoomMode::Arena
+    );
 }
 
 #[test]

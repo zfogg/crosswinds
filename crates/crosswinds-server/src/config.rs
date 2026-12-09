@@ -64,12 +64,6 @@ impl Config {
                 "Campaign requires Gale Reach and Arena requires The Bellring",
             ));
         }
-        if rules.mode == RoomMode::Arena && self.managed_room.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Rated matchmaker rooms require Campaign",
-            ));
-        }
         Ok(rules)
     }
 }
@@ -114,6 +108,9 @@ mod tests {
         assert!(rules(&["--mode", "arena", "--map", "gale-reach"]).is_err());
         assert!(rules(&["--map", "the-bellring"]).is_err());
         assert!(rules(&["--arena-tickets", "18"]).is_err());
-        assert!(rules(&["--mode", "arena", "--managed-room", "rated-room"]).is_err());
+        assert_eq!(
+            rules(&["--mode", "arena", "--managed-room", "arena-room"]).unwrap(),
+            RoomRules::for_mode(RoomMode::Arena)
+        );
     }
 }

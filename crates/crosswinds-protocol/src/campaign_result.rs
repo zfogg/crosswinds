@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ServerTick, Team};
+use crate::{RoomMode, ServerTick, Team};
 
 /// Published by the authoritative Campaign room for the matchmaker to commit.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq, Serialize)]
@@ -107,6 +107,8 @@ pub struct StandingsPage {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MatchSummary {
     pub match_id: String,
+    #[serde(default)]
+    pub mode: RoomMode,
     pub winner: Team,
     pub season: Option<i32>,
     pub recorded_at: String,

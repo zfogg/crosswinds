@@ -342,7 +342,7 @@ fn open_top(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>) {
 fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<Res<Identity>>) {
     *ladder = Ladder::default();
     let page = online
-        .rated_match_id()
+        .managed_match_id()
         .map_or_else(top, |id| Page::Match(id.to_owned()));
     ladder.show(page, identity.as_deref());
 }
@@ -555,7 +555,7 @@ fn render(
                 "Gale won"
             }
         }
-        _ if matches!(&ladder.page, Some(Page::Match(_))) => "Campaign result",
+        _ if matches!(&ladder.page, Some(Page::Match(_))) => "Match result",
         _ => "Campaign leaderboard",
     };
     commands
@@ -701,7 +701,7 @@ fn render(
                                 .and_then(Identity::profile)
                                 .map(|p| p.public_tag.as_str()),
                         ),
-                        Some(Ok(Payload::Pending)) => line(panel, "Standings are updating…"),
+                        Some(Ok(Payload::Pending)) => line(panel, "Publishing match result…"),
                         Some(Ok(Payload::Missing)) => line(panel, "This result is unavailable."),
                         Some(Err(error)) => line(panel, error.message.as_str()),
                         None => line(panel, "Loading…"),
@@ -945,7 +945,7 @@ fn button(panel: &mut ChildSpawnerCommands, control: Control, text: &str) {
 }
 
 fn prepare_result(online: Option<Res<Online>>, mut published: ResMut<Published>) {
-    let id = online.as_deref().and_then(Online::rated_match_id);
+    let id = online.as_deref().and_then(Online::managed_match_id);
     if published.id.as_deref() != id {
         *published = Published {
             id: id.map(str::to_owned),
@@ -1007,6 +1007,11 @@ fn result_label(
     mut labels: Query<&mut Text, With<ResultLabel>>,
 ) {
     let text = match &published.payload {
+        Some(Ok(Payload::Match(game)))
+            if game.summary.mode == crosswinds_protocol::RoomMode::Arena =>
+        {
+            "Arena result published".into()
+        }
         Some(Ok(Payload::Match(game))) => {
             let profile = identity.as_deref().and_then(Identity::profile);
             let delta = profile
@@ -1045,8 +1050,8 @@ fn result_label(
         Some(reply @ Err(_)) if result_retry_delay(reply).is_some() => {
             "Waiting for the matchmaker…".into()
         }
-        Some(Ok(Payload::Missing)) | Some(Err(_)) => "The score update is unavailable.".into(),
-        _ => "Standings are updating…".into(),
+        Some(Ok(Payload::Missing)) | Some(Err(_)) => "The match result is unavailable.".into(),
+        _ => "Publishing match result…".into(),
     };
     for mut label in &mut labels {
         label.set_if_neq(Text::new(text.clone()));
@@ -1177,6 +1182,7 @@ mod tests {
         let token = "test-participant-token";
         let game = PublicMatch {
             summary: MatchSummary {
+                mode: crosswinds_protocol::RoomMode::Campaign,
                 map_name: None,
                 hero_name: None,
                 player_won: None,
@@ -1282,7 +1288,7 @@ mod tests {
             app.update();
             app.world().get::<Text>(label).unwrap().0.clone()
         };
-        assert_eq!(reply(Ok(Payload::Pending)), "Standings are updating…");
+        assert_eq!(reply(Ok(Payload::Pending)), "Publishing match result…");
         let transient = Err(RequestError {
             kind: "ladder.network",
             message: "Could not reach the Campaign matchmaker.".into(),
@@ -1291,6 +1297,7 @@ mod tests {
         assert_eq!(reply(transient), "Waiting for the matchmaker…");
         let text = reply(Ok(Payload::Match(PublicMatch {
             summary: MatchSummary {
+                mode: crosswinds_protocol::RoomMode::Campaign,
                 map_name: None,
                 hero_name: None,
                 player_won: None,
@@ -1314,7 +1321,7 @@ mod tests {
         assert!(text.starts_with("Campaign score +8 · 945"));
         assert_eq!(
             reply(Ok(Payload::Missing)),
-            "The score update is unavailable."
+            "The match result is unavailable."
         );
         app.world_mut()
             .resource_mut::<Time<Real>>()
@@ -1335,6 +1342,7 @@ mod tests {
     fn bridge_story_orders_same_tick_events_and_keeps_empty_openings_visible() {
         let result = PublicMatch {
             summary: MatchSummary {
+                mode: crosswinds_protocol::RoomMode::Campaign,
                 map_name: None,
                 hero_name: None,
                 player_won: None,

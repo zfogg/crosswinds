@@ -331,6 +331,20 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
     test_database::run(|pool| async move {
         let old_app = app(pool.clone(), true);
         let legacy = Uuid::new_v4().to_string();
+        let mut arena = entry(None);
+        arena["mode"] = json!("Arena");
+        assert_eq!(
+            request(
+                &old_app,
+                Method::POST,
+                "/v1/queue",
+                Some(&legacy),
+                Some(arena)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED,
+        );
         let old_status: QueueStatus = decode(
             request(
                 &old_app,

@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use crosswinds_protocol::campaign_result::{PlayerRelationship, Relationships};
+use crosswinds_protocol::{
+    RoomMode,
+    campaign_result::{PlayerRelationship, Relationships},
+};
 use crosswinds_sim::bodies::{Besties, Haters, RELATIONSHIP_WINDOW_DAYS, RelationshipEvidence};
 use gotel::process::Span;
 use sqlx::PgPool;
@@ -32,16 +35,21 @@ struct EvidenceRow {
     streak_haters: i64,
 }
 
-pub(super) async fn for_player(pool: &PgPool, player: Uuid) -> sqlx::Result<Relationships> {
+pub(super) async fn for_player(
+    pool: &PgPool,
+    player: Uuid,
+    mode: RoomMode,
+) -> sqlx::Result<Relationships> {
     let span = Span::start("ladder.relationships");
+    span.attribute("mode", mode.name());
     let now = storage::now();
     let rows = sqlx::query_as::<_, EvidenceRow>(
         "WITH played AS (
              SELECT match_id,seats,array_position(seats,$1) AS own_position,
                     extract(epoch FROM recorded_at)::bigint AS observed,
                     row_number() OVER (ORDER BY recorded_at DESC, match_id DESC) AS ordinal
-             FROM match_results
-             WHERE seats @> ARRAY[$1]::uuid[] AND recorded_at >= to_timestamp($2::bigint)
+             FROM match_results JOIN reservations ON reservations.id=match_results.match_id
+             WHERE seats @> ARRAY[$1]::uuid[] AND recorded_at >= to_timestamp($2::bigint) AND reservations.arena=$5
          ), activity AS (
              SELECT count(*) FILTER (WHERE observed >= $3) AS recent_matches FROM played
          ), evidence AS (
@@ -60,9 +68,9 @@ pub(super) async fn for_player(pool: &PgPool, player: Uuid) -> sqlx::Result<Rela
              WHERE seat.position<>m.own_position
                AND (pair.shared_assists>0 OR ((m.own_position-1)/5) <> ((seat.position-1)/5))
              UNION ALL
-             SELECT high_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE low_player=$1 AND joined_at >= $2
+             SELECT high_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE low_player=$1 AND joined_at >= $2 AND arena=$5
              UNION ALL
-             SELECT low_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE high_player=$1 AND joined_at >= $2
+             SELECT low_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE high_player=$1 AND joined_at >= $2 AND arena=$5
          ), runs AS (
              SELECT other,shared_assists>0 AS allies,
                     ordinal - row_number() OVER (PARTITION BY other,(shared_assists>0) ORDER BY ordinal) AS run
@@ -95,6 +103,7 @@ pub(super) async fn for_player(pool: &PgPool, player: Uuid) -> sqlx::Result<Rela
     .bind(now - RELATIONSHIP_WINDOW_DAYS * DAY)
     .bind(now - RECENT_DAYS * DAY)
     .bind(now - STREAK_DAYS * DAY)
+    .bind(mode == RoomMode::Arena)
     .fetch_all(pool)
     .await;
     span.finish(

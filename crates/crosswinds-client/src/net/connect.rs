@@ -131,7 +131,7 @@ impl Online {
         self.status = status;
     }
 
-    pub(crate) fn rated_match_id(&self) -> Option<&str> {
+    pub(crate) fn managed_match_id(&self) -> Option<&str> {
         self.room_id.as_deref()
     }
 
@@ -702,9 +702,9 @@ mod tests {
             NextState::Unchanged
         ));
         let mut online = app.world_mut().resource_mut::<Online>();
-        assert_eq!(online.rated_match_id(), Some(id));
+        assert_eq!(online.managed_match_id(), Some(id));
         online.leave();
-        assert_eq!(online.rated_match_id(), None);
+        assert_eq!(online.managed_match_id(), None);
     }
 
     #[test]

@@ -101,6 +101,7 @@ impl ComputedStates for LiveMatch {
 enum Action {
     Heroes,
     ArenaHeroes,
+    ArenaOnline,
     JoinPrivate,
     Online,
     Title,
@@ -124,7 +125,7 @@ impl Action {
         match self {
             Self::Heroes | Self::ArenaHeroes => Screen::Heroes,
             Self::JoinPrivate => Screen::OnlineRoom,
-            Self::Online => Screen::CampaignQueue,
+            Self::Online | Self::ArenaOnline => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
             Self::Standings => Screen::Leaderboard(screen == Screen::Results),
             Self::Social => Screen::Social,
@@ -272,6 +273,9 @@ fn show_menu(
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
+            if arena.0 {
+                actions.push((Action::ArenaOnline, "", "Find Arena match".into()));
+            }
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
                 let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
                 actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
@@ -331,7 +335,7 @@ fn show_menu(
                     } else {
                         actions.push((Action::QueueAgain, "R", "Queue again".into()));
                     }
-                    actions.push((Action::Standings, "", "View standings".into()));
+                    actions.push((Action::Standings, "", "View match".into()));
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
@@ -470,7 +474,7 @@ fn draw_menu(
         {
             panel.spawn((
                 crate::ladder::ResultLabel,
-                Text::new("Standings are updating…"),
+                Text::new("Publishing match result…"),
                 style::text(15.0),
                 TextColor(style::MINT),
             ));
@@ -666,7 +670,24 @@ fn menu_input(
             mode_selected("practice", "menu");
             local_match.0 = Some(LocalMatch::Practice(hero));
         }
-        Action::Online => mode_selected("campaign", "menu"),
+        Action::Online | Action::ArenaOnline => {
+            let mode = if matches!(action, Action::ArenaOnline) {
+                crosswinds_protocol::RoomMode::Arena
+            } else {
+                crosswinds_protocol::RoomMode::Campaign
+            };
+            if let Some(queue) = &mut queue {
+                queue.select_mode(mode);
+            }
+            mode_selected(
+                if matches!(action, Action::ArenaOnline) {
+                    "arena"
+                } else {
+                    "campaign"
+                },
+                "menu",
+            );
+        }
         Action::Title | Action::QueueAgain | Action::Social => {
             if matches!(action, Action::QueueAgain) {
                 mode_selected("campaign", "menu");

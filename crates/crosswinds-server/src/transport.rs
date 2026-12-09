@@ -723,10 +723,10 @@ impl Room {
                     load.finish("ready", None);
                 }
                 let play = self.operation("room.round");
-                let mode = if self.managed {
-                    "campaign"
-                } else {
-                    "private_room"
+                let mode = match (self.managed, self.lobby.roster().rules.mode) {
+                    (true, RoomMode::Arena) => "arena",
+                    (true, RoomMode::Campaign) => "campaign",
+                    (false, _) => "private_room",
                 };
                 play.attribute("game.mode", mode);
                 let round = self.round.as_mut().expect("started round");

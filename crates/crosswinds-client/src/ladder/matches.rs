@@ -142,9 +142,9 @@ pub(super) fn relationship_cards(panel: &mut ChildSpawnerCommands, profile: &Pub
         (
             ConnectionMode::Arena,
             if profile.arena_relationships.is_some() {
-                "Arena connections from the last 180 days. Recent play counts more."
+                "Arena matchmaking from the last 180 days. Recent play counts more."
             } else {
-                "Arena practice and private rooms currently have no account rankings."
+                "Arena rankings count completed matchmaking games."
             },
             profile.arena_relationships.as_ref(),
         ),
@@ -290,18 +290,20 @@ pub(super) fn details(panel: &mut ChildSpawnerCommands, game: &PublicMatch, view
                 });
         }
     });
-    style::bridge_card(
-        panel,
-        Node {
-            padding: UiRect::all(Val::Px(20.0)),
-            ..style::card()
-        },
-        |card| {
-            for text in bridge_lines(game) {
-                line(card, text);
-            }
-        },
-    );
+    if game.summary.mode == crosswinds_protocol::RoomMode::Campaign {
+        style::bridge_card(
+            panel,
+            Node {
+                padding: UiRect::all(Val::Px(20.0)),
+                ..style::card()
+            },
+            |card| {
+                for text in bridge_lines(game) {
+                    line(card, text);
+                }
+            },
+        );
+    }
 }
 
 fn seat_detail(seat: &MatchSeat) -> String {

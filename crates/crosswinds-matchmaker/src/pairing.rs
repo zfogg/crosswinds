@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crosswinds_protocol::{TEAM_SIZE, matchmaking::QueueEntry};
+use crosswinds_protocol::{RoomMode, TEAM_SIZE, matchmaking::QueueEntry};
 use serde::{Deserialize, Serialize};
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_teams};
 use uuid::Uuid;
@@ -35,6 +35,7 @@ pub struct Ticket {
 
 #[derive(Debug, Serialize)]
 pub struct Pairing {
+    pub mode: RoomMode,
     pub tickets: Vec<Uuid>,
     pub region: String,
     pub seats: [Uuid; MATCH_SIZE],
@@ -52,7 +53,13 @@ pub struct Pairing {
 pub fn find(tickets: &[Ticket], now: i64) -> Option<Pairing> {
     let mut ordered: Vec<_> = tickets
         .iter()
-        .filter(|ticket| (1..=TEAM_SIZE).contains(&ticket.players.len()))
+        .filter(|ticket| {
+            (1..=TEAM_SIZE).contains(&ticket.players.len())
+                && ticket
+                    .players
+                    .iter()
+                    .all(|player| player.entry.mode == ticket.players[0].entry.mode)
+        })
         .collect();
     ordered.sort_by_key(|ticket| (ticket.queued_at, ticket.id));
     for (index, oldest) in ordered.iter().enumerate() {
@@ -62,6 +69,7 @@ pub fn find(tickets: &[Ticket], now: i64) -> Option<Pairing> {
         let mut nearby: Vec<_> = ordered[index + 1..]
             .iter()
             .copied()
+            .filter(|candidate| candidate.players[0].entry.mode == oldest.players[0].entry.mode)
             .filter(|candidate| (average_rating(candidate) - average).abs() <= skill_window)
             .filter(|candidate| compatible_region(&[oldest, candidate]).is_some())
             .collect();
@@ -295,6 +303,7 @@ fn balance(tickets: &[&Ticket], now: i64) -> Option<Pairing> {
                 }
             });
             best = Some(Pairing {
+                mode: tickets[0].players[0].entry.mode,
                 tickets: tickets.iter().map(|ticket| ticket.id).collect(),
                 region: region.clone(),
                 seats: seats.map(|seat| seat.player.id),

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use axum::http::StatusCode;
 use crosswinds_matchmaker::{accounts, ladder_api, pairing, storage};
 use crosswinds_protocol::{
-    Team,
+    RoomMode, Team,
     campaign_result::{
         BridgeOpening, CampaignCombat, CombatLink, CombatRecord, PublicMatch, PublicPlayer,
         StandingsPage,
@@ -38,6 +38,134 @@ async fn get(endpoint: &str, path: &str, token: Option<&str>) -> (StatusCode, Ve
     .unwrap()
 }
 
+#[tokio::test]
+async fn postgres_arena_results_rank_connections_without_changing_campaign() {
+    test_database::run(|pool| async move {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let app = ladder_api::router(pool.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut players = Vec::new();
+        for i in 0..10 {
+            let account =
+                accounts::issue_session(&pool, &format!("arena-{i}"), None, storage::now())
+                    .await?
+                    .unwrap()
+                    .account;
+            players.push((account.id, account.profile().public_tag));
+        }
+        let profile_path = format!("/v1/players/{}", players[0].1);
+        for round in 1..=5 {
+            let parties = [
+                format!("5-{}", uuid::Uuid::new_v4()),
+                format!("5-{}", uuid::Uuid::new_v4()),
+            ];
+            for (i, (id, _)) in players.iter().enumerate() {
+                assert!(
+                    storage::join(
+                        &pool,
+                        *id,
+                        QueueEntry {
+                            mode: RoomMode::Arena,
+                            primary: Some((i % 5 + 1) as u8),
+                            party: Some(parties[i / 5].clone()),
+                            max_ping_ms: 100,
+                            region_ping_ms: BTreeMap::from([("local".into(), 25)]),
+                            ..Default::default()
+                        }
+                    )
+                    .await?
+                );
+            }
+            let pairing = pairing::find(&storage::waiting(&pool).await?, storage::now()).unwrap();
+            assert_eq!(pairing.mode, RoomMode::Arena);
+            let room = storage::reserve(&pool, &pairing).await?.unwrap();
+            for (id, _) in &players {
+                assert!(storage::answer(&pool, *id, room, true).await?);
+            }
+            storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
+            assert!(matches!(
+                storage::status(&pool, players[0].0).await?,
+                crosswinds_protocol::matchmaking::QueueStatus::Assigned {
+                    mode: RoomMode::Arena,
+                    ..
+                }
+            ));
+            let index = |player: usize| {
+                pairing
+                    .seats
+                    .iter()
+                    .position(|id| *id == players[player].0)
+                    .unwrap() as u8
+            };
+            let (viewer, ally, rival) = (index(0), index(1), index(5));
+            let combat = CampaignCombat {
+                duration_seconds: 120,
+                map_name: Some("The Bellring".into()),
+                seats: std::array::from_fn(|_| CombatRecord::default()),
+                pairs: vec![
+                    CombatLink {
+                        first: viewer.min(ally),
+                        second: viewer.max(ally),
+                        shared_assists: 1,
+                        first_kills: 0,
+                        second_kills: 0,
+                    },
+                    CombatLink {
+                        first: viewer.min(rival),
+                        second: viewer.max(rival),
+                        shared_assists: 0,
+                        first_kills: 1,
+                        second_kills: 1,
+                    },
+                ],
+            };
+            assert!(storage::result_with_details(&pool, room, 0, None, Some(&combat)).await?);
+            let profile: PublicPlayer = json(&endpoint, &profile_path, None).await;
+            assert_eq!(profile.wins + profile.losses, 0);
+            assert!(profile.matches.is_empty());
+            assert!(
+                profile.relationships.besties.is_empty() && profile.relationships.haters.is_empty()
+            );
+            let arena = profile.arena_relationships.unwrap();
+            if round < 5 {
+                assert!(arena.besties.is_empty() && arena.haters.is_empty());
+            } else {
+                assert_eq!(arena.besties[0].public_tag, players[1].1);
+                assert_eq!(
+                    (
+                        arena.besties[0].shared_assists,
+                        arena.besties[0].party_occasions
+                    ),
+                    (5, 5)
+                );
+                assert_eq!(arena.haters[0].public_tag, players[5].1);
+                assert_eq!(
+                    (
+                        arena.haters[0].opposing_matches,
+                        arena.haters[0].kills,
+                        arena.haters[0].deaths
+                    ),
+                    (5, 5, 5)
+                );
+                let result: PublicMatch =
+                    json(&endpoint, &format!("/v1/matches/{room}"), None).await;
+                assert_eq!(result.summary.mode, RoomMode::Arena);
+                assert_eq!(result.summary.season, None);
+                assert!(result.seats.iter().all(|seat| seat.score_after.is_none()));
+            }
+        }
+        let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating<>25")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(changed, 0);
+        server.abort();
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 async fn json<T: DeserializeOwned>(endpoint: &str, path: &str, token: Option<&str>) -> T {
     let (status, bytes) = get(endpoint, path, token).await;
     assert_eq!(status, StatusCode::OK, "{path}");
@@ -62,6 +190,7 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
                 session.account.profile()
             };
             assert!(storage::join(&pool, id, QueueEntry {
+                mode: crosswinds_protocol::RoomMode::Campaign,
                 primary: Some(index % 5 + 1), secondary: None, max_ping_ms: 100,
                 region_ping_ms: BTreeMap::from([("local".into(), 25)]), party: None,
             }).await?);

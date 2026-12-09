@@ -13,7 +13,10 @@ use axum::{
 };
 use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{accounts, auth_api, pairing, storage};
-use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use crosswinds_protocol::{
+    RoomMode,
+    matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer},
+};
 use gotel::{
     metrics::WindowGauge,
     opentelemetry::{Context, trace::SpanKind},
@@ -320,9 +323,17 @@ async fn identify(
     service: &Service,
     headers: &HeaderMap,
 ) -> Result<Uuid, (StatusCode, &'static str)> {
+    identify_queue_player(service, headers, RoomMode::Campaign).await
+}
+
+async fn identify_queue_player(
+    service: &Service,
+    headers: &HeaderMap,
+    mode: RoomMode,
+) -> Result<Uuid, (StatusCode, &'static str)> {
     let unauthorized = (
         StatusCode::UNAUTHORIZED,
-        "Campaign sign-in is missing or expired",
+        "Crosswinds sign-in is missing or expired",
     );
     let token = auth_api::bearer(headers).ok_or(unauthorized)?;
     if let Some(account) = accounts::authenticate(&service.pool, token, storage::now())
@@ -331,7 +342,8 @@ async fn identify(
     {
         return Ok(account.id);
     }
-    if service.allow_legacy_credentials
+    if mode == RoomMode::Campaign
+        && service.allow_legacy_credentials
         && let Ok(credential) = Uuid::parse_str(token)
         && credential.get_version_num() == 4
     {
@@ -358,7 +370,7 @@ async fn join(
     headers: HeaderMap,
     Json(mut entry): Json<QueueEntry>,
 ) -> ApiResult<QueueStatus> {
-    let player = identify(&service, &headers).await?;
+    let player = identify_queue_player(&service, &headers, entry.mode).await?;
     let valid_role = |role| (1..=5).contains(&role);
     let valid_regions = valid_regions(&service, &mut entry);
     if entry.primary.is_some_and(|role| !valid_role(role))

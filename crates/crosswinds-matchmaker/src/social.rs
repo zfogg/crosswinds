@@ -413,10 +413,16 @@ async fn launch(
     let players: Vec<(Uuid, i16, Option<Json<QueueEntry>>)> = sqlx::query_as(
         "SELECT player_id,slot,preferences FROM social_members WHERE party_id=$1 AND slot>0 ORDER BY slot",
     ).bind(party.id).fetch_all(&mut **tx).await?;
-    if players.is_empty()
-        || players
-            .iter()
-            .any(|(_, _, preferences)| preferences.is_none())
+    let Some(mode) = players
+        .first()
+        .and_then(|row| row.2.as_ref())
+        .map(|entry| entry.mode)
+    else {
+        return Err(Error::Conflict);
+    };
+    if players
+        .iter()
+        .any(|(_, _, preferences)| preferences.as_ref().is_none_or(|entry| entry.mode != mode))
     {
         return Err(Error::Conflict);
     }

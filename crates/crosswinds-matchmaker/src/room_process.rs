@@ -133,6 +133,7 @@ impl Rooms {
                         operation.attribute("bridge.openings", story.len() as i64);
                     }
                     operation.attribute("result.combat_recorded", combat.is_some());
+                    operation.attribute("game.mode", room.mode().name());
                     let saved = db(
                         "persist_result",
                         storage::result_with_details(
@@ -321,6 +322,8 @@ impl Rooms {
             .arg(directory.join("invites"))
             .arg("--managed-room")
             .arg(&directory)
+            .arg("--mode")
+            .arg(room.mode().name().to_ascii_lowercase())
             .arg("--load-timeout")
             .arg("120")
             .spawn();

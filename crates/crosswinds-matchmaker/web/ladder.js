@@ -164,8 +164,8 @@ function relationships(campaign, arena) {
   }
   for (const [index, [label, data, hint]] of [
     ['Campaign', campaign ?? {}, 'Campaign and parties from the last 180 days. Recent play counts more.'],
-    ['Arena', arena, arena ? 'Arena connections from the last 180 days. Recent play counts more.'
-      : 'Arena practice and private rooms currently have no account rankings.'],
+    ['Arena', arena, arena ? 'Arena matchmaking from the last 180 days. Recent play counts more.'
+      : 'Arena rankings are unavailable from this server.'],
   ].entries()) {
     const key = label.toLowerCase();
     const tab = add(tablist, 'button', label, {
@@ -258,6 +258,7 @@ async function match() {
   section(match.summary.winner + ' won');
   add(root, 'p', [match.summary.map_name, date(match.summary.recorded_at)].filter(Boolean).join(' · '), { class: 'muted' });
   matchRoster(match);
+  if (match.summary.mode === 'Arena') return;
   const card = add(root, 'section', null, { class: 'data-card bridge-card', 'aria-labelledby': 'bridge-title' });
   add(card, 'h2', 'Bridge Stories', { id: 'bridge-title' });
   if (!match.bridge_story) {

@@ -80,6 +80,13 @@ impl Default for Queue {
 }
 
 impl Queue {
+    pub(crate) fn select_mode(&mut self, mode: crosswinds_protocol::RoomMode) {
+        if self.entry.mode != mode {
+            self.entry.party = None;
+            self.entry.mode = mode;
+        }
+    }
+
     pub(crate) fn leave_assignment(&mut self) {
         self.leaving_assignment = self.assignment.take();
     }
@@ -220,7 +227,16 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
     queue.status = QueueStatus::Idle;
     queue.error = None;
     queue.action = None;
-    match Connection::configured(identity.token(), Identity::required()) {
+    let require_account =
+        Identity::required() || queue.entry.mode == crosswinds_protocol::RoomMode::Arena;
+    match Connection::configured(identity.token(), require_account) {
+        Ok(None)
+            if queue.entry.mode == crosswinds_protocol::RoomMode::Arena
+                && !Identity::required() =>
+        {
+            queue.connection = None;
+            queue.error = Some("Arena matchmaking requires Crosswinds account sign-in.".into());
+        }
         Ok(connection) => queue.connection = connection,
         Err(error) => {
             queue.connection = None;
@@ -260,7 +276,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("Campaign"),
+                    Text::new(queue.entry.mode.name()),
                     style::heading(38.0),
                     TextColor(style::CREAM),
                 ));
@@ -407,6 +423,7 @@ fn update(
                     );
                     transition.attribute("queue.previous_state", before);
                     transition.attribute("queue.state", after);
+                    transition.attribute("game.mode", queue.entry.mode.name());
                     transition.finish("observed", None);
                 }
                 queue.known = true;
@@ -438,11 +455,13 @@ fn update(
         && matches!(queue.status, QueueStatus::Assigned { .. })
         && let QueueStatus::Assigned {
             match_id,
+            mode,
             role,
             invitation,
             ..
         } = std::mem::take(&mut queue.status)
     {
+        queue.select_mode(mode);
         queue.assignment = Some(match_id.clone());
         online.assign(
             match_id,
@@ -584,7 +603,7 @@ fn controls(
                     queue.error =
                         Some("Party invite added. Select Find match when you're ready.".into());
                 }
-                _ => queue.error = Some("Copy a valid Campaign party invite first.".into()),
+                _ => queue.error = Some("Copy a valid party invite first.".into()),
             }
         }
         QueueControl::Join => {
@@ -652,8 +671,10 @@ fn refresh_labels(
         _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
         _ if queue.leaving_assignment.is_some() => "Leaving your Campaign room...".into(),
         _ if queue.finished_assignment.is_some() => "Recording your last match…".into(),
-        QueueStatus::Idle if !queue.known => "Connecting to Campaign...".into(),
-        QueueStatus::Idle if busy => "Checking Campaign...".into(),
+        QueueStatus::Idle if !queue.known => {
+            format!("Connecting to {}...", queue.entry.mode.name())
+        }
+        QueueStatus::Idle if busy => format!("Checking {}...", queue.entry.mode.name()),
         QueueStatus::Idle if queue.entry.party.is_some() => format!(
             "Party of {}. Everyone uses the same invite.",
             queue.party_size

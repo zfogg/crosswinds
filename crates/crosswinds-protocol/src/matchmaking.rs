@@ -2,9 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::RoomMode;
+
 /// Role numbers follow the simulation's stable Top, Jungler, Mid, Support, ADC order.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct QueueEntry {
+    #[serde(default)]
+    pub mode: RoomMode,
     pub primary: Option<u8>,
     pub secondary: Option<u8>,
     pub max_ping_ms: u16,
@@ -38,6 +42,8 @@ pub enum QueueStatus {
     },
     Starting,
     Assigned {
+        #[serde(default)]
+        mode: RoomMode,
         match_id: String,
         role: u8,
         seat: u8,

@@ -7,7 +7,7 @@ use axum::{
     routing::get,
 };
 use crosswinds_protocol::{
-    Team,
+    RoomMode, Team,
     campaign_result::{
         BridgeOpening, MatchKda, MatchSeat, MatchSummary, PublicMatch, PublicPlayer,
         RecentCampaign, Season, Standing, StandingsPage,
@@ -362,7 +362,8 @@ async fn player(
     let (wins, losses): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE (array_position(seats,$1) <= 5) = (winning_team=0)),
                 count(*) FILTER (WHERE (array_position(seats,$1) <= 5) <> (winning_team=0))
-         FROM match_results WHERE seats @> ARRAY[$1]::uuid[]",
+         FROM match_results m JOIN reservations r ON r.id=m.match_id
+         WHERE seats @> ARRAY[$1]::uuid[] AND NOT r.arena",
     )
     .bind(id)
     .fetch_one(&pool)
@@ -374,9 +375,9 @@ async fn player(
                     count(c.match_id), coalesce(sum(c.kills),0)::bigint,
                     coalesce(sum(c.deaths),0)::bigint, coalesce(sum(c.assists),0)::bigint,
                     coalesce(sum(c.playtime_seconds),0)::bigint
-             FROM match_results m LEFT JOIN campaign_combat c
+             FROM match_results m JOIN reservations r ON r.id=m.match_id LEFT JOIN campaign_combat c
                ON c.player_id=$1 AND c.match_id=m.match_id
-             WHERE m.seats @> ARRAY[$1]::uuid[]
+             WHERE m.seats @> ARRAY[$1]::uuid[] AND NOT r.arena
                AND m.recorded_at >= now() - interval '720 hours'",
         )
         .bind(id)
@@ -397,14 +398,15 @@ async fn player(
                 (array_position(m.seats,$1) <= 5) = (m.winning_team=0), m.map_name, c.hero_name
          FROM match_results m JOIN reservations r ON r.id=m.match_id
          LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=$1
-         WHERE m.seats @> ARRAY[$1]::uuid[]
+         WHERE m.seats @> ARRAY[$1]::uuid[] AND NOT r.arena
          ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
     )
     .bind(id)
     .fetch_all(&pool)
     .await?;
     let public_tag = format!("{tag:06}");
-    let relationships = relationships::for_player(&pool, id).await?;
+    let relationships = relationships::for_player(&pool, id, RoomMode::Campaign).await?;
+    let arena_relationships = relationships::for_player(&pool, id, RoomMode::Arena).await?;
     Ok(Json(PublicPlayer {
         handle: format!("{name}#{public_tag}"),
         public_tag,
@@ -412,7 +414,7 @@ async fn player(
         wins,
         losses,
         relationships,
-        arena_relationships: None,
+        arena_relationships: Some(arena_relationships),
         recent: RecentCampaign {
             wins: recent_wins,
             losses: recent_losses,
@@ -428,7 +430,7 @@ async fn player(
                 |(id, winner, season, recorded, won, map, hero_name)| MatchSummary {
                     player_won: Some(won),
                     hero_name,
-                    ..summary(id, winner, season, recorded, map)
+                    ..summary(id, winner, season, recorded, map, RoomMode::Campaign)
                 },
             )
             .collect(),
@@ -441,6 +443,7 @@ type ResultRow = (
     String,
     Option<PgJson<Vec<BridgeOpening>>>,
     Option<String>,
+    bool,
 );
 type SeatRow = (
     i64,
@@ -467,13 +470,18 @@ async fn match_result(
     let row: Option<ResultRow> = sqlx::query_as(
         "SELECT m.winning_team,r.season_id,
                 to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                m.bridge_story,m.map_name
+                m.bridge_story,m.map_name,r.arena
          FROM match_results m JOIN reservations r ON r.id=m.match_id WHERE m.match_id=$1",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((winner, season, recorded, story, map)) = row {
+    if let Some((winner, season, recorded, story, map, arena)) = row {
+        let mode = if arena {
+            RoomMode::Arena
+        } else {
+            RoomMode::Campaign
+        };
         let seats: Vec<SeatRow> =
             sqlx::query_as(
                 "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after,c.hero_name,
@@ -489,7 +497,7 @@ async fn match_result(
             .fetch_all(&mut *tx)
             .await?;
         return Ok(Json(PublicMatch {
-            summary: summary(id, winner, season, recorded, map),
+            summary: summary(id, winner, season, recorded, map, mode),
             seats: seats
                 .into_iter()
                 .map(
@@ -553,15 +561,23 @@ fn summary(
     season: Option<i32>,
     recorded_at: String,
     map_name: Option<String>,
+    mode: RoomMode,
 ) -> MatchSummary {
     MatchSummary {
         match_id: id.to_string(),
+        mode,
         winner: team(winner),
         season,
         recorded_at,
         player_won: None,
-        map_name: map_name
-            .or_else(|| Some(crosswinds_protocol::RoomMap::GaleReach.name().to_owned())),
+        map_name: map_name.or_else(|| {
+            Some(
+                crosswinds_protocol::RoomRules::for_mode(mode)
+                    .map
+                    .name()
+                    .to_owned(),
+            )
+        }),
         hero_name: None,
     }
 }
