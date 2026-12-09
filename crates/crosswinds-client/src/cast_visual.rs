@@ -99,7 +99,9 @@ pub(crate) fn present_glows(
             HeroId::Sable => 1,
             HeroId::Ione => 2,
         };
-        material.0 = materials.0[tint].clone();
+        if material.0 != materials.0[tint] {
+            material.0 = materials.0[tint].clone();
+        }
         let aim = Vec3::from_array(cast.direction.to_array()).normalize_or_zero();
         let position = render_hero_position(hero, fixed.overstep_fraction());
         let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
@@ -219,7 +221,7 @@ pub(crate) fn position_arrow(
         .ground_point(position.to_array().into(), game.0.shortcut_active())
         .map(|point| Vec3::from_array(point.to_array()))
         .unwrap_or(position - Vec3::Y);
-    transform.translation = ground + Vec3::Y * 0.18;
+    transform.translation = ground + direction * 0.65 + Vec3::Y * 0.18;
     transform.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, direction);
     *visibility = Visibility::Visible;
 }

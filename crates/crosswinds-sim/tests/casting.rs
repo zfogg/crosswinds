@@ -63,6 +63,51 @@ fn cast_tracks_updated_aim_and_releases_from_the_current_origin() {
 }
 
 #[test]
+fn every_hero_ability_releases_only_after_its_windup() {
+    for hero in [HeroId::Brann, HeroId::Sable, HeroId::Ione] {
+        let abilities: Vec<_> = MatchState::on_map(hero, common::arena())
+            .hero
+            .definition
+            .abilities
+            .iter()
+            .map(|ability| ability.id)
+            .collect();
+        for ability in abilities {
+            let mut game = MatchState::on_map(hero, common::arena());
+            game.hero.level = 6;
+            game.hero.skill_points = 1;
+            if game
+                .hero
+                .abilities()
+                .find(|(definition, _)| definition.id == ability)
+                .unwrap()
+                .1
+                .rank
+                == 0
+            {
+                assert!(game.apply_command(MatchCommand::RankUp { ability }));
+            }
+            let point = game.hero.position + game.hero.facing * 5.0 - Vec3::Y;
+            assert!(game.apply_command(MatchCommand::AimAt {
+                point: point.to_array()
+            }));
+            assert!(game.cast(ability), "could not start {ability:?}");
+            assert!(!game.events.contains(&SimEvent::AbilityReleased(ability)));
+            for _ in 0..60 {
+                game.tick(DT);
+                if game.events.contains(&SimEvent::AbilityReleased(ability)) {
+                    break;
+                }
+            }
+            assert!(
+                game.events.contains(&SimEvent::AbilityReleased(ability)),
+                "{ability:?} never released"
+            );
+        }
+    }
+}
+
+#[test]
 fn final_tick_aim_controls_the_authoritative_basic_attack() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let player = game.hero.instance;
