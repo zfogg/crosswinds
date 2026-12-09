@@ -85,16 +85,43 @@ pub fn router(pool: PgPool) -> Router {
                 Redirect::temporary(&format!("/standings/assets/icon/v2/{tag}/{size}"))
             }),
         )
-        .route("/standings/assets/icon/v2/{tag}/{size}", get(player_icon))
+        .route(
+            "/standings/assets/icon/v2/{tag}/{size}",
+            get(legacy_player_icon),
+        )
+        .route(
+            "/standings/assets/icon/v3/{handle}/{size}",
+            get(player_icon),
+        )
         .merge(api)
         .with_state(pool)
 }
 
-async fn player_icon(Path((tag, size)): Path<(i64, u32)>) -> Result<Response, StatusCode> {
-    if tag <= 0 || !matches!(size, 128 | 256) {
+async fn legacy_player_icon(Path((tag, size)): Path<(i64, u32)>) -> Result<Response, StatusCode> {
+    if tag <= 0 {
         return Err(StatusCode::NOT_FOUND);
     }
-    let pixels = crosswinds_protocol::player_icon::generated_rgba(&format!("{tag:06}"), size, size)
+    render_player_icon(&format!("{tag:06}"), size)
+}
+
+async fn player_icon(Path((handle, size)): Path<(String, u32)>) -> Result<Response, StatusCode> {
+    let valid_handle = handle.rsplit_once('#').is_some_and(|(name, tag)| {
+        accounts::valid_display_name(name) == Some(name)
+            && tag
+                .parse::<i64>()
+                .is_ok_and(|number| number > 0 && format!("{number:06}") == tag)
+    });
+    if !valid_handle {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    render_player_icon(&handle, size)
+}
+
+fn render_player_icon(seed: &str, size: u32) -> Result<Response, StatusCode> {
+    if !matches!(size, 128 | 256) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let pixels = crosswinds_protocol::player_icon::generated_rgba(seed, size, size)
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, size, size);

@@ -483,7 +483,7 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
     heading(panel, "Party", 24.0);
     for invite in &state.invites {
         panel.spawn(data_row(invite)).with_children(|row| {
-            row.spawn(PlayerAvatar::icon(&invite.tag, 28.0));
+            row.spawn(PlayerAvatar::icon(&invite.handle, 28.0));
             text(row, format!("{} invited you", invite.handle), style::CREAM);
             if state.party.is_none() {
                 operation(
@@ -542,7 +542,7 @@ fn party_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialS
             slot.spawn(crate::hero_picker::list()).with_children(|row| {
                 text(row, label, style::MUTED);
                 if let Some(member) = member {
-                    row.spawn(PlayerAvatar::icon(&member.player.tag, 28.0));
+                    row.spawn(PlayerAvatar::icon(&member.player.handle, 28.0));
                     text(row, &member.player.handle, style::CREAM);
                     if member.leader {
                         text(row, "Leader", style::MINT);
@@ -760,7 +760,7 @@ fn friend_row(
     actions: impl FnOnce(&mut ChildSpawnerCommands, String),
 ) {
     panel.spawn(data_row(player)).with_children(|row| {
-        row.spawn(PlayerAvatar::icon(&player.tag, 28.0));
+        row.spawn(PlayerAvatar::icon(&player.handle, 28.0));
         text(row, &player.handle, style::CREAM);
         actions(row, player.tag.clone());
     });

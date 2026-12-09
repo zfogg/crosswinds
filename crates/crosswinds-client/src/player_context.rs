@@ -326,7 +326,7 @@ fn render(
                         })
                         .with_children(|title| {
                             title.spawn(crate::player_avatar::PlayerAvatar::icon(
-                                &menu.player.tag,
+                                &menu.player.handle,
                                 28.0,
                             ));
                             title.spawn((

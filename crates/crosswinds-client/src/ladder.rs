@@ -596,7 +596,7 @@ fn render(
                         .with_children(|heading| {
                             if let Some(Ok(Payload::Player(profile))) = &ladder.payload {
                                 heading.spawn(crate::player_avatar::PlayerAvatar::icon(
-                                    &profile.public_tag,
+                                    &profile.handle,
                                     68.0,
                                 ));
                             }
@@ -767,10 +767,8 @@ fn standing_row(
                             ..default()
                         })
                         .with_children(|identity| {
-                            identity.spawn(crate::player_avatar::PlayerAvatar::icon(
-                                &row.public_tag,
-                                28.0,
-                            ));
+                            identity
+                                .spawn(crate::player_avatar::PlayerAvatar::icon(&row.handle, 28.0));
                             identity.spawn(label);
                         });
                 } else {

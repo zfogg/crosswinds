@@ -249,8 +249,8 @@ fn mix(a: Ink, b: Ink) -> Ink {
     std::array::from_fn(|i| (u16::from(a[i]) + u16::from(b[i])).div_ceil(2) as u8)
 }
 
-/// Render the stable pixel-art portrait for an account tag at the requested size.
-pub fn generated_rgba(player_tag: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+/// Render a portrait from the exact public handle (display name and unique tag).
+pub fn generated_rgba(public_handle: &str, width: u32, height: u32) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -259,7 +259,7 @@ pub fn generated_rgba(player_tag: &str, width: u32, height: u32) -> Option<Vec<u
         .checked_mul(4)?;
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(length).ok()?;
-    let hash = blake3::hash(player_tag.as_bytes());
+    let hash = blake3::hash(public_handle.as_bytes());
     let seed = hash.as_bytes();
     let mut portrait = Portrait::new(seed);
     portrait.sprite(seed);
@@ -302,10 +302,12 @@ mod tests {
 
     #[test]
     fn stable_distinct_icons_keep_the_same_geometry_at_integer_scales() {
-        let small = generated_rgba("000001", 32, 32).unwrap();
-        let big = generated_rgba("000001", 256, 256).unwrap();
+        let handle = "Tide Finch#000001";
+        let small = generated_rgba(handle, 32, 32).unwrap();
+        let big = generated_rgba(handle, 256, 256).unwrap();
         assert_eq!(big.len(), 256 * 256 * 4);
-        assert_ne!(small, generated_rgba("000002", 32, 32).unwrap());
+        assert_ne!(small, generated_rgba("Tide Finch#000002", 32, 32).unwrap());
+        assert_ne!(small, generated_rgba("Sunbird#000001", 32, 32).unwrap());
         for y in 0..32 {
             for x in 0..32 {
                 let a = (y * 32 + x) * 4;
@@ -313,7 +315,7 @@ mod tests {
                 assert_eq!(&small[a..a + 4], &big[b..b + 4]);
             }
         }
-        assert_eq!(generated_rgba("000001", 69, 37).unwrap().len(), 69 * 37 * 4);
-        assert!(generated_rgba("000001", 0, 32).is_none());
+        assert_eq!(generated_rgba(handle, 69, 37).unwrap().len(), 69 * 37 * 4);
+        assert!(generated_rgba(handle, 0, 32).is_none());
     }
 }

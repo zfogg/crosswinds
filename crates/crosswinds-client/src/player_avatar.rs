@@ -9,17 +9,17 @@ use std::collections::HashMap;
 
 #[derive(Component)]
 pub(crate) struct PlayerAvatar {
-    tag: String,
+    public_handle: String,
     resolution: u32,
     /// An equipped icon can supply an asset while retaining the generated fallback.
     equipped: Option<Handle<Image>>,
 }
 
 impl PlayerAvatar {
-    pub(crate) fn icon(tag: &str, size: f32) -> impl Bundle {
+    pub(crate) fn icon(public_handle: &str, size: f32) -> impl Bundle {
         (
             Self {
-                tag: tag.to_owned(),
+                public_handle: public_handle.to_owned(),
                 resolution: if size > 48.0 { 256 } else { 128 },
                 equipped: None,
             },
@@ -48,13 +48,14 @@ pub(crate) fn resolve(
             continue;
         }
         let side = avatar.resolution;
-        let key = (avatar.tag.clone(), side);
+        let key = (avatar.public_handle.clone(), side);
         if cache.len() >= 384 && !cache.contains_key(&key) {
             cache.clear();
         }
         let handle = cache.entry(key).or_insert_with(|| {
-            let pixels = crosswinds_protocol::player_icon::generated_rgba(&avatar.tag, side, side)
-                .expect("the fixed UI icon dimensions are nonzero");
+            let pixels =
+                crosswinds_protocol::player_icon::generated_rgba(&avatar.public_handle, side, side)
+                    .expect("the fixed UI icon dimensions are nonzero");
             let mut icon = Image::new(
                 Extent3d {
                     width: side,

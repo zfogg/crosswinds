@@ -83,8 +83,8 @@ fn player_line(
                 TextColor(style::INK),
             ));
         }
-        if let Some(tag) = public_tag {
-            row.spawn(crate::player_avatar::PlayerAvatar::icon(tag, 30.0));
+        if public_tag.is_some() {
+            row.spawn(crate::player_avatar::PlayerAvatar::icon(handle, 30.0));
         }
         row.spawn(Node {
             flex_direction: FlexDirection::Column,

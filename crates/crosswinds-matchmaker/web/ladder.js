@@ -48,8 +48,8 @@ const matchPath = (id, season = selected) => pageLink('/matches/' + encodeURICom
 const date = (time) => new Date(time).toLocaleString();
 const seasonName = (id) => String(id).slice(0, -1) + ' · Season ' + String(id).slice(-1);
 
-function avatar(parent, tag, large = false) {
-  const path = '/standings/assets/icon/v2/' + encodeURIComponent(tag);
+function avatar(parent, handle, large = false) {
+  const path = '/standings/assets/icon/v3/' + encodeURIComponent(handle);
   return add(parent, 'img', null, {
     class: large ? 'avatar avatar-profile' : 'avatar', alt: '',
     src: path + '/128', srcset: path + '/128 1x, ' + path + '/256 2x',
@@ -91,7 +91,7 @@ async function standings() {
       const tr = add(body, 'tr');
       add(tr, 'td', row.rank ?? (row.wins + row.losses) + '/' + page.placement_matches, { class: 'rank' });
       const entry = add(add(tr, 'td'), 'div', null, { class: 'player-cell' });
-      avatar(entry, row.public_tag);
+      avatar(entry, row.handle);
       link(entry, row.handle, pageLink('/players/' + encodeURIComponent(row.public_tag), { season: page.season }));
       add(tr, 'td', row.score);
       add(tr, 'td', row.wins + '–' + row.losses);
@@ -111,7 +111,7 @@ async function player() {
   const identity = document.createElement('div');
   identity.className = 'profile-title';
   title.before(identity);
-  avatar(identity, profile.public_tag, true);
+  avatar(identity, profile.handle, true);
   identity.append(title);
   const recent = profile.recent ?? {};
   const matchCount = (recent.wins ?? 0) + (recent.losses ?? 0);
@@ -217,7 +217,7 @@ function playerRow(list, tag, handle, detail, rank) {
   const entry = tag ? link(row, null, playerPath(tag)) : add(row, 'div');
   entry.className = 'player-cell';
   if (rank != null) add(entry, 'span', rank, { class: 'connection-rank', 'aria-label': 'Rank ' + rank });
-  if (tag) avatar(entry, tag);
+  if (tag && handle) avatar(entry, handle);
   const identity = add(entry, 'span');
   add(identity, 'strong', handle ?? 'Unclaimed player');
   add(identity, 'span', detail, { class: 'muted' });
