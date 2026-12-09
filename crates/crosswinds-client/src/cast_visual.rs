@@ -16,6 +16,11 @@ use crate::{
 #[derive(Component)]
 pub(crate) struct CastGlow(u8);
 
+#[derive(Component)]
+pub(crate) struct CastSpark(u8);
+
+const SPARKS_PER_HERO: u8 = 8;
+
 #[derive(Resource)]
 pub(crate) struct CastGlowMaterials([Handle<StandardMaterial>; 3]);
 
@@ -57,6 +62,17 @@ pub(crate) fn spawn_glows(
             Visibility::Hidden,
             NotShadowCaster,
         ));
+        for spark in 0..SPARKS_PER_HERO {
+            commands.spawn((
+                CastGlow(seat),
+                CastSpark(spark),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(glow[0].clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
     }
     commands.insert_resource(CastGlowMaterials(glow));
 }
@@ -68,6 +84,7 @@ pub(crate) fn present_glows(
     materials: Res<CastGlowMaterials>,
     mut glows: Query<(
         &CastGlow,
+        Option<&CastSpark>,
         &mut Transform,
         &mut Visibility,
         &mut MeshMaterial3d<StandardMaterial>,
@@ -77,7 +94,7 @@ pub(crate) fn present_glows(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    for (seat, mut transform, mut visibility, mut material) in &mut glows {
+    for (seat, spark, mut transform, mut visibility, mut material) in &mut glows {
         let Some(hero) = game.0.hero_instance(crosswinds_sim::HeroInstanceId(seat.0)) else {
             *visibility = Visibility::Hidden;
             continue;
@@ -106,10 +123,28 @@ pub(crate) fn present_glows(
         let position = render_hero_position(hero, fixed.overstep_fraction());
         let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
         let side = Vec3::Y.cross(aim).normalize_or_zero();
-        transform.translation = position + Vec3::Y * 0.48 + aim * 0.28 + side * 0.72;
-        transform.scale = Vec3::splat(0.18 + 0.42 * ease);
+        if let Some(spark) = spark {
+            let (offset, size) = spark_pose(spark.0, cast.pose, game.0.time, aim, side);
+            transform.translation = position + offset;
+            transform.scale = Vec3::splat(size);
+        } else {
+            transform.translation = position + Vec3::Y * 0.48 + aim * 0.28 + side * 0.72;
+            transform.scale = Vec3::splat(0.18 + 0.42 * ease);
+        }
         *visibility = Visibility::Visible;
     }
+}
+
+// Sparks spiral toward the casting hand as the wind-up reaches its release.
+// Their paths are derived from match time, so observers see the same motion.
+fn spark_pose(index: u8, pose: f32, time: f32, aim: Vec3, side: Vec3) -> (Vec3, f32) {
+    let ease = pose.clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * pose.clamp(0.0, 1.0));
+    let angle = index as f32 * std::f32::consts::TAU / f32::from(SPARKS_PER_HERO) + time * 3.0;
+    let radius = 1.15 - 0.60 * ease;
+    let offset = side * (0.48 + angle.cos() * radius)
+        + aim * (0.28 + angle.sin() * radius * 0.55)
+        + Vec3::Y * (0.40 + 0.35 * (angle * 1.5).sin() + 0.35 * ease);
+    (offset, 0.055 + 0.045 * ease)
 }
 
 #[derive(Component)]
@@ -534,5 +569,24 @@ pub(crate) fn ground_ring(
             gizmos.line(start, end, color);
         }
         last = hit;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cast_sparks_converge_and_remain_deterministic() {
+        let (early, early_size) = spark_pose(0, 0.0, 0.0, Vec3::Z, Vec3::X);
+        let (late, late_size) = spark_pose(0, 1.0, 0.0, Vec3::Z, Vec3::X);
+        assert!(early.x > late.x);
+        assert!(late_size > early_size);
+        assert_eq!(spark_pose(0, 1.0, 0.0, Vec3::Z, Vec3::X), (late, late_size));
+        assert_ne!(spark_pose(0, 1.0, 0.2, Vec3::Z, Vec3::X).0, late);
+        for index in 0..SPARKS_PER_HERO {
+            let (position, size) = spark_pose(index, 0.5, 10.0, Vec3::Z, Vec3::X);
+            assert!(position.is_finite() && size.is_finite() && size > 0.0);
+        }
     }
 }
