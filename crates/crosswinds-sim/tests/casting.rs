@@ -168,6 +168,47 @@ fn final_tick_aim_controls_the_authoritative_ability_release() {
 }
 
 #[test]
+fn final_tick_ground_target_controls_the_authoritative_zone() {
+    let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    let player = game.hero.instance;
+    let ability = AbilityId::IoneGroundSlow;
+    let windup = game
+        .hero
+        .definition
+        .abilities
+        .iter()
+        .find(|item| item.id == ability)
+        .unwrap()
+        .windup;
+    let initial = game.hero.position + Vec3::new(0.0, -1.0, -1.0);
+    let target = game.hero.position + Vec3::new(0.0, -1.0, 3.0);
+    game.step_campaign([
+        (
+            player,
+            MatchCommand::AimAt {
+                point: initial.to_array(),
+            },
+        ),
+        (player, MatchCommand::Cast { ability }),
+    ]);
+    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT + 0.00001 {
+        game.step_campaign([]);
+        assert!(game.cast_view(0.0).unwrap().windup);
+    }
+    let results = game.step_campaign([(
+        player,
+        MatchCommand::AimAt {
+            point: target.to_array(),
+        },
+    )]);
+    assert!(results[0].2);
+    assert!(game.events.contains(&SimEvent::AbilityReleased(ability)));
+    let zone = game.zones().first().unwrap();
+    assert!((zone.center.x - target.x).abs() < 0.01);
+    assert!((zone.center.z - target.z).abs() < 0.01);
+}
+
+#[test]
 fn death_during_windup_cancels_without_cost_or_cooldown() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     let ability = AbilityId::BrannGuardStance;
