@@ -280,6 +280,30 @@ impl Playback {
             return;
         };
         let mut hero = hero_view(local);
+        // The local player uses the newest snapshot for responsiveness. Project its
+        // presentation pose a short distance between snapshots without predicting hits.
+        if let Some(previous) = self.snapshots.iter().rev().nth(1)
+            && previous.simulation_rate == newest.simulation_rate
+            && let Some(older) = previous
+                .heroes
+                .iter()
+                .find(|hero| hero.player == self.player)
+            && older.alive
+            && local.alive
+        {
+            let spacing = (newest.tick - previous.tick) as f64;
+            let ahead = (self.estimated_server_tick(now) - newest.tick as f64).clamp(0.0, 3.0);
+            let fraction = (ahead / spacing) as f32;
+            hero.attack_pose = (local.attack_pose
+                + (local.attack_pose - older.attack_pose) * fraction)
+                .clamp(0.0, 1.0);
+            if let (Some(cast), Some(old_cast)) = (&mut hero.cast, hero_view(older).cast)
+                && cast.ability == old_cast.ability
+                && cast.windup == old_cast.windup
+            {
+                cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
+            }
+        }
         if hero.health > 0.0 {
             let map = game.terrain();
             let blockers = newest
@@ -881,6 +905,32 @@ mod tests {
                 .abs()
                 < 0.001
         );
+    }
+
+    #[test]
+    fn local_cast_and_attack_poses_advance_between_snapshots() {
+        use crosswinds_protocol::CastFrame;
+        use crosswinds_sim::Player;
+
+        let mut first = world(123);
+        first.heroes[0].attack_pose = 0.2;
+        first.heroes[0].cast = Some(CastFrame {
+            slot: AbilitySlot::First,
+            direction: [1.0, 0.0, 0.0],
+            pose: 0.3,
+            windup: true,
+            ground: None,
+        });
+        let mut second = first.clone();
+        second.tick = 126;
+        second.heroes[0].attack_pose = 0.4;
+        second.heroes[0].cast.as_mut().unwrap().pose = 0.6;
+        let mut playback = Playback::new(first, PlayerId(0), 0.0);
+        assert!(playback.push(second, 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 1.5 / f64::from(MATCH_TICK_HZ));
+        assert!((game.cast_view(0.0).unwrap().pose - 0.75).abs() < 0.001);
+        assert!((game.hero.attack_pose(0.0) - 0.5).abs() < 0.001);
     }
 
     #[test]
