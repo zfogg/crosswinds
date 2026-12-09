@@ -499,12 +499,18 @@ fn desktop_smoke_peers() {
                             };
                             smoke.sequence = smoke.sequence.wrapping_add(1);
                             smoke.last_sent = tick;
-                            client
+                            let mut sender = client
                                 .app
                                 .world_mut()
                                 .get_mut::<MessageSender<InputFrame>>(client.entity)
-                                .unwrap()
-                                .send::<InputChannel>(frame);
+                                .unwrap();
+                            // Match the client: resend its two latest frames over the
+                            // unreliable input channel before sending the new frame.
+                            for previous in smoke.recent_inputs.iter().rev().flatten() {
+                                sender.send::<InputChannel>(*previous);
+                            }
+                            sender.send::<InputChannel>(frame);
+                            smoke.recent_inputs = [smoke.recent_inputs[1], Some(frame)];
                         }
                     }
                     _ => {}
@@ -612,6 +618,7 @@ struct SmokeState {
     latest_seen: ServerTick,
     last_received: Option<Instant>,
     last_sent: ServerTick,
+    recent_inputs: [Option<crosswinds_protocol::InputFrame>; 2],
     sequence: u32,
     cast_start: Option<(ServerTick, u16)>,
     cast_release: Option<(ServerTick, u16)>,
