@@ -340,7 +340,7 @@ fn update(
         let status = social.voice.status();
         let can_talk = windows.single().is_ok_and(|window| window.focused)
             && (*screen.get() == Screen::Playing
-                || (visible && !social.chat_editing && !social.editing));
+                || (*screen.get() == Screen::Social && !social.chat_editing && !social.editing));
         let talking = can_talk && keys.pressed(KeyCode::KeyB);
         let mut muted = social.muted.clone();
         if let Some(state) = &social.state {
@@ -1088,10 +1088,12 @@ mod tests {
         })
         .insert_resource(State::new(Screen::TITLE_SETTINGS))
         .init_resource::<Time<Real>>()
+        .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<NextState<Screen>>();
         assert!(
             send.send(Ok(SocialState {
                 party: Some(Party {
+                    id: "test-party".into(),
                     members: vec![PartyMember {
                         player: SocialPlayer {
                             tag,
@@ -1103,6 +1105,7 @@ mod tests {
                         queued: true,
                     }],
                     check: None,
+                    coop_check: false,
                     queued: true,
                 }),
                 ..Default::default()
