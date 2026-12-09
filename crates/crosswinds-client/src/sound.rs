@@ -127,8 +127,34 @@ pub(crate) fn play(
                 (0, gain)
             }
             SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
-            SimEvent::AbilityReleased(ability) => (ability_cue(*ability), 0.60),
-            SimEvent::AbilityStarted(_) => (10, 0.40),
+            SimEvent::CastStarted { caster, .. } => {
+                let Some(caster) = game.0.hero_instance(*caster) else {
+                    continue;
+                };
+                (
+                    10,
+                    0.40 * ability_distance_gain(
+                        caster.instance == game.0.hero.instance,
+                        caster.position.distance(game.0.hero.position),
+                    ),
+                )
+            }
+            SimEvent::CastEnded {
+                caster,
+                ability,
+                released: true,
+            } => {
+                let Some(caster) = game.0.hero_instance(*caster) else {
+                    continue;
+                };
+                (
+                    ability_cue(*ability),
+                    0.60 * ability_distance_gain(
+                        caster.instance == game.0.hero.instance,
+                        caster.position.distance(game.0.hero.position),
+                    ),
+                )
+            }
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
@@ -185,6 +211,10 @@ fn nearby_attack(distance: f32) -> f32 {
     (1.0 - distance / 16.0).max(0.0)
 }
 
+fn ability_distance_gain(local: bool, distance: f32) -> f32 {
+    if local { 1.0 } else { nearby_attack(distance) }
+}
+
 fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (usize, f32) {
     let (index, gain) = match attack.outcome {
         AttackOutcome::Hit => (1, 0.58),
@@ -230,6 +260,14 @@ mod tests {
         assert_eq!(cue, 1);
         assert!((0.0..0.58).contains(&gain));
         assert!(gain > 0.0);
+    }
+
+    #[test]
+    fn ability_cues_fade_with_distance_but_local_cues_keep_their_volume() {
+        assert_eq!(ability_distance_gain(true, 100.0), 1.0);
+        assert_eq!(ability_distance_gain(false, 0.0), 1.0);
+        assert_eq!(ability_distance_gain(false, 8.0), 0.5);
+        assert_eq!(ability_distance_gain(false, 16.0), 0.0);
     }
 
     #[test]

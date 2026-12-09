@@ -694,9 +694,16 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 .find(|definition| definition.id == pick)?;
             let ability = definition.abilities.get(slot.index())?.id;
             Some(if matches!(event, GameplayEvent::AbilityStarted { .. }) {
-                SimEvent::AbilityStarted(ability)
+                SimEvent::CastStarted {
+                    caster: player.into(),
+                    ability,
+                }
             } else {
-                SimEvent::AbilityReleased(ability)
+                SimEvent::CastEnded {
+                    caster: player.into(),
+                    ability,
+                    released: true,
+                }
             })
         }
         GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
@@ -799,13 +806,13 @@ mod tests {
             .abilities[0]
             .id;
         assert!(matches!(convert_event(&event, &snapshot),
-            Some(SimEvent::AbilityReleased(actual)) if actual == expected));
+            Some(SimEvent::CastEnded { caster, ability: actual, released: true }) if actual == expected && caster == hero.player.into()));
         let start = GameplayEvent::AbilityStarted {
             player: hero.player,
             slot: AbilitySlot::First,
         };
         assert!(matches!(convert_event(&start, &snapshot),
-            Some(SimEvent::AbilityStarted(actual)) if actual == expected));
+            Some(SimEvent::CastStarted { caster, ability: actual }) if actual == expected && caster == hero.player.into()));
     }
 
     #[test]
@@ -828,7 +835,7 @@ mod tests {
         playback.present(&mut game, release_time);
         assert!(matches!(
             game.events.as_slice(),
-            [SimEvent::AbilityReleased(_)]
+            [SimEvent::CastEnded { released: true, .. }]
         ));
         snapshot.tick = 129;
         assert!(playback.push(snapshot, release_time));
