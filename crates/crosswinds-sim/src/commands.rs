@@ -6,11 +6,38 @@ use crate::{
     MatchOutcome, MatchState, Player, SimEvent,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WindupClock {
+    pub duration: f32,
+    pub remaining: f32,
+}
+
+impl WindupClock {
+    pub fn new(duration: f32) -> Self {
+        Self {
+            duration,
+            remaining: duration,
+        }
+    }
+}
+
 /// A pending action tracks its owner's latest validated aim until it releases.
 pub(crate) trait ActionWindup {
     fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>);
-    fn duration(&self) -> f32;
-    fn remaining(&self, now: f32) -> f32;
+    fn clock(&self) -> &WindupClock;
+    fn clock_mut(&mut self) -> &mut WindupClock;
+
+    fn duration(&self) -> f32 {
+        self.clock().duration
+    }
+    fn remaining(&self, elapsed: f32) -> f32 {
+        self.clock().remaining - elapsed
+    }
+
+    fn advance(&mut self, dt: f32) -> bool {
+        self.clock_mut().remaining -= dt;
+        self.released(0.0)
+    }
 
     fn progress(&self, now: f32) -> f32 {
         (1.0 - self.remaining(now) / self.duration().max(f32::EPSILON)).clamp(0.0, 1.0)

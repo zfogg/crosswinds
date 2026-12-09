@@ -20,7 +20,7 @@ pub(crate) struct AbilityAction {
     pub direction: Vec3,
     point: Option<Vec3>,
     pub ground: Option<PlacementPreview>,
-    pub release_at: f32,
+    pub clock: crate::commands::WindupClock,
     started_at: f32,
     pub ready_at: f32,
     pub queued: Option<QueuedCast>,
@@ -34,12 +34,11 @@ impl crate::commands::ActionWindup for AbilityAction {
         }
     }
 
-    fn duration(&self) -> f32 {
-        self.release_at - self.started_at
+    fn clock(&self) -> &crate::commands::WindupClock {
+        &self.clock
     }
-
-    fn remaining(&self, now: f32) -> f32 {
-        self.release_at - now
+    fn clock_mut(&mut self) -> &mut crate::commands::WindupClock {
+        &mut self.clock
     }
 }
 
@@ -119,9 +118,9 @@ impl MatchState {
         let index = hero.ability_index(action.id)?;
         let definition = &hero.definition.abilities[index];
         let now = self.time - seconds_before_tick.max(0.0);
-        let windup = !action.released(now);
+        let windup = !action.released(-seconds_before_tick.max(0.0));
         let pose = if windup {
-            action.progress(now)
+            action.progress(-seconds_before_tick.max(0.0))
         } else {
             (action.ready_at - now) / definition.recovery
         };
@@ -227,7 +226,7 @@ impl MatchState {
             direction,
             point: hero.aim_position,
             ground,
-            release_at,
+            clock: crate::commands::WindupClock::new(definition.windup),
             started_at: self.time,
             ready_at: release_at + definition.recovery,
             queued: Some(QueuedCast { index, rank }),
@@ -243,7 +242,7 @@ impl MatchState {
         true
     }
 
-    pub(crate) fn advance_cast_for(&mut self, id: HeroInstanceId) {
+    pub(crate) fn advance_cast_for(&mut self, id: HeroInstanceId, dt: f32) {
         let hero = self.hero_instance_mut(id).expect("active caster");
         let Some(mut action) = hero.ability_action.take() else {
             return;
@@ -272,7 +271,7 @@ impl MatchState {
                 placement.ready = false;
             }
         }
-        if !action.released(self.time) {
+        if !action.advance(dt) {
             self.hero_instance_mut(id)
                 .expect("active caster")
                 .ability_action = Some(action);
@@ -305,7 +304,6 @@ impl MatchState {
                 });
                 return;
             }
-            action.release_at = self.time;
             action.ready_at = self.time + definition.recovery;
             self.release_cast(id, &action, cast);
         }

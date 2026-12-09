@@ -299,8 +299,7 @@ impl Player for HeroState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AttackWindup {
-    pub(crate) duration: f32,
-    pub(crate) remaining: f32,
+    pub(crate) clock: crate::commands::WindupClock,
     pub(crate) direction: Vec3,
     pub(crate) point: Option<Vec3>,
 }
@@ -311,12 +310,11 @@ impl crate::commands::ActionWindup for AttackWindup {
         self.point = point;
     }
 
-    fn duration(&self) -> f32 {
-        self.duration
+    fn clock(&self) -> &crate::commands::WindupClock {
+        &self.clock
     }
-
-    fn remaining(&self, elapsed: f32) -> f32 {
-        self.remaining - elapsed
+    fn clock_mut(&mut self) -> &mut crate::commands::WindupClock {
+        &mut self.clock
     }
 }
 
@@ -331,8 +329,7 @@ impl AttackWindup {
         }
         let duration = actor.definition.attack_windup;
         actor.pending_attack = Some(Self {
-            duration,
-            remaining: duration,
+            clock: crate::commands::WindupClock::new(duration),
             direction: actor.aim_direction,
             point: actor.aim_position,
         });
@@ -342,8 +339,7 @@ impl AttackWindup {
 
     pub(crate) fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
         let attack = pending.as_mut()?;
-        attack.remaining -= dt;
-        if !crate::commands::ActionWindup::released(attack, 0.0) {
+        if !crate::commands::ActionWindup::advance(attack, dt) {
             return None;
         }
         pending.take()

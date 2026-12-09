@@ -108,6 +108,42 @@ fn every_hero_ability_releases_only_after_its_windup() {
 }
 
 #[test]
+fn attack_and_ability_with_the_same_windup_release_on_the_same_tick() {
+    let mut attack = MatchState::on_map(HeroId::Sable, common::arena());
+    let mut cast = MatchState::on_map(HeroId::Sable, common::arena());
+    let ability = AbilityId::SablePiercingShot;
+    attack.hero.definition.attack_windup = 0.2;
+    cast.hero
+        .definition
+        .abilities
+        .iter_mut()
+        .find(|item| item.id == ability)
+        .unwrap()
+        .windup = 0.2;
+    let attacker = attack.hero.instance;
+    let caster = cast.hero.instance;
+    attack.step_campaign([(attacker, MatchCommand::BasicAttack)]);
+    cast.step_campaign([(caster, MatchCommand::Cast { ability })]);
+    for tick in 1..=30 {
+        attack.step_campaign([]);
+        cast.step_campaign([]);
+        let attack_released = attack
+            .events
+            .iter()
+            .any(|event| matches!(event, SimEvent::AttackReleased { .. }));
+        let cast_released = cast.events.contains(&SimEvent::AbilityReleased(ability));
+        assert_eq!(
+            attack_released, cast_released,
+            "release mismatch at tick {tick}"
+        );
+        if attack_released {
+            return;
+        }
+    }
+    panic!("neither action released");
+}
+
+#[test]
 fn final_tick_aim_controls_the_authoritative_basic_attack() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let player = game.hero.instance;
@@ -149,7 +185,7 @@ fn final_tick_aim_controls_the_authoritative_ability_release() {
         .unwrap()
         .windup;
     game.step_campaign([(player, MatchCommand::Cast { ability })]);
-    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT + 0.00001 {
+    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT - 0.000001 {
         game.step_campaign([]);
         assert!(game.cast_view(0.0).unwrap().windup);
     }
@@ -191,7 +227,7 @@ fn final_tick_ground_target_controls_the_authoritative_zone() {
         ),
         (player, MatchCommand::Cast { ability }),
     ]);
-    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT + 0.00001 {
+    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT - 0.000001 {
         game.step_campaign([]);
         assert!(game.cast_view(0.0).unwrap().windup);
     }
