@@ -91,6 +91,7 @@ fn fresh_key() -> io::Result<Key> {
 }
 
 pub fn serve(config: Config) -> io::Result<()> {
+    crate::logging::init();
     let (parent, room_id) = room_context();
     let startup = room_operation(&parent, room_id.as_deref(), "room.start");
     let result = prepare_room(config, parent, room_id);
@@ -98,7 +99,7 @@ pub fn serve(config: Config) -> io::Result<()> {
         Ok(mut app) => {
             {
                 let _context = startup.context().attach();
-                bevy_log::info!(target: "campaign_telemetry", outcome = "ready", "Campaign room ready");
+                bevy_log::info!(name: "room.ready", outcome = "ready", "Campaign room ready");
             }
             let running = startup.context();
             startup.finish("ready", None);
@@ -113,7 +114,7 @@ pub fn serve(config: Config) -> io::Result<()> {
             Ok(())
         }
         Err(error) => {
-            startup.finish("failed", Some("room.start"));
+            crate::logging::finish_span!(startup, "room.start", "failed", Some("room.start"));
             Err(error)
         }
     }
@@ -212,15 +213,6 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
     let profiles = read_profiles(config.managed_room.as_deref())?;
     let mut app = App::new();
-    app.add_plugins(bevy_log::LogPlugin {
-        custom_layer: |_| {
-            let app = gotel::process::application()?;
-            Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
-                event.target() == "campaign_telemetry"
-            })))
-        },
-        ..Default::default()
-    });
     app.add_plugins((
         TimePlugin,
         ScheduleRunnerPlugin::run_loop(tick_duration / 4),
@@ -859,7 +851,12 @@ fn managed_room(
                 write.finish("committed", None);
             }
             Err(error) => {
-                write.finish("failed", Some("room.result_write"));
+                crate::logging::finish_span!(
+                    write,
+                    "room.result_write",
+                    "failed",
+                    Some("room.result_write")
+                );
                 bevy_log::warn!(%error, "Could not publish the Campaign result");
             }
         }

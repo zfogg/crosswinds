@@ -19,6 +19,7 @@ mod campaign_identity;
 mod campaign_queue;
 mod capture_file;
 mod cast_visual;
+mod core_foliage;
 mod deaths;
 mod debrief;
 #[cfg(debug_assertions)]
@@ -47,6 +48,7 @@ mod screenshots;
 mod script;
 mod settings;
 mod settings_menu;
+mod shoreline;
 mod shoulder;
 mod sound;
 mod status_visual;
@@ -94,6 +96,8 @@ struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize, scenery::MapLayer);
 
+#[path = "../../logging.rs"]
+mod logging;
 #[path = "../../play_telemetry.rs"]
 mod play_telemetry;
 #[path = "../../telemetry_config.rs"]
@@ -101,6 +105,7 @@ mod telemetry_config;
 
 fn main() -> AppExit {
     let _telemetry = telemetry_config::Telemetry::start("crosswinds-client");
+    logging::init();
     match run() {
         Ok(exit) => exit,
         Err(error) => {
@@ -190,15 +195,7 @@ fn run() -> Result<AppExit, clap::Error> {
                 ..default()
             })
             .set(renderer::plugin())
-            .set(bevy::log::LogPlugin {
-                custom_layer: |_| {
-                    let app = gotel::process::application()?;
-                    Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
-                        event.target() == "campaign_telemetry"
-                    })))
-                },
-                ..default()
-            }),
+            .disable::<bevy::log::LogPlugin>(),
         scenery::MapArt,
         storm_bridge::StormBridge,
         water::GaleWater,
@@ -271,6 +268,7 @@ fn run() -> Result<AppExit, clap::Error> {
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
+            core_foliage::animate,
             structure_markings::place_arena_healing_mark,
             reticle::update_reticle,
             sound::mix_ambience,
@@ -304,17 +302,10 @@ fn run() -> Result<AppExit, clap::Error> {
     Ok(app.run())
 }
 
-const COAST_FOG: FogFalloff = FogFalloff::Linear {
-    start: 170.0,
-    end: 390.0,
-};
+const COAST_HAZE_DENSITY: f32 = 0.00155;
+const ARENA_HAZE_DENSITY: f32 = 0.00265;
 
-const MATCH_FOG: FogFalloff = FogFalloff::Linear {
-    start: 65.0,
-    end: 190.0,
-};
-
-const HORIZON: Color = Color::srgb(0.58, 0.53, 0.67);
+const HORIZON: Color = Color::srgb(0.77, 0.70, 0.79);
 
 fn setup(
     mut commands: Commands,
@@ -327,6 +318,10 @@ fn setup(
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            far: 2_800.0,
+            ..default()
+        }),
         view_transition::ViewFrame::default(),
         scenery::storm_sky(&mut images),
         Bloom {
@@ -335,7 +330,9 @@ fn setup(
         },
         DistanceFog {
             color: HORIZON,
-            falloff: COAST_FOG,
+            falloff: FogFalloff::ExponentialSquared {
+                density: COAST_HAZE_DENSITY,
+            },
             ..default()
         },
         coast_camera(terrain),
@@ -373,6 +370,14 @@ fn setup(
         &textures,
         map_props,
     );
+    core_foliage::build(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+        terrain,
+        campaign_props,
+    );
     scenery::build_coast(
         &mut commands,
         &mut meshes,
@@ -380,6 +385,7 @@ fn setup(
         terrain,
         campaign_props,
     );
+    shoreline::build(&mut commands, &mut meshes, &mut materials, map_props);
 }
 
 fn sample_input(
@@ -890,20 +896,17 @@ fn present_camera(
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
     };
-    if screen.is_changed()
-        && let Some(mut fog) = fog
-    {
-        fog.falloff = match screen.get() {
-            Screen::Playing
-            | Screen::EscMenu
-            | Screen::LeaveConfirm
-            | Screen::MatchSettings(_)
-            | Screen::Debug(menu::DebugOrigin::Match, _)
-            | Screen::Debug(menu::DebugOrigin::Results, _)
-            | Screen::Results
-            | Screen::OnlineLoading => MATCH_FOG,
-            _ => COAST_FOG,
-        };
+    if let Some(mut fog) = fog {
+        let density =
+            if scenery::MapLayer::current(&game, *screen.get()) == scenery::MapLayer::Arena {
+                ARENA_HAZE_DENSITY
+            } else {
+                COAST_HAZE_DENSITY
+            };
+        if !matches!(fog.falloff, FogFalloff::ExponentialSquared { density: current } if current == density)
+        {
+            fog.falloff = FogFalloff::ExponentialSquared { density };
+        }
     }
     match screen.get() {
         Screen::Exiting => {}

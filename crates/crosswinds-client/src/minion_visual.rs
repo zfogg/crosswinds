@@ -5,14 +5,7 @@ use bevy::{
 use crosswinds_sim::{
     Combatant, MINION_MODEL_LIFT, MinionKind, SimEvent, Team, minion_geometry as geometry,
 };
-use gotel::{
-    opentelemetry::{
-        KeyValue,
-        logs::{LogRecord, Logger, LoggerProvider, Severity},
-        trace::TraceContextExt,
-    },
-    process::Span,
-};
+use gotel::{opentelemetry::KeyValue, process::Span};
 
 use crate::{
     Game,
@@ -296,25 +289,17 @@ fn record_asset_preparation(span: Span, duration_ms: f64, fallback_count: i64) {
             .build()
             .record(duration_ms, &[KeyValue::new("outcome", outcome)]);
     }
-    if let Some(app) = gotel::process::application() {
-        let context = span.context();
-        let span_ref = context.span();
-        let trace = span_ref.span_context();
-        let logger = app.logger_provider().logger("crosswinds");
-        let mut record = logger.create_log_record();
-        record.set_event_name(ASSET_SPAN);
-        record.set_timestamp(std::time::SystemTime::now());
-        record.set_severity_number(if fallback_count == 0 {
-            Severity::Info
-        } else {
-            Severity::Warn
-        });
-        record.set_body("Minion visual assets prepared".into());
-        record.add_attribute("outcome", outcome);
-        record.add_attribute("minion.texture_fallbacks", fallback_count);
-        record.add_attribute("duration_ms", duration_ms);
-        record.set_trace_context(trace.trace_id(), trace.span_id(), Some(trace.trace_flags()));
-        logger.emit(record);
+    let _guard = span.context().attach();
+    if fallback_count == 0 {
+        info!(
+            name: "minion.visuals.prepare", outcome,
+            minion.texture_fallbacks = fallback_count, duration_ms, "Minion visual assets prepared"
+        );
+    } else {
+        warn!(
+            name: "minion.visuals.prepare", outcome,
+            minion.texture_fallbacks = fallback_count, duration_ms, "Minion visual assets prepared"
+        );
     }
     span.finish(outcome, None);
 }

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
-    camera::Exposure,
+    camera::{Exposure, visibility::VisibilityRange},
     image::{CompressedImageFormats, ImageSampler, ImageType},
     light::{NotShadowCaster, Skybox},
     mesh::{PrimitiveTopology, VertexAttributeValues},
@@ -268,31 +268,8 @@ pub(crate) fn build_coast(
     rock.duplicate_vertices();
     rock.compute_flat_normals();
     let shard = meshes.add(rock);
-    let shale = [
-        materials.add(Color::srgb(0.37, 0.39, 0.54)),
-        materials.add(Color::srgb(0.31, 0.33, 0.47)),
-        materials.add(Color::srgb(0.43, 0.44, 0.58)),
-    ];
-    for i in 0..14 {
-        let angle = i as f32 * std::f32::consts::TAU / 14.0;
-        let distance = 1.15 * map.bounds[0].hypot(map.bounds[1]) * 0.5 + 33.0 * noise(i * 71);
-        let height = 5.0 + 14.0 * noise(i * 139);
-        shape(
-            commands,
-            parent,
-            &shard,
-            &shale[i % shale.len()],
-            Vec3::new(
-                angle.cos() * distance,
-                height * 0.24 - 5.5,
-                angle.sin() * distance,
-            ),
-            Vec3::new(3.5 + noise(i * 13) * 6.0, height, 4.0 + noise(i * 31) * 5.0),
-            Quat::from_rotation_y(angle * 2.0) * Quat::from_rotation_z(0.12 * angle.cos()),
-        );
-    }
-
-    dress_routes(commands, parent, meshes, map, &shard, &shale[0]);
+    let shale = materials.add(Color::srgb(0.37, 0.39, 0.54));
+    dress_routes(commands, parent, meshes, map, &shard, &shale);
     if let Some(&court) = map
         .lanes
         .iter()
@@ -572,6 +549,11 @@ fn dress_routes(
                 Mesh3d(meshes.add(cliff_face(a, b, width, lane * 13 + from_end))),
                 MeshMaterial3d(cliff.clone()),
                 Transform::IDENTITY,
+                VisibilityRange {
+                    start_margin: 0.0..0.0,
+                    end_margin: 175.0..235.0,
+                    use_aabb: true,
+                },
             ));
         }
         let sites = route.waypoints.iter().map(|p| Vec3::from_array(*p));
@@ -610,6 +592,11 @@ fn shape(
         Transform::from_translation(position)
             .with_scale(size)
             .with_rotation(rotation),
+        VisibilityRange {
+            start_margin: 0.0..0.0,
+            end_margin: 115.0..170.0,
+            use_aabb: false,
+        },
     ));
 }
 

@@ -171,7 +171,12 @@ impl Online {
             .into_iter()
             .flatten()
         {
-            operation.finish("failed", Some(reason));
+            crate::logging::finish_span!(
+                operation,
+                "campaign.connection_failed",
+                "failed",
+                Some(reason)
+            );
         }
     }
 
@@ -400,7 +405,7 @@ pub(super) fn exchange(
                 online.status = "Connected".into();
                 if let Some(connection) = online.connection_span.take() {
                     let _context = connection.context().attach();
-                    info!(target: "campaign_telemetry", outcome = "connected", "Campaign join confirmed");
+                    info!(name: "campaign.join_confirmed", outcome = "connected", "Campaign join confirmed");
                     connection.finish("connected", None);
                 }
                 if online.round.is_none()

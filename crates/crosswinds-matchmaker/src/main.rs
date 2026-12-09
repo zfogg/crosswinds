@@ -82,6 +82,8 @@ struct Service {
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, &'static str)>;
 
+#[path = "../../logging.rs"]
+mod logging;
 #[path = "../../telemetry_config.rs"]
 mod telemetry_config;
 
@@ -94,6 +96,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         serve => {
             let _telemetry = telemetry_config::Telemetry::start("crosswinds-matchmaker");
+            logging::init();
             serve_async(serve)
         }
     }
@@ -160,7 +163,8 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 ));
             }
             let socket = tokio::net::TcpListener::bind(bind).await?;
-            eprintln!("Campaign matchmaking listening on {}", socket.local_addr()?);
+            bevy_log::info!(name: "matchmaker.listening", "Campaign matchmaking listening");
+            bevy_log::debug!(address = %socket.local_addr()?, "Campaign matchmaking bound");
             tokio::select! {
                 result = axum::serve(socket, app).with_graceful_shutdown(shutdown_signal()) => result?,
                 result = worker(state, lock) => result?,
@@ -220,7 +224,12 @@ pub(crate) async fn db<T>(
         sqlx::Error::Io(_) => "db.io",
         _ => "db.query",
     });
-    operation.finish(if error.is_some() { "failed" } else { "ok" }, error);
+    logging::finish_span!(
+        operation,
+        "db.query_failed",
+        if error.is_some() { "failed" } else { "ok" },
+        error,
+    );
     result
 }
 
@@ -239,7 +248,12 @@ fn queue_decision(action: &'static str, outcome: &'static str, reason: Option<&'
 }
 
 fn cycle_failure(error: &'static str) {
-    Operation::start("queue.cycle_failure").finish("failed", Some(error));
+    logging::finish_span!(
+        Operation::start("queue.cycle_failure"),
+        "queue.cycle_failure",
+        "failed",
+        Some(error),
+    );
 }
 
 fn validate_regions(regions: &[Region]) -> Result<(), &'static str> {
