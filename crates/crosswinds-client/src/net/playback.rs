@@ -799,6 +799,34 @@ mod tests {
     }
 
     #[test]
+    fn replicated_release_is_presented_once_at_its_server_tick() {
+        let mut playback = Playback::new(world(120), PlayerId(0), 0.0);
+        let mut snapshot = world(126);
+        snapshot.events.push(MatchEvent {
+            tick: 124,
+            ordinal: 0,
+            effect: GameplayEvent::AbilityReleased {
+                player: PlayerId(5),
+                slot: AbilitySlot::First,
+            },
+        });
+        assert!(playback.push(snapshot.clone(), 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.0);
+        assert!(game.events.is_empty());
+        let release_time = 5.0 / f64::from(MATCH_TICK_HZ);
+        playback.present(&mut game, release_time);
+        assert!(matches!(
+            game.events.as_slice(),
+            [SimEvent::AbilityReleased(_)]
+        ));
+        snapshot.tick = 129;
+        assert!(playback.push(snapshot, release_time));
+        playback.present(&mut game, release_time);
+        assert!(game.events.is_empty(), "repeated event played twice");
+    }
+
+    #[test]
     fn remote_cast_pose_and_aim_blend_between_authoritative_snapshots() {
         use crosswinds_protocol::CastFrame;
         use crosswinds_sim::Player;
