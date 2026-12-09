@@ -426,6 +426,49 @@ async fn postgres_historical_role_backfill_replays_and_resumes_without_double_co
 }
 
 #[tokio::test]
+async fn postgres_leaving_queue_preserves_party_invite_and_wait() {
+    test_database::run(|pool| async move {
+        let party = format!("2-{}", Uuid::new_v4());
+        let first = storage::identify(&pool, Uuid::new_v4()).await?;
+        let second = storage::identify(&pool, Uuid::new_v4()).await?;
+        assert!(storage::join(&pool, first, entry(None, Some(party.clone()))).await?);
+        assert!(storage::join(&pool, second, entry(None, Some(party.clone()))).await?);
+        let original = storage::waiting(&pool).await?.pop().unwrap();
+
+        assert_eq!(
+            storage::cancel_with_wait(&pool, first).await?,
+            (true, Some(original.queued_at))
+        );
+        assert_eq!(storage::cancel_with_wait(&pool, first).await?, (true, None));
+        assert!(matches!(
+            storage::status(&pool, first).await?,
+            QueueStatus::Idle
+        ));
+        assert!(matches!(
+            storage::status(&pool, second).await?,
+            QueueStatus::Party { joined: 1 }
+        ));
+        assert!(storage::waiting(&pool).await?.is_empty());
+
+        assert!(storage::join(&pool, first, entry(None, Some(party))).await?);
+        let rejoined = storage::waiting(&pool).await?.pop().unwrap();
+        assert_eq!(rejoined.id, original.id);
+        assert_eq!(rejoined.queued_at, original.queued_at);
+
+        assert!(storage::cancel(&pool, first).await?);
+        assert!(storage::cancel(&pool, second).await?);
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tickets WHERE id=$1)")
+            .bind(original.id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(!exists);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn postgres_departing_party_member_keeps_teammates_in_queue() {
     test_database::run(|pool| async move {
         let party = format!("2-{}", Uuid::new_v4());

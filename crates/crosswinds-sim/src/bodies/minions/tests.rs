@@ -3,7 +3,7 @@ use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 use super::*;
 
 #[test]
-fn full_waves_alternate_three_melee_and_two_ranged_layouts_per_lane() {
+fn full_waves_alternate_three_warrior_and_two_ranged_layouts_per_lane() {
     let map = Terrain::gale_reach();
     let mut waves = Waves::default();
     let mut events = Vec::new();
@@ -33,7 +33,7 @@ fn full_waves_alternate_three_melee_and_two_ranged_layouts_per_lane() {
                 };
                 assert_eq!(
                     [
-                        row(MinionKind::Melee),
+                        row(MinionKind::Warrior),
                         row(MinionKind::Mage),
                         row(MinionKind::Archer)
                     ],
@@ -76,7 +76,7 @@ fn ranged_minions_fire_at_a_distance_and_back_away_from_close_targets() {
 
 #[test]
 fn opposing_waves_fight_in_separate_front_and_back_rows() {
-    let arena = include_str!("../../testdata/combat_arena.ron")
+    let arena = include_str!("../../../testdata/combat_arena.ron")
         .replace("minions_per_wave: 1", "minions_per_wave: 6")
         .replace("minion_health: 90.0", "minion_health: 900.0");
     let map = &Terrain::from_ron(&arena).unwrap();
@@ -108,7 +108,7 @@ fn opposing_waves_fight_in_separate_front_and_back_rows() {
                 && let Some(unit) = mid.iter().find(|unit| unit.id == id)
             {
                 let team = usize::from(unit.team == Team::Gale);
-                let ranged = unit.kind != MinionKind::Melee;
+                let ranged = unit.kind != MinionKind::Warrior;
                 saw_strikes[team][usize::from(ranged)] = true;
                 if ranged {
                     assert!(unit.position.distance(position) >= RANGED_RETREAT_DISTANCE - 0.2);
@@ -118,43 +118,43 @@ fn opposing_waves_fight_in_separate_front_and_back_rows() {
     }
     assert_eq!(saw_strikes, [[true; 2]; 2]);
     for team in [Team::Tide, Team::Gale] {
-        let melee_front = waves
+        let warrior_front = waves
             .units
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind == MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind == MinionKind::Warrior)
             .map(|unit| unit.position.x.abs())
             .fold(f32::INFINITY, f32::min);
         for ranged in waves
             .units
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind != MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.team == team && unit.kind != MinionKind::Warrior)
         {
-            assert!(ranged.position.x.abs() > melee_front + 1.5, "{ranged:?}");
+            assert!(ranged.position.x.abs() > warrior_front + 1.5, "{ranged:?}");
         }
     }
 }
 
 #[test]
-fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
+fn gale_reach_warrior_bodies_stay_separate_through_the_first_stormway_fight() {
     let mut game = MatchState::new(HeroId::Sable);
     game.enemy.health = 0.0;
     game.enemy.respawn_at = Some(f32::INFINITY);
-    let mut melee_ids = std::collections::HashSet::new();
+    let mut warrior_ids = std::collections::HashSet::new();
     let mut hits = [0; 2];
     for tick in 0..MATCH_TICK_HZ * 113 {
         game.step([]);
-        let melee: Vec<_> = game
+        let warrior: Vec<_> = game
             .minions()
             .iter()
-            .filter(|unit| unit.lane == 1 && unit.kind == MinionKind::Melee)
+            .filter(|unit| unit.lane == 1 && unit.kind == MinionKind::Warrior)
             .collect();
-        melee_ids.extend(melee.iter().map(|unit| unit.id));
-        for (i, unit) in melee.iter().enumerate() {
+        warrior_ids.extend(warrior.iter().map(|unit| unit.id));
+        for (i, unit) in warrior.iter().enumerate() {
             let body = unit.collision_footprint().unwrap();
-            for other in &melee[i + 1..] {
+            for other in &warrior[i + 1..] {
                 assert!(
                     !body.overlaps(other.collision_footprint().unwrap()),
-                    "Stormway melee minions {} and {} intersected at tick {tick}",
+                    "Stormway warrior minions {} and {} intersected at tick {tick}",
                     unit.id,
                     other.id,
                 );
@@ -164,8 +164,8 @@ fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
             if let SimEvent::Damage(hit) = event
                 && let Combatant::Minion { id: source, team } = hit.source
                 && let Combatant::Minion { id: target, .. } = hit.target
-                && melee_ids.contains(&source)
-                && melee_ids.contains(&target)
+                && warrior_ids.contains(&source)
+                && warrior_ids.contains(&target)
             {
                 hits[usize::from(team == Team::Gale)] += 1;
             }
@@ -173,7 +173,7 @@ fn gale_reach_melee_bodies_stay_separate_through_the_first_stormway_fight() {
     }
     assert!(
         hits.into_iter().all(|hits| hits >= 3),
-        "melee hits by team: {hits:?}"
+        "warrior hits by team: {hits:?}"
     );
 }
 
@@ -515,6 +515,164 @@ fn hero_hits_draw_aggro_only_past_the_front_minion_from_either_base() {
                     unit.lane
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn crossing_the_foe_front_and_hitting_the_hero_reforms_the_defending_wave() {
+    use crate::{MatchCommand, presentation::MinionView};
+
+    let map = test_arena();
+    let mut game = MatchState::on_map(HeroId::Sable, map);
+    // Keep both heroes under manual control while using the normal match tick and attack path.
+    game.other_heroes.push(HeroState::at_spawn(
+        HeroInstanceId(2),
+        HeroId::Sable,
+        Team::Tide,
+        map,
+    ));
+    game.towers.clear();
+    game.waves.until_next = 30.0;
+    game.hero.position = Vec3::new(-0.45, 1.0, -1.75);
+    game.enemy.position = Vec3::new(2.1, 1.0, -0.75);
+    let attacker = game.hero.combatant();
+    let defender = game.enemy.combatant();
+    let formation = [
+        (Team::Tide, MinionKind::Warrior, -2.2, 0.0),
+        (Team::Gale, MinionKind::Warrior, 0.0, -0.4),
+        (Team::Gale, MinionKind::Warrior, 0.0, 0.78),
+        (Team::Gale, MinionKind::Warrior, 0.18, 1.96),
+        (Team::Gale, MinionKind::Mage, 3.0, -2.1),
+        (Team::Gale, MinionKind::Archer, 6.3, -0.8),
+        (Team::Gale, MinionKind::Mage, 7.4, -2.7),
+    ];
+    for (id, (team, kind, x, z)) in formation.into_iter().enumerate() {
+        let position = Vec3::new(x, MINION_RADIUS, z);
+        let mut unit = Minion::replica(MinionView {
+            id: id as u32,
+            team,
+            kind,
+            position,
+            previous: position,
+            facing: if team == Team::Tide {
+                Vec3::X
+            } else {
+                Vec3::NEG_X
+            },
+            health: 900.0,
+            pose: 0.0,
+            slowed: false,
+        });
+        unit.lane = 1;
+        unit.waypoint = 1;
+        unit.replica_pose = None;
+        game.waves.units.push(unit);
+    }
+    let foe_boundary = |game: &MatchState| {
+        game.waves
+            .wave_boundary(map, &game.waves.units[1], Team::Tide)
+            .unwrap()
+    };
+    assert!(!foe_boundary(&game).is_on_foe_side(game.hero.position.xz()));
+    for _ in 0..10 {
+        assert!(game.apply_command(MatchCommand::Move {
+            direction: Vec3::X.to_array()
+        }));
+    }
+    assert!(foe_boundary(&game).is_on_foe_side(game.hero.position.xz()));
+    assert!(
+        game.minions()
+            .iter()
+            .all(|unit| unit.focused_hero().is_none())
+    );
+
+    let aim = MatchCommand::AimAt {
+        point: game.enemy.position.to_array(),
+    };
+    game.step([aim, MatchCommand::BasicAttack]);
+    let mut struck_hero = false;
+    let mut formation_at_hit = [Vec3::ZERO; 7];
+    for _ in 0..60 {
+        game.step([]);
+        if game.events.iter().any(|event| {
+            matches!(event, SimEvent::Damage(hit) if hit.source == attacker && hit.target == defender)
+        }) {
+            struck_hero = true;
+            for unit in game.minions() {
+                formation_at_hit[unit.id() as usize] = unit.position;
+                assert_eq!(
+                    unit.focused_hero(),
+                    (unit.team == Team::Gale).then_some(Team::Tide),
+                    "defending unit {} ({:?}) did not react",
+                    unit.id(),
+                    unit.kind,
+                );
+            }
+            break;
+        }
+    }
+    assert!(
+        struck_hero,
+        "the player's basic attack must damage the defender"
+    );
+    for unit in &game.minions()[1..] {
+        let reach = unit.kind.reach() - MINION_RADIUS + game.hero.hurtbox().radius;
+        assert_eq!(
+            unit.position.distance(game.hero.position) <= reach,
+            unit.id() == 4,
+            "unit {} started at the wrong range for this scenario",
+            unit.id(),
+        );
+    }
+    let mut first_hit = [None; 7];
+    for tick in 0..150 {
+        game.step([]);
+        let minions = game.minions();
+        for (index, unit) in minions.iter().enumerate() {
+            for neighbor in &minions[index + 1..] {
+                assert!(
+                    !unit
+                        .collision_footprint()
+                        .unwrap()
+                        .overlaps(neighbor.collision_footprint().unwrap()),
+                    "units {} and {} overlap at tick {tick}",
+                    unit.id(),
+                    neighbor.id(),
+                );
+            }
+        }
+        for event in &game.events {
+            if let SimEvent::Damage(hit) = event
+                && hit.target == attacker
+                && let Combatant::Minion {
+                    id,
+                    team: Team::Gale,
+                } = hit.source
+            {
+                let position = game.minion(id).unwrap().position;
+                first_hit[id as usize].get_or_insert((tick, position));
+            }
+        }
+    }
+    let (prompt, mage_position) = first_hit[4].expect("the in-range Mage fires");
+    assert!(prompt < 30, "the in-range Mage took {prompt} ticks to fire");
+    assert!(mage_position.distance(formation_at_hit[4]) < 0.12);
+    for id in 1..=6 {
+        assert!(
+            first_hit[id].is_some(),
+            "defender {id} never hit the intruding hero"
+        );
+        if id != 4 {
+            let (tick, position) = first_hit[id].unwrap();
+            assert!(
+                tick > prompt,
+                "defender {id} hit before the stationary Mage"
+            );
+            assert!(
+                position.distance(formation_at_hit[id]) > 0.25,
+                "defender {id} did not leave its starting formation to attack",
+            );
         }
     }
 }
@@ -926,7 +1084,7 @@ fn defending_minions_hold_briefly_when_an_aggressor_breaks_sight() {
 
 #[test]
 fn defending_minions_do_not_aggro_across_an_open_gap() {
-    let arena = include_str!("../../testdata/combat_arena.ron").replace(
+    let arena = include_str!("../../../testdata/combat_arena.ron").replace(
         "(start: (-21.0, 0.0, 0.0), end: (21.0, 0.0, 0.0), width: 20.0, thickness: 1.0)",
         "(start: (-21.0, 0.0, 0.0), end: (-1.0, 0.0, 0.0), width: 20.0, thickness: 1.0),
          (start: (1.0, 0.0, 0.0), end: (21.0, 0.0, 0.0), width: 20.0, thickness: 1.0)",

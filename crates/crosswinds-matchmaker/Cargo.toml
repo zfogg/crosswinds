@@ -5,8 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-gotel = { workspace = true, features = ["http-axum", "db-sqlx-09"] }
+gotel = { workspace = true, features = ["http-axum", "db-sqlx-09", "tracing"] }
 axum = "0.8.9"
+bevy_app.workspace = true
+bevy_log = "0.20.1"
 blake3 = "1.8.9"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }

@@ -5,10 +5,11 @@ use parry3d::{
     shape::{Ball, Cuboid, Shape},
 };
 
+use super::collision::{GroundedBody, SweepHit};
+
 use crate::{
     CombatBody, Combatant, HERO_CAPSULE_RADIUS, HeroId, HeroInstanceId, HeroState, MINION_RADIUS,
-    MatchState, Minion, Terrain, Tower,
-    collision::{GroundedBody, SweepHit},
+    MatchState, Terrain,
     terrain::{CoreSite, TerrainBox},
 };
 
@@ -26,22 +27,9 @@ pub trait BodyPushable: HorizontalCollider {
 /// Fixed geometry that blocks motion and never receives a push.
 pub trait BodyUnpushable {}
 
-impl BodyPushable for HeroState {
-    fn push_transfer(&self) -> f32 {
-        0.32
-    }
-}
-
-impl BodyPushable for Minion {
-    fn push_transfer(&self) -> f32 {
-        0.65
-    }
-}
-
 impl BodyUnpushable for Terrain {}
 impl BodyUnpushable for TerrainBox {}
 impl BodyUnpushable for CoreSite {}
-impl BodyUnpushable for Tower {}
 
 fn fixed_footprint(
     body: &(impl BodyUnpushable + HorizontalCollider),
@@ -352,7 +340,7 @@ fn sweep_discs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MATCH_TICK_SECONDS, MatchCommand, Team, test_arena};
+    use crate::{MATCH_TICK_SECONDS, MatchCommand, Minion, Team, test_arena};
 
     fn near_contact(a: CollisionFootprint, b: CollisionFootprint) {
         let gap = a
@@ -585,27 +573,6 @@ mod tests {
             }
         }
         assert!(game.waves.units.len() >= map.lanes.len() * 2);
-    }
-}
-
-impl HorizontalCollider for HeroState {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::hero(self.definition.id, self.position, self.facing))
-    }
-}
-
-impl HorizontalCollider for Minion {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::minion(self.position))
-    }
-}
-
-impl HorizontalCollider for Tower {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::tower(self.position))
     }
 }
 

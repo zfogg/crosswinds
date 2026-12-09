@@ -5,7 +5,7 @@ use crosswinds_protocol::{
     ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
-    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Terrain,
+    HeroId, MatchCommand, MatchOutcome, MatchState, Player, SimEvent, Terrain,
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
@@ -189,7 +189,7 @@ impl LiveRound {
                     Action::Cast(slot) | Action::RankUp(slot) => slot,
                 };
                 if let Some(ability) = hero
-                    .definition
+                    .definition()
                     .abilities
                     .get(slot.index())
                     .map(|ability| ability.id)
@@ -211,7 +211,7 @@ impl LiveRound {
         });
         let mut effects = Vec::new();
         for event in &self.sim.events {
-            play_telemetry::objective(event, self.sim.time, || self.trace_parent.clone());
+            play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick

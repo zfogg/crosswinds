@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import bpy
+import bmesh
 from mathutils import Vector
 
 
@@ -12,6 +13,8 @@ HERE = Path(__file__).resolve().parent
 UP = Vector((0, 1, 0))
 X = Vector((1, 0, 0))
 Z = Vector((0, 0, 1))
+CURVE_SIDES = 32
+STEPS_PER_RING = 4
 
 STYLE = {
     "Brann": ((0.037, 0.145, 0.17), (0.56, 0.29, 0.077), (0.19, 0.83, 0.73)),
@@ -24,6 +27,32 @@ def blender(point):
     return (point[0], -point[2], point[1])
 
 
+def curved_profile(rings):
+    """Round the profile through its control rings without overshooting their radii."""
+    slopes = [
+        tuple((end[axis] - start[axis]) / (end[0] - start[0]) for axis in (1, 2))
+        for start, end in zip(rings, rings[1:])
+    ]
+    tangents = [slopes[0]]
+    for before, after in zip(slopes, slopes[1:]):
+        tangents.append(
+            tuple(2 * a * b / (a + b) if a * b > 0 else 0.0 for a, b in zip(before, after))
+        )
+    tangents.append(slopes[-1])
+
+    for ring, (start, end) in enumerate(zip(rings, rings[1:])):
+        height = end[0] - start[0]
+        for step in range(STEPS_PER_RING):
+            t = step / STEPS_PER_RING
+            blend = t * t * (3 - 2 * t)
+            radii = tuple(
+                (1 - blend) * a + blend * b + height * t * (1 - t) * ((1 - t) * da - t * db)
+                for a, b, da, db in zip(start[1:], end[1:], tangents[ring], tangents[ring + 1])
+            )
+            yield (start[0] + height * t, *radii)
+    yield rings[-1]
+
+
 class Part:
     def __init__(self, name, pivot):
         self.name = name
@@ -31,30 +60,58 @@ class Part:
         self.vertices = []
         self.faces = []
         self.surfaces = []
+        self.smooth_faces = []
 
-    def surface(self, points, faces, material):
+    def surface(self, points, faces, material, *, smooth_faces=0, bevel=0.0):
+        if bevel:
+            mesh = bmesh.new()
+            for point in points:
+                mesh.verts.new(point)
+            mesh.verts.ensure_lookup_table()
+            for face in faces:
+                mesh.faces.new([mesh.verts[i] for i in face])
+            bmesh.ops.bevel(
+                mesh,
+                geom=list(mesh.edges),
+                offset=bevel,
+                segments=3,
+                affect="EDGES",
+                clamp_overlap=True,
+            )
+            bmesh.ops.recalc_face_normals(mesh, faces=list(mesh.faces))
+            mesh.verts.index_update()
+            points = [vertex.co.copy() for vertex in mesh.verts]
+            faces = [tuple(vertex.index for vertex in face.verts) for face in mesh.faces]
+            mesh.free()
         offset = len(self.vertices)
         self.vertices.extend(map(blender, points))
         self.faces.extend(tuple(i + offset for i in face) for face in faces)
         self.surfaces.extend([material] * len(faces))
+        self.smooth_faces.extend([True] * smooth_faces + [False] * (len(faces) - smooth_faces))
 
-    def loft(self, center, rings, material, sides=10, twist=0.0):
+    def loft(self, center, rings, material, *, sides=CURVE_SIDES, twist=0.0, faceted=False):
         """Connect elliptical cross-sections in the game's Y-up coordinates."""
+        if not faceted and len(rings) > 2:
+            rings = list(curved_profile(rings))
         cx, cy, cz = center
         points = [
             (cx + x * math.cos(angle), cy + height, cz + z * math.sin(angle))
             for height, x, z in rings
             for angle in (i * math.tau / sides + twist for i in range(sides))
         ]
-        faces = [tuple(range(sides))]
+        faces = []
         for ring in range(len(rings) - 1):
             base = ring * sides
             for i in range(sides):
                 other = (i + 1) % sides
                 faces.append((base + i, base + sides + i, base + sides + other, base + other))
         top = (len(rings) - 1) * sides
-        faces.append(tuple(reversed(range(top, top + sides))))
-        self.surface(points, faces, material)
+        self.surface(
+            points,
+            [*faces, tuple(range(sides)), tuple(reversed(range(top, top + sides)))],
+            material,
+            smooth_faces=0 if faceted else len(faces),
+        )
 
     def box(self, center, size, material, axes=(X, UP, Z)):
         center = Vector(center)
@@ -72,6 +129,7 @@ class Part:
             ],
             [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5)],
             material,
+            bevel=min(size) * 0.18,
         )
 
     def rod(self, a, b, width, material, depth=None):
@@ -93,8 +151,11 @@ class Part:
         for name in dict.fromkeys(self.surfaces):
             slots[name] = len(mesh.materials)
             mesh.materials.append(materials[name])
-        for polygon, name in zip(mesh.polygons, self.surfaces, strict=True):
+        for polygon, name, smooth in zip(
+            mesh.polygons, self.surfaces, self.smooth_faces, strict=True
+        ):
             polygon.material_index = slots[name]
+            polygon.use_smooth = smooth
         mesh.update()
         obj = bpy.data.objects.new(self.name, mesh)
         bpy.context.scene.collection.objects.link(obj)
@@ -158,7 +219,6 @@ def torso(hero, width, head, depth):
             (0.218, 0.07, 0.06),
         ],
         "steel" if hero == "Brann" else "seam",
-        sides=12,
         twist=math.pi / 12,
     )
     body.box((0, head + 0.008, -0.183), (0.25, 0.093, 0.036), "shadow")
@@ -185,7 +245,6 @@ def torso(hero, width, head, depth):
             (0, head, 0.02),
             [(0.06, 0.19, 0.17), (0.15, 0.168, 0.163), (0.225, 0.078, 0.108)],
             "fabric",
-            sides=8,
         )
         body.rod((-w * 0.69, 0.15, d * 0.85), (w * 0.63, 0.55, d * 0.80), 0.08, "leather", 0.028)
         body.rod((0.16, 0.16, d * 0.75), (0.02, 0.60, d * 0.99), 0.133, "leather")
@@ -198,7 +257,6 @@ def torso(hero, width, head, depth):
             (0, head, 0.012),
             [(0.105, 0.184, 0.157), (0.134, 0.19, 0.162), (0.168, 0.168, 0.145)],
             "trim",
-            sides=12,
         )
         for side in (-1, 1):
             body.rod((side * 0.08, 0.60, 0.05), (side * 0.24, 0.81, 0.105), 0.089, "trim", 0.031)
@@ -207,6 +265,7 @@ def torso(hero, width, head, depth):
             [(-0.148, 0.019, 0.019), (0, 0.098, 0.05), (0.141, 0.018, 0.025)],
             "rune",
             sides=6,
+            faceted=True,
         )
     return body
 
@@ -233,7 +292,6 @@ def leg(side, width):
         (0, 0, -0.037),
         [(-0.56, t * 0.74, t), (-0.49, t, t), (-0.31, t * 0.98, t * 0.94), (-0.25, t * 0.73, t)],
         "trim",
-        sides=8,
     )
     return part
 
@@ -250,7 +308,6 @@ def arm(hero, side, width):
             (0.126, plate * 0.55, 0.09),
         ],
         "trim",
-        sides=8,
     )
     part.loft(
         (side * 0.065, -0.27, -0.02),
@@ -302,17 +359,17 @@ def weapon(part, hero):
             (x, -0.49, z - 0.25),
             [(-0.102, 0.032, 0.044), (0, 0.082, 0.076), (0.097, 0.025, 0.03)],
             "steel",
-            sides=8,
         )
     else:
         part.rod((x, -1.32, z), (x, 0.82, z), 0.066, "steel")
         for y in (-1.19, -0.65, -0.28, 0.52, 0.69):
-            part.loft((x, y, z), [(-0.037, 0.049, 0.049), (0.037, 0.049, 0.049)], "trim", sides=8)
+            part.loft((x, y, z), [(-0.037, 0.049, 0.049), (0.037, 0.049, 0.049)], "trim")
         part.loft(
             (x, 0.92, z),
             [(-0.21, 0.018, 0.018), (0.014, 0.127, 0.103), (0.244, 0.012, 0.011)],
             "rune",
             sides=7,
+            faceted=True,
         )
         for side in (-1, 1):
             elbow = (x + side * 0.21, 0.89, z)
@@ -334,7 +391,7 @@ def mantle(hero, side, width, depth):
     back = [(x, y, z + 0.034) for x, y, z in front]
     faces = [(0, 1, 2, 3, 4), (9, 8, 7, 6, 5)]
     faces.extend((i, i + 5, (i + 1) % 5 + 5, (i + 1) % 5) for i in range(5))
-    part.surface(front + back, faces, "fabric")
+    part.surface(front + back, faces, "fabric", bevel=0.008)
     part.rod((seam, -0.07, 0.043), (seam, -length * 0.68, 0.16), 0.027, "trim", 0.014)
     part.rod(
         (seam, -length * 0.68, 0.16),

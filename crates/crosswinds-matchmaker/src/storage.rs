@@ -321,10 +321,17 @@ pub async fn cancel_with_wait(pool: &PgPool, player: Uuid) -> sqlx::Result<(bool
             queued_at
         }
         Some((ticket, None, _, queued_at)) => {
-            sqlx::query("DELETE FROM tickets WHERE id=$1")
-                .bind(ticket)
+            sqlx::query("DELETE FROM queue_players WHERE player_id=$1")
+                .bind(player)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query(
+                "DELETE FROM tickets t WHERE t.id=$1
+                 AND NOT EXISTS (SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id)",
+            )
+            .bind(ticket)
+            .execute(&mut *tx)
+            .await?;
             queued_at
         }
         Some(_) => return Ok((false, None)),

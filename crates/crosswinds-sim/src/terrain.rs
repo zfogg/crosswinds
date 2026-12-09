@@ -6,17 +6,19 @@ use std::{
 
 use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
-    collision::{GroundedBody, SweepHit, TerrainQueries},
-    decks::DeckSpec,
     modes::arena::{
         ArenaSite,
         cover::{COVER_COUNT, CoverClock},
     },
+    physics::{
+        cast,
+        collision::{GroundedBody, SweepHit, TerrainQueries},
+        decks::DeckSpec,
+    },
 };
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use parry3d::{
-    math::{Pose, Vector},
-    query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
+    math::Vector,
     shape::{Ball, Capsule, Cuboid, Shape},
 };
 use serde::Deserialize;
@@ -131,7 +133,7 @@ impl Terrain {
         self.queries().wall_overlaps_cover(footprint)
     }
 
-    pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
+    pub fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
         if self.arena.is_some() {
             return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
                 .then(|| point.with_y(0.0));
@@ -481,10 +483,10 @@ impl Terrain {
         slide: bool,
         bridge_open: bool,
         body: GroundedBody,
-        interaction: crate::locomotion::BodyInteraction,
+        interaction: crate::physics::locomotion::BodyInteraction,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
-        use crate::locomotion::BodyInteraction;
+        use crate::physics::locomotion::BodyInteraction;
 
         if interaction == BodyInteraction::PassThrough {
             let end = self.solve_grounded(
@@ -725,38 +727,6 @@ impl Terrain {
             })
             .max_by(f32::total_cmp)
     }
-}
-
-pub(crate) fn cast_fraction(
-    from: Vec3,
-    delta: Vec3,
-    shape: &dyn Shape,
-    target: Vec3,
-    target_shape: &dyn Shape,
-) -> Option<f32> {
-    cast(from, delta, shape, target, target_shape).map(|hit| hit.time_of_impact)
-}
-
-fn cast(
-    from: Vec3,
-    delta: Vec3,
-    shape: &dyn Shape,
-    target: Vec3,
-    target_shape: &dyn Shape,
-) -> Option<ShapeCastHit> {
-    cast_shapes(
-        &Pose::from_translation(Vector::from_array(from.to_array())),
-        Vector::from_array(delta.to_array()),
-        shape,
-        &Pose::from_translation(Vector::from_array(target.to_array())),
-        Vector::ZERO,
-        target_shape,
-        ShapeCastOptions {
-            max_time_of_impact: 1.0,
-            ..Default::default()
-        },
-    )
-    .expect("Gale Reach uses supported convex shapes")
 }
 
 #[cfg(test)]

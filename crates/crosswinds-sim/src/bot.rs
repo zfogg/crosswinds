@@ -3,11 +3,12 @@ use std::f32::consts::FRAC_PI_4;
 use glam::{Quat, Vec3};
 
 use crate::{
-    AbilityId, AnchorState, CORE_RADIUS, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState,
-    MINION_MODEL_LIFT, Minion, TOWER_RADIUS, Team, TeamRole, Terrain, Tower, TowerLine,
+    AbilityId, AnchorState, CORE_RADIUS, Foe, Friend, HERO_CAPSULE_RADIUS, HeroInstanceId,
+    HeroState, HorizontalCollider, MINION_MODEL_LIFT, Minion, Player, TOWER_RADIUS, Team, TeamRole,
+    Terrain, Tower, TowerLine,
     modes::arena::BargeStatus,
     navigation::Navigator,
-    projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
+    physics::projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
 
 #[derive(Default, Debug)]
@@ -17,6 +18,7 @@ pub(crate) struct Bot {
     next_decision: f32,
     player_sample: Option<(HeroInstanceId, f32, Vec3)>,
     navigation: Navigator,
+    bypass: Option<(Vec3, Vec3)>,
 }
 
 pub(crate) enum Order {
@@ -55,6 +57,7 @@ impl Bot {
             .filter(|(id, _, _)| *id == player.instance);
         let dt = previous.map_or(0.0, |(_, at, _)| time - at);
         if bot.health <= 0.0 || time < 4.0 {
+            self.bypass = None;
             return Order::Wait;
         }
         let health = bot.health / bot.definition.health;
@@ -70,10 +73,7 @@ impl Bot {
             } else {
                 core_approach(map, bot.team, FRAC_PI_4)
             };
-            return Order::Move(
-                self.navigation
-                    .heading(map, bot.position, home, anchor.is_open()),
-            );
+            return self.walk_toward(map, anchor, bot, minions, home);
         }
         if map.arena_site().is_some() {
             return self.arena_order(time, map, [bot, player], minions, barge);
@@ -89,12 +89,7 @@ impl Bot {
         );
         let player_distance = bot.position.distance(player.position);
         if contest && bot.position.distance(shrine) > map.anchor().radius * 0.8 {
-            return Order::Move(self.navigation.heading(
-                map,
-                bot.position,
-                shrine,
-                anchor.is_open(),
-            ));
+            return self.walk_toward(map, anchor, bot, minions, shrine);
         }
 
         let bridge =
@@ -110,17 +105,16 @@ impl Bot {
         };
         let secure_anchor = !self.opening_finished
             && matches!(anchor, AnchorState::Ready | AnchorState::Capturing { .. });
-        let mut farm_targets = 0;
         let farm = minions
             .iter()
             .filter(|unit| {
                 !secure_anchor
-                    && unit.team != bot.team
+                    && unit.is_foe_of(bot.team())
                     && unit.health > 0.0
-                    && bot.position.distance_squared(unit.position) <= 13.0_f32.powi(2)
-                    && visible(unit.position)
+                    && bot.position.distance_squared(unit.position)
+                        <= (bot.definition.attack_range - 1.0).powi(2)
+                    && visible(unit.position + Vec3::Y * MINION_MODEL_LIFT)
             })
-            .inspect(|_| farm_targets += 1)
             .min_by(|a, b| {
                 bot.position
                     .distance_squared(a.position)
@@ -132,7 +126,7 @@ impl Bot {
             .iter()
             .zip(&map.towers)
             .filter_map(|(tower, site)| {
-                if tower.team != defending_team || tower.health <= 0.0 {
+                if tower.is_foe_of(defending_team) || tower.health <= 0.0 {
                     return None;
                 }
                 let priority = match tower.line {
@@ -175,18 +169,25 @@ impl Bot {
         .then(|| {
             let delta = previous.map_or(Vec3::ZERO, |(_, _, last)| player.position - last);
             (player.position, tracked_velocity(delta, dt))
-        })
-        .or(siege_target);
-        let advancing_through_wave = target.is_none() && farm_targets >= 4;
-        let target = target.or_else(|| {
-            farm.map(|unit| {
-                let delta = unit.position - unit.previous_position();
-                (unit.position, tracked_velocity(delta, dt))
-            })
         });
+        let farm_target = farm.map(|unit| {
+            let delta = unit.position - unit.previous_position();
+            (
+                unit.position + Vec3::Y * MINION_MODEL_LIFT,
+                tracked_velocity(delta, dt),
+            )
+        });
+        // Clear nearby minions before committing shots to a structure behind the wave.
+        let siege_target = siege_target.filter(|_| {
+            farm_target
+                .is_none_or(|(point, _)| bot.position.distance_squared(point) > 9.0_f32.powi(2))
+        });
+        let target = target.or(siege_target);
+        let farming = target.is_none() && farm_target.is_some();
+        let target = target.or(farm_target);
         if let Some((point, velocity)) = target {
             if time >= self.next_decision && bot.attack_cooldown <= 0.0 {
-                self.next_decision = time + 1.25;
+                self.next_decision = time + if farming { 0.6 } else { 1.25 };
                 let lead = intercept(
                     bot.position,
                     point,
@@ -204,11 +205,7 @@ impl Bot {
                 };
                 return Order::Shoot(aim - bot.position);
             }
-            // A full wave can take longer to clear than the interval between waves.
-            // Keep moving toward the siege objective between shots at minions.
-            if !advancing_through_wave || bot.pending_attack.is_some() {
-                return Order::Wait;
-            }
+            return Order::Wait;
         }
         let destination = if secure_anchor {
             shrine
@@ -217,10 +214,63 @@ impl Bot {
         } else {
             siege + Vec3::Y * (1.0 - ground_height)
         };
-        Order::Move(
-            self.navigation
-                .heading(map, bot.position, destination, anchor.is_open()),
-        )
+        self.walk_toward(map, anchor, bot, minions, destination)
+    }
+
+    fn walk_toward(
+        &mut self,
+        map: &Terrain,
+        anchor: AnchorState,
+        hero: &HeroState,
+        minions: &[Minion],
+        destination: Vec3,
+    ) -> Order {
+        let bridge = anchor.is_open();
+        let heading = self
+            .navigation
+            .heading(map, hero.position, destination, bridge);
+        if map.arena_site().is_some() {
+            return Order::Move(heading);
+        }
+        if let Some((goal, point)) = self.bypass.take()
+            && goal == destination
+            && hero.position.distance_squared(point) > 0.3_f32.powi(2)
+        {
+            let offset = point - hero.position;
+            if map
+                .move_capsule(hero.position, offset, false, bridge)
+                .distance_squared(point)
+                <= 0.15_f32.powi(2)
+            {
+                self.bypass = Some((goal, point));
+                return Order::Move(offset);
+            }
+        }
+        let Some(direction) = heading.with_y(0.0).try_normalize() else {
+            return Order::Wait;
+        };
+        let body = hero.collision_footprint().expect("living bot");
+        let nearby = || {
+            minions
+                .iter()
+                .filter(|unit| unit.position.distance_squared(hero.position) <= 3.0_f32.powi(2))
+                .filter_map(HorizontalCollider::collision_footprint)
+        };
+        let can_pass = |step: Vec3| nearby().all(|other| body.sweep(step, other).is_none());
+        let probe: f32 = 1.35;
+        if can_pass(direction * probe.min(heading.length())) {
+            return Order::Move(heading);
+        }
+        // Leave the marching column when a body blocks the route ahead.
+        for angle in [FRAC_PI_4, -FRAC_PI_4, 2.0 * FRAC_PI_4, -2.0 * FRAC_PI_4] {
+            let step = Quat::from_rotation_y(angle) * direction * 2.0;
+            let end = map.move_capsule(hero.position, step, false, bridge);
+            if can_pass(step) && end.distance_squared(hero.position + step) <= 0.15_f32.powi(2) {
+                self.bypass = Some((destination, end));
+                return Order::Move(step);
+            }
+        }
+        Order::Move(heading)
     }
 
     fn arena_order(
@@ -237,7 +287,7 @@ impl Bot {
         let forward = (away_gate - home_gate).normalize();
         let defense = minions
             .iter()
-            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.is_foe_of(bot.team()) && unit.health > 0.0)
             .filter(|unit| unit.position.distance_squared(home_gate) < 10.0_f32.powi(2))
             .min_by(|a, b| {
                 a.position
@@ -267,7 +317,7 @@ impl Bot {
         };
         let wave_target = minions
             .iter()
-            .filter(|unit| unit.team != bot.team && unit.health > 0.0)
+            .filter(|unit| unit.is_foe_of(bot.team()) && unit.health > 0.0)
             .filter(|unit| visible(unit.position + Vec3::Y * MINION_MODEL_LIFT))
             .min_by(|a, b| a.health.total_cmp(&b.health));
         let target = defense
@@ -303,7 +353,9 @@ impl Bot {
         let escort = minions
             .iter()
             .filter(|unit| {
-                unit.health > 0.0 && unit.team == bot.team && unit.position.dot(forward) > -2.0
+                unit.health > 0.0
+                    && unit.is_friend_of(bot.team())
+                    && unit.position.dot(forward) > -2.0
             })
             .max_by(|a, b| a.position.dot(forward).total_cmp(&b.position.dot(forward)));
         let destination = if let Some(threat) = defense {

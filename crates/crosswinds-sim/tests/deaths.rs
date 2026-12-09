@@ -1,7 +1,7 @@
 mod common;
 
 use crosswinds_sim::{
-    Combatant, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchState, SimEvent, Team,
+    Combatant, HERO_RESPAWN_SECONDS, HeroId, MatchCommand, MatchState, Player, SimEvent, Team,
 };
 use glam::Vec3;
 

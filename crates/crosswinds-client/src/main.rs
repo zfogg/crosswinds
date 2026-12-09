@@ -6,7 +6,7 @@ use bevy::{
 };
 use crosswinds_sim::{
     AbilityId, HERO_RESPAWN_SECONDS, HeroId, MATCH_TICK_HZ, MatchCommand, MatchOutcome, MatchState,
-    SimEvent, Team, Terrain,
+    Player, SimEvent, Team, Terrain,
 };
 
 mod action_recording;
@@ -19,6 +19,7 @@ mod campaign_identity;
 mod campaign_queue;
 mod capture_file;
 mod cast_visual;
+mod core_foliage;
 mod deaths;
 mod debrief;
 #[cfg(debug_assertions)]
@@ -47,10 +48,12 @@ mod screenshots;
 mod script;
 mod settings;
 mod settings_menu;
+mod shoreline;
 mod shoulder;
 mod sound;
 mod status_visual;
 mod storm_bridge;
+mod structure_markings;
 mod team_hud;
 mod ui;
 mod ui_style;
@@ -93,6 +96,8 @@ struct MatchHud;
 #[derive(Component)]
 struct TowerVisual(usize, scenery::MapLayer);
 
+#[path = "../../logging.rs"]
+mod logging;
 #[path = "../../play_telemetry.rs"]
 mod play_telemetry;
 #[path = "../../telemetry_config.rs"]
@@ -100,6 +105,7 @@ mod telemetry_config;
 
 fn main() -> AppExit {
     let _telemetry = telemetry_config::Telemetry::start("crosswinds-client");
+    logging::init();
     match run() {
         Ok(exit) => exit,
         Err(error) => {
@@ -189,15 +195,7 @@ fn run() -> Result<AppExit, clap::Error> {
                 ..default()
             })
             .set(renderer::plugin())
-            .set(bevy::log::LogPlugin {
-                custom_layer: |_| {
-                    let app = gotel::process::application()?;
-                    Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
-                        event.target() == "campaign_telemetry"
-                    })))
-                },
-                ..default()
-            }),
+            .disable::<bevy::log::LogPlugin>(),
         scenery::MapArt,
         storm_bridge::StormBridge,
         water::GaleWater,
@@ -270,6 +268,8 @@ fn run() -> Result<AppExit, clap::Error> {
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
+            core_foliage::animate,
+            structure_markings::place_arena_healing_mark,
             reticle::update_reticle,
             sound::mix_ambience,
             shoulder::apply_shake
@@ -302,17 +302,10 @@ fn run() -> Result<AppExit, clap::Error> {
     Ok(app.run())
 }
 
-const COAST_FOG: FogFalloff = FogFalloff::Linear {
-    start: 170.0,
-    end: 390.0,
-};
+const COAST_HAZE_DENSITY: f32 = 0.00155;
+const ARENA_HAZE_DENSITY: f32 = 0.00265;
 
-const MATCH_FOG: FogFalloff = FogFalloff::Linear {
-    start: 65.0,
-    end: 190.0,
-};
-
-const HORIZON: Color = Color::srgb(0.58, 0.53, 0.67);
+const HORIZON: Color = Color::srgb(0.77, 0.70, 0.79);
 
 fn setup(
     mut commands: Commands,
@@ -325,6 +318,10 @@ fn setup(
     commands.spawn((
         CameraRig,
         Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            far: 2_800.0,
+            ..default()
+        }),
         view_transition::ViewFrame::default(),
         scenery::storm_sky(&mut images),
         Bloom {
@@ -333,7 +330,9 @@ fn setup(
         },
         DistanceFog {
             color: HORIZON,
-            falloff: COAST_FOG,
+            falloff: FogFalloff::ExponentialSquared {
+                density: COAST_HAZE_DENSITY,
+            },
             ..default()
         },
         coast_camera(terrain),
@@ -349,28 +348,44 @@ fn setup(
     ));
     let campaign_props = scenery::map_props(&mut commands, scenery::MapLayer::Campaign);
     let arena_props = scenery::map_props(&mut commands, scenery::MapLayer::Arena);
+    let map_props = [
+        (terrain, campaign_props, scenery::MapLayer::Campaign),
+        (
+            Terrain::the_bellring(),
+            arena_props,
+            scenery::MapLayer::Arena,
+        ),
+    ];
     spawn_towers(
         &mut commands,
         &mut meshes,
         &mut materials,
         &textures,
-        [
-            (terrain, campaign_props, scenery::MapLayer::Campaign),
-            (
-                Terrain::the_bellring(),
-                arena_props,
-                scenery::MapLayer::Arena,
-            ),
-        ],
+        map_props,
+    );
+    scenery::build_cores(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &textures,
+        map_props,
+    );
+    core_foliage::build(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+        terrain,
+        campaign_props,
     );
     scenery::build_coast(
         &mut commands,
         &mut meshes,
         &mut materials,
-        &textures,
         terrain,
         campaign_props,
     );
+    shoreline::build(&mut commands, &mut meshes, &mut materials, map_props);
 }
 
 fn sample_input(
@@ -673,7 +688,7 @@ fn tick(
     let observe_game = !replaying && gotel::process::application().is_some();
     for event in &game.0.events {
         if observe_game {
-            play_telemetry::objective(event, game.0.time, gotel::opentelemetry::Context::current);
+            play_telemetry::match_event(event, game.0.time, gotel::opentelemetry::Context::current);
         }
         if let SimEvent::HeroRespawned(team) = event {
             if *team == game.0.hero.team {
@@ -732,7 +747,7 @@ fn present_actors(
     let hero = previous.hero.lerp(current.hero, alpha);
     let enemy = previous.enemy.lerp(current.enemy, alpha);
     let viewed = view.subject(&game.0);
-    let viewed_position = if viewed.instance == game.0.hero.instance {
+    let viewed_position = if viewed.instance_id() == game.0.hero.instance {
         hero
     } else {
         render_hero_position(viewed, alpha)
@@ -760,8 +775,8 @@ fn present_actors(
                 (state, render_hero_position(state, alpha))
             }
         };
-        let hide_avatar =
-            avatar.0 != state.definition.id || (close_to_hero && viewed.instance == state.instance);
+        let hide_avatar = avatar.0 != state.definition.id
+            || (close_to_hero && viewed.instance_id() == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
         } else {
@@ -837,9 +852,9 @@ fn present_actors(
     }
 }
 
-fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
+fn render_hero_position(hero: &(impl crosswinds_sim::Player + ?Sized), alpha: f32) -> Vec3 {
     let old = Vec3::from_array(hero.previous_position().to_array());
-    let current = Vec3::from_array(hero.position.to_array());
+    let current = Vec3::from_array(hero.position().to_array());
     if old.distance_squared(current) < 9.0 {
         old.lerp(current, alpha)
     } else {
@@ -849,14 +864,14 @@ fn render_hero_position(hero: &crosswinds_sim::HeroState, alpha: f32) -> Vec3 {
 
 fn camera_subject_position(
     game: &MatchState,
-    hero: &crosswinds_sim::HeroState,
+    hero: &(impl crosswinds_sim::Player + ?Sized),
     previous: &PreviousPositions,
     alpha: f32,
 ) -> Vec3 {
-    if hero.instance == game.hero.instance {
+    if hero.instance_id() == game.hero.instance {
         previous
             .hero
-            .lerp(Vec3::from_array(hero.position.to_array()), alpha)
+            .lerp(Vec3::from_array(hero.position().to_array()), alpha)
     } else {
         render_hero_position(hero, alpha)
     }
@@ -881,20 +896,17 @@ fn present_camera(
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
     };
-    if screen.is_changed()
-        && let Some(mut fog) = fog
-    {
-        fog.falloff = match screen.get() {
-            Screen::Playing
-            | Screen::EscMenu
-            | Screen::LeaveConfirm
-            | Screen::MatchSettings(_)
-            | Screen::Debug(menu::DebugOrigin::Match, _)
-            | Screen::Debug(menu::DebugOrigin::Results, _)
-            | Screen::Results
-            | Screen::OnlineLoading => MATCH_FOG,
-            _ => COAST_FOG,
-        };
+    if let Some(mut fog) = fog {
+        let density =
+            if scenery::MapLayer::current(&game, *screen.get()) == scenery::MapLayer::Arena {
+                ARENA_HAZE_DENSITY
+            } else {
+                COAST_HAZE_DENSITY
+            };
+        if !matches!(fog.falloff, FogFalloff::ExponentialSquared { density: current } if current == density)
+        {
+            fog.falloff = FogFalloff::ExponentialSquared { density };
+        }
     }
     match screen.get() {
         Screen::Exiting => {}
@@ -920,11 +932,11 @@ fn present_camera(
             let viewed = view.subject(&game.0);
             if *screen.get() == Screen::Playing
                 && look.cursor_mode.is_hud()
-                && *previous_subject == Some(viewed.instance)
+                && *previous_subject == Some(viewed.instance_id())
             {
                 return;
             }
-            *previous_subject = Some(viewed.instance);
+            *previous_subject = Some(viewed.instance_id());
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
             let viewed_look = view
@@ -932,8 +944,8 @@ fn present_camera(
                 .as_ref()
                 .map(|seats| seats.look_for(&game.0, viewed, &look))
                 .or_else(|| {
-                    (viewed.instance != game.0.hero.instance)
-                        .then(|| ShoulderLook::for_spawn(viewed.facing.to_array()))
+                    (viewed.instance_id() != game.0.hero.instance)
+                        .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
                 });
             *transform = viewed_look.as_ref().unwrap_or(&look).camera(
                 game.0.terrain(),
@@ -951,6 +963,7 @@ fn spawn_towers(
     textures: &art_textures::PropTextures,
     maps: [(&Terrain, Entity, scenery::MapLayer); 2],
 ) {
+    let marking = materials.add(structure_markings::material());
     let stone = materials.add(StandardMaterial {
         base_color_texture: Some(textures.stone.clone()),
         perceptual_roughness: 0.76,
@@ -962,48 +975,92 @@ fn spawn_towers(
         perceptual_roughness: 0.52,
         ..default()
     });
-    let lens = |team| {
-        let (r, g, b) = match team {
-            Team::Tide => (0.10, 0.70, 0.95),
-            Team::Gale => (0.95, 0.24, 0.10),
-        };
-        StandardMaterial {
-            base_color: Color::srgb(r, g, b),
-            emissive: LinearRgba::rgb(r * 1.5, g * 1.5, b * 1.5),
-            ..default()
-        }
-    };
-    let tide = materials.add(lens(Team::Tide));
-    let gale = materials.add(lens(Team::Gale));
-    let base = meshes.add(Cylinder::new(0.7, 0.25));
-    let column = meshes.add(Cuboid::new(0.58, 0.95, 0.58));
-    let rim = meshes.add(Cylinder::new(0.58, 0.12));
-    let prism = meshes.add(Cuboid::new(0.43, 0.43, 0.43));
-    for (index, (site, parent, layer)) in maps.into_iter().flat_map(|(terrain, parent, layer)| {
-        terrain
-            .towers
-            .iter()
-            .enumerate()
-            .map(move |(index, site)| (index, (site, parent, layer)))
-    }) {
+    let tide = materials.add(scenery::structure_lens(textures, [0.10, 0.70, 0.95]));
+    let gale = materials.add(scenery::structure_lens(textures, [0.95, 0.24, 0.10]));
+    let base = meshes.add(scenery::profile_mesh(
+        &[
+            (0.0, 0.70),
+            (0.075, 0.70),
+            (0.12, 0.64),
+            (0.19, 0.64),
+            (0.24, 0.56),
+            (0.27, 0.42),
+            (0.27, 0.0),
+        ],
+        40,
+    ));
+    let column = meshes.add(scenery::profile_mesh(
+        &[
+            (0.0, 0.40),
+            (0.06, 0.40),
+            (0.13, 0.35),
+            (0.24, 0.31),
+            (0.62, 0.31),
+            (0.75, 0.36),
+            (0.84, 0.39),
+            (0.92, 0.36),
+            (0.92, 0.0),
+        ],
+        12,
+    ));
+    let rim = meshes.add(scenery::profile_mesh(
+        &[
+            (-0.065, 0.40),
+            (-0.06, 0.51),
+            (-0.025, 0.58),
+            (0.025, 0.58),
+            (0.065, 0.49),
+            (0.065, 0.38),
+        ],
+        40,
+    ));
+    let band = meshes.add(
+        Torus::new(0.312, 0.349)
+            .mesh()
+            .major_resolution(36)
+            .minor_resolution(8),
+    );
+    let prism = meshes.add(scenery::crystal_mesh(Vec3::new(0.24, 0.30, 0.24)));
+    for (index, (site, terrain, parent, layer)) in
+        maps.into_iter().flat_map(|(terrain, parent, layer)| {
+            terrain
+                .towers
+                .iter()
+                .enumerate()
+                .map(move |(index, site)| (index, (site, terrain, parent, layer)))
+        })
+    {
         let color = if site.team == Team::Tide {
             &tide
         } else {
             &gale
         };
+        let center = Vec3::from_array(site.position);
+        let boundary = meshes.add(structure_markings::tower_mark(
+            terrain, center, site.range, site.team,
+        ));
         commands
             .spawn((
                 TowerVisual(index, layer),
                 ChildOf(parent),
-                Transform::from_translation(Vec3::from_array(site.position)),
+                Transform::from_translation(center),
                 Visibility::Inherited,
             ))
             .with_children(|tower| {
+                tower.spawn((
+                    Name::new("Tower attack boundary"),
+                    Mesh3d(boundary),
+                    MeshMaterial3d(marking.clone()),
+                    Transform::IDENTITY,
+                    bevy::light::NotShadowCaster,
+                ));
                 for (mesh, material, height) in [
-                    (&base, &stone, 0.125),
-                    (&column, &stone, 0.68),
+                    (&base, &stone, 0.0),
+                    (&column, &stone, 0.24),
                     (&rim, &brass, 1.15),
                     (&rim, &brass, 0.29),
+                    (&band, &brass, 0.55),
+                    (&band, &brass, 0.79),
                 ] {
                     tower.spawn((
                         Mesh3d(mesh.clone()),
@@ -1016,7 +1073,7 @@ fn spawn_towers(
                     MeshMaterial3d(color.clone()),
                     Transform::from_xyz(0.0, 1.46, 0.0).with_rotation(Quat::from_euler(
                         EulerRot::XYZ,
-                        0.58,
+                        0.29,
                         0.78,
                         0.0,
                     )),
@@ -1058,21 +1115,6 @@ fn present_towers(
                 Vec3::from_array(tower.muzzle().to_array()),
                 Vec3::from_array(target.to_array()),
                 Color::srgba(1.0, 0.48 + 0.36 * buildup, 0.18, 0.24 + 0.66 * buildup),
-            );
-        }
-        let range = tower.attack_range();
-        let distance = tower.position.distance(game.0.hero.position);
-        if tower.team != game.0.hero.team && distance < range + 2.5 {
-            let center = Vec3::from_array(tower.position.to_array())
-                - Vec3::Y * (crosswinds_sim::TOWER_RADIUS - 0.05);
-            let fade = ((range + 2.5 - distance) / 2.5).clamp(0.0, 1.0);
-            cast_visual::ground_ring(
-                &mut gizmos,
-                game.0.terrain(),
-                center,
-                range,
-                Color::srgba(1.0, 0.52, 0.18, 0.68 * fade),
-                game.0.shortcut_active(),
             );
         }
     }

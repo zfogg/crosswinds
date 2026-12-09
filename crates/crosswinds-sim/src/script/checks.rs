@@ -144,7 +144,7 @@ impl Condition {
             return Err("only players currently have mana".into());
         }
         if kind != Kind::Minion && matches!(predicate, Predicate::MinionKind(_)) {
-            return Err("only minions have a melee, mage or archer kind".into());
+            return Err("only minions have a warrior, mage or archer kind".into());
         }
         Ok(Self {
             kind,
@@ -429,10 +429,10 @@ fn parse_predicate(text: &str) -> Result<Predicate, String> {
         }
         "kind" => {
             let kind = match normalized(value).as_str() {
-                "melee" => MinionKind::Melee,
+                "warrior" | "melee" => MinionKind::Warrior,
                 "mage" => MinionKind::Mage,
                 "archer" => MinionKind::Archer,
-                _ => return Err("expected melee, mage or archer".into()),
+                _ => return Err("expected warrior, mage or archer".into()),
             };
             Ok(Predicate::MinionKind(kind))
         }
@@ -558,6 +558,19 @@ mod tests {
     }
 
     #[test]
+    fn warrior_is_the_name_used_for_current_and_legacy_minion_checks() {
+        let warrior = Condition::parse("minion=nearest: kind: warrior").unwrap();
+        assert_eq!(
+            Condition::parse("minion=nearest: kind: melee").unwrap(),
+            warrior
+        );
+        assert!(matches!(
+            warrior.predicate,
+            Predicate::MinionKind(MinionKind::Warrior)
+        ));
+    }
+
+    #[test]
     fn rejects_bad_selectors_comparisons_and_distances() {
         for source in [
             "player=6: alive",
@@ -565,7 +578,7 @@ mod tests {
             "minion=nth=0: alive",
             "minion=nearest: mana: >= 2",
             "minion=nearest: kind: cannon",
-            "player=self: kind: melee",
+            "player=self: kind: warrior",
             "player=self: mana: > NaN",
             "player=self: health: == 800 ||",
             "player=self: position: x=1 y=2 within=-1",

@@ -1,6 +1,6 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
+use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, Player, SimEvent, StatusEffect};
 
 fn rank(game: &MatchState, id: AbilityId) -> usize {
     game.hero

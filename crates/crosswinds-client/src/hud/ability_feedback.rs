@@ -1,14 +1,9 @@
 use bevy::{color::Mix, prelude::*};
 use crosswinds_sim::{
-    AbilityId, AbilityState, Combatant, HeroInstanceId, HeroState, MatchState, ZoneKind,
+    AbilityId, AbilityState, Combatant, HeroInstanceId, MatchState, Player, ZoneKind,
 };
 use gotel::{
-    opentelemetry::{
-        KeyValue,
-        logs::{LogRecord, Logger, LoggerProvider, Severity},
-        metrics::Histogram,
-        trace::TraceContextExt,
-    },
+    opentelemetry::{KeyValue, metrics::Histogram},
     process::Span,
 };
 
@@ -25,14 +20,14 @@ const FEEDBACK_SPAN: &str = "hud.skill.feedback";
 
 pub(super) trait SustainedSkill {
     /// None indicates a skill with no persistent HUD state.
-    fn active_in(self, game: &MatchState, hero: &HeroState) -> Option<bool>;
+    fn active_in(self, game: &MatchState, hero: &dyn Player) -> Option<bool>;
 }
 
 impl SustainedSkill for AbilityId {
-    fn active_in(self, game: &MatchState, hero: &HeroState) -> Option<bool> {
+    fn active_in(self, game: &MatchState, hero: &dyn Player) -> Option<bool> {
         let kind = match self {
             Self::BrannGuardStance | Self::IoneShield => {
-                return Some(hero.health > 0.0 && hero.shield_amount() > 0.0);
+                return Some(hero.is_alive() && hero.shield_amount() > 0.0);
             }
             Self::IoneGroundSlow => ZoneKind::GroundSlow,
             Self::IoneStormZone => ZoneKind::Storm,
@@ -48,7 +43,7 @@ impl SustainedSkill for AbilityId {
         Some(game.zones().iter().any(|zone| {
             zone.kind == kind
                 && zone.remaining > 0.0
-                && matches!(zone.owner, Combatant::Hero { id, .. } if id == hero.instance)
+                && matches!(zone.owner, Combatant::Hero { id, .. } if id == hero.instance_id())
         }))
     }
 }
@@ -118,26 +113,13 @@ impl Effect {
                 ],
             );
         }
+        let _guard = self.span.as_ref().map(|span| span.context().attach());
+        info!(
+            name: "hud.skill.feedback",
+            { feedback.kind = self.kind, outcome, duration_ms },
+            "Skill HUD feedback ended"
+        );
         if let Some(span) = self.span {
-            if let Some(app) = gotel::process::application() {
-                let context = span.context();
-                let span_ref = context.span();
-                let trace = span_ref.span_context();
-                let logger = app.logger_provider().logger("crosswinds");
-                let mut record = logger.create_log_record();
-                record.set_event_name(FEEDBACK_SPAN);
-                record.set_severity_number(Severity::Info);
-                record.set_body("Skill HUD feedback ended".into());
-                record.add_attribute("feedback.kind", self.kind);
-                record.add_attribute("outcome", outcome);
-                record.add_attribute("duration_ms", duration_ms);
-                record.set_trace_context(
-                    trace.trace_id(),
-                    trace.span_id(),
-                    Some(trace.trace_flags()),
-                );
-                logger.emit(record);
-            }
             span.finish(outcome, None);
         }
     }

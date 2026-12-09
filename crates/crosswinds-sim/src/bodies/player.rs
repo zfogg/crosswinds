@@ -1,0 +1,587 @@
+use std::{iter::Zip, slice, sync::LazyLock};
+
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use super::{Team, foe::Foe, friend::Friend};
+use crate::{
+    BodyPushable, CAMPAIGN_TEAM_SIZE, CollisionFootprint, CombatBody, Combatant,
+    HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, SimEvent, Terrain,
+    casting::{AbilityAction, CastView},
+    modes::arena::cover::CoverRide,
+};
+
+pub const HERO_RESPAWN_SECONDS: f32 = 2.5;
+const XP_RADIUS: f32 = 12.0;
+
+const BASIC_ATTACK_RECOVERY_SECONDS: f32 = 0.37;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum HeroId {
+    Brann,
+    Sable,
+    Ione,
+}
+
+/// A hero's seat for the lifetime of a match, independent of its kit and team.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HeroInstanceId(pub u8);
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum AbilityId {
+    BrannShoulderCharge,
+    BrannGuardStance,
+    BrannAnchorSweep,
+    BrannShockwave,
+    SablePiercingShot,
+    SableSidestep,
+    SableSnaringLine,
+    SableVolley,
+    IoneArcingOrb,
+    IoneGroundSlow,
+    IoneShield,
+    IoneStormZone,
+}
+
+impl AbilityId {
+    pub fn uses_ground_target(self) -> bool {
+        matches!(
+            self,
+            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StatusEffect {
+    Slowed { multiplier: f32, remaining: f32 },
+    Shield { amount: f32, remaining: f32 },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct HeroDefinition {
+    pub id: HeroId,
+    pub name: String,
+    pub silhouette: HeroSilhouette,
+    pub health: f32,
+    pub mana: f32,
+    pub attack_range: f32,
+    pub attack_damage: f32,
+    pub attack_windup: f32,
+    pub abilities: Vec<AbilityDefinition>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AbilityDefinition {
+    pub id: AbilityId,
+    pub name: String,
+    pub mana: f32,
+    pub windup: f32,
+    pub recovery: f32,
+    pub ranks: Vec<AbilityRank>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+pub struct AbilityRank {
+    pub level: u32,
+    pub power: f32,
+    pub cooldown: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AbilityState {
+    pub rank: usize,
+    pub cooldown: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HeroStats {
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub minion_kills: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct HeroState {
+    pub instance: HeroInstanceId,
+    pub definition: HeroDefinition,
+    pub team: Team,
+    pub position: Vec3,
+    pub(crate) previous_position: Vec3,
+    pub(crate) spawn: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub mana: f32,
+    pub stats: HeroStats,
+    pub(crate) recent_attackers: [Option<f32>; CAMPAIGN_TEAM_SIZE * 2],
+    pub level: u32,
+    pub xp: f32,
+    pub skill_points: u32,
+    pub attack_cooldown: f32,
+    pub(crate) ability_states: Vec<AbilityState>,
+    pub statuses: Vec<StatusEffect>,
+    pub(crate) respawn_at: Option<f32>,
+    pub(crate) aim_direction: Vec3,
+    pub(crate) aim_position: Option<Vec3>,
+    pub(crate) pending_attack: Option<AttackWindup>,
+    pub(crate) ability_action: Option<AbilityAction>,
+    pub(crate) replica_cast: Option<CastView>,
+    pub(crate) cover_ride: Option<CoverRide>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BasicWindupView {
+    pub direction: Vec3,
+    pub progress: f32,
+}
+
+/// Read-only player state shared by simulation, client, and server.
+pub trait Player: CombatBody + Friend {
+    fn instance_id(&self) -> HeroInstanceId;
+    fn definition(&self) -> &HeroDefinition;
+    fn position(&self) -> Vec3;
+    fn previous_position(&self) -> Vec3;
+    fn aim_direction(&self) -> Vec3;
+    fn level(&self) -> u32;
+    fn xp(&self) -> f32;
+    fn skill_points(&self) -> u32;
+    fn stats(&self) -> HeroStats;
+    fn current_mana(&self) -> f32;
+    fn attack_cooldown(&self) -> f32;
+    fn statuses(&self) -> &[StatusEffect];
+    fn ability_states(&self) -> &[AbilityState];
+    fn respawn_deadline(&self) -> Option<f32>;
+
+    fn shield_amount(&self) -> f32 {
+        self.statuses()
+            .iter()
+            .filter_map(|status| match status {
+                StatusEffect::Shield { amount, remaining } if *remaining > 0.0 => Some(*amount),
+                _ => None,
+            })
+            .sum()
+    }
+
+    fn is_slowed(&self) -> bool {
+        self.speed_multiplier() < 1.0
+    }
+
+    fn xp_goal(&self) -> f32 {
+        self.level() as f32 * 100.0
+    }
+
+    fn can_rank_up(&self, id: AbilityId) -> bool {
+        self.skill_points() > 0
+            && self.abilities().any(|(ability, state)| {
+                ability.id == id
+                    && ability
+                        .ranks
+                        .get(state.rank)
+                        .is_some_and(|rank| self.level() >= rank.level)
+            })
+    }
+
+    fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
+        if !self.is_alive() || self.attack_cooldown() <= 0.0 {
+            return 0.0;
+        }
+        let remaining = self.attack_cooldown() + seconds_before_tick.max(0.0);
+        let recovery = BASIC_ATTACK_RECOVERY_SECONDS;
+        if remaining > recovery {
+            let windup = self.definition().attack_windup;
+            (1.0 - (remaining - recovery) / windup)
+                .clamp(0.0, 1.0)
+                .powi(2)
+        } else {
+            (remaining / recovery).powi(2)
+        }
+    }
+
+    fn respawn_time_remaining(&self, now: f32) -> f32 {
+        if self.is_alive() {
+            return 0.0;
+        }
+        self.respawn_deadline()
+            .map_or(HERO_RESPAWN_SECONDS, |deadline| (deadline - now).max(0.0))
+    }
+
+    fn speed_multiplier(&self) -> f32 {
+        self.statuses()
+            .iter()
+            .filter_map(|status| match *status {
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if remaining > 0.0 => Some(multiplier),
+                _ => None,
+            })
+            .fold(1.0, f32::min)
+    }
+
+    fn abilities(&self) -> Zip<slice::Iter<'_, AbilityDefinition>, slice::Iter<'_, AbilityState>> {
+        self.definition()
+            .abilities
+            .iter()
+            .zip(self.ability_states())
+    }
+}
+
+impl Player for HeroState {
+    fn instance_id(&self) -> HeroInstanceId {
+        self.instance
+    }
+
+    fn definition(&self) -> &HeroDefinition {
+        &self.definition
+    }
+
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    fn previous_position(&self) -> Vec3 {
+        self.previous_position
+    }
+
+    fn aim_direction(&self) -> Vec3 {
+        self.aim_direction
+    }
+
+    fn level(&self) -> u32 {
+        self.level
+    }
+
+    fn xp(&self) -> f32 {
+        self.xp
+    }
+
+    fn skill_points(&self) -> u32 {
+        self.skill_points
+    }
+
+    fn stats(&self) -> HeroStats {
+        self.stats
+    }
+
+    fn current_mana(&self) -> f32 {
+        self.mana
+    }
+
+    fn attack_cooldown(&self) -> f32 {
+        self.attack_cooldown
+    }
+
+    fn statuses(&self) -> &[StatusEffect] {
+        &self.statuses
+    }
+
+    fn ability_states(&self) -> &[AbilityState] {
+        &self.ability_states
+    }
+
+    fn respawn_deadline(&self) -> Option<f32> {
+        self.respawn_at
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AttackWindup {
+    pub(crate) duration: f32,
+    pub(crate) remaining: f32,
+    pub(crate) direction: Vec3,
+    pub(crate) point: Option<Vec3>,
+}
+
+impl AttackWindup {
+    pub(crate) fn begin(actor: &mut HeroState) -> bool {
+        if actor.attack_cooldown > 0.0
+            || actor.health <= 0.0
+            || actor.pending_attack.is_some()
+            || actor.ability_action.is_some()
+        {
+            return false;
+        }
+        let duration = actor.definition.attack_windup;
+        actor.pending_attack = Some(Self {
+            duration,
+            remaining: duration,
+            direction: actor.aim_direction,
+            point: actor.aim_position,
+        });
+        actor.attack_cooldown = duration + BASIC_ATTACK_RECOVERY_SECONDS;
+        true
+    }
+
+    pub(crate) fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
+        let attack = pending.as_mut()?;
+        attack.remaining -= dt;
+        if attack.remaining > 0.0 {
+            return None;
+        }
+        pending.take()
+    }
+}
+
+impl HeroDefinition {
+    pub fn roster() -> &'static [Self] {
+        static ROSTER: LazyLock<Vec<HeroDefinition>> = LazyLock::new(|| {
+            ron::from_str(include_str!("../../../../assets/heroes/roster.ron"))
+                .expect("assets/heroes/roster.ron must contain valid hero definitions")
+        });
+        &ROSTER
+    }
+
+    fn for_id(id: HeroId) -> Self {
+        Self::roster()
+            .iter()
+            .find(|hero| hero.id == id)
+            .unwrap_or_else(|| panic!("assets/heroes/roster.ron is missing {id:?}"))
+            .clone()
+    }
+}
+
+impl HeroState {
+    pub(crate) fn at_spawn(
+        instance: HeroInstanceId,
+        id: HeroId,
+        team: Team,
+        map: &Terrain,
+    ) -> Self {
+        let definition = HeroDefinition::for_id(id);
+        let spawn = map.hero_spawn(team);
+        Self {
+            instance,
+            health: definition.health,
+            mana: definition.mana,
+            stats: HeroStats::default(),
+            recent_attackers: [None; CAMPAIGN_TEAM_SIZE * 2],
+            ability_states: initial_ability_states(&definition),
+            definition,
+            team,
+            position: spawn,
+            spawn,
+            previous_position: spawn,
+            facing: map.spawn_heading(team),
+            level: 1,
+            xp: 0.0,
+            skill_points: 0,
+            attack_cooldown: 0.0,
+            statuses: Vec::new(),
+            respawn_at: None,
+            aim_direction: map.spawn_heading(team),
+            aim_position: None,
+            pending_attack: None,
+            ability_action: None,
+            replica_cast: None,
+            cover_ride: None,
+        }
+    }
+}
+
+impl CombatBody for HeroState {
+    fn facing(&self) -> Vec3 {
+        self.facing
+    }
+
+    fn combatant(&self) -> Combatant {
+        Combatant::Hero {
+            id: self.instance,
+            team: self.team,
+            hero: self.definition.id,
+        }
+    }
+
+    fn hurtbox(&self) -> Hurtbox {
+        Hurtbox {
+            position: self.position,
+            radius: HERO_CAPSULE_RADIUS,
+            team: self.team,
+        }
+    }
+
+    fn health(&self) -> f32 {
+        self.health
+    }
+
+    fn mana(&self) -> Option<f32> {
+        Some(self.mana)
+    }
+
+    fn is_alive(&self) -> bool {
+        self.health > 0.0
+    }
+
+    fn take_damage(&mut self, mut damage: f32) -> f32 {
+        let previous = self.health;
+        for status in &mut self.statuses {
+            if let StatusEffect::Shield { amount, .. } = status {
+                let absorbed = amount.min(damage);
+                *amount -= absorbed;
+                damage -= absorbed;
+            }
+        }
+        self.statuses.retain(
+            |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
+        );
+        self.health = (self.health - damage).max(0.0);
+        previous - self.health
+    }
+}
+
+impl HeroState {
+    pub(crate) fn face(&mut self, direction: Vec3) {
+        if self.is_alive()
+            && let Some(heading) = direction.with_y(0.0).try_normalize()
+        {
+            self.facing = heading;
+        }
+    }
+
+    pub(crate) fn update_respawn(
+        &mut self,
+        now: f32,
+        spawn: Option<Vec3>,
+        next_deadline: f32,
+    ) -> bool {
+        if self.is_alive() {
+            return false;
+        }
+        let deadline = *self.respawn_at.get_or_insert(next_deadline);
+        if now < deadline {
+            return false;
+        }
+        let Some(spawn) = spawn else {
+            return false;
+        };
+        self.respawn_at = None;
+        self.health = self.definition.health;
+        self.mana = self.definition.mana;
+        self.position = spawn;
+        self.previous_position = spawn;
+        self.statuses.clear();
+        true
+    }
+
+    pub(crate) fn ability_index(&self, ability: AbilityId) -> Option<usize> {
+        self.definition
+            .abilities
+            .iter()
+            .position(|definition| definition.id == ability)
+    }
+}
+
+fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
+    hero.abilities
+        .iter()
+        .map(|ability| AbilityState {
+            rank: usize::from(ability.ranks.first().is_some_and(|rank| rank.level <= 1)),
+            cooldown: 0.0,
+        })
+        .collect()
+}
+
+impl BodyPushable for HeroState {
+    fn push_transfer(&self) -> f32 {
+        0.32
+    }
+}
+
+impl HorizontalCollider for HeroState {
+    fn collision_footprint(&self) -> Option<CollisionFootprint> {
+        self.is_alive()
+            .then(|| CollisionFootprint::hero(self.definition.id, self.position, self.facing))
+    }
+}
+
+const MANA_PER_SECOND: f32 = 8.0;
+pub const CORE_HEAL_RADIUS: f32 = 2.0;
+const CORE_HEAL_PER_SECOND: f32 = 46.0;
+
+impl HeroState {
+    pub fn healing_center(&self, terrain: &Terrain) -> Vec3 {
+        if terrain.arena_site().is_some() {
+            self.spawn
+        } else {
+            terrain.core_position(self.team) + Vec3::Y
+        }
+    }
+
+    pub(crate) fn tick_vitals(&mut self, dt: f32, home: Vec3) {
+        self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+        for state in &mut self.ability_states {
+            state.cooldown = (state.cooldown - dt).max(0.0);
+        }
+        self.statuses.retain_mut(|status| match status {
+            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
+                *remaining -= dt;
+                *remaining > 0.0
+            }
+        });
+        if !self.is_alive() {
+            return;
+        }
+        self.mana = (self.mana + MANA_PER_SECOND * dt).min(self.definition.mana);
+        if self.position.distance_squared(home) < CORE_HEAL_RADIUS * CORE_HEAL_RADIUS {
+            self.health = (self.health + CORE_HEAL_PER_SECOND * dt).min(self.definition.health);
+        }
+    }
+}
+
+impl HeroState {
+    pub(crate) fn nearby_defeat_xp(&self, events: &[SimEvent]) -> f32 {
+        if !self.is_alive() {
+            return 0.0;
+        }
+        events
+            .iter()
+            .filter_map(|event| {
+                let SimEvent::Death(death) = event else {
+                    return None;
+                };
+                (death.victim.is_foe_of(self.team())
+                    && death.position.distance_squared(self.position) <= XP_RADIUS * XP_RADIUS)
+                    .then_some(death.victim)
+            })
+            .map(|victim| match victim {
+                Combatant::Hero { .. } => 75.0,
+                Combatant::Minion { .. } => 24.0,
+                Combatant::Tower { .. } | Combatant::Barge { .. } => 0.0,
+            })
+            .sum()
+    }
+
+    pub(crate) fn gain_xp(&mut self, amount: f32) -> u32 {
+        self.xp += amount;
+        let start_level = self.level;
+        while self.xp >= self.xp_goal() {
+            self.xp -= self.xp_goal();
+            self.level += 1;
+            self.skill_points += 1;
+        }
+        self.level - start_level
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_player_is_a_friend_or_foe_relative_to_the_viewing_team() {
+        let hero = HeroState::at_spawn(
+            HeroInstanceId(2),
+            HeroId::Sable,
+            Team::Tide,
+            crate::test_arena(),
+        );
+        let player: &dyn Player = &hero;
+
+        assert_eq!(player.instance_id(), HeroInstanceId(2));
+        assert_eq!(player.team(), Team::Tide);
+        assert!(player.is_friend_of(Team::Tide));
+        assert!(player.is_foe_of(Team::Gale));
+        assert!(!player.is_foe_of(Team::Tide));
+        assert!(!player.is_friend_of(Team::Gale));
+    }
+}

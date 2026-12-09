@@ -3,6 +3,7 @@ name: crosswinds
 services:
   postgres:
     image: postgres:19-alpine
+    restart: always
     environment:
       POSTGRES_PASSWORD: crosswinds-local-admin
     ports:
@@ -18,6 +19,7 @@ services:
 
   spaniel:
     image: ghcr.io/zfogg/spaniel@sha256:5584ead83c9f28d84c5313e4680af184ca64d15ac16fdacdb573d719de85395d
+    restart: always
     profiles: [observability]
     entrypoint: ["/bin/sh", "-ec"]
     command:
