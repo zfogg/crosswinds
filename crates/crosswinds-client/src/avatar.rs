@@ -278,18 +278,28 @@ pub(crate) fn animate_joints(
             Motion::Leg => Quat::from_rotation_x(stride * 0.60),
             Motion::Arm => {
                 if let Some(cast) = cast {
-                    let (pitch, yaw) = match cast.ability {
-                        AbilityId::BrannGuardStance | AbilityId::IoneShield => {
-                            (1.15, -0.45 * joint.side)
+                    let (pitch, yaw, roll) = match cast.ability {
+                        AbilityId::BrannShoulderCharge => {
+                            (0.75, 0.42 * joint.side, 0.25 * joint.side)
                         }
-                        _ => match state.definition.id {
-                            HeroId::Brann => (0.6 * joint.side, 0.75),
-                            HeroId::Sable => (1.25 + joint.side * 0.30, -0.25 * joint.side),
-                            HeroId::Ione => (0.95, 0.53 * joint.side),
-                        },
+                        AbilityId::BrannGuardStance => (1.15, -0.45 * joint.side, 0.5 * joint.side),
+                        AbilityId::BrannAnchorSweep => (0.7 * joint.side, 1.15, 0.8 * joint.side),
+                        AbilityId::BrannShockwave => (1.7, 0.55 * joint.side, -0.55 * joint.side),
+                        AbilityId::SablePiercingShot => {
+                            (1.4 + 0.25 * joint.side, -0.3 * joint.side, 0.1)
+                        }
+                        AbilityId::SableSidestep => (0.65, 0.65 * joint.side, -0.5 * joint.side),
+                        AbilityId::SableSnaringLine => (1.2, 0.75 * joint.side, 0.4 * joint.side),
+                        AbilityId::SableVolley => (1.85, -0.4 * joint.side, 0.25 * joint.side),
+                        AbilityId::IoneArcingOrb => (1.1, 0.6 * joint.side, -0.4 * joint.side),
+                        AbilityId::IoneGroundSlow => (1.5, 0.25 * joint.side, 0.65 * joint.side),
+                        AbilityId::IoneShield => (1.15, -0.45 * joint.side, 0.5 * joint.side),
+                        AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
                     };
-                    Quat::from_rotation_y(yaw * cast.pose)
-                        * Quat::from_rotation_x(-pitch * cast.pose)
+                    let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+                    Quat::from_rotation_y(yaw * pose)
+                        * Quat::from_rotation_z(roll * pose)
+                        * Quat::from_rotation_x(-pitch * pose)
                 } else {
                     Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
                 }

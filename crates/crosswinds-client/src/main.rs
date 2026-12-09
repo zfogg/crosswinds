@@ -74,6 +74,7 @@ struct PlayerInput {
     facing: Vec3,
     pending: Vec<MatchCommand>,
     held_ground_slots: [bool; 4],
+    selected_cast: Option<usize>,
     placement: Option<AbilityId>,
 }
 
@@ -246,7 +247,17 @@ fn run() -> Result<AppExit, clap::Error> {
     .init_resource::<shoulder::CameraShake>()
     .insert_resource(look)
     .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
-    .add_systems(Startup, (setup, reticle::spawn_reticle, sound::load))
+    .add_systems(
+        Startup,
+        (
+            setup,
+            reticle::spawn_reticle,
+            cast_visual::spawn_arrow,
+            cast_visual::spawn_glows,
+            sound::load,
+        ),
+    )
+    .add_systems(OnExit(Screen::Playing), clear_cast_target)
     .add_systems(
         PreUpdate,
         (shoulder::update_look, sample_input)
@@ -266,6 +277,8 @@ fn run() -> Result<AppExit, clap::Error> {
             present_camera,
             present_shockwaves,
             cast_visual::present.run_if(in_state(LiveMatch)),
+            cast_visual::position_arrow,
+            cast_visual::present_glows,
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
@@ -389,6 +402,12 @@ fn setup(
     shoreline::build(&mut commands, &mut meshes, &mut materials, map_props);
 }
 
+fn clear_cast_target(mut input: ResMut<PlayerInput>) {
+    input.selected_cast = None;
+    input.held_ground_slots = [false; 4];
+    input.placement = None;
+}
+
 fn sample_input(
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     look: Res<ShoulderLook>,
@@ -408,6 +427,7 @@ fn sample_input(
     if !look.captured {
         input.movement = Vec3::ZERO;
         input.held_ground_slots = [false; 4];
+        input.selected_cast = None;
         input.placement = None;
         input.pending.retain(|command| {
             look.cursor_mode == hud_input::CursorMode::CombatHud
@@ -433,6 +453,12 @@ fn sample_input(
     let hero = seats
         .as_ref()
         .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    let cancel = mouse.just_pressed(MouseButton::Right);
+    let confirm = mouse.just_pressed(MouseButton::Left);
+    if cancel {
+        input.selected_cast = None;
+        input.held_ground_slots = [false; 4];
+    }
     for (index, ability) in hero
         .definition
         .abilities
@@ -441,22 +467,37 @@ fn sample_input(
         .enumerate()
     {
         let slot = bindings.get(Control::Ability(index));
-        let id = ability.id;
-        let pressed = slot.just_pressed(keys);
-        if !id.uses_ground_target() {
-            casts[index] = pressed.then_some(id);
-            continue;
-        }
         if slot.reserved_for_role_camera(keys) {
             input.held_ground_slots[index] = false;
+            if input.selected_cast == Some(index) {
+                input.selected_cast = None;
+            }
             continue;
         }
-        input.held_ground_slots[index] |= pressed;
-        if input.held_ground_slots[index] && !slot.pressed(keys) {
+        if slot.just_pressed(keys) && !cancel {
+            input.selected_cast = Some(index);
+            input.held_ground_slots = [false; 4];
+            input.held_ground_slots[index] = true;
+            if settings.values().cast_mode == settings::CastMode::Instant {
+                casts[index] = Some(ability.id);
+                input.selected_cast = None;
+                input.held_ground_slots[index] = false;
+            }
+        }
+    }
+    let mut confirmed_cast = false;
+    if let Some(index) = input.selected_cast {
+        let slot = bindings.get(Control::Ability(index));
+        let quick_release = settings.values().cast_mode == settings::CastMode::Quick
+            && input.held_ground_slots[index]
+            && !slot.pressed(keys);
+        if confirm || quick_release {
+            casts[index] = Some(hero.definition.abilities[index].id);
+            input.selected_cast = None;
             input.held_ground_slots[index] = false;
-            casts[index] = Some(id);
-        } else if input.held_ground_slots[index] {
-            input.placement = Some(id);
+            confirmed_cast = confirm;
+        } else {
+            input.placement = Some(hero.definition.abilities[index].id);
         }
     }
     for (slot, ability) in hero.definition.abilities.iter().enumerate() {
@@ -466,21 +507,27 @@ fn sample_input(
             });
         }
     }
-    let mouse_attack = mouse.just_pressed(MouseButton::Left);
+    let mouse_attack = mouse.just_pressed(MouseButton::Left) && !confirmed_cast;
     let keyboard_attack = bindings.get(Control::Attack).just_pressed(keys);
-    if !mouse_attack && !keyboard_attack && casts.iter().all(Option::is_none) {
-        return;
-    }
-
     let position = if device.as_ref().is_some_and(|device| device.fixed) {
         Vec3::from_array(hero.position.to_array())
     } else {
         camera_subject_position(&game.0, hero, &previous, fixed.overstep_fraction())
     };
     let target = aim_at_position(&game.0, position, &look);
-    input.pending.push(MatchCommand::AimAt {
-        point: target.point.to_array(),
+    // Keep one current aim sample ahead of queued actions until the next game tick.
+    input.pending.retain(|command| {
+        !matches!(
+            command,
+            MatchCommand::Aim { .. } | MatchCommand::AimAt { .. }
+        )
     });
+    input.pending.insert(
+        0,
+        MatchCommand::AimAt {
+            point: target.point.to_array(),
+        },
+    );
     for ability in casts.into_iter().flatten() {
         input.pending.push(MatchCommand::Cast { ability });
     }
@@ -1405,6 +1452,7 @@ mod input_tests {
         let mut look = ShoulderLook::default();
         look.captured = true;
         let mut settings = settings::ClientSettings::default();
+        settings.change(|values| values.cast_mode = settings::CastMode::Instant);
         settings.rebind(
             Control::Forward,
             bindings::KeyBinding::from_key(KeyCode::KeyE).unwrap(),
@@ -1465,7 +1513,13 @@ mod input_tests {
         keys.press(KeyCode::F2);
         keys.press(KeyCode::F5);
         app.update();
-        assert!(app.world().resource::<PlayerInput>().pending.is_empty());
+        assert!(
+            app.world()
+                .resource::<PlayerInput>()
+                .pending
+                .iter()
+                .all(|command| matches!(command, MatchCommand::AimAt { .. }))
+        );
     }
 
     #[test]
@@ -1494,7 +1548,12 @@ mod input_tests {
         app.update();
         let input = app.world().resource::<PlayerInput>();
         assert_eq!(input.placement, Some(AbilityId::IoneGroundSlow));
-        assert!(input.pending.is_empty());
+        assert!(
+            input
+                .pending
+                .iter()
+                .all(|command| matches!(command, MatchCommand::AimAt { .. }))
+        );
 
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1502,7 +1561,12 @@ mod input_tests {
         app.update();
         let input = app.world().resource::<PlayerInput>();
         assert_eq!(input.placement, None);
-        assert!(input.pending.is_empty());
+        assert!(
+            input
+                .pending
+                .iter()
+                .all(|command| matches!(command, MatchCommand::AimAt { .. }))
+        );
 
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.reset_all();
@@ -1523,6 +1587,116 @@ mod input_tests {
                 }
             ]
         ));
+    }
+
+    #[test]
+    fn casting_modes_confirm_cancel_and_fire_on_the_correct_input() {
+        for mode in [
+            settings::CastMode::Regular,
+            settings::CastMode::Quick,
+            settings::CastMode::Instant,
+        ] {
+            let mut app = App::new();
+            let mut look = ShoulderLook::default();
+            look.captured = true;
+            let game = MatchState::new(HeroId::Sable);
+            let mut settings = settings::ClientSettings::default();
+            settings.change(|values| values.cast_mode = mode);
+            app.insert_resource(look)
+                .insert_resource(positions(&game))
+                .insert_resource(Game(game))
+                .init_resource::<Time<Fixed>>()
+                .insert_resource(settings)
+                .init_resource::<PlayerInput>()
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .add_systems(Update, sample_input);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Digit1);
+            app.update();
+            let casts = |app: &App| {
+                app.world()
+                    .resource::<PlayerInput>()
+                    .pending
+                    .iter()
+                    .filter(|command| matches!(command, MatchCommand::Cast { .. }))
+                    .count()
+            };
+            assert_eq!(
+                casts(&app),
+                usize::from(mode == settings::CastMode::Instant)
+            );
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .clear();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::Digit1);
+            app.update();
+            assert_eq!(
+                casts(&app),
+                usize::from(mode != settings::CastMode::Regular)
+            );
+            if mode == settings::CastMode::Regular {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+                app.update();
+                assert_eq!(casts(&app), 1);
+                assert!(
+                    !app.world()
+                        .resource::<PlayerInput>()
+                        .pending
+                        .iter()
+                        .any(|command| matches!(command, MatchCommand::BasicAttack))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn right_click_cancels_a_held_quick_cast_without_casting_on_release() {
+        let mut app = App::new();
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        let game = MatchState::new(HeroId::Sable);
+        app.insert_resource(look)
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit1);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().placement.is_some());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Digit1);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert!(input.placement.is_none());
+        assert!(
+            input
+                .pending
+                .iter()
+                .all(|command| !matches!(command, MatchCommand::Cast { .. }))
+        );
     }
 
     #[test]
@@ -1599,6 +1773,19 @@ mod input_tests {
                 logical_key: Key::Character(label.into()),
                 state: ButtonState::Pressed,
                 text: Some(label.into()),
+                repeat: false,
+                window,
+            });
+            app.update();
+            assert_eq!(
+                app.world().resource::<PlayerInput>().placement,
+                Some(ability)
+            );
+            app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: Key::Character(label.into()),
+                state: ButtonState::Released,
+                text: None,
                 repeat: false,
                 window,
             });

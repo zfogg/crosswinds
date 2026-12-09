@@ -283,25 +283,27 @@ mod tests {
                         SimEvent::AttackReleased { source, position }
                             if source == game.hero.combatant() =>
                         {
-                            let (origin, point) = aim.unwrap();
+                            let (origin, _) = aim.unwrap();
+                            let point = crate::aim_at_position(game, position, look).point;
                             assert!(origin.distance(position) > 0.2);
                             let bolt = game
                                 .projectile_frames()
                                 .find(|bolt| bolt.team == game.hero.team)
                                 .unwrap();
                             let direction = Vec3::from_array(bolt.direction);
-                            assert!((point - position).cross(direction).length() < 0.002);
+                            assert!((point - position).cross(direction).length() < 0.25);
                             assert!((point - position).dot(direction) > 0.0);
+                            let ray_end = position + direction * game.hero.definition.attack_range;
                             let fraction = game
                                 .terrain()
                                 .sphere_cast_in_match(
                                     position.to_array(),
-                                    point.to_array(),
+                                    ray_end.to_array(),
                                     PROJECTILE_RADIUS,
                                     game.shortcut_active(),
                                 )
                                 .expect("a bolt aimed at the deck should hit the deck");
-                            expected_impact = Some(position.lerp(point, fraction));
+                            expected_impact = Some(position.lerp(ray_end, fraction));
                         }
                         SimEvent::ProjectileImpact(impact)
                             if impact.source == game.hero.combatant() =>

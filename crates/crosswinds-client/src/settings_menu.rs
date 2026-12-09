@@ -3,7 +3,7 @@ use crate::{
     frame_pacing::NativeRefresh,
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
-    settings::{ClientSettings, DisplayMode, PlayerSettings},
+    settings::{CastMode, ClientSettings, DisplayMode, PlayerSettings, ReticleStyle},
     ui_style as style,
 };
 use bevy::{
@@ -57,6 +57,7 @@ enum Action {
     Resolution(i32),
     Bind(Control),
     Change(Preference, f32),
+    ReticleColor([f32; 3]),
     DefaultFrameRate,
     Back,
 }
@@ -76,6 +77,12 @@ enum Preference {
     FrameRate,
     Volume,
     Sensitivity,
+    CastMode,
+    ReticleStyle,
+    ReticleOpacity,
+    ReticleRed,
+    ReticleGreen,
+    ReticleBlue,
     Invert,
     Shake,
     UiScale,
@@ -94,7 +101,13 @@ impl Preference {
                 Action::Change(self, -5.0),
                 Action::Change(self, 5.0),
             ),
-            Self::Volume | Self::Sensitivity | Self::UiScale => adjustment(
+            Self::Volume
+            | Self::Sensitivity
+            | Self::UiScale
+            | Self::ReticleOpacity
+            | Self::ReticleRed
+            | Self::ReticleGreen
+            | Self::ReticleBlue => adjustment(
                 parent,
                 label,
                 Action::Change(self, -0.1),
@@ -121,6 +134,31 @@ impl Preference {
             Self::Sensitivity => {
                 values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0);
             }
+            Self::CastMode => {
+                values.cast_mode = match values.cast_mode {
+                    CastMode::Regular => CastMode::Quick,
+                    CastMode::Quick => CastMode::Instant,
+                    CastMode::Instant => CastMode::Regular,
+                };
+            }
+            Self::ReticleStyle => {
+                values.reticle_style = match values.reticle_style {
+                    ReticleStyle::ThreeDimensional => ReticleStyle::FloorLine,
+                    ReticleStyle::FloorLine => ReticleStyle::ThreeDimensional,
+                };
+            }
+            Self::ReticleOpacity => {
+                values.reticle_opacity = (values.reticle_opacity + step).clamp(0.0, 1.0)
+            }
+            Self::ReticleRed => {
+                values.reticle_color[0] = (values.reticle_color[0] + step).clamp(0.0, 1.0)
+            }
+            Self::ReticleGreen => {
+                values.reticle_color[1] = (values.reticle_color[1] + step).clamp(0.0, 1.0)
+            }
+            Self::ReticleBlue => {
+                values.reticle_color[2] = (values.reticle_color[2] + step).clamp(0.0, 1.0)
+            }
             Self::Invert => values.invert_y = !values.invert_y,
             Self::Shake => values.camera_shake = !values.camera_shake,
             Self::UiScale => values.ui_scale = (values.ui_scale + step).clamp(0.75, 1.5),
@@ -142,6 +180,22 @@ impl Preference {
             },
             Self::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
+            Self::CastMode => format!("Casting mode   {:?}", values.cast_mode),
+            Self::ReticleStyle => format!(
+                "Reticle style   {}",
+                match values.reticle_style {
+                    ReticleStyle::ThreeDimensional => "3D",
+                    ReticleStyle::FloorLine => "2D floor line",
+                }
+            ),
+            Self::ReticleOpacity => {
+                format!("Reticle opacity   {:.0}%", values.reticle_opacity * 100.0)
+            }
+            Self::ReticleRed => format!("Reticle red   {:.0}%", values.reticle_color[0] * 100.0),
+            Self::ReticleGreen => {
+                format!("Reticle green   {:.0}%", values.reticle_color[1] * 100.0)
+            }
+            Self::ReticleBlue => format!("Reticle blue   {:.0}%", values.reticle_color[2] * 100.0),
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
             Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
             Self::UiScale => format!("Interface size   {:.0}%", values.ui_scale * 100.0),
@@ -403,8 +457,58 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 },
             ))
             .with_children(|form| {
+                form.spawn((
+                    Text::new("Reticle color"),
+                    font(14.0),
+                    TextColor(style::CREAM),
+                ));
+                form.spawn(Node {
+                    display: Display::Flex,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for color in [
+                        [0.35, 0.82, 1.0],
+                        [0.36, 0.95, 0.72],
+                        [1.0, 0.75, 0.3],
+                        [1.0, 0.46, 0.62],
+                        [0.77, 0.56, 1.0],
+                        [1.0, 1.0, 1.0],
+                    ] {
+                        row.spawn((
+                            Button,
+                            Hovered::default(),
+                            Action::ReticleColor(color),
+                            BackgroundColor(modal::BUTTON),
+                            Node {
+                                width: Val::Px(32.0),
+                                height: Val::Px(32.0),
+                                padding: UiRect::all(Val::Px(4.0)),
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                ..default()
+                            },
+                        ))
+                        .with_child((
+                            BackgroundColor(Color::srgb(color[0], color[1], color[2])),
+                            Node {
+                                width: Val::Percent(100.0),
+                                height: Val::Percent(100.0),
+                                border_radius: BorderRadius::all(Val::Px(5.0)),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                    }
+                });
                 for setting in [
                     Preference::Sensitivity,
+                    Preference::CastMode,
+                    Preference::ReticleStyle,
+                    Preference::ReticleOpacity,
+                    Preference::ReticleRed,
+                    Preference::ReticleGreen,
+                    Preference::ReticleBlue,
                     Preference::Invert,
                     Preference::Shake,
                     #[cfg(debug_assertions)]
@@ -469,6 +573,7 @@ fn interact(
                 });
             }
             Action::Bind(control) => page.rebinding = Some(control),
+            Action::ReticleColor(color) => settings.change(|values| values.reticle_color = color),
             Action::Back => back(*screen.get(), &mut next),
             Action::Mode(DisplayMode::Fullscreen) => {
                 if let Ok(monitor) = monitors.single() {
@@ -610,6 +715,7 @@ fn refresh(
             Action::Page(tab) => active == tab,
             Action::Mode(mode) => values.window_mode == mode,
             Action::Bind(control) => page.rebinding == Some(control),
+            Action::ReticleColor(color) => values.reticle_color == color,
             _ => false,
         };
         let desired = modal::button_color(hovered.get(), selected || pressed);
