@@ -667,6 +667,16 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 outcome,
             }))
         }
+        GameplayEvent::AbilityReleased { player, slot } => {
+            let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
+            let pick: crosswinds_sim::HeroId = hero.pick.into();
+            let definition = crosswinds_sim::HeroDefinition::roster()
+                .iter()
+                .find(|definition| definition.id == pick)?;
+            Some(SimEvent::AbilityReleased(
+                definition.abilities.get(slot.index())?.id,
+            ))
+        }
         GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
         GameplayEvent::Bridge { open: false } => Some(SimEvent::AnchorClosed),
         GameplayEvent::MinionStrike {
@@ -750,6 +760,25 @@ mod tests {
     use crosswinds_sim::Terrain;
 
     use super::*;
+
+    #[test]
+    fn replicated_release_uses_the_casters_ability_slot() {
+        let snapshot = world(120);
+        let hero = &snapshot.heroes[0];
+        let event = GameplayEvent::AbilityReleased {
+            player: hero.player,
+            slot: AbilitySlot::First,
+        };
+        let pick: HeroId = hero.pick.into();
+        let expected = crosswinds_sim::HeroDefinition::roster()
+            .iter()
+            .find(|definition| definition.id == pick)
+            .unwrap()
+            .abilities[0]
+            .id;
+        assert!(matches!(convert_event(&event, &snapshot),
+            Some(SimEvent::AbilityReleased(actual)) if actual == expected));
+    }
 
     #[test]
     fn arena_reconnect_presents_live_objectives_and_finishes_on_tickets() {

@@ -2,11 +2,11 @@ use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
 };
-use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
+use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 13;
+const CUE_COUNT: usize = 25;
 const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
@@ -46,6 +46,18 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
         cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
         cue(include_bytes!("../../../assets/audio/bellring-chime.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-charge.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-guard.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-sweep.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-shockwave.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-shot.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-step.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-snare.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-volley.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-orb.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-slow.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-shield.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-storm.ogg")),
     ]));
     commands.spawn((
         CoastAmbience,
@@ -115,7 +127,7 @@ pub(crate) fn play(
                 (0, gain)
             }
             SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
-            SimEvent::AbilityReleased(_) => (4, 0.60),
+            SimEvent::AbilityReleased(ability) => (ability_cue(*ability), 0.60),
             SimEvent::AbilityStarted(_) => (10, 0.40),
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
@@ -149,6 +161,23 @@ pub(crate) fn play(
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * gain)),
             ));
         }
+    }
+}
+
+fn ability_cue(ability: AbilityId) -> usize {
+    13 + match ability {
+        AbilityId::BrannShoulderCharge => 0,
+        AbilityId::BrannGuardStance => 1,
+        AbilityId::BrannAnchorSweep => 2,
+        AbilityId::BrannShockwave => 3,
+        AbilityId::SablePiercingShot => 4,
+        AbilityId::SableSidestep => 5,
+        AbilityId::SableSnaringLine => 6,
+        AbilityId::SableVolley => 7,
+        AbilityId::IoneArcingOrb => 8,
+        AbilityId::IoneGroundSlow => 9,
+        AbilityId::IoneShield => 10,
+        AbilityId::IoneStormZone => 11,
     }
 }
 

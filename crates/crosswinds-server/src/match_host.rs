@@ -225,8 +225,19 @@ impl LiveRound {
                     self.bridge_effective_tick = tick
                 }
                 SimEvent::CastEnded {
-                    caster, released, ..
+                    caster,
+                    ability,
+                    released,
                 } => {
+                    if released
+                        && let Some(hero) = self.sim.hero_instance(caster)
+                        && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
+                    {
+                        effects.push(GameplayEvent::AbilityReleased {
+                            player: caster.into(),
+                            slot,
+                        });
+                    }
                     if let Some(sequence) = self.pending_casts[usize::from(caster.0)].take() {
                         effects.push(GameplayEvent::CastEnded {
                             player: caster.into(),
@@ -347,5 +358,20 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SimEvent::AttackStarted { .. }))
         );
+        for tick in 2..=30 {
+            round.step(tick, [None; SEAT_COUNT]);
+            if round.events.iter().any(|event| {
+                matches!(
+                    event.effect,
+                    GameplayEvent::AbilityReleased {
+                        player: PlayerId(2),
+                        slot: AbilitySlot::First
+                    }
+                )
+            }) {
+                return;
+            }
+        }
+        panic!("accepted cast did not publish its release event");
     }
 }

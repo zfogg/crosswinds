@@ -198,6 +198,9 @@ impl Visibility {
                     }
                     GameplayEvent::CastRequest { player: caster, .. }
                     | GameplayEvent::CastEnded { player: caster, .. } => caster == player,
+                    GameplayEvent::AbilityReleased { player: caster, .. } => {
+                        visible(NetEntityId::Hero(caster))
+                    }
                     GameplayEvent::Bridge { .. } => true,
                     GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(id)),
                 })
@@ -298,6 +301,14 @@ mod tests {
                 ordinal: 2,
                 effect: GameplayEvent::Bridge { open: true },
             },
+            MatchEvent {
+                tick: 1,
+                ordinal: 3,
+                effect: GameplayEvent::AbilityReleased {
+                    player: enemy,
+                    slot: AbilitySlot::First,
+                },
+            },
         ]);
         let visibility = Visibility {
             visible: |viewer, entity| {
@@ -316,7 +327,7 @@ mod tests {
         );
         let enemy_view = visibility.snapshot(&round, enemy, 1, None);
         assert!(enemy_view.heroes.iter().any(|hero| hero.player == enemy));
-        assert_eq!(enemy_view.events.len(), 3);
+        assert_eq!(enemy_view.events.len(), 4);
     }
 
     #[test]

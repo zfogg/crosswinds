@@ -195,6 +195,10 @@ pub enum GameplayEvent {
         slot: AbilitySlot,
         accepted: bool,
     },
+    AbilityReleased {
+        player: PlayerId,
+        slot: AbilitySlot,
+    },
     CastEnded {
         player: PlayerId,
         sequence: u32,
