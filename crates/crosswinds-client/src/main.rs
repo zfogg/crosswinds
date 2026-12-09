@@ -1755,6 +1755,36 @@ mod input_tests {
     }
 
     #[test]
+    #[ignore = "requires a running local Spaniel collector"]
+    fn cancelled_cast_emits_telemetry_from_the_simulation() {
+        let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+        let mut game = MatchState::new(HeroId::Sable);
+        let ability = AbilityId::SablePiercingShot;
+        assert!(game.cast(ability));
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        game.hero.health = 0.0;
+        game.tick(1.0 / 60.0);
+        assert!(
+            game.events
+                .contains(&crosswinds_sim::SimEvent::AbilityCanceled(ability))
+        );
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        drop(telemetry);
+    }
+
+    #[test]
     fn focused_match_accepts_first_click_and_both_number_rows() {
         let game = MatchState::new(HeroId::Sable);
         let mut app = App::new();

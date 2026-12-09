@@ -50,6 +50,9 @@ panels:
           json_extract_string(attributes, '$."game.winner"')
         ) AS team,
         json_extract_string(attributes, '$."game.time_seconds"') AS game_seconds,
+        json_extract_string(attributes, '$."ability.name"') AS ability,
+        json_extract_string(attributes, '$."ability.reason"') AS ability_reason,
+        json_extract_string(attributes, '$."ability.windup_seconds"') AS windup_seconds,
         trace_id
       FROM telemetry_spans
       WHERE session_id = $session_id
@@ -60,7 +63,7 @@ panels:
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
         AND service_name IN ('crosswinds-client', 'crosswinds-server')
-        AND name IN ('game.started', 'game.objective', 'game.result', 'script.started', 'script.error', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
+        AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'script.started', 'script.error', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
       ORDER BY start_ns DESC
       LIMIT 50
     settings: {}
