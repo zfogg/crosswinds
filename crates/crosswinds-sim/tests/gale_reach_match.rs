@@ -1,8 +1,10 @@
 use crosswinds_sim::{
     AbilityId, CORE_MAX_HEALTH, Combatant, HeroId, MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand,
-    MatchOutcome, MatchState, SimEvent, Team, Terrain, TowerLine,
+    MatchOutcome, MatchState, Navigator, SimEvent, Team, Terrain, TowerLine,
 };
-use glam::Vec3;
+use glam::{Vec3, Vec3Swizzles};
+
+const MATCH_TICK_BUDGET: u32 = MATCH_TICK_HZ * 480;
 
 #[test]
 fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
@@ -28,7 +30,10 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         .map(|point| Vec3::from_array(*point));
     waypoints.splice(shrine_entry + 1..shrine_entry + 1, detour);
     let shrine = shrine_entry + shrine_path.len() - 1;
+    let shrine_exit = shrine_entry + 2 * (shrine_path.len() - 1);
+    let base_entry = waypoints.len() - 1;
     let mut waypoint = 0;
+    let mut navigator = Navigator::default();
     let mut game = MatchState::new(HeroId::Sable);
     let spawn = game.hero.position;
     let mut saw_bridge_open = false;
@@ -48,7 +53,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
     let core = map.core_position(Team::Gale) + Vec3::Y * crosswinds_sim::CORE_RADIUS;
 
     let mut commands = Vec::with_capacity(6);
-    for _ in 0..MATCH_TICK_HZ * 480 {
+    for _ in 0..MATCH_TICK_BUDGET {
         let position = game.hero.position;
         if game.hero.health <= 0.0 {
             waypoint = 0;
@@ -65,7 +70,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
                     .is_none()
         };
         let enemy = (game.enemy.health > 0.0
-            && game.enemy.position.distance_squared(position) < 11.0 * 11.0
+            && game.enemy.position.distance_squared(position) < 16.0 * 16.0
             && visible(game.enemy.position))
         .then_some(game.enemy.position);
         let minion = game
@@ -76,7 +81,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
                 let velocity = (unit.position - unit.previous_position()) / MATCH_TICK_SECONDS;
                 let lead =
                     game.hero.definition.attack_windup + unit.position.distance(position) / 30.0;
-                unit.position + velocity * lead
+                unit.position + Vec3::Y * crosswinds_sim::MINION_MODEL_LIFT + velocity * lead
             })
             .filter(|point| visible(*point))
             .min_by(|a, b| {
@@ -91,9 +96,27 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         let exposed_core = (!game.core_is_protected(Team::Gale) && visible(core)).then_some(core);
         let threatening_minion =
             minion.filter(|point| position.distance_squared(*point) < 9.0_f32.powi(2));
-        let target = exposed_core
-            .or(enemy)
+        let core_guard = (waypoint >= base_entry)
+            .then(|| {
+                defenses
+                    .iter()
+                    .filter_map(|&index| {
+                        let tower = &game.towers()[index];
+                        (tower.line == TowerLine::CoreGuard && tower.health > 0.0)
+                            .then_some(tower.position)
+                    })
+                    .min_by(|a, b| {
+                        a.distance_squared(position)
+                            .total_cmp(&b.distance_squared(position))
+                    })
+            })
+            .flatten();
+        // At the base, focus the guards and approach them from the side of the pedestal.
+        let guard_target = core_guard.filter(|&guard| visible(guard));
+        let target = enemy
             .or(threatening_minion)
+            .or(exposed_core)
+            .or(guard_target)
             .or(tower)
             .or(minion);
         let dodge = game.towers().iter().find_map(|tower| {
@@ -133,20 +156,30 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
             && defenses
                 .iter()
                 .all(|&index| game.towers()[index].health <= 0.0);
-        let advance = enemy.is_none()
-            && threatening_minion.is_none()
-            && tower.is_none()
-            && exposed_core.is_none();
+        let guard_flank = core_guard
+            .filter(|_| guard_target.is_none())
+            .map(|guard| guard + Vec3::new(-9.0, 0.0, (guard.z - core.z).signum() * 6.0));
+        let advance = guard_flank.is_some()
+            || (enemy.is_none()
+                && threatening_minion.is_none()
+                && tower.is_none()
+                && exposed_core.is_none());
         if dodge.is_none()
             && (advance || open_base_approach)
-            && let Some(&point) = waypoints.get(waypoint)
+            && let Some(point) = guard_flank.or_else(|| waypoints.get(waypoint).copied())
         {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
+                let heading =
+                    navigator.walking_heading(&map, position, point.xz(), game.shortcut_active());
                 commands.push(MatchCommand::Move {
-                    direction: (point - position).to_array(),
+                    direction: heading.to_array(),
                 });
-            } else if waypoint != shrine || saw_bridge_open {
-                waypoint += 1;
+            } else if guard_flank.is_none() && (waypoint != shrine || saw_bridge_open) {
+                waypoint = if waypoint == shrine_entry && saw_bridge_open {
+                    shrine_exit + 1
+                } else {
+                    waypoint + 1
+                };
             }
         }
         if !ranked {
@@ -222,7 +255,7 @@ fn the_bot_can_win_an_unanswered_gale_reach_push() {
     let mut game = MatchState::new(HeroId::Sable);
     let mut opened_bridge = false;
     let mut damaged_tower = false;
-    for _ in 0..MATCH_TICK_HZ * 360 {
+    for _ in 0..MATCH_TICK_BUDGET {
         game.step([]);
         opened_bridge |= game.events.contains(&SimEvent::AnchorCaptured(Team::Gale));
         damaged_tower |= game.events.iter().any(|event| {

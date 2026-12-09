@@ -57,7 +57,7 @@ def box(center, size, material):
     )
 
 
-def ring(center, radius, width, material, segments=48):
+def ring(center, radius, width, material, segments=96):
     x, y, z = center
     for segment in range(segments):
         start = segment * math.tau / segments
@@ -79,7 +79,7 @@ def polar(radius, angle, height):
 
 
 def circular_deck(radius, depth):
-    segments = 96
+    segments = 192
     bands = [9, 18, 29, 41, 51, radius]
     palette = ["Storm slate", "Pearl slate", "Lagoon slate"]
     for sector in range(segments):
@@ -121,13 +121,53 @@ def circular_deck(radius, depth):
                 ],
                 [(0, 1, 2, 3)],
             )
+        # Broken joints and beveled ashlar sit on the continuous floor. Only
+        # the insets vary in height, so the fighting surface stays level.
+        for band, (inner, outer) in enumerate(zip([9, 18, 29, 41, 51], bands[1:])):
+            if (sector + band * 2) % 3:
+                continue
+            end = a + (b - a) * 2.96
+            start = a + (b - a) * 0.04
+            for row in range(3):
+                span = (outer - inner) / 3
+                lo = inner + row * span + 0.11
+                hi = lo + span - 0.19
+                stone = palette[(sector // 3 + row + band * 2) % len(palette)]
+                slab = [(hi, start), (hi, end), (lo, end), (lo, start)]
+                inset = [
+                    (hi - 0.037, start + 0.037 / hi),
+                    (hi - 0.037, end - 0.037 / hi),
+                    (lo + 0.037, end - 0.037 / lo),
+                    (lo + 0.037, start + 0.037 / lo),
+                ]
+                quads(
+                    stone,
+                    [polar(r, angle, 0.002) for r, angle in slab]
+                    + [polar(r, angle, 0.019) for r, angle in inset],
+                    [(4, 7, 6, 5), (0, 3, 7, 4), (3, 2, 6, 7), (2, 1, 5, 6), (1, 0, 4, 5)],
+                )
+        for low, high, inner, outer, trim in [
+            (-0.70, -0.18, radius - 0.21, radius - 0.04, "Black iron"),
+            (-0.24, -0.12, radius - 0.15, radius - 0.035, "Brushed bronze"),
+            (-depth + 0.16, -depth + 0.47, radius - 1.29, radius - 1.07, "Pearl slate"),
+        ]:
+            quads(
+                trim,
+                [
+                    polar(outer, a, high),
+                    polar(outer, b, high),
+                    polar(inner, b, low),
+                    polar(inner, a, low),
+                ],
+                [(0, 1, 2, 3)],
+            )
     for distance in [18, 29, 41, 51, radius - 0.55]:
-        ring((0, 0.013, 0), distance, 0.13 if distance < 51 else 0.33, "Brushed bronze", segments)
+        ring((0, 0.024, 0), distance, 0.13 if distance < 51 else 0.33, "Brushed bronze", segments)
     ring((0, 0.023, 0), radius - 1.0, 0.09, "Moss inlay", segments)
     for index in range(24):
         bearing = math.tau * index / 24
         x, _, z = polar(49.2, bearing, 0)
-        ring((x, 0.021, z), 0.65, 0.15, "Moss inlay", 12)
+        ring((x, 0.025, z), 0.65, 0.15, "Moss inlay", 36)
 
 
 def rosette():

@@ -5,10 +5,11 @@ use parry3d::{
     shape::{Ball, Cuboid, Shape},
 };
 
+use super::collision::{GroundedBody, SweepHit};
+
 use crate::{
     CombatBody, Combatant, HERO_CAPSULE_RADIUS, HeroId, HeroInstanceId, HeroState, MINION_RADIUS,
-    MatchState, Minion, Terrain, Tower,
-    collision::{GroundedBody, SweepHit},
+    MatchState, Terrain,
     terrain::{CoreSite, TerrainBox},
 };
 
@@ -17,7 +18,7 @@ pub trait HorizontalCollider {
     fn collision_footprint(&self) -> Option<CollisionFootprint>;
 }
 
-/// A body that can be displaced by a hero walking into it.
+/// A body that can be displaced by another body walking into it.
 pub trait BodyPushable: HorizontalCollider {
     /// Fraction of the mover's unused normal displacement transferred on contact.
     fn push_transfer(&self) -> f32;
@@ -26,22 +27,9 @@ pub trait BodyPushable: HorizontalCollider {
 /// Fixed geometry that blocks motion and never receives a push.
 pub trait BodyUnpushable {}
 
-impl BodyPushable for HeroState {
-    fn push_transfer(&self) -> f32 {
-        0.32
-    }
-}
-
-impl BodyPushable for Minion {
-    fn push_transfer(&self) -> f32 {
-        0.65
-    }
-}
-
 impl BodyUnpushable for Terrain {}
 impl BodyUnpushable for TerrainBox {}
 impl BodyUnpushable for CoreSite {}
-impl BodyUnpushable for Tower {}
 
 fn fixed_footprint(
     body: &(impl BodyUnpushable + HorizontalCollider),
@@ -352,7 +340,7 @@ fn sweep_discs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MATCH_TICK_SECONDS, MatchCommand, Team, test_arena};
+    use crate::{MATCH_TICK_SECONDS, MatchCommand, Minion, Team, test_arena};
 
     fn near_contact(a: CollisionFootprint, b: CollisionFootprint) {
         let gap = a
@@ -393,6 +381,35 @@ mod tests {
             direction: Vec3::NEG_X.to_array(),
         });
         assert!(game.hero.position.x < x - 0.1);
+    }
+
+    #[test]
+    fn walking_contact_reduces_slide_distance_without_intersecting() {
+        let map = test_arena();
+        let mover = CollisionFootprint::minion(Vec3::new(-0.91, MINION_RADIUS, 4.0));
+        let blocker = CollisionFootprint::minion(Vec3::new(0.0, MINION_RADIUS, 4.0));
+        let step = Vec3::new(0.30, 0.0, 0.30);
+        let frictionless = map.move_with_bodies(
+            mover,
+            step,
+            true,
+            false,
+            GroundedBody::Minion,
+            BodyInteraction::Block,
+            std::iter::once(blocker),
+        );
+        let sliding = map.slide_walking_body(
+            mover,
+            step,
+            false,
+            GroundedBody::Minion,
+            std::iter::once(blocker),
+        );
+        assert!(
+            4.15 < sliding.z && sliding.z < frictionless.z,
+            "{sliding:?} {frictionless:?}"
+        );
+        assert!(!mover.at(sliding).overlaps(blocker));
     }
 
     #[test]
@@ -559,27 +576,6 @@ mod tests {
     }
 }
 
-impl HorizontalCollider for HeroState {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::hero(self.definition.id, self.position, self.facing))
-    }
-}
-
-impl HorizontalCollider for Minion {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::minion(self.position))
-    }
-}
-
-impl HorizontalCollider for Tower {
-    fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        self.is_alive()
-            .then(|| CollisionFootprint::tower(self.position))
-    }
-}
-
 impl HorizontalCollider for CoreSite {
     fn collision_footprint(&self) -> Option<CollisionFootprint> {
         Some(CollisionFootprint {
@@ -595,7 +591,135 @@ impl HorizontalCollider for CoreSite {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WalkCollider<K> {
+    footprint: CollisionFootprint,
+    pushable: Option<(K, GroundedBody, f32)>,
+}
+
+impl<K: Copy> WalkCollider<K> {
+    pub(crate) fn fixed(footprint: CollisionFootprint) -> Self {
+        Self {
+            footprint,
+            pushable: None,
+        }
+    }
+
+    pub(crate) fn pushable(key: K, body: GroundedBody, target: &impl BodyPushable) -> Option<Self> {
+        Some(Self {
+            footprint: target.collision_footprint()?,
+            pushable: Some((key, body, target.push_transfer())),
+        })
+    }
+}
+
+pub(crate) struct WalkMotion<K> {
+    pub position: Vec3,
+    pub displaced: Option<(K, Vec3)>,
+}
+
 impl Terrain {
+    pub(crate) fn walk_with_push<K: Copy + Eq>(
+        &self,
+        mover: CollisionFootprint,
+        step: Vec3,
+        body: GroundedBody,
+        bridge_open: bool,
+        colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
+    ) -> WalkMotion<K> {
+        let footprints = || colliders.clone().map(|other| other.footprint);
+        let distance = step.with_y(0.0).length();
+        let contact = self.move_with_bodies(
+            mover,
+            step,
+            false,
+            bridge_open,
+            body,
+            BodyInteraction::Block,
+            footprints(),
+        );
+        let stopped = (contact - mover.position).with_y(0.0).length();
+        let clear = |body: CollisionFootprint,
+                     blockers: &mut dyn Iterator<Item = CollisionFootprint>| {
+            !blockers
+                .chain(self.core_blockers())
+                .any(|other| body.overlaps(other))
+        };
+        if stopped + 0.0001 >= distance {
+            let position = if clear(mover.at(contact), &mut footprints()) {
+                contact
+            } else {
+                mover.position
+            };
+            return WalkMotion {
+                position,
+                displaced: None,
+            };
+        }
+        let pushed = colliders
+            .clone()
+            .filter_map(|other| {
+                let (key, body, transfer) = other.pushable?;
+                let hit = mover.sweep(step, other.footprint)?;
+                // Static cover and any nearer contact take precedence over a push.
+                (hit.fraction * distance <= stopped + 0.001).then_some((
+                    hit,
+                    other.footprint,
+                    key,
+                    body,
+                    transfer,
+                ))
+            })
+            .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction))
+            .and_then(|(hit, footprint, key, body, transfer)| {
+                let normal = hit.normal.with_y(0.0).normalize_or_zero();
+                let remaining = step * (1.0 - hit.fraction);
+                let push = normal * remaining.dot(normal).min(0.0) * transfer;
+                let blockers = || {
+                    colliders
+                        .clone()
+                        .filter_map(move |other| {
+                            other
+                                .pushable
+                                .is_none_or(|(other, ..)| key != other)
+                                .then_some(other.footprint)
+                        })
+                        .chain(std::iter::once(mover))
+                };
+                let end = self.move_with_bodies(
+                    footprint,
+                    push,
+                    false,
+                    bridge_open,
+                    body,
+                    BodyInteraction::Block,
+                    blockers(),
+                );
+                (end != footprint.position && clear(footprint.at(end), &mut blockers()))
+                    .then_some((key, end))
+            });
+        let footprints = || {
+            colliders
+                .clone()
+                .map(|other| match (other.pushable, pushed) {
+                    (Some((key, ..)), Some((moved, end))) if key == moved => {
+                        other.footprint.at(end)
+                    }
+                    _ => other.footprint,
+                })
+        };
+        let end = self.slide_walking_body(mover, step, bridge_open, body, footprints());
+        let position = if clear(mover.at(end), &mut footprints()) {
+            end
+        } else {
+            mover.position
+        };
+        WalkMotion {
+            position,
+            displaced: pushed,
+        }
+    }
+
     pub(crate) fn core_blockers(&self) -> impl Iterator<Item = CollisionFootprint> + Clone + '_ {
         self.cores.iter().filter_map(fixed_footprint)
     }
@@ -612,13 +736,11 @@ impl Terrain {
         let Some(heading) = direction.with_y(0.0).try_normalize() else {
             return hero.position;
         };
-        self.move_with_bodies(
+        self.slide_walking_body(
             hero,
             heading * crate::commands::PLAYER_SPEED * seconds * speed_multiplier,
-            true,
             bridge_open,
             GroundedBody::Hero,
-            BodyInteraction::Block,
             blockers,
         )
     }
@@ -746,55 +868,48 @@ impl MatchState {
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
         let hero = self.hero_instance(id).expect("active seat");
         let mover = hero.collision_footprint().expect("living mover");
-        let contact = self.hero_motion(hero, step, false, BodyInteraction::Block);
-        let stopped = (contact - mover.position).with_y(0.0).length();
-        let distance = step.length();
-        if stopped + 0.0001 < distance {
-            let candidates =
-                self.heroes()
-                    .filter(|other| other.instance != id)
-                    .map(|other| {
-                        (
-                            PushTarget::Combatant(other.combatant()),
-                            other as &dyn BodyPushable,
-                        )
-                    })
-                    .chain(self.waves.units.iter().map(|unit| {
-                        (
-                            PushTarget::Combatant(unit.combatant()),
-                            unit as &dyn BodyPushable,
-                        )
-                    }))
-                    .chain(
-                        self.pushable_walls.iter().enumerate().map(|(index, wall)| {
-                            (PushTarget::Wall(index), wall as &dyn BodyPushable)
-                        }),
-                    );
-            let hit = candidates
-                .filter_map(|(target, body)| {
-                    let footprint = body.collision_footprint()?;
-                    let hit = mover.sweep(step, footprint)?;
-                    // A nearer wall or another fixed obstacle takes precedence.
-                    (hit.fraction * distance <= stopped + 0.001).then_some((
-                        hit,
-                        footprint,
-                        target,
-                        body.push_transfer(),
-                    ))
-                })
-                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
-            if let Some((hit, footprint, actor, transfer)) = hit {
-                let remaining = step * (1.0 - hit.fraction);
-                let push = hit.normal * remaining.dot(hit.normal).min(0.0) * transfer;
-                self.push_body(actor, footprint, push);
-            }
-        } else {
-            self.hero_instance_mut(id).expect("active seat").position = contact;
-            return;
+        let colliders = self
+            .heroes()
+            .filter(|other| other.instance != id)
+            .filter_map(|other| {
+                WalkCollider::pushable(
+                    PushTarget::Combatant(other.combatant()),
+                    GroundedBody::Hero,
+                    other,
+                )
+            })
+            .chain(self.waves.units.iter().filter_map(|unit| {
+                WalkCollider::pushable(
+                    PushTarget::Combatant(unit.combatant()),
+                    GroundedBody::Minion,
+                    unit,
+                )
+            }))
+            .chain(
+                self.towers
+                    .iter()
+                    .filter_map(fixed_footprint)
+                    .map(WalkCollider::fixed),
+            )
+            .chain(
+                self.pushable_walls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, wall)| {
+                        WalkCollider::pushable(PushTarget::Wall(index), GroundedBody::Wall, wall)
+                    }),
+            );
+        let motion = self.map.walk_with_push(
+            mover,
+            step,
+            GroundedBody::Hero,
+            self.anchor.is_open(),
+            colliders,
+        );
+        if let Some((target, position)) = motion.displaced {
+            self.set_pushed_position(target, position);
         }
-        let hero = self.hero_instance(id).expect("active seat");
-        let end = self.hero_motion(hero, step, true, BodyInteraction::Block);
-        self.hero_instance_mut(id).expect("active seat").position = end;
+        self.hero_instance_mut(id).expect("active seat").position = motion.position;
     }
 
     pub(crate) fn turn_hero(&mut self, id: HeroInstanceId, direction: Vec3) {
@@ -818,25 +933,7 @@ impl MatchState {
         }
     }
 
-    fn push_body(&mut self, actor: PushTarget, footprint: CollisionFootprint, step: Vec3) {
-        let body = match actor {
-            PushTarget::Combatant(Combatant::Hero { .. }) => GroundedBody::Hero,
-            PushTarget::Combatant(Combatant::Minion { .. }) => GroundedBody::Minion,
-            PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
-                unreachable!("non-pushable body")
-            }
-            PushTarget::Wall(_) => GroundedBody::Wall,
-        };
-        let end = self.map.move_with_bodies(
-            footprint,
-            step,
-            false,
-            self.anchor.is_open(),
-            body,
-            BodyInteraction::Block,
-            self.blockers()
-                .filter_map(|(target, footprint)| (target != actor).then_some(footprint)),
-        );
+    fn set_pushed_position(&mut self, actor: PushTarget, end: Vec3) {
         match actor {
             PushTarget::Combatant(Combatant::Hero { id, .. }) => {
                 self.hero_instance_mut(id).expect("pushed hero").position = end

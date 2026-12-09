@@ -3180,6 +3180,8 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "bevy",
+ "bevy_app",
+ "bevy_log",
  "chrono",
  "clap",
  "crosswinds-protocol",
@@ -3209,6 +3211,8 @@ name = "crosswinds-matchmaker"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bevy_app",
+ "bevy_log",
  "blake3",
  "chrono",
  "clap",

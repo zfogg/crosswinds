@@ -1,30 +1,41 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, ui::UiGlobalTransform, window::PrimaryWindow};
 use crosswinds_sim::{
-    AbilityDefinition, AbilityId, AbilityState, AnchorState, MatchCommand, TargetKind, TowerLine,
+    AbilityDefinition, AbilityId, AbilityState, AnchorState, MatchCommand, Player, TargetKind,
+    TowerLine,
 };
 
 use crate::{
     Game, MatchHud, PlayerInput,
     bindings::Control,
     hud_input::{self, CursorMode, HudPointer},
-    menu::Screen,
+    menu::{LiveMatch, Screen},
     settings::ClientSettings,
     shoulder::ShoulderLook,
     ui_style as style,
 };
+
+mod ability_feedback;
+
+use ability_feedback::{AbilityFeedback, SustainedSkill};
 
 pub(crate) struct CombatHud;
 
 impl Plugin for CombatHud {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn)
+            .init_resource::<ability_feedback::FeedbackMetrics>()
+            .add_systems(
+                Update,
+                ability_feedback::animate.run_if(in_state(LiveMatch)),
+            )
             .add_systems(
                 Update,
                 (refresh, rank_buttons, target_health, ability_tooltip)
                     .run_if(in_state(Screen::Playing)),
             )
-            .add_systems(OnExit(Screen::Playing), hide_target);
+            .add_systems(OnExit(Screen::Playing), hide_target)
+            .add_systems(OnExit(LiveMatch), ability_feedback::clear);
     }
 }
 
@@ -138,13 +149,16 @@ fn spawn(mut commands: Commands) {
                     for index in 0..4 {
                         row.spawn((
                             AbilityCard(index),
+                            AbilityFeedback::default(),
                             BackgroundColor(CARD),
+                            BorderColor::all(Color::NONE),
                             Node {
                                 flex_basis: Val::Percent(22.5),
                                 flex_grow: 1.0,
                                 min_width: Val::Px(78.0),
                                 flex_direction: FlexDirection::Column,
-                                padding: UiRect::all(Val::Px(5.0)),
+                                padding: UiRect::all(Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.0)),
                                 row_gap: Val::Px(4.0),
                                 ..default()
                             },
@@ -439,6 +453,12 @@ fn refresh(
                             .is_some_and(|cast| cast.ability == definition.id && cast.windup)
                         {
                             "Windup".to_owned()
+                        } else if definition.id.active_in(game, hero) == Some(true) {
+                            if state.cooldown > 0.0 {
+                                format!("Active · CD {:.1}s", state.cooldown)
+                            } else {
+                                "Active".to_owned()
+                            }
                         } else if state.cooldown > 0.0 {
                             format!("R{}  {:.1}s", state.rank, state.cooldown)
                         } else {

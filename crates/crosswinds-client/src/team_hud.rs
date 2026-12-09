@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crosswinds_protocol::{ClientRoomMessage, PingKind, PlayerId, TeamPing};
-use crosswinds_sim::{CombatBody, TeamRole};
+use crosswinds_sim::{CombatBody, Player, TeamRole};
 
 use crate::{Game, MatchHud, ShoulderLook, menu::Screen, net::Online, ui_style as style};
 

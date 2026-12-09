@@ -1,7 +1,7 @@
 mod common;
 
 use crosswinds_sim::{
-    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, StatusEffect, Team,
+    AbilityId, AttackOutcome, HeroId, MatchCommand, MatchState, Player, StatusEffect, Team,
 };
 use glam::Vec3;
 

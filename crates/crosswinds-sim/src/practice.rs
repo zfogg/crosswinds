@@ -56,6 +56,8 @@ impl MatchState {
 
 #[cfg(test)]
 mod tests {
+    use crate::Player;
+
     use super::*;
 
     #[test]

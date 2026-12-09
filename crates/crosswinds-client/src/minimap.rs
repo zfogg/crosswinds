@@ -446,7 +446,7 @@ fn refresh(
     }));
     let (transform, lens) = *camera;
     let cone = if game.0.hero.health > 0.0
-        && camera_view.subject(&game.0).instance == game.0.hero.instance
+        && camera_view.subject(&game.0).instance_id() == game.0.hero.instance
         && let Projection::Perspective(lens) = lens
     {
         let forward = transform.forward().xz();

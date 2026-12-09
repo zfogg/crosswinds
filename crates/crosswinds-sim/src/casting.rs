@@ -2,8 +2,8 @@ use glam::Vec3;
 
 use crate::{
     AbilityId, AbilityRank, Bolt, BoltEffect, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
-    PlacedZone, PlacementPreview, Shockwave, SimEvent, StatusEffect, ZoneKind, brann,
-    projectiles::OrbArc,
+    PlacedZone, PlacementPreview, Player, Shockwave, SimEvent, StatusEffect, ZoneKind, brann,
+    physics::projectiles::OrbArc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -312,9 +312,9 @@ impl MatchState {
                 let map = &*terrain;
                 let start = origin;
                 let interaction = if ability == AbilityId::SableSidestep {
-                    crate::locomotion::BodyInteraction::PassThrough
+                    crate::physics::locomotion::BodyInteraction::PassThrough
                 } else {
-                    crate::locomotion::BodyInteraction::Block
+                    crate::physics::locomotion::BodyInteraction::Block
                 };
                 let end = self.hero_motion(
                     self.hero_instance(id).expect("active caster"),

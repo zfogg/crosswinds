@@ -55,7 +55,8 @@ pub(crate) fn update_reticle(
     else {
         return;
     };
-    let looking_at_controlled = view.subject(&game.0).instance == view.controlled(&game.0).instance;
+    let looking_at_controlled =
+        view.subject(&game.0).instance_id() == view.controlled(&game.0).instance_id();
     if look.captured && !look.orbiting() && looking_at_controlled {
         node.left = Val::Px((window.width() - SIZE) * 0.5);
         node.top = Val::Px((window.height() - SIZE) * 0.5);

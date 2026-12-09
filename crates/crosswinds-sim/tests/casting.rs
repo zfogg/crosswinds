@@ -1,6 +1,6 @@
 mod common;
 
-use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, SimEvent, StatusEffect};
+use crosswinds_sim::{AbilityId, HeroId, MatchCommand, MatchState, Player, SimEvent, StatusEffect};
 use glam::Vec3;
 
 const DT: f32 = 1.0 / 60.0;

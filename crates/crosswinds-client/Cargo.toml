@@ -10,6 +10,8 @@ steam = ["dep:steamworks"]
 gotel = { workspace = true, features = ["http-ureq", "tracing"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 bevy.workspace = true
+bevy_app.workspace = true
+bevy_log = "0.20.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", default-features = false, features = [
   "std",

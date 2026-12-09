@@ -8,7 +8,6 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use crosswinds_sim::Terrain;
 
 const SHADER: &str = "shaders/gale_water.wesl";
 type Sea = ExtendedMaterial<StandardMaterial, SeaWaves>;
@@ -50,11 +49,9 @@ fn spawn(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Sea>>,
 ) {
-    let [width, length] = Terrain::gale_reach().bounds;
-    let span = width.hypot(length) + 234.0;
     commands.spawn((
-        Name::new("Gale Reach sea"),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(span, span))),
+        Name::new("Sea to the horizon"),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(6_400.0, 6_400.0))),
         MeshMaterial3d(materials.add(Sea {
             base: StandardMaterial {
                 base_color: Color::srgb(0.20, 0.53, 0.57),

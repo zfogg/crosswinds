@@ -28,8 +28,9 @@ impl Plugin for CampaignQueueMenu {
                 Update,
                 (
                     account_ui::input,
-                    update,
+                    // Handle clicks against the status the player saw before applying a poll.
                     controls,
+                    update,
                     refresh_labels,
                     account_ui::render,
                 )
@@ -643,7 +644,7 @@ fn party_size(code: &str) -> Option<u8> {
 fn refresh_labels(
     time: Res<Time<Real>>,
     queue: Res<Queue>,
-    buttons: Query<(&QueueControl, &Children)>,
+    mut buttons: Query<(&QueueControl, &Children, &mut Node)>,
     mut labels: Query<&mut Text, Without<QueueNotice>>,
     mut notices: Query<&mut Text, With<QueueNotice>>,
     mut contents: Query<&mut PanelMotion, With<QueueContents>>,
@@ -658,7 +659,15 @@ fn refresh_labels(
     for mut motion in &mut contents {
         motion.set_stage(stage);
     }
-    for (&action, children) in &buttons {
+    for (&action, children, mut node) in &mut buttons {
+        let display = if action.shown(&queue) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
         if let Some(child) = children.first()
             && let Ok(mut text) = labels.get_mut(*child)
         {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use crosswinds_sim::{HeroInstanceId, HeroState, MatchState, TeamRole};
+use crosswinds_sim::{Friend, HeroInstanceId, HeroState, MatchState, Player, TeamRole};
 
 use crate::{PlayerInput, shoulder::ShoulderLook};
 
@@ -29,16 +29,16 @@ impl ScriptSeats {
     pub(crate) fn look_for(
         &self,
         game: &MatchState,
-        hero: &HeroState,
+        hero: &dyn Player,
         active: &ShoulderLook,
     ) -> ShoulderLook {
-        if hero.instance == self.controlled(game).instance {
+        if hero.instance_id() == self.controlled(game).instance_id() {
             active.clone()
         } else {
             self.looks
-                .get(&hero.instance)
+                .get(&hero.instance_id())
                 .cloned()
-                .unwrap_or_else(|| ShoulderLook::for_spawn(hero.facing.to_array()))
+                .unwrap_or_else(|| ShoulderLook::for_spawn(hero.facing().to_array()))
         }
     }
 
@@ -48,7 +48,7 @@ impl ScriptSeats {
         role: TeamRole,
         active: &mut ShoulderLook,
     ) -> bool {
-        let Some(target) = game.hero_instance(role.hero(game.hero.team)) else {
+        let Some(target) = game.hero_instance(role.hero(game.hero.team())) else {
             return false;
         };
         let previous = self.controlled(game).instance;
@@ -69,7 +69,7 @@ impl ScriptSeats {
     }
 
     pub(super) fn select_view(&mut self, game: &MatchState, role: TeamRole) -> bool {
-        let id = role.hero(game.hero.team);
+        let id = role.hero(game.hero.team());
         if game.hero_instance(id).is_none() {
             return false;
         }
