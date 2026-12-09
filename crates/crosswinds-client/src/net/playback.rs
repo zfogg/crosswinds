@@ -375,6 +375,22 @@ impl Playback {
                             .lerp(Vec3::from_array(next.facing), blend)
                             .normalize_or(Vec3::NEG_Z),
                     );
+                    if let (Some(cast), Some(next_cast)) = (&mut view.cast, hero_view(next).cast)
+                        && cast.ability == next_cast.ability
+                        && cast.windup == next_cast.windup
+                    {
+                        cast.pose += (next_cast.pose - cast.pose) * blend;
+                        cast.direction = cast
+                            .direction
+                            .lerp(next_cast.direction, blend)
+                            .normalize_or(cast.direction);
+                        if let (Some(ground), Some(next_ground)) =
+                            (&mut cast.ground, next_cast.ground)
+                        {
+                            ground.center = ground.center.lerp(next_ground.center, blend);
+                            ground.radius += (next_ground.radius - ground.radius) * blend;
+                        }
+                    }
                 }
                 view
             });
@@ -778,6 +794,34 @@ mod tests {
             .id;
         assert!(matches!(convert_event(&event, &snapshot),
             Some(SimEvent::AbilityReleased(actual)) if actual == expected));
+    }
+
+    #[test]
+    fn remote_cast_pose_and_aim_blend_between_authoritative_snapshots() {
+        use crosswinds_protocol::CastFrame;
+
+        let mut first = world(123);
+        first.heroes[1].cast = Some(CastFrame {
+            slot: AbilitySlot::First,
+            direction: [1.0, 0.0, 0.0],
+            pose: 0.2,
+            windup: true,
+            ground: None,
+        });
+        let mut second = first.clone();
+        second.tick = 129;
+        second.time = 129.0 * MATCH_TICK_SECONDS;
+        let cast = second.heroes[1].cast.as_mut().unwrap();
+        cast.pose = 0.8;
+        cast.direction = [0.0, 0.0, 1.0];
+        let mut playback = Playback::new(first, PlayerId(0), 0.0);
+        assert!(playback.push(second, 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 4.0 / f64::from(MATCH_TICK_HZ));
+        let cast = game.cast_view_for(PlayerId(5).into(), 0.0).unwrap();
+        assert!((cast.pose - 0.5).abs() < 0.001);
+        assert!((cast.direction.x - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        assert!((cast.direction.z - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
     }
 
     #[test]
