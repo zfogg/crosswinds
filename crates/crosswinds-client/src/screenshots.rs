@@ -406,7 +406,7 @@ fn request_screenshot(
     if let Some((deadline, entity)) = plan.script_deadline
         && Instant::now() >= deadline
     {
-        warn!("Timed out waiting for a scripted screenshot");
+        warn!(name: "screenshot.timeout", "Timed out waiting for a scripted screenshot");
         commands.entity(entity).try_despawn();
         plan.script_completed = plan.script_submitted;
         plan.script_deadline = None;

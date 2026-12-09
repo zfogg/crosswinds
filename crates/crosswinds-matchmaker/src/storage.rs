@@ -66,7 +66,9 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
     let acquire = gotel::process::Span::start("db.begin");
     let begun = pool.begin().await;
-    acquire.finish(
+    crate::finish_span!(
+        acquire,
+        "db.begin",
         if begun.is_ok() { "begun" } else { "failed" },
         begun.as_ref().err().map(|_| "db.begin"),
     );

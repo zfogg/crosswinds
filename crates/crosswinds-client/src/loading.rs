@@ -133,7 +133,7 @@ fn finish_match_warmup(
         let progress = frames.0.clone();
         queue.on_submitted_work_done(move || {
             progress.finished.fetch_max(generation, Ordering::Release);
-            info!("Gameplay view ready after three rendered frames");
+            info!(name: "client.view_ready", "Gameplay view ready after three rendered frames");
         });
     }
 }

@@ -4222,15 +4222,19 @@ dependencies = [
 [[package]]
 name = "gotel"
 version = "0.14.4"
-source = "git+https://github.com/zfogg/gotel?rev=d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e#d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e"
+source = "git+https://github.com/zfogg/gotel?rev=5b9158db15ddb64dd7c34a77c2bfef4bd47a899a#5b9158db15ddb64dd7c34a77c2bfef4bd47a899a"
 dependencies = [
+ "async-trait",
  "axum",
  "http-body",
  "opentelemetry",
  "opentelemetry-appender-tracing",
+ "opentelemetry-http",
  "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
  "pin-project-lite",
+ "prost",
  "reqwest",
  "sequel",
  "serde_json",
@@ -8329,8 +8333,8 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "sequel"
-version = "0.2.1"
-source = "git+https://github.com/zfogg/sequel?tag=v0.2.1#4105bd2bb67b7c89a07545ce960aa58d5ef58711"
+version = "0.2.5"
+source = "git+https://github.com/zfogg/sequel?rev=b1928bab2fc364ca5999bdb90ae2df25618c1621#b1928bab2fc364ca5999bdb90ae2df25618c1621"
 dependencies = [
  "cc",
 ]
@@ -9364,6 +9368,7 @@ dependencies = [
  "hyper-util",
  "percent-encoding",
  "pin-project",
+ "rustls-native-certs",
  "socket2",
  "sync_wrapper",
  "tokio",

@@ -50,8 +50,16 @@ fn uncapped_cli_still_observes_timeouts_in_simulation_time() {
     let uncapped = run(&format!("new game: bot-match|speed: uncapped|{body}"));
     assert_eq!(normal.status.code(), Some(1));
     assert_eq!(uncapped.status.code(), Some(1));
-    assert_eq!(uncapped.stderr, normal.stderr);
-    assert!(String::from_utf8_lossy(&uncapped.stderr).contains("tick "));
+    let normal_stderr = String::from_utf8_lossy(&normal.stderr);
+    let uncapped_stderr = String::from_utf8_lossy(&uncapped.stderr);
+    let normal_timeout = normal_stderr
+        .lines()
+        .find(|line| line.starts_with("Script line "));
+    let uncapped_timeout = uncapped_stderr
+        .lines()
+        .find(|line| line.starts_with("Script line "));
+    assert!(normal_timeout.is_some_and(|line| line.contains("tick ")));
+    assert_eq!(uncapped_timeout, normal_timeout);
 }
 
 #[test]

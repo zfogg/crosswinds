@@ -6,7 +6,7 @@ use std::{
 };
 
 use crosswinds_matchmaker::{
-    accounts,
+    accounts, finish_span,
     storage::{self, Room},
 };
 use crosswinds_protocol::ROOM_PROFILES_FILE;
@@ -44,7 +44,7 @@ impl Rooms {
             Ok(rooms) => rooms,
             Err(error) => {
                 crate::cycle_failure("room.list");
-                eprintln!("Could not list managed Campaign rooms: {error}");
+                bevy_log::warn!("Could not list managed Campaign rooms: {error}");
                 return;
             }
         };
@@ -64,8 +64,12 @@ impl Rooms {
                 let admissions = match storage::admission_contexts(&service.pool, room.id).await {
                     Ok(admissions) => admissions,
                     Err(_) => {
-                        Operation::start("room.admission_contexts")
-                            .finish("failed", Some("db.admissions"));
+                        finish_span!(
+                            Operation::start("room.admission_contexts"),
+                            "room.admission_contexts",
+                            "failed",
+                            Some("db.admissions"),
+                        );
                         Vec::new()
                     }
                 };
@@ -83,7 +87,7 @@ impl Rooms {
                 self.provisioning.insert(room.id, operation);
             }
             if let Err(error) = self.update_room(service, room).await {
-                eprintln!("Could not update Campaign room {}: {error}", room.id);
+                bevy_log::warn!("Could not update Campaign room {}: {error}", room.id);
             }
         }
     }
@@ -102,7 +106,12 @@ impl Rooms {
                     );
                     operation.attribute("room.id", room.id.to_string());
                     let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() else {
-                        operation.finish("failed", Some("result.invalid"));
+                        finish_span!(
+                            operation,
+                            "result.persist",
+                            "failed",
+                            Some("result.invalid")
+                        );
                         return Err("invalid managed Campaign result".into());
                     };
                     let saved = db(
@@ -114,7 +123,9 @@ impl Rooms {
                     match &saved {
                         Ok(true) => operation.finish("committed", None),
                         Ok(false) => operation.finish("already_applied", None),
-                        Err(_) => operation.finish("failed", Some("db.result")),
+                        Err(_) => {
+                            finish_span!(operation, "result.persist", "failed", Some("db.result"))
+                        }
                     }
                     saved?;
                     return Ok(());
@@ -128,7 +139,7 @@ impl Rooms {
                         std::time::SystemTime::now(),
                     );
                     operation.attribute("room.id", room.id.to_string());
-                    operation.finish("failed", Some("result.read"));
+                    finish_span!(operation, "result.persist", "failed", Some("result.read"));
                     return Err(error.into());
                 }
             }
@@ -181,7 +192,9 @@ impl Rooms {
                     Ok::<_, Error>(assigned)
                 }
                 .await;
-                publish.finish(
+                finish_span!(
+                    publish,
+                    "room.publish",
                     if result.is_ok() {
                         "published"
                     } else {
@@ -196,8 +209,12 @@ impl Rooms {
                                 crate::queue_wait(queued_at, "assigned", &parent);
                             }
                         }
-                        Err(_) => Operation::start("queue.wait_observation")
-                            .finish("failed", Some("db.queue_wait")),
+                        Err(_) => finish_span!(
+                            Operation::start("queue.wait_observation"),
+                            "queue.wait_observation",
+                            "failed",
+                            Some("db.queue_wait"),
+                        ),
                     }
                 }
                 self.finish_provision(room.id, None);
@@ -245,7 +262,7 @@ impl Rooms {
             match &port {
                 Ok(Some(_)) => attempt.finish("leased", None),
                 Ok(None) => attempt.finish("exhausted", None),
-                Err(_) => attempt.finish("failed", Some("db.port_lease")),
+                Err(_) => finish_span!(attempt, "room.port", "failed", Some("db.port_lease")),
             }
             port?
         };
@@ -290,7 +307,9 @@ impl Rooms {
             .arg("--load-timeout")
             .arg("120")
             .spawn();
-        spawn.finish(
+        finish_span!(
+            spawn,
+            "room.spawn",
             if spawned.is_ok() { "spawned" } else { "failed" },
             spawned.as_ref().err().map(|_| "room.spawn"),
         );
@@ -315,7 +334,9 @@ impl Rooms {
 
     fn finish_provision(&mut self, room: Uuid, error: Option<&'static str>) {
         if let Some(operation) = self.provisioning.remove(&room) {
-            operation.finish(
+            finish_span!(
+                operation,
+                "room.provision",
                 if error.is_some() {
                     "failed"
                 } else {
