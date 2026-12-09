@@ -1140,7 +1140,7 @@ impl CampaignDriver {
 #[test]
 fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
     use bevy_time::TimeUpdateStrategy;
-    use crosswinds_protocol::{Aim, HeroPick, InputChannel, MatchId};
+    use crosswinds_protocol::{AbilitySlot, Aim, GameplayEvent, HeroPick, InputChannel, MatchId};
 
     let config = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -1258,6 +1258,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         });
     let mut accelerated = false;
     let mut observed = [false; 2];
+    let mut releases = [None; 2];
     let mut accelerated_ticks = 0;
     for sequence in 0..150 {
         let now = server.world().resource::<Room>().tick;
@@ -1283,7 +1284,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
             accelerated = true;
             accelerated_ticks = accelerated_ticks.max(room.tick - now);
         }
-        for (client, seen) in clients.iter().zip(&mut observed) {
+        for ((client, seen), release) in clients.iter().zip(&mut observed).zip(&mut releases) {
             *seen |= client
                 .app
                 .world()
@@ -1293,6 +1294,19 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
                 .is_some_and(|snapshot| {
                     snapshot.simulation_rate == 8.0 && snapshot.scripted_seats == 1
                 });
+            if let Some(snapshot) = client.app.world().resource::<Inbox>().1.as_ref() {
+                for event in &snapshot.events {
+                    if matches!(
+                        event.effect,
+                        GameplayEvent::AbilityReleased {
+                            player: PlayerId(0),
+                            slot: AbilitySlot::Second,
+                        }
+                    ) {
+                        *release = Some((event.tick, event.ordinal));
+                    }
+                }
+            }
         }
         if accelerated && clients[0].app.world().resource::<Inbox>().0.iter().any(|event| matches!(
             event,
@@ -1304,6 +1318,14 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
     let room = server.world().resource::<Room>();
     let round = room.round.as_ref().unwrap();
     assert_eq!(observed, [true, true]);
+    assert!(
+        releases[0].is_some(),
+        "caster did not receive the release event"
+    );
+    assert_eq!(
+        releases[0], releases[1],
+        "clients saw different release ticks"
+    );
     assert!(accelerated_ticks >= 7);
     assert_eq!(round.script_rate, 1.0);
     assert_eq!(round.script_owner(), None);
