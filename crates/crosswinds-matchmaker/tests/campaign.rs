@@ -31,6 +31,7 @@ fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
         uncertainty: 25.0 / 3.0,
         entry,
         role_ratings: [None; 5],
+        autofill_protected: false,
     }
 }
 
@@ -145,6 +146,129 @@ fn an_overall_rating_gap_does_not_exclude_a_good_role_match() {
     let pair = pairing::find(&tickets, 0).expect("overlapping role skill");
     assert!((pair.tide_win_odds - 0.5).abs() < 0.01);
     assert_eq!(pair.primary_roles, 10);
+}
+
+#[test]
+fn quality_limits_wait_for_rating_evidence_and_relax_with_queue_age() {
+    let mut tide = full_party(1);
+    let mut gale = full_party(6);
+    for member in &mut tide.players {
+        member.rating = 34.0;
+        member.role_ratings.fill(experienced(34.0));
+    }
+    for member in &mut gale.players {
+        member.role_ratings.fill(experienced(25.0));
+    }
+    let mut tickets = [tide, gale];
+    let history = Default::default();
+    assert!(pairing::find(&tickets, 0).is_some());
+    for limits in [
+        pairing::QualityLimits {
+            win_odds_gap: Some(0.05),
+            role_rating_gap: None,
+        },
+        pairing::QualityLimits {
+            win_odds_gap: None,
+            role_rating_gap: Some(4.0),
+        },
+    ] {
+        let (strict, stats) = pairing::find_with_limits(&tickets, 0, &history, limits);
+        assert!(strict.is_none());
+        assert!(stats.quality_rejections > 0);
+        assert!(
+            pairing::find_with_limits(&tickets, 180, &history, limits)
+                .0
+                .is_some()
+        );
+    }
+
+    let limits = pairing::QualityLimits {
+        win_odds_gap: Some(0.05),
+        role_rating_gap: Some(4.0),
+    };
+    for member in &mut tickets[1].players {
+        member.role_ratings.fill(None);
+    }
+    let (early, stats) = pairing::find_with_limits(&tickets, 0, &history, limits);
+    assert!(early.is_some(), "a low-data team must still get a match");
+    assert_eq!(stats.quality_rejections, 0);
+}
+
+#[test]
+fn shortlist_finds_a_compatible_full_party_past_twenty_unsplittable_neighbors() {
+    let mut tickets = vec![full_party(1)];
+    for i in 0..20 {
+        let mut awkward = full_party(10 + 5 * i);
+        awkward.queued_at = 1 + i as i64;
+        awkward.players.truncate(4);
+        tickets.push(awkward);
+    }
+    let mut other = full_party(120);
+    other.queued_at = 21;
+    let other_id = other.id;
+    tickets.push(other);
+    assert!(pairing::find_overall(&tickets, 30).is_none());
+    let plan = pairing::find(&tickets, 30).expect("find the complementary party");
+    assert_eq!(plan.tickets, [tickets[0].id, other_id]);
+    assert_eq!(plan.primary_roles, 10);
+}
+
+#[test]
+fn autofill_prefers_same_role_parity_and_protects_the_primary() {
+    let mut tickets = [full_party(1), full_party(6)];
+    for ticket in &mut tickets {
+        for (member, (primary, secondary)) in ticket.players.iter_mut().zip([
+            (1, Some(2)),
+            (1, Some(3)),
+            (4, None),
+            (4, None),
+            (5, None),
+        ]) {
+            member.entry.primary = Some(primary);
+            member.entry.secondary = secondary;
+        }
+    }
+    tickets[0].players[1].autofill_protected = true;
+    let plan = pairing::find(&tickets, 0).unwrap();
+    assert_eq!(plan.autofill_by_team, [1, 1]);
+    assert_eq!(plan.seats[0], tickets[0].players[1].id);
+    let autofill_roles = plan.seats.map(|id| {
+        tickets
+            .iter()
+            .flat_map(|ticket| &ticket.players)
+            .find(|member| member.id == id)
+            .unwrap()
+    });
+    let auto_at = |team: usize| {
+        (0..5).find(|&seat| {
+            let member = autofill_roles[team * 5 + seat];
+            let role = Some((seat + 1) as u8);
+            role != member.entry.primary && role != member.entry.secondary
+        })
+    };
+    assert_eq!(auto_at(0), auto_at(1));
+}
+
+#[test]
+fn split_provisional_players_evenly_when_skill_and_roles_allow() {
+    let mut tickets: Vec<_> = (0..10)
+        .map(|i| pairing::Ticket {
+            id: Uuid::from_u128(100 + i),
+            queued_at: 0,
+            players: vec![player(1 + i, (i % 5 + 1) as u8, 30)],
+        })
+        .collect();
+    let baseline = pairing::find_overall(&tickets, 0).unwrap();
+    for ticket in &mut tickets {
+        let member = &mut ticket.players[0];
+        if !baseline.seats[..4].contains(&member.id) {
+            member.role_ratings.fill(experienced(25.0));
+            member.uncertainty = 2.0;
+        }
+    }
+    let plan = pairing::find(&tickets, 0).unwrap();
+    assert_eq!(plan.provisional_by_team, [2, 2]);
+    assert_eq!(plan.primary_roles, 10);
 }
 
 // A deterministic generator makes each failing queue reproducible in cargo test.
@@ -341,6 +465,54 @@ fn fuzz_role_aware_pairing_against_exhaustive_feasibility() {
         matches > 100 && rejections > 100,
         "coverage: {matches} matches, {rejections} rejections"
     );
+}
+
+#[tokio::test]
+async fn postgres_autofill_protection_follows_completed_games() {
+    test_database::run(|pool| async move {
+        let mut players = Vec::new();
+        for _ in 0..10 {
+            players.push(storage::identify(&pool, Uuid::new_v4()).await?);
+        }
+        let mut previous = None;
+        for round in 0..2 {
+            for &id in &players {
+                let role = previous
+                    .as_ref()
+                    .and_then(|(seats, flex): &([Uuid; 10], Uuid)| {
+                        (id != *flex).then(|| {
+                            (seats.iter().position(|&seat| seat == id).unwrap() % 5 + 1) as u8
+                        })
+                    });
+                let primary = if round == 0 { Some(1) } else { role };
+                assert!(storage::join(&pool, id, entry(primary, None)).await?);
+            }
+            let waiting = storage::waiting(&pool).await?;
+            let pair = pairing::find(&waiting, storage::now()).unwrap();
+            let room = storage::reserve(&pool, &pair).await?.unwrap();
+            for &id in &players {
+                assert!(storage::answer(&pool, id, room, true).await?);
+            }
+            storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
+            assert!(storage::result(&pool, room, 0).await?);
+            let protected: Vec<Uuid> =
+                sqlx::query_scalar("SELECT id FROM players WHERE autofill_protected")
+                    .fetch_all(&pool)
+                    .await?;
+            if let Some((_, flex)) = previous {
+                assert_eq!(pair.primary_roles, 9);
+                assert_eq!(protected, [flex]);
+            } else {
+                assert_eq!(protected.len(), 8);
+                assert!(!protected.contains(&pair.seats[0]));
+                assert!(!protected.contains(&pair.seats[5]));
+                previous = Some((pair.seats, pair.seats[1]));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

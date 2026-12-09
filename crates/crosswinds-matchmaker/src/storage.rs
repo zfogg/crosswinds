@@ -444,6 +444,7 @@ struct QueueRow {
     rating: f64,
     uncertainty: f64,
     preferences: Json<QueueEntry>,
+    autofill_protected: bool,
     role_ratings: Json<BTreeMap<usize, RoleRating>>,
 }
 
@@ -453,7 +454,7 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             SELECT t.id,t.queued_at FROM tickets t JOIN queue_players q ON q.ticket_id=t.id
             GROUP BY t.id HAVING count(*)=t.expected_size AND bool_and(q.reservation_id IS NULL)
          )
-         SELECT q.ticket_id,e.queued_at,q.player_id,p.rating,p.uncertainty,q.preferences,
+         SELECT q.ticket_id,e.queued_at,q.player_id,p.rating,p.uncertainty,q.preferences,p.autofill_protected,
             COALESCE((
                 SELECT jsonb_object_agg(rr.role, jsonb_build_object(
                     'rating', rr.rating, 'uncertainty', rr.uncertainty, 'games', rr.games))
@@ -476,6 +477,7 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             rating: row.rating,
             uncertainty: row.uncertainty,
             entry: row.preferences.0,
+            autofill_protected: row.autofill_protected,
             role_ratings: std::array::from_fn(|i| row.role_ratings.0.get(&(i + 1)).copied()),
         });
     }
@@ -868,6 +870,7 @@ struct ResultPlayer {
     seat: i16,
     rating: f64,
     uncertainty: f64,
+    preferences: Json<QueueEntry>,
     #[sqlx(flatten)]
     role: RoleColumns,
 }
@@ -903,7 +906,7 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
         return Ok(false);
     }
     let players: Vec<ResultPlayer> = sqlx::query_as(
-        "SELECT p.id,q.seat,p.rating,p.uncertainty,rr.rating AS role_rating,
+        "SELECT p.id,q.seat,p.rating,p.uncertainty,q.preferences,rr.rating AS role_rating,
             rr.uncertainty AS role_uncertainty,rr.games AS role_games
          FROM queue_players q JOIN players p ON q.player_id=p.id
          JOIN reservations r ON r.id=q.reservation_id
@@ -956,13 +959,22 @@ pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool
             .map(|(player, role)| (player.id, seat_role(player.seat as usize), role)),
     )
     .await?;
-    for (id, rating) in seats.into_iter().zip(updated) {
-        sqlx::query("UPDATE players SET rating=$2,uncertainty=$3 WHERE id=$1")
-            .bind(id)
-            .bind(rating.rating)
-            .bind(rating.uncertainty)
-            .execute(&mut *tx)
-            .await?;
+    for (player, rating) in players.iter().zip(updated) {
+        let pref = &player.preferences.0;
+        let role = Some(seat_role(player.seat as usize) as u8);
+        // Completing a preferred role clears protection. Flex preserves it.
+        let protection = (pref.primary.is_some() || pref.secondary.is_some())
+            .then_some(pref.primary != role && pref.secondary != role);
+        sqlx::query(
+            "UPDATE players SET rating=$2,uncertainty=$3,
+                autofill_protected=COALESCE($4,autofill_protected) WHERE id=$1",
+        )
+        .bind(player.id)
+        .bind(rating.rating)
+        .bind(rating.uncertainty)
+        .bind(protection)
+        .execute(&mut *tx)
+        .await?;
     }
     sqlx::query(
         "DELETE FROM tickets WHERE id IN (SELECT ticket_id FROM queue_players WHERE reservation_id=$1)",

@@ -43,6 +43,12 @@ At startup after migration, the matchmaker replays existing results in chronolog
 
 The default `--pairing-mode role` reserves role-aware matches. Use `--pairing-mode shadow` (or `CROSSWINDS_PAIRING_MODE=shadow`) to reserve matches using overall ratings while evaluating both policies against the same queue snapshot. The matchmaking dashboard shows candidate availability, role skill gaps, teammate rating gaps, predicted win odds, preference fulfillment, and elapsed wait for each policy. Use `overall` to run the overall-rating policy alone. All modes keep collecting role history.
 
+The role-aware search anchors on the oldest viable ticket and prioritizes candidate tickets that add role coverage, share a low-ping region, or fit with the anchor's party size. It prunes combinations that cannot fill two teams of five with the parties intact. Final scoring favors similar numbers of provisional players and matching involuntary autofills by side and role. Players are provisional for their first eight rated games or while their overall uncertainty remains high. Completing an off-role game gives extra weight to the player's primary preference in future searches. Completing a preferred role clears that protection. Flex games and canceled queues leave it in place.
+
+Quality limits are optional while the queue is building a rating history. Set `CROSSWINDS_MAX_WIN_ODDS_GAP` to the permitted deviation from 50% and `CROSSWINDS_MAX_ROLE_RATING_GAP` to the permitted difference in rating points between opposing seats. The team limit applies only when all ten assigned roles have established ratings, and the role limit applies only to opposing roles where both players have established ratings. A role needs at least eight rated games and lower uncertainty than its initial estimate. Both limits relax as the oldest ticket waits and stop restricting the search at three minutes. Player ping caps and party integrity still apply.
+
+Use shadow mode before enabling calibrated limits in the reserving policy. Compare worst role gap, win odds, search-budget hits, rejected candidate assignments, autofill gap, provisional gap, and wait in Spaniel. The dashboard reports gaps for established role matchups separately so that low-data games do not determine a limit. A shadow evaluation compares proposed matches on the same queue snapshot. Completed matches are needed to measure actual outcome quality.
+
 ## Campaign accounts
 
 Set `CROSSWINDS_PLAYFAB_TITLE_ID` on both the client and the matchmaker. Set

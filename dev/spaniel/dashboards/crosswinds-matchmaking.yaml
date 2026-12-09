@@ -306,7 +306,7 @@ panels:
       w: 6
       h: 1
     position: 7
-  - title: Shadow pairing by policy
+  - title: Pairing quality and search by policy
     display_type: table
     query: |
       SELECT
@@ -314,11 +314,21 @@ panels:
         json_extract_string(attributes, '$."outcome"') AS outcome,
         count(*) AS searches,
         avg(try_cast(json_extract_string(attributes, '$."queue.role_gap"') AS DOUBLE)) AS avg_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.worst_role_gap"') AS DOUBLE), 0.95) AS p95_worst_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.worst_established_role_gap"') AS DOUBLE), 0.95) AS p95_established_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.established_win_odds_gap"') AS DOUBLE), 0.95) AS p95_established_win_odds_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.established_role_pairs"') AS DOUBLE)) AS avg_established_role_pairs,
+        avg(try_cast(json_extract_string(attributes, '$."queue.autofill_gap"') AS DOUBLE)) AS avg_autofill_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.autofill_role_mismatches"') AS DOUBLE)) AS avg_autofill_role_mismatches,
+        avg(try_cast(json_extract_string(attributes, '$."queue.provisional_gap"') AS DOUBLE)) AS avg_provisional_gap,
+        sum(try_cast(json_extract_string(attributes, '$."queue.budget_hits"') AS BIGINT)) AS budget_hits,
+        sum(try_cast(json_extract_string(attributes, '$."queue.quality_rejections"') AS BIGINT)) AS quality_rejections,
         avg(try_cast(json_extract_string(attributes, '$."queue.teammate_gap"') AS DOUBLE)) AS avg_teammate_gap,
         avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_gap"') AS DOUBLE)) AS avg_win_odds_gap,
         avg(try_cast(json_extract_string(attributes, '$."queue.primary_roles"') AS DOUBLE)) AS avg_primary_roles,
         avg(try_cast(json_extract_string(attributes, '$."queue.secondary_roles"') AS DOUBLE)) AS avg_secondary_roles,
         avg(try_cast(json_extract_string(attributes, '$."queue.mean_wait_secs"') AS DOUBLE)) AS avg_wait_secs,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.max_wait_secs"') AS DOUBLE), 0.95) AS p95_oldest_wait_secs,
         avg(try_cast(json_extract_string(attributes, '$."queue.max_ping_ms"') AS DOUBLE)) AS avg_max_ping_ms
       FROM telemetry_spans
       WHERE
