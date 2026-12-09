@@ -187,9 +187,9 @@ fn connection_lists(panel: &mut ChildSpawnerCommands, relationships: Option<&Rel
                             Text::new(if relationships.is_none() {
                                 "No rankings available."
                             } else if besties {
-                                "No shared assists or parties yet."
+                                "No recent players qualify yet."
                             } else {
-                                "No recent opponents yet."
+                                "No recent opponents qualify yet."
                             }),
                             style::text(14.0),
                             TextColor(style::MUTED),

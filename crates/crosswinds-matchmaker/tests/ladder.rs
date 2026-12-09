@@ -149,7 +149,7 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         accounts::rename(&pool, players[0].0, "Sunbird").await?;
         let profile: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
         assert!(profile.handle.starts_with("Sunbird#"));
-        let icon_url = format!("/standings/assets/icon/v1/{}/256", profile.public_tag);
+        let icon_url = format!("/standings/assets/icon/v2/{}/256", profile.public_tag);
         let (status, preview) = get(&endpoint, &icon_url, None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -158,12 +158,8 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(profile.matches[0].player_won, Some(seat < 5));
         assert_eq!(profile.matches[0].hero_name.as_deref(), Some("Sable"));
         assert_eq!(profile.matches[0].map_name.as_deref(), Some("Gale Reach"));
-        let bestie = &profile.relationships.besties[0];
-        let hater = &profile.relationships.haters[0];
-        assert_eq!((&bestie.public_tag, bestie.shared_assists, bestie.party_occasions),
-            (published.seats[ally].player.as_ref().unwrap(), 3, 3));
-        assert_eq!((&hater.public_tag, hater.opposing_matches, hater.kills, hater.deaths),
-            (published.seats[rival].player.as_ref().unwrap(), 1, 2, 1));
+        assert!(profile.relationships.besties.is_empty());
+        assert!(profile.relationships.haters.is_empty());
         assert_eq!(published.seats[seat].hero_name.as_deref(), Some("Sable"));
         let opponent = published.seats.iter().find(|opponent| opponent.team != published.seats[seat].team).unwrap();
         let opponent: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", opponent.player.as_deref().unwrap()), None).await;
@@ -181,6 +177,36 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(older.wins + older.losses, 1);
         assert_eq!(older.recent.wins + older.recent.losses, 0);
         assert_eq!(older.recent.playtime_seconds, 0);
+        let profile_path = format!("/v1/players/{}", players[0].1.public_tag);
+        sqlx::query("UPDATE match_results SET recorded_at=now()-interval '1 day' WHERE match_id=$1")
+            .bind(match_id).execute(&pool).await?;
+        for step in 1..=9_i32 {
+            let copy = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO reservations(id,region,deadline,state,season_id) SELECT $1,region,0,'finished',season_id FROM reservations WHERE id=$2")
+                .bind(copy).bind(match_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO match_results(match_id,winning_team,seats,recorded_at) SELECT $1,winning_team,seats,recorded_at + ($3::int * interval '1 hour') FROM match_results WHERE match_id=$2")
+                .bind(copy).bind(match_id).bind(step).execute(&pool).await?;
+            if step <= 4 {
+                sqlx::query("INSERT INTO campaign_relationships SELECT $1,first_player,second_player,shared_assists,first_kills,second_kills FROM campaign_relationships WHERE match_id=$2")
+                    .bind(copy).bind(match_id).execute(&pool).await?;
+            }
+            if step == 7 {
+                sqlx::query("UPDATE match_results SET recorded_at=now()-interval '8 days' WHERE match_id=$1")
+                    .bind(match_id).execute(&pool).await?;
+            }
+            let connections = json::<PublicPlayer>(&endpoint, &profile_path, None).await.relationships;
+            if matches!(step, 4..=6 | 9) {
+                let bestie = &connections.besties[0];
+                let hater = &connections.haters[0];
+                assert_eq!((&bestie.public_tag, bestie.shared_assists, bestie.party_occasions),
+                    (published.seats[ally].player.as_ref().unwrap(), 15, 3));
+                assert_eq!((&hater.public_tag, hater.opposing_matches, hater.kills, hater.deaths),
+                    (published.seats[rival].player.as_ref().unwrap(), (step + 1) as u32, 10, 5));
+            } else {
+                assert!(connections.besties.is_empty());
+                assert!(connections.haters.is_empty());
+            }
+        }
         assert_eq!(get(&endpoint, "/standings", None).await.0, StatusCode::OK);
         server.abort();
         Ok(())

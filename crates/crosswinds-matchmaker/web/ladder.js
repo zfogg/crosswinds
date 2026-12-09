@@ -49,7 +49,7 @@ const date = (time) => new Date(time).toLocaleString();
 const seasonName = (id) => String(id).slice(0, -1) + ' · Season ' + String(id).slice(-1);
 
 function avatar(parent, tag, large = false) {
-  const path = '/standings/assets/icon/v1/' + encodeURIComponent(tag);
+  const path = '/standings/assets/icon/v2/' + encodeURIComponent(tag);
   return add(parent, 'img', null, {
     class: large ? 'avatar avatar-profile' : 'avatar', alt: '',
     src: path + '/128', srcset: path + '/128 1x, ' + path + '/256 2x',
@@ -195,8 +195,8 @@ function relationships(campaign, arena) {
 function connectionLists(pane, data) {
   const columns = add(pane, 'div', null, { class: 'paired-cards' });
   for (const [key, title, empty] of [
-    ['besties', 'Besties', 'No shared assists or parties yet.'],
-    ['haters', 'Haters', 'No recent opponents yet.'],
+    ['besties', 'Besties', 'No recent players qualify yet.'],
+    ['haters', 'Haters', 'No recent opponents qualify yet.'],
   ]) {
     const card = add(columns, 'section', null, { class: 'data-card connections ' + key });
     add(card, 'h3', title);

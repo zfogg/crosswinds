@@ -3,7 +3,7 @@ use axum::{
     extract::{MatchedPath, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use crosswinds_protocol::{
@@ -79,7 +79,13 @@ pub fn router(pool: PgPool) -> Router {
                 )
             }),
         )
-        .route("/standings/assets/icon/v1/{tag}/{size}", get(player_icon))
+        .route(
+            "/standings/assets/icon/v1/{tag}/{size}",
+            get(|Path((tag, size)): Path<(i64, u32)>| async move {
+                Redirect::temporary(&format!("/standings/assets/icon/v2/{tag}/{size}"))
+            }),
+        )
+        .route("/standings/assets/icon/v2/{tag}/{size}", get(player_icon))
         .merge(api)
         .with_state(pool)
 }
