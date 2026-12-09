@@ -633,6 +633,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             amount,
             tick_fraction,
         } => Some(SimEvent::Damage(Damage {
+            ability: None,
             source: actor(source, teams[0])?,
             target: actor(target, teams[1])?,
             position: position.into(),

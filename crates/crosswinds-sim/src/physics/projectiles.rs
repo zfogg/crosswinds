@@ -1,9 +1,11 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
 
+use super::cast_fraction;
+
 use crate::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, HeroInstanceId, HeroState, SimEvent,
-    Team, Terrain, terrain::cast_fraction,
+    AbilityId, AttackOutcome, AttackResolution, Combatant, HeroInstanceId, Player, SimEvent, Team,
+    Terrain,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
@@ -52,6 +54,7 @@ pub(crate) struct Bolt {
     pub remaining: f32,
     pub flight_remaining: Option<f32>,
     pub damage: f32,
+    pub ability: Option<AbilityId>,
     pub effect: BoltEffect,
 }
 
@@ -127,24 +130,25 @@ impl Bolt {
         events.push(AttackResolution::event(self.source, outcome, center));
     }
 
-    pub(crate) fn basic(hero: &HeroState, direction: Vec3) -> Self {
+    pub(crate) fn basic(hero: &(impl Player + ?Sized), direction: Vec3) -> Self {
         Self {
             id: 0,
-            team: hero.team,
+            team: hero.team(),
             source: hero.combatant(),
-            position: hero.position,
-            previous: hero.position,
+            position: hero.position(),
+            previous: hero.position(),
             direction,
             speed: BASIC_BOLT_SPEED,
             gravity: 0.0,
-            remaining: hero.definition.attack_range,
+            remaining: hero.definition().attack_range,
             flight_remaining: None,
-            damage: hero.definition.attack_damage,
+            damage: hero.definition().attack_damage,
+            ability: None,
             effect: BoltEffect::Stop,
         }
     }
 
-    pub(crate) fn arcing_orb(hero: &HeroState, arc: OrbArc, power: f32) -> Self {
+    pub(crate) fn arcing_orb(hero: &(impl Player + ?Sized), arc: OrbArc, power: f32) -> Self {
         let direction = arc.velocity.try_normalize().unwrap_or(Vec3::NEG_Y);
         let mut bolt = Self::basic(hero, direction);
         bolt.speed = arc.velocity.length();
@@ -229,7 +233,9 @@ pub(crate) fn unit_hit_fraction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AbilityId, HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena};
+    use crate::{
+        AbilityId, CombatBody, HeroId, HeroSilhouette, MatchCommand, MatchState, test_arena,
+    };
 
     #[test]
     fn piercing_shot_uses_its_locked_point_from_the_release_position() {

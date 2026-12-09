@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 use crosswinds_sim::{
     CORE_RADIUS, CombatBody, HitShape, MatchState, PROJECTILE_RADIUS, Team, hit_shape_rotation,
-    visit_hit_shapes,
 };
 
 use crate::{Game, ShoulderLook, menu::Screen};
@@ -81,7 +80,7 @@ fn draw_body(gizmos: &mut Gizmos, body: &impl CombatBody) {
     let origin = body.hurtbox().position;
     let rotation = hit_shape_rotation(body.facing());
     let color = team_color(body.combatant().team());
-    visit_hit_shapes(body.combatant(), |shape| match shape {
+    body.visit_hit_shapes(&mut |shape| match shape {
         HitShape::Ellipsoid { center, size } => {
             let center = origin + rotation * center;
             let axes = size * 0.5;

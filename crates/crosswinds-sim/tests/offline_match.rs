@@ -2,7 +2,7 @@ mod common;
 
 use crosswinds_sim::{
     AbilityId, HeroDefinition, HeroId, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome, MatchState,
-    SimEvent, StatusEffect, Team, TowerLine,
+    Player, SimEvent, StatusEffect, Team, TowerLine,
 };
 use glam::Vec3;
 

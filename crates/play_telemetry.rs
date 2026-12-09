@@ -13,7 +13,25 @@ fn span(name: &'static str, parent: &Context) -> Span {
     Span::at(name, SpanKind::Internal, parent, SystemTime::now())
 }
 
-pub(crate) fn objective(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    let tower_attack = match *event {
+        SimEvent::AttackCanceled {
+            source: Combatant::Tower { team, .. },
+        } => Some((team, "canceled")),
+        SimEvent::Damage(hit) => match (hit.source, hit.target) {
+            (Combatant::Tower { team, .. }, Combatant::Hero { .. }) => Some((team, "hit")),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((team, outcome)) = tower_attack {
+        let operation = span("game.tower_attack", &parent());
+        operation.attribute("game.team", team_name(team));
+        operation.attribute("game.time_seconds", f64::from(time));
+        operation.finish(outcome, None);
+        return;
+    }
+
     let (objective, stage, team) = match event {
         SimEvent::AnchorOpened => ("anchor", "opened", None),
         SimEvent::AnchorCaptured(team) => ("anchor", "captured", Some(*team)),
@@ -87,7 +105,7 @@ impl ScriptRun {
             context.span().set_status(Status::error(reason));
             let error = span("script.error", &context);
             error.attribute("script.execution", self.execution);
-            error.finish("failed", Some(reason));
+            crate::finish_span!(error, "script.error", "failed", Some(reason));
         }
     }
 
@@ -99,7 +117,7 @@ impl ScriptRun {
         if self.failed {
             self.finish("failed");
         } else {
-            self.operation.finish("failed", Some(reason));
+            crate::finish_span!(self.operation, "script.run", "failed", Some(reason));
         }
     }
 

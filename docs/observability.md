@@ -113,10 +113,18 @@ bucket counts for a fleet-wide percentile. Never average process p95s. Compare t
 RTT, scheduler delay, snapshot age and frame stalls on the same capture to distinguish
 network issues from work left on the main thread.
 
-The five initial alerts use a five-minute cooldown. They cover terminal provisioning
+The alerts use a five-minute cooldown. They cover terminal provisioning
 failure, repeated result-persistence failure, repeated worker cycle failure
 (`queue.cycle_failure`), repeated 5xx for queue mutations, and sustained
-authoritative tick overruns. Emit the worker failure once per failed cycle, including an
+authoritative tick overruns. The client FPS alert fires on a recent `client.fps_below_target`
+error span. In visible gameplay after warmup, the client samples update FPS once per
+second against the effective cap, including the background cap and known VSync
+refresh. Uncapped foreground play has no target. `client.fps.target_ratio` records
+the actual rate divided by the target. Below 90% of target, a client reports an error
+span at most once per 10 seconds. Three consecutive seconds within 5% of target
+or better rearm reporting immediately.
+
+Emit the worker failure once per failed cycle, including an
 advisory-lock query failure before the worker exits. Give operational errors OTel
 `ERROR` status. The tick rule requires over 5% misses in at least three recent reporting
 windows from one managed, normal-rate instance. The first thresholds are development

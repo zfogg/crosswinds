@@ -803,6 +803,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bevy-aqua-fft"
+version = "0.1.3"
+source = "git+https://github.com/sayhisam1/bevy-aqua?rev=98d755ff1ff13c509d8616bd41afeab403ae1409#98d755ff1ff13c509d8616bd41afeab403ae1409"
+dependencies = [
+ "glam 0.32.1",
+]
+
+[[package]]
 name = "bevy_a11y"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1671,7 +1679,7 @@ dependencies = [
  "approx",
  "bevy_reflect",
  "derive_more",
- "glam",
+ "glam 0.33.12",
  "libm",
  "rand 0.10.4",
  "serde",
@@ -1700,7 +1708,7 @@ dependencies = [
  "bytemuck",
  "derive_more",
  "encase",
- "glam",
+ "glam 0.33.12",
  "half",
  "hexasphere",
  "serde",
@@ -1857,7 +1865,7 @@ dependencies = [
  "downcast-rs 2.0.2",
  "erased-serde",
  "foldhash 0.2.0",
- "glam",
+ "glam 0.33.12",
  "indexmap",
  "inventory",
  "petgraph",
@@ -1922,7 +1930,7 @@ dependencies = [
  "derive_more",
  "downcast-rs 2.0.2",
  "encase",
- "glam",
+ "glam 0.33.12",
  "image",
  "indexmap",
  "itertools 0.14.0",
@@ -3180,6 +3188,9 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "bevy",
+ "bevy-aqua-fft",
+ "bevy_app",
+ "bevy_log",
  "chrono",
  "clap",
  "crosswinds-protocol",
@@ -3209,6 +3220,8 @@ name = "crosswinds-matchmaker"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bevy_app",
+ "bevy_log",
  "blake3",
  "chrono",
  "clap",
@@ -3248,7 +3261,7 @@ dependencies = [
  "clap",
  "crosswinds-protocol",
  "crosswinds-sim",
- "glam",
+ "glam 0.33.12",
  "gotel",
  "lightyear",
  "serde_json",
@@ -3263,7 +3276,7 @@ dependencies = [
  "avian3d",
  "bevy_ecs",
  "bevy_math",
- "glam",
+ "glam 0.33.12",
  "parry3d",
  "pathfinding",
  "ron",
@@ -4104,6 +4117,12 @@ dependencies = [
 
 [[package]]
 name = "glam"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f70749695b063ecbf6b62949ccccde2e733ec3ecbbd71d467dca4e5c6c97cca0"
+
+[[package]]
+name = "glam"
 version = "0.33.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
@@ -4123,7 +4142,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8e33ed2452e34590389bb70e778b2cf5a2bea0eedbf8e0fa7788e82a918737b"
 dependencies = [
  "bevy_reflect",
- "glam",
+ "glam 0.33.12",
  "serde",
 ]
 
@@ -4134,7 +4153,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d74079318e3a077bd3d15faa90fde24fa37bb9f157f92f853e6019a15fd413"
 dependencies = [
  "approx",
- "glam",
+ "glam 0.33.12",
  "num-traits",
  "serde",
  "simba",
@@ -4218,15 +4237,19 @@ dependencies = [
 [[package]]
 name = "gotel"
 version = "0.14.4"
-source = "git+https://github.com/zfogg/gotel?rev=d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e#d70dfb71b9d1d531a79c7bacc627c5ad8bb0d92e"
+source = "git+https://github.com/zfogg/gotel?rev=5b9158db15ddb64dd7c34a77c2bfef4bd47a899a#5b9158db15ddb64dd7c34a77c2bfef4bd47a899a"
 dependencies = [
+ "async-trait",
  "axum",
  "http-body",
  "opentelemetry",
  "opentelemetry-appender-tracing",
+ "opentelemetry-http",
  "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
  "pin-project-lite",
+ "prost",
  "reqwest",
  "sequel",
  "serde_json",
@@ -4434,7 +4457,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "163385eff5a0cf606ebe2c10b3a44ab02f4306e83fbd068a64f5e1d72a3049ac"
 dependencies = [
  "constgebra",
- "glam",
+ "glam 0.33.12",
  "tinyvec",
 ]
 
@@ -6797,7 +6820,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e079e5dff9fc17017bfb526d5b71fe077e603de662e4b22f6deb4b6b36e5895"
 dependencies = [
  "bytemuck",
- "glam",
+ "glam 0.33.12",
  "half",
  "log",
  "rdst",
@@ -8325,8 +8348,8 @@ checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
 
 [[package]]
 name = "sequel"
-version = "0.2.1"
-source = "git+https://github.com/zfogg/sequel?tag=v0.2.1#4105bd2bb67b7c89a07545ce960aa58d5ef58711"
+version = "0.2.5"
+source = "git+https://github.com/zfogg/sequel?rev=b1928bab2fc364ca5999bdb90ae2df25618c1621#b1928bab2fc364ca5999bdb90ae2df25618c1621"
 dependencies = [
  "cc",
 ]
@@ -9360,6 +9383,7 @@ dependencies = [
  "hyper-util",
  "percent-encoding",
  "pin-project",
+ "rustls-native-certs",
  "socket2",
  "sync_wrapper",
  "tokio",

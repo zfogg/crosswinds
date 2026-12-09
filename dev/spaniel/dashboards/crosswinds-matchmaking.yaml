@@ -306,3 +306,69 @@ panels:
       w: 6
       h: 1
     position: 7
+  - title: Pairing quality and search by policy
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."queue.policy"') AS policy,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS searches,
+        avg(try_cast(json_extract_string(attributes, '$."queue.role_gap"') AS DOUBLE)) AS avg_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.worst_role_gap"') AS DOUBLE), 0.95) AS p95_worst_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.worst_established_role_gap"') AS DOUBLE), 0.95) AS p95_established_role_gap,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.established_win_odds_gap"') AS DOUBLE), 0.95) AS p95_established_win_odds_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.established_role_pairs"') AS DOUBLE)) AS avg_established_role_pairs,
+        avg(try_cast(json_extract_string(attributes, '$."queue.autofill_gap"') AS DOUBLE)) AS avg_autofill_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.autofill_role_mismatches"') AS DOUBLE)) AS avg_autofill_role_mismatches,
+        avg(try_cast(json_extract_string(attributes, '$."queue.provisional_gap"') AS DOUBLE)) AS avg_provisional_gap,
+        sum(try_cast(json_extract_string(attributes, '$."queue.budget_hits"') AS BIGINT)) AS budget_hits,
+        sum(try_cast(json_extract_string(attributes, '$."queue.quality_rejections"') AS BIGINT)) AS quality_rejections,
+        avg(try_cast(json_extract_string(attributes, '$."queue.teammate_gap"') AS DOUBLE)) AS avg_teammate_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_gap"') AS DOUBLE)) AS avg_win_odds_gap,
+        avg(try_cast(json_extract_string(attributes, '$."queue.primary_roles"') AS DOUBLE)) AS avg_primary_roles,
+        avg(try_cast(json_extract_string(attributes, '$."queue.secondary_roles"') AS DOUBLE)) AS avg_secondary_roles,
+        avg(try_cast(json_extract_string(attributes, '$."queue.mean_wait_secs"') AS DOUBLE)) AS avg_wait_secs,
+        quantile_cont(try_cast(json_extract_string(attributes, '$."queue.max_wait_secs"') AS DOUBLE), 0.95) AS p95_oldest_wait_secs,
+        avg(try_cast(json_extract_string(attributes, '$."queue.max_ping_ms"') AS DOUBLE)) AS avg_max_ping_ms
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name = 'crosswinds-matchmaker'
+        ) - 1800000000000
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'queue.pairing.evaluation'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 12
+      h: 1
+    position: 8
+
+  - title: Automatic quality calibration
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS evaluations,
+        avg(try_cast(json_extract_string(attributes, '$."queue.win_odds_limit"') AS DOUBLE)) AS avg_win_odds_limit,
+        avg(try_cast(json_extract_string(attributes, '$."queue.role_gap_limit"') AS DOUBLE)) AS avg_role_gap_limit
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name = 'queue.quality_calibration'
+      GROUP BY 1
+      ORDER BY 1
+    settings: {}
+    layout:
+      x: 1
+      y: 6
+      w: 12
+      h: 1
+    position: 9

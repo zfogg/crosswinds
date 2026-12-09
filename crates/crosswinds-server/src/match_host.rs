@@ -5,7 +5,7 @@ use crosswinds_protocol::{
     ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
-    HeroId, MatchCommand, MatchOutcome, MatchState, SimEvent, Terrain,
+    HeroId, MatchCommand, MatchOutcome, MatchState, Player, SimEvent, Terrain,
     script::{ScriptBatch, ScriptExit, Speed},
 };
 
@@ -33,6 +33,7 @@ pub(crate) struct LiveRound {
     pub script_commands: Vec<(PlayerId, String)>,
     paused_rate: f64,
     pending_casts: [Option<u32>; SEAT_COUNT],
+    metrics: Option<Box<crate::round_metrics::RoundMetrics>>,
 }
 
 impl LiveRound {
@@ -63,6 +64,7 @@ impl LiveRound {
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
+            metrics: crate::round_metrics::RoundMetrics::new(roster.rules.mode).map(Box::new),
             script: None,
             script_run: None,
             trace_parent: Context::new(),
@@ -229,7 +231,7 @@ impl LiveRound {
                     Action::Cast(slot) | Action::RankUp(slot) => slot,
                 };
                 if let Some(ability) = hero
-                    .definition
+                    .definition()
                     .abilities
                     .get(slot.index())
                     .map(|ability| ability.id)
@@ -246,12 +248,18 @@ impl LiveRound {
             }
         }
         let outcomes = self.sim.step_campaign(commands);
+        if let Some(metrics) = &mut self.metrics {
+            metrics.observe(&self.sim.events, self.sim.outcome);
+            if self.sim.outcome != MatchOutcome::InProgress {
+                self.metrics.take();
+            }
+        }
         self.events.retain(|event| {
             tick - event.tick <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
         });
         let mut effects = Vec::new();
         for event in &self.sim.events {
-            play_telemetry::objective(event, self.sim.time, || self.trace_parent.clone());
+            play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick

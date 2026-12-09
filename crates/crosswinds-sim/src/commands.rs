@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AbilityId, AttackWindup, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS,
-    MatchOutcome, MatchState, SimEvent,
+    MatchOutcome, MatchState, Player, SimEvent,
 };
 
 pub(super) const PLAYER_SPEED: f32 = 7.2;

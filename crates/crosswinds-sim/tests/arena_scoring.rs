@@ -4,7 +4,7 @@ use std::num::NonZeroU16;
 
 use crosswinds_sim::{
     Combatant, Death, HeroId, HeroInstanceId, MATCH_TICK_SECONDS, MatchCommand, MatchOutcome,
-    MatchState, SimEvent, Team,
+    MatchState, Player, SimEvent, Team,
     modes::arena::{ArenaScore, ArenaScoreEvent, ArenaTickets, ArenaTuning, BargeStatus},
 };
 use glam::Vec3;

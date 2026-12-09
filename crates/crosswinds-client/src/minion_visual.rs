@@ -1,11 +1,15 @@
 use bevy::{
-    asset::RenderAssetUsages, light::NotShadowCaster, mesh::PrimitiveTopology,
-    platform::collections::HashMap, prelude::*,
+    asset::RenderAssetUsages, ecs::hierarchy::ChildSpawnerCommands, light::NotShadowCaster,
+    mesh::PrimitiveTopology, platform::collections::HashMap, prelude::*,
 };
-use crosswinds_sim::{Combatant, MINION_MODEL_LIFT, MinionKind, SimEvent, Team};
+use crosswinds_sim::{
+    Combatant, MINION_MODEL_LIFT, MinionKind, SimEvent, Team, minion_geometry as geometry,
+};
+use gotel::{opentelemetry::KeyValue, process::Span};
 
 use crate::{
     Game,
+    art_textures::{PropTextures, load_prop_texture},
     deaths::{DeathLog, MINION_FALL_SECONDS},
     menu::LiveMatch,
     presentation_time, tick, tick_event_time,
@@ -15,6 +19,10 @@ pub(crate) struct MinionVisuals;
 
 const HIT_SECONDS: f32 = 0.22;
 const SLASH_SECONDS: f32 = 0.15;
+const ARCHER_BOW_CENTER: Vec3 = Vec3::new(0.0, 0.26, -0.04);
+const ARCHER_BOW_TILT: f32 = 0.50;
+const ARCHER_BOW_RADIUS: f32 = 0.2625;
+const ASSET_SPAN: &str = "minion.visuals.prepare";
 
 impl Plugin for MinionVisuals {
     fn build(&self, app: &mut App) {
@@ -33,6 +41,9 @@ impl Plugin for MinionVisuals {
 struct MinionAssets {
     hull: Handle<Mesh>,
     fin: Handle<Mesh>,
+    shield: Handle<Mesh>,
+    halo: Handle<Mesh>,
+    bow: Handle<Mesh>,
     crystal: Handle<Mesh>,
     striker: Handle<Mesh>,
     focus: Handle<Mesh>,
@@ -40,12 +51,32 @@ struct MinionAssets {
     spark: Handle<Mesh>,
     slash: Handle<Mesh>,
     warning_ring: Handle<Mesh>,
-    armor: Handle<StandardMaterial>,
+    armor: [Handle<StandardMaterial>; 3],
+    string: Handle<StandardMaterial>,
     slash_glow: Handle<StandardMaterial>,
     hot_armor: Handle<StandardMaterial>,
     alarm: Handle<StandardMaterial>,
     brass: Handle<StandardMaterial>,
     lenses: [Handle<StandardMaterial>; 2],
+}
+
+fn armor_index(kind: MinionKind) -> usize {
+    match kind {
+        MinionKind::Warrior => 0,
+        MinionKind::Mage => 1,
+        MinionKind::Archer => 2,
+    }
+}
+
+fn ranged_muzzle(kind: MinionKind) -> Vec3 {
+    match kind {
+        MinionKind::Mage => geometry::MAGE_ORB_CENTER,
+        MinionKind::Archer => {
+            ARCHER_BOW_CENTER
+                + Quat::from_rotation_x(ARCHER_BOW_TILT) * (Vec3::NEG_Z * ARCHER_BOW_RADIUS)
+        }
+        MinionKind::Warrior => unreachable!("warriors do not fire projectiles"),
+    }
 }
 
 #[derive(Component)]
@@ -61,7 +92,7 @@ struct MinionModel {
 struct MinionHull;
 
 #[derive(Component)]
-struct MinionFin(f32);
+struct MinionShield(f32);
 
 #[derive(Component)]
 struct MinionStriker;
@@ -113,7 +144,7 @@ type ModelParts<'w, 's> = Query<
     (
         &'static mut Transform,
         &'static mut Visibility,
-        Option<&'static MinionFin>,
+        Option<&'static MinionShield>,
         Has<MinionStriker>,
         Option<&'static MinionSpark>,
         Option<&'static MinionEffect>,
@@ -129,8 +160,29 @@ fn build_assets(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    textures: Res<crate::art_textures::PropTextures>,
+    mut images: ResMut<Assets<Image>>,
+    textures: Res<PropTextures>,
 ) {
+    let started = std::time::Instant::now();
+    let span = Span::start(ASSET_SPAN);
+    let mut fallback_count = 0_i64;
+    let armor = [
+        include_bytes!("../../../assets/textures/minion_warrior.png").as_slice(),
+        include_bytes!("../../../assets/textures/minion_mage.png").as_slice(),
+        include_bytes!("../../../assets/textures/minion_archer.png").as_slice(),
+    ]
+    .map(|bytes| {
+        let image = load_prop_texture(&mut images, bytes).unwrap_or_else(|_| {
+            fallback_count += 1;
+            textures.shell.clone()
+        });
+        materials.add(StandardMaterial {
+            base_color_texture: Some(image),
+            metallic: 0.16,
+            perceptual_roughness: 0.52,
+            ..default()
+        })
+    });
     let lens = |[r, g, b]: [f32; 3]| StandardMaterial {
         base_color: Color::srgb(r, g, b),
         emissive: LinearRgba::rgb(r * 2.0, g * 2.0, b * 2.0),
@@ -152,11 +204,29 @@ fn build_assets(
         slash.extend([a, b, c, a, c, d]);
     }
     commands.insert_resource(MinionAssets {
-        hull: meshes.add(Sphere::new(0.5).mesh().uv(12, 8)),
-        fin: meshes.add(Cuboid::new(0.24, 0.09, 0.32)),
-        crystal: meshes.add(Cuboid::new(0.17, 0.17, 0.17)),
+        hull: meshes.add(Sphere::new(0.5).mesh().uv(32, 20)),
+        fin: meshes.add(Sphere::new(0.5).mesh().uv(16, 10)),
+        shield: meshes.add(
+            Cylinder::new(geometry::SHIELD_RADIUS, geometry::SHIELD_DEPTH)
+                .mesh()
+                .resolution(8),
+        ),
+        halo: meshes.add(
+            Torus::new(0.20, 0.235)
+                .mesh()
+                .major_resolution(32)
+                .minor_resolution(8),
+        ),
+        bow: meshes.add(
+            Torus::new(ARCHER_BOW_RADIUS - 0.0275, ARCHER_BOW_RADIUS + 0.0275)
+                .mesh()
+                .angle_range(-std::f32::consts::PI..=0.0)
+                .major_resolution(22)
+                .minor_resolution(8),
+        ),
+        crystal: meshes.add(Cuboid::from_size(Vec3::splat(geometry::EYE_EDGE))),
         striker: meshes.add(Cuboid::new(0.22, 0.13, 0.46)),
-        focus: meshes.add(Sphere::new(0.20).mesh().uv(8, 5)),
+        focus: meshes.add(Sphere::new(geometry::MAGE_ORB_RADIUS).mesh().uv(24, 14)),
         bolt: meshes.add(Cuboid::from_size(Vec3::ONE)),
         spark: meshes.add(Cuboid::new(0.06, 0.24, 0.06)),
         slash: meshes.add(
@@ -168,9 +238,10 @@ fn build_assets(
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, slash),
         ),
         warning_ring: meshes.add(Annulus::new(0.62, 0.68).mesh().resolution(30)),
-        armor: materials.add(StandardMaterial {
-            base_color_texture: Some(textures.shell.clone()),
-            perceptual_roughness: 0.64,
+        armor,
+        string: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.97, 0.84, 0.57),
+            perceptual_roughness: 0.8,
             ..default()
         }),
         slash_glow: materials.add(StandardMaterial {
@@ -197,6 +268,113 @@ fn build_assets(
             materials.add(lens([1.0, 0.25, 0.08])),
         ],
     });
+    record_asset_preparation(
+        span,
+        started.elapsed().as_secs_f64() * 1000.0,
+        fallback_count,
+    );
+}
+
+fn record_asset_preparation(span: Span, duration_ms: f64, fallback_count: i64) {
+    let outcome = if fallback_count == 0 {
+        "ready"
+    } else {
+        "fallback"
+    };
+    span.attribute("minion.texture_fallbacks", fallback_count);
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        meter
+            .f64_histogram("minion.visuals.prepare.duration")
+            .with_unit("ms")
+            .build()
+            .record(duration_ms, &[KeyValue::new("outcome", outcome)]);
+    }
+    let _guard = span.context().attach();
+    if fallback_count == 0 {
+        info!(
+            name: ASSET_SPAN,
+            { outcome, minion.texture_fallbacks = fallback_count, duration_ms },
+            "Minion visual assets prepared"
+        );
+    } else {
+        warn!(
+            name: ASSET_SPAN,
+            { outcome, minion.texture_fallbacks = fallback_count, duration_ms },
+            "Minion visual assets prepared"
+        );
+    }
+    span.finish(outcome, None);
+}
+
+fn spawn_role_parts(
+    body: &mut ChildSpawnerCommands,
+    kind: MinionKind,
+    assets: &MinionAssets,
+    team: usize,
+) {
+    let mut part = |mesh: &Handle<Mesh>, paint: &Handle<StandardMaterial>, pose| {
+        body.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(paint.clone()), pose));
+    };
+    match kind {
+        MinionKind::Warrior => {
+            // Broad armor and a pair of shields frame the animated central blade.
+            for side in [-1.0, 1.0] {
+                body.spawn((
+                    MinionShield(side),
+                    Mesh3d(assets.shield.clone()),
+                    MeshMaterial3d(assets.brass.clone()),
+                    Transform::from_translation(geometry::shield_center(side))
+                        .with_scale(geometry::SHIELD_SCALE),
+                ));
+            }
+        }
+        MinionKind::Mage => {
+            let orb = ranged_muzzle(kind);
+            part(
+                &assets.focus,
+                &assets.lenses[team],
+                Transform::from_translation(orb),
+            );
+            for tilt in [-0.68, 0.68] {
+                part(
+                    &assets.halo,
+                    &assets.brass,
+                    Transform::from_translation(orb).with_rotation(Quat::from_rotation_z(tilt)),
+                );
+            }
+            part(
+                &assets.shield,
+                &assets.brass,
+                Transform::from_xyz(0.0, 0.30, 0.0).with_scale(Vec3::new(0.67, 1.0, 0.67)),
+            );
+        }
+        MinionKind::Archer => {
+            for side in [-1.0, 1.0] {
+                part(
+                    &assets.fin,
+                    &assets.brass,
+                    Transform::from_translation(geometry::archer_fin_center(side))
+                        .with_rotation(Quat::from_rotation_y(side * geometry::ARCHER_FIN_YAW))
+                        .with_scale(geometry::ARCHER_FIN_SIZE),
+                );
+            }
+            let tilt = Quat::from_rotation_x(ARCHER_BOW_TILT);
+            let bow = Transform::from_translation(ARCHER_BOW_CENTER).with_rotation(tilt);
+            part(&assets.bow, &assets.brass, bow);
+            part(
+                &assets.bolt,
+                &assets.string,
+                bow.with_scale(Vec3::new(2.0 * ARCHER_BOW_RADIUS, 0.016, 0.016)),
+            );
+            part(
+                &assets.bolt,
+                &assets.string,
+                Transform::from_translation(ARCHER_BOW_CENTER + tilt * (Vec3::NEG_Z * 0.20))
+                    .with_rotation(tilt)
+                    .with_scale(Vec3::new(0.026, 0.026, 0.45)),
+            );
+        }
+    }
 }
 
 fn present_minions(
@@ -225,7 +403,7 @@ fn present_minions(
                 let from = *model.fall_rotation.get_or_insert(transform.rotation);
                 transform.translation = impact + Vec3::Y * (MINION_MODEL_LIFT - 0.42 * fall * fall);
                 transform.rotation = from * Quat::from_rotation_z(fall * 2.4);
-                transform.scale = Vec3::splat(1.0 - 0.8 * fall.powi(3));
+                transform.scale = Vec3::splat(geometry::SCALE * (1.0 - 0.8 * fall.powi(3)));
             } else {
                 commands.entity(entity).despawn();
             }
@@ -233,7 +411,7 @@ fn present_minions(
         };
         if model.fall_rotation.is_some() {
             model.fall_rotation = None;
-            transform.scale = Vec3::ONE;
+            transform.scale = Vec3::splat(geometry::SCALE);
         }
         transform.translation = position(unit);
         let rotation = |forward| {
@@ -259,30 +437,43 @@ fn present_minions(
                     alert: false,
                 },
                 Transform::from_translation(position(unit))
-                    .looking_to(Vec3::from_array(unit.facing.to_array()), Vec3::Y),
+                    .looking_to(Vec3::from_array(unit.facing.to_array()), Vec3::Y)
+                    .with_scale(Vec3::splat(geometry::SCALE)),
                 Visibility::Inherited,
             ))
             .with_children(|body| {
                 body.spawn((
                     MinionHull,
                     Mesh3d(assets.hull.clone()),
-                    MeshMaterial3d(assets.armor.clone()),
-                    Transform::from_scale(Vec3::new(0.53, 0.44, 0.67)),
+                    MeshMaterial3d(assets.armor[armor_index(unit.kind)].clone()),
+                    Transform::from_scale(geometry::hull_size(unit.kind)),
                 ));
                 body.spawn((
                     MinionEye(team_index),
                     NotShadowCaster,
                     Mesh3d(assets.crystal.clone()),
                     MeshMaterial3d(assets.lenses[team_index].clone()),
-                    Transform::from_xyz(0.0, 0.04, -0.29)
+                    Transform::from_translation(geometry::EYE_CENTER)
                         .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_4)),
                 ));
-                if unit.kind == MinionKind::Melee {
+                let stern = if unit.kind == MinionKind::Mage {
+                    0.19
+                } else {
+                    0.28
+                };
+                body.spawn((
+                    NotShadowCaster,
+                    Mesh3d(assets.crystal.clone()),
+                    MeshMaterial3d(assets.lenses[team_index].clone()),
+                    Transform::from_xyz(0.0, 0.07, stern).with_scale(Vec3::new(0.86, 0.22, 0.45)),
+                ));
+                spawn_role_parts(body, unit.kind, &assets, team_index);
+                if unit.kind == MinionKind::Warrior {
                     body.spawn((
                         MinionStriker,
                         NotShadowCaster,
                         Mesh3d(assets.striker.clone()),
-                        MeshMaterial3d(assets.lenses[team_index].clone()),
+                        MeshMaterial3d(assets.brass.clone()),
                         Transform::from_xyz(0.0, 0.0, -0.27),
                     ));
                     body.spawn((
@@ -295,16 +486,6 @@ fn present_minions(
                     ));
                 } else {
                     let mage = unit.kind == MinionKind::Mage;
-                    body.spawn((
-                        NotShadowCaster,
-                        Mesh3d(if mage {
-                            assets.focus.clone()
-                        } else {
-                            assets.striker.clone()
-                        }),
-                        MeshMaterial3d(assets.lenses[team_index].clone()),
-                        Transform::from_xyz(0.0, 0.26, -0.03),
-                    ));
                     body.spawn((
                         MinionEffect::Bolt,
                         NotShadowCaster,
@@ -323,20 +504,11 @@ fn present_minions(
                     NotShadowCaster,
                     Mesh3d(assets.warning_ring.clone()),
                     MeshMaterial3d(assets.alarm.clone()),
-                    Transform::from_xyz(0.0, -0.43, 0.0)
-                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                    Transform::from_xyz(0.0, -0.43 / geometry::SCALE, 0.0)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                        .with_scale(Vec3::splat(1.0 / geometry::SCALE)),
                     Visibility::Hidden,
                 ));
-                for side in [-1.0, 1.0] {
-                    body.spawn((
-                        MinionFin(side),
-                        NotShadowCaster,
-                        Mesh3d(assets.fin.clone()),
-                        MeshMaterial3d(assets.brass.clone()),
-                        Transform::from_xyz(side * 0.27, 0.02, 0.08)
-                            .with_rotation(Quat::from_rotation_z(-side * 0.28)),
-                    ));
-                }
                 for angle in [0.1_f32, 1.36, 2.62, 3.88, 5.14] {
                     body.spawn((
                         MinionSpark(angle),
@@ -445,7 +617,7 @@ fn animate_combat(
             let Ok((
                 mut pose,
                 mut visibility,
-                fin,
+                shield,
                 striker,
                 spark,
                 effect,
@@ -464,12 +636,13 @@ fn animate_combat(
                     Visibility::Hidden
                 };
             }
-            if let Some(fin) = fin {
-                let side = fin.0;
-                pose.rotation = Quat::from_rotation_z(
-                    side * (-0.28 + bracing * 1.6 + thrust * 0.45 + recoil * 0.24),
-                ) * Quat::from_rotation_y(-side * attack * 1.1);
-                pose.translation.z = 0.08 - thrust * 0.17;
+            if let Some(shield) = shield {
+                let side = shield.0;
+                pose.rotation =
+                    Quat::from_rotation_y(
+                        side * (geometry::SHIELD_YAW + bracing * 0.8 - thrust * 0.34),
+                    ) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + recoil * 0.24);
+                pose.translation.z = geometry::shield_center(side).z - thrust * 0.13;
             }
             if striker {
                 pose.translation.z = -0.27 - 0.53 * thrust + 0.22 * bracing;
@@ -488,17 +661,20 @@ fn animate_combat(
                 };
                 let progress = 1.0 - released;
                 let width = if landed { 1.0 } else { 0.66 };
-                pose.translation = Vec3::new(0.0, 0.12 + progress * 0.14, -progress * 0.20);
+                pose.translation =
+                    Vec3::new(0.0, 0.12 + progress * 0.14, -progress * 0.20) / geometry::SCALE;
                 pose.rotation = Quat::from_rotation_y(-0.64 + progress * 1.55)
                     * Quat::from_rotation_z(0.31 - progress * 0.62);
-                pose.scale = Vec3::new(width * released.sqrt(), 1.0, 1.08 + 0.24 * progress);
+                pose.scale = Vec3::new(width * released.sqrt(), 1.0, 1.08 + 0.24 * progress)
+                    / geometry::SCALE;
             }
             if matches!(effect, Some(MinionEffect::Bolt)) {
                 *visibility = Visibility::Hidden;
                 if let Some(shot) = swing.filter(|shot| shot.landed && released > 0.0) {
-                    let muzzle = Vec3::new(0.0, 0.24, -0.23);
-                    let destination =
-                        root.rotation.inverse() * (shot.destination - root.translation);
+                    let muzzle = ranged_muzzle(model.kind);
+                    let destination = (root.rotation.inverse()
+                        * (shot.destination - root.translation))
+                        / root.scale;
                     let flight = destination - muzzle;
                     pose.translation = muzzle + flight * (1.0 - released);
                     pose.rotation =
@@ -535,7 +711,7 @@ fn animate_combat(
                 let wanted = if hit > 0.15 {
                     &assets.hot_armor
                 } else {
-                    &assets.armor
+                    &assets.armor[armor_index(model.kind)]
                 };
                 if material.0 != *wanted {
                     material.0 = wanted.clone();

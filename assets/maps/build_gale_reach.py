@@ -51,9 +51,25 @@ def geometry(title, center, vertices, faces):
     polygons.extend(tuple(index + offset for index in face) for face in faces)
 
 
-def box(center, size, material, axes=(EAST, UP, SOUTH)):
+def box(center, size, material, axes=(EAST, UP, SOUTH), *, bevel=0.0):
     center = Vector(center)
     x, y, z = (axis * extent * 0.5 for axis, extent in zip(axes, size))
+    if bevel:
+        # Keep a broad flat tread while cutting a highlight into the exposed lip.
+        east, up, south = axes
+        corners = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        points = [
+            center + height + sx * (x - east * inset) + sz * (z - south * inset)
+            for height, inset in [(-y, 0.0), (y - up * bevel, 0.0), (y, bevel)]
+            for sx, sz in corners
+        ]
+        faces = [(0, 1, 2, 3), (8, 11, 10, 9)]
+        for row in (0, 4):
+            for side in range(4):
+                edge = (side + 1) % 4
+                faces.append((row + side, row + side + 4, row + edge + 4, row + edge))
+        geometry(material, center, points, faces)
+        return
     points = [
         center - x - y - z,
         center + x - y - z,
@@ -91,7 +107,7 @@ def beam(start, end, width, depth, material):
     )
 
 
-def lathe(center, profile, material, sides=28):
+def lathe(center, profile, material, sides=96):
     points = []
     for height, radius in profile:
         for side in range(sides):
@@ -122,7 +138,13 @@ def deck(start, end, width, thickness, palette, decorate, lift):
     length = (end - start).length
     top = (start + end) * 0.5 + UP * lift
     surface, trim = palette
-    box(top - normal * (thickness * 0.5), (width, thickness, length), surface, axes)
+    box(
+        top - normal * (thickness * 0.5),
+        (width, thickness, length),
+        surface,
+        axes,
+        bevel=min(0.065, thickness * 0.2),
+    )
     if not decorate:
         return
     # Shallow relief and contraction joints follow the deck's actual slope.
@@ -141,7 +163,7 @@ def deck(start, end, width, thickness, palette, decorate, lift):
         for side in (-1, 1):
             center = top + forward * at + across * (width * side * 0.18) + normal * 0.009
             tint = trim if (index + (side == 1)) % 4 != 0 else surface
-            box(center, (width * 0.32, 0.018, span / count - 0.046), tint, axes)
+            box(center, (width * 0.32, 0.018, span / count - 0.046), tint, axes, bevel=0.008)
 
 
 def cliff_spur(start, end, width, thickness, index):
@@ -152,22 +174,39 @@ def cliff_spur(start, end, width, thickness, index):
     span = min((end - start).length * 0.34, width * 0.70)
     depth = 15.0 + index % 4 * 2.0
     points = []
-    for height, scale, shift in [
+    sides = 40
+    profile = [
         (0.0, 1.0, 0.0),
+        (-0.7, 1.03, 0.012),
+        (-1.9, 1.07, 0.03),
+        (-2.8, 1.02, 0.055),
         (-4.0, 1.13, 0.08),
+        (-5.4, 1.02, 0.04),
+        (-6.2, 1.00, 0.015),
+        (-depth * 0.54, 0.97, -0.04),
+        (-depth * 0.61, 0.88, -0.07),
         (-depth * 0.72, 0.74, -0.13),
+        (-depth * 0.84, 0.49, -0.06),
         (-depth, 0.26, 0.03),
-    ]:
-        for side in range(8):
-            angle = math.tau * side / 8
+    ]
+    for ring, (height, scale, shift) in enumerate(profile):
+        for side in range(sides):
+            angle = math.tau * side / sides
+            scale_variation = 1.0 + 0.07 * math.sin(angle * 7 + index + ring * 0.34)
             point = top + UP * height + across * (width * (shift + scale * 0.39 * math.cos(angle)))
-            points.append(point + forward * (span * scale * math.sin(angle)))
-    for ring in range(3):
-        for side in range(8):
-            a = ring * 8 + side
-            b = ring * 8 + (side + 1) % 8
-            material = "slate" if ring == 0 and side % 3 == 0 else "basalt"
-            geometry(material, top, [points[i] for i in (a, b, b + 8, a + 8)], [(0, 1, 2, 3)])
+            points.append(point + forward * (span * scale * scale_variation * math.sin(angle)))
+    for ring in range(len(profile) - 1):
+        for side in range(sides):
+            a = ring * sides + side
+            b = ring * sides + (side + 1) % sides
+            if ring in (1, 4) and (side // 5 + index) % 3 != 0:
+                material = "basalt strata"
+            elif ring >= len(profile) - 3:
+                material = "wet basalt"
+            else:
+                material = "basalt"
+            quad = [points[i] for i in (a, b, b + sides, a + sides)]
+            geometry(material, top, quad, [(0, 1, 2, 3)])
 
 
 def pave_headland(start, end, width, lift):
@@ -457,8 +496,8 @@ def dock_crane(center, size):
 
 
 def compass_rose(center):
-    lathe(center, [(0.004, 2.44), (0.004, 2.35)], "bronze", 48)
-    lathe(center, [(0.004, 1.59), (0.004, 1.53)], "verdigris", 48)
+    lathe(center, [(0.004, 2.44), (0.004, 2.35)], "bronze")
+    lathe(center, [(0.004, 1.59), (0.004, 1.53)], "verdigris")
     for direction in range(8):
         angle = direction * math.pi / 4
         forward = Vector((math.cos(angle), 0.0, math.sin(angle)))

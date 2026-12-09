@@ -1,9 +1,7 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    CollisionFootprint, CombatBody, Combatant, HeroState, HorizontalCollider, Hurtbox, Team,
-};
+use crate::{CollisionFootprint, CombatBody, Combatant, HorizontalCollider, Hurtbox, Player, Team};
 
 use super::{ArenaScoreEvent, ArenaSite};
 
@@ -172,12 +170,12 @@ impl BargeObjective {
         }
     }
 
-    pub(crate) fn tick<'a>(
+    pub(crate) fn tick<'a, P: Player + 'a>(
         &mut self,
         now: f32,
         dt: f32,
         site: &ArenaSite,
-        heroes: impl IntoIterator<Item = &'a HeroState>,
+        heroes: impl IntoIterator<Item = &'a P>,
     ) -> Option<ArenaScoreEvent> {
         let rules = site.barge?;
         let center = Vec3::from_array(site.tow_point) + Vec3::Y * BARGE_RADIUS;
@@ -185,9 +183,9 @@ impl BargeObjective {
         let mut occupants = [false; 2];
         for hero in heroes.into_iter().filter(|hero| {
             hero.is_alive()
-                && hero.position.distance_squared(position) <= rules.escort_radius.powi(2)
+                && hero.position().distance_squared(position) <= rules.escort_radius.powi(2)
         }) {
-            occupants[usize::from(hero.team == Team::Gale)] = true;
+            occupants[usize::from(hero.is_friend_of(Team::Gale))] = true;
         }
         self.contested = occupants == [true, true];
         if let Some(body) = &mut self.body {

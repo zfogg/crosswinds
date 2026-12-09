@@ -11,7 +11,7 @@ from pathlib import Path
 import random
 import struct
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 
 ROOT = Path(__file__).resolve().parent
@@ -40,6 +40,19 @@ TERRAIN = {
     "bronze": ("#cb9679", "metal"),
     "verdigris": ("#68a69f", "metal"),
     "signal glass": ("#95e4dd", "gem"),
+}
+
+BELLRING = {
+    "Storm slate": ("#5f718b", "stone"),
+    "Pearl slate": ("#899bad", "stone"),
+    "Lagoon slate": ("#5c8489", "stone"),
+    "Moss inlay": ("#589a88", "gem"),
+    "Blue stone": ("#7896b4", "strata"),
+    "Black iron": ("#555d70", "metal"),
+    "Brushed bronze": ("#c89356", "metal"),
+    "Tide glass": ("#89dce1", "gem"),
+    "Gale glass": ("#efa475", "gem"),
+    "Bell light": ("#ffd48a", "gem"),
 }
 
 
@@ -277,6 +290,32 @@ def terrain_texture(color, style, resolution=DETAIL_SIZE):
     return image
 
 
+def detailed_surface(color, style, resolution):
+    image = terrain_texture(color, style, resolution)
+    brush = Brush(image)
+    rng = random.Random(324)
+    base = rgb(color)
+    for _ in range(240):
+        x, y = rng.uniform(2, 254), rng.uniform(2, 254)
+        run = rng.uniform(1, 5)
+        if style == "wood":
+            brush.line(((x, y), (x + run * 2, y + 0.45)), tint(base, -15), 0.42)
+        elif style in ("stone", "strata"):
+            shade = tint(base, rng.choice((-26, -18, 13, 21)))
+            brush.line(
+                ((x, y), (x + run, y + run * 0.2), (x + run * 1.3, y + run * 0.6)), shade, 0.4
+            )
+        elif style in ("metal", "gem"):
+            brush.line(((x, y), (x + run, y + 0.3)), tint(base, 20), 0.3)
+    # Two scales of fine grain remain visible as the camera approaches a surface.
+    grain = Image.new("L", image.size, 128)
+    for grid, strength in ((48, 10), (256, 5)):
+        raw = bytes(rng.randrange(128 - strength, 129 + strength) for _ in range(grid * grid))
+        layer = Image.frombytes("L", (grid, grid), raw).resize(image.size, Image.Resampling.BICUBIC)
+        grain = ImageChops.add(grain, layer, offset=-128)
+    return ImageChops.add(image, Image.merge("RGB", (grain, grain, grain)), offset=-128)
+
+
 def png(image):
     buffer = BytesIO()
     image.save(buffer, format="PNG", optimize=True)
@@ -343,19 +382,21 @@ class Model:
             for i in range(accessor["count"])
         ]
 
-    def paint(self, material, image, roughness, metallic=0.0):
+    def texture(self, name, image):
         images = self.doc.setdefault("images", [])
         textures = self.doc.setdefault("textures", [])
         textures.append({"source": len(images), "sampler": 0})
-        images.append(
-            {"name": material["name"], "bufferView": self.view(png(image)), "mimeType": "image/png"}
-        )
+        images.append({"name": name, "bufferView": self.view(png(image)), "mimeType": "image/png"})
+        return len(textures) - 1
+
+    def paint(self, material, image, roughness, metallic=0.0):
+        index = self.texture(material["name"], image)
         material["pbrMetallicRoughness"] = {
-            "baseColorTexture": {"index": len(textures) - 1},
+            "baseColorTexture": {"index": index},
             "metallicFactor": metallic,
             "roughnessFactor": roughness,
         }
-        return len(textures) - 1
+        return index
 
     def write(self):
         self.data.extend(b"\0" * (-len(self.data) % 4))
@@ -375,26 +416,52 @@ class Model:
         )
 
 
-def landscape():
-    model = Model(ROOT / "maps/gale_reach.glb")
+def landscape(name, palette):
+    model = Model(ROOT / f"maps/{name}.glb")
     materials = model.doc["materials"]
     for material in materials:
-        name = material["name"]
-        color, style = TERRAIN[name]
+        surface = material["name"]
+        color, style = palette[surface]
         resolution = (
-            MASTER_SIZE
-            if name in ("basalt", "high stone", "causeway", "dock wood")
-            else DETAIL_SIZE
+            2048
+            if surface
+            in (
+                "basalt",
+                "high stone",
+                "causeway",
+                "dock wood",
+                "Storm slate",
+                "Pearl slate",
+                "Lagoon slate",
+            )
+            else MASTER_SIZE
         )
-        model.paint(
-            material, terrain_texture(color, style, resolution), 0.78 if style == "stone" else 0.65
+        image = detailed_surface(color, style, resolution)
+        base = material["pbrMetallicRoughness"]
+        rough, metallic = material.setdefault("extras", {}).setdefault(
+            "paint_factors", [base.get("roughnessFactor", 0.75), base.get("metallicFactor", 0)]
         )
+        model.paint(material, image, rough, metallic)
+        if style in ("stone", "wood", "metal", "strata"):
+            tone = image.convert("L").resize((512, 512), Image.Resampling.LANCZOS)
+            roughness = tone.point(
+                lambda value: min(255, max(0, round(255 * rough + (128 - value) * 0.35)))
+            )
+            metal = Image.new("L", tone.size, round(255 * metallic))
+            pbr = material["pbrMetallicRoughness"]
+            pbr["metallicRoughnessTexture"] = {
+                "index": model.texture(
+                    f"{surface} roughness", Image.merge("RGB", (metal, roughness, metal))
+                )
+            }
+            pbr["roughnessFactor"] = 1
+            pbr["metallicFactor"] = 1
     for mesh in model.doc["meshes"]:
         for primitive in mesh["primitives"]:
             attributes = primitive["attributes"]
             positions = model.points(attributes["POSITION"])
             normals = model.points(attributes["NORMAL"])
-            style = TERRAIN[materials[primitive["material"]]["name"]][1]
+            style = palette[materials[primitive["material"]]["name"]][1]
             scale = {"wood": 3.6, "moss": 8.0}.get(style, 5.6)
             uvs = []
             for (x, y, z), (nx, ny, nz) in zip(positions, normals):
@@ -408,6 +475,19 @@ def landscape():
                 uvs.append((u / scale, v / scale))
             attributes["TEXCOORD_0"] = model.uv(uvs)
     model.write()
+
+
+def structure_textures(props):
+    detailed_surface("#9691b0", "stone", MASTER_SIZE).save(
+        props / "carved_stone.png", optimize=True
+    )
+    detailed_surface("#e3b38b", "metal", MASTER_SIZE).save(props / "rose_brass.png", optimize=True)
+    crystal = detailed_surface("#c8dde7", "gem", MASTER_SIZE)
+    brush = Brush(crystal)
+    for x in range(-48, 256, 48):
+        brush.line(((x, 0), (x + 41, 100), (x + 15, 182), (x + 51, 256)), "#f2f8fb", 1.2)
+        brush.line(((x + 15, 100), (x + 41, 100), (x + 59, 133)), "#a1bdcb", 0.6)
+    crystal.save(props / "structure_crystal.png", optimize=True)
 
 
 def avatar(hero):
@@ -512,12 +592,38 @@ def pack_indices(model, indices, code, component):
     return len(accessors) - 1
 
 
+def minion_textures(props):
+    # Repeat each emblem around the shell so a role reads from either side of the lane.
+    designs = (
+        ("warrior", "#4d686e", "metal", "#f5c383", "shell"),
+        ("mage", "#6860a6", "gem", "#e2c6ff", "star"),
+        ("archer", "#4e785b", "wood", "#f5df9c", "leaf"),
+    )
+    for kind, base, surface, accent, emblem in designs:
+        image = terrain_texture(base, surface)
+        draw = Brush(image)
+        color, trim = rgb(base), rgb(accent)
+        for y in (83, 173):
+            draw.rectangle((0, y - 5, 256, y + 5), tint(color, -32))
+            draw.line(((0, y - 4), (256, y - 4)), trim, 3)
+            draw.line(((0, y + 4), (256, y + 4)), tint(color, 44), 2)
+        for x in range(32, 256, 64):
+            draw.ellipse((x - 21, 104, x + 21, 152), fill=tint(color, -34), outline=trim, width=3)
+            mark(draw, (x, 128), 14, trim, emblem)
+            for side in (-1, 1):
+                for y in (94, 162):
+                    rivet = x + side * 19
+                    draw.ellipse((rivet - 3, y - 3, rivet + 3, y + 3), fill=trim)
+        image.save(props / f"minion_{kind}.png", optimize=True)
+
+
 if __name__ == "__main__":
     for hero in HEROES:
         avatar(hero)
-    landscape()
+    landscape("gale_reach", TERRAIN)
+    landscape("the_bellring", BELLRING)
     props = ROOT / "textures"
     props.mkdir(exist_ok=True)
-    terrain_texture("#9691b0", "stone").save(props / "carved_stone.png", optimize=True)
-    terrain_texture("#e3b38b", "metal").save(props / "rose_brass.png", optimize=True)
+    structure_textures(props)
     terrain_texture("#acc5d2", "gem").save(props / "sprite_shell.png", optimize=True)
+    minion_textures(props)

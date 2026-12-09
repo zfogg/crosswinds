@@ -1319,7 +1319,7 @@ fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Ent
     script.waiting = None;
     script.objective = None;
     script.navigation = None;
-    info!("Game script finished");
+    info!(name: "script.finished", "Game script finished");
 }
 
 impl ScriptInput {

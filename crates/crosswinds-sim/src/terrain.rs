@@ -6,17 +6,19 @@ use std::{
 
 use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
-    collision::{GroundedBody, SweepHit, TerrainQueries},
-    decks::DeckSpec,
     modes::arena::{
         ArenaSite,
         cover::{COVER_COUNT, CoverClock},
     },
+    physics::{
+        cast,
+        collision::{GroundedBody, SweepHit, TerrainQueries},
+        decks::DeckSpec,
+    },
 };
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use parry3d::{
-    math::{Pose, Vector},
-    query::{ShapeCastHit, ShapeCastOptions, cast_shapes},
+    math::Vector,
     shape::{Ball, Capsule, Cuboid, Shape},
 };
 use serde::Deserialize;
@@ -131,7 +133,7 @@ impl Terrain {
         self.queries().wall_overlaps_cover(footprint)
     }
 
-    pub(crate) fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
+    pub fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
         if self.arena.is_some() {
             return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
                 .then(|| point.with_y(0.0));
@@ -469,6 +471,7 @@ impl Terrain {
             slide,
             bridge_open,
             body,
+            false,
             std::iter::empty(),
         )
     }
@@ -480,10 +483,10 @@ impl Terrain {
         slide: bool,
         bridge_open: bool,
         body: GroundedBody,
-        interaction: crate::locomotion::BodyInteraction,
+        interaction: crate::physics::locomotion::BodyInteraction,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
-        use crate::locomotion::BodyInteraction;
+        use crate::physics::locomotion::BodyInteraction;
 
         if interaction == BodyInteraction::PassThrough {
             let end = self.solve_grounded(
@@ -492,6 +495,7 @@ impl Terrain {
                 slide,
                 bridge_open,
                 body,
+                false,
                 blockers.clone().filter(|other| !other.phaseable()),
             );
             let landing = footprint.at(end);
@@ -503,7 +507,18 @@ impl Terrain {
                 return end;
             }
         }
-        self.solve_grounded(footprint, step, slide, bridge_open, body, blockers)
+        self.solve_grounded(footprint, step, slide, bridge_open, body, false, blockers)
+    }
+
+    pub(crate) fn slide_walking_body(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        bridge_open: bool,
+        body: GroundedBody,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        self.solve_grounded(footprint, step, true, bridge_open, body, true, blockers)
     }
 
     fn solve_grounded(
@@ -513,6 +528,7 @@ impl Terrain {
         slide: bool,
         bridge_open: bool,
         body: GroundedBody,
+        walking: bool,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
         let start = footprint.position;
@@ -584,17 +600,25 @@ impl Terrain {
                 .into_iter()
                 .chain(cover_hit)
                 .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
-                .map(|hit| (hit, SKIN));
+                .map(|hit| (hit, SKIN, 1.0));
             let body_hit = blockers
                 .clone()
                 .chain(self.core_blockers())
-                .filter_map(|other| moving.sweep(delta, other))
-                .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
-                .map(|hit| (hit, 0.0005));
-            let Some((hit, skin)) = terrain_hit
+                .filter_map(|other| {
+                    let hit = moving.sweep(delta, other)?;
+                    // Walking against another body loses some tangential travel to friction.
+                    let retention = if walking && other.phaseable() {
+                        0.78
+                    } else {
+                        1.0
+                    };
+                    Some((hit, 0.0005, retention))
+                })
+                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
+            let Some((hit, skin, retention)) = terrain_hit
                 .into_iter()
                 .chain(body_hit)
-                .min_by(|(a, _), (b, _)| a.fraction.total_cmp(&b.fraction))
+                .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction))
             else {
                 return supported;
             };
@@ -602,7 +626,7 @@ impl Terrain {
             let normal = hit.normal.with_y(0.0).normalize_or_zero();
             let remaining = delta * (1.0 - hit.fraction);
             let tangent = remaining - normal * remaining.dot(normal).min(0.0);
-            target = clip(position + tangent);
+            target = clip(position + tangent * retention);
         }
         position
     }
@@ -703,38 +727,6 @@ impl Terrain {
             })
             .max_by(f32::total_cmp)
     }
-}
-
-pub(crate) fn cast_fraction(
-    from: Vec3,
-    delta: Vec3,
-    shape: &dyn Shape,
-    target: Vec3,
-    target_shape: &dyn Shape,
-) -> Option<f32> {
-    cast(from, delta, shape, target, target_shape).map(|hit| hit.time_of_impact)
-}
-
-fn cast(
-    from: Vec3,
-    delta: Vec3,
-    shape: &dyn Shape,
-    target: Vec3,
-    target_shape: &dyn Shape,
-) -> Option<ShapeCastHit> {
-    cast_shapes(
-        &Pose::from_translation(Vector::from_array(from.to_array())),
-        Vector::from_array(delta.to_array()),
-        shape,
-        &Pose::from_translation(Vector::from_array(target.to_array())),
-        Vector::ZERO,
-        target_shape,
-        ShapeCastOptions {
-            max_time_of_impact: 1.0,
-            ..Default::default()
-        },
-    )
-    .expect("Gale Reach uses supported convex shapes")
 }
 
 #[cfg(test)]

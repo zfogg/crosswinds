@@ -3,7 +3,7 @@ use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use super::AimPose;
 use crate::{
     AbilityId, CombatBody, Combatant, HeroInstanceId, HeroState, MATCH_TICK_SECONDS, MatchCommand,
-    MatchOutcome, MatchState, Navigator, SimEvent, Terrain,
+    MatchOutcome, MatchState, Navigator, Player, SimEvent, Terrain,
 };
 
 pub trait ObjectiveView {

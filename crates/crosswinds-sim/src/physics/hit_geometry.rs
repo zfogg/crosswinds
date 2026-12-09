@@ -5,7 +5,12 @@ use parry3d::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Combatant, HeroDefinition, HeroId, PROJECTILE_RADIUS, terrain::cast_fraction};
+use super::cast_fraction;
+
+use crate::{
+    Combatant, HeroDefinition, HeroId, MinionKind, PROJECTILE_RADIUS,
+    bodies::minions::geometry as minion,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct HeroSilhouette {
@@ -27,10 +32,10 @@ impl HeroSilhouette {
 pub const MINION_MODEL_LIFT: f32 = 0.12;
 
 pub(crate) fn body_contact(
-    actor: Combatant,
     direction: Vec3,
     origin: Vec3,
     delta: Vec3,
+    visit_shapes: impl FnOnce(&mut dyn FnMut(HitShape)),
 ) -> Option<f32> {
     let yaw = hit_shape_rotation(direction);
     let ray = RelativeSweep {
@@ -41,7 +46,7 @@ pub(crate) fn body_contact(
         return None;
     }
     let mut closest: Option<f32> = None;
-    visit_hit_shapes(actor, |shape| {
+    visit_shapes(&mut |shape| {
         if let Some(hit) = ray.contact(shape) {
             closest = Some(closest.map_or(hit, |previous| previous.min(hit)));
         }
@@ -107,24 +112,9 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
                 });
             }
         }
-        Combatant::Minion { .. } => {
-            let lift = MINION_MODEL_LIFT;
-            visit(Ellipsoid {
-                center: Vec3::Y * lift,
-                size: v(0.53, 0.44, 0.67),
-            });
-            for (center, size) in [
-                (v(0.0, lift + 0.04, -0.29), v(0.20, 0.20, 0.17)),
-                (v(-0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
-                (v(0.27, lift + 0.02, 0.08), v(0.24, 0.09, 0.32)),
-            ] {
-                visit(Box {
-                    center,
-                    size,
-                    rotation: Quat::IDENTITY,
-                });
-            }
-        }
+        // A bare combatant stores identity only. Live minions provide their actual
+        // kind through CombatBody::visit_hit_shapes.
+        Combatant::Minion { .. } => visit_minion_hit_shapes(MinionKind::Warrior, &mut visit),
         Combatant::Barge { .. } => visit(Box {
             center: Vec3::ZERO,
             size: v(1.6, 1.0, 2.8),
@@ -151,6 +141,47 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
                 size: Vec3::splat(0.43),
                 rotation: Quat::from_euler(glam::EulerRot::XYZ, 0.58, 0.78, 0.0),
             });
+        }
+    }
+}
+
+pub(crate) fn visit_minion_hit_shapes(kind: MinionKind, visit: &mut dyn FnMut(HitShape)) {
+    let center = |local| Vec3::Y * MINION_MODEL_LIFT + local * minion::SCALE;
+    visit(HitShape::Ellipsoid {
+        center: center(Vec3::ZERO),
+        size: minion::hull_size(kind) * minion::SCALE,
+    });
+    visit(HitShape::Box {
+        center: center(minion::EYE_CENTER),
+        size: Vec3::splat(minion::EYE_EDGE * minion::SCALE),
+        rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_4),
+    });
+    match kind {
+        MinionKind::Warrior => {
+            let diameter = minion::SHIELD_RADIUS * 2.0;
+            for side in [-1.0, 1.0] {
+                visit(HitShape::Box {
+                    center: center(minion::shield_center(side)),
+                    size: Vec3::new(diameter, minion::SHIELD_DEPTH, diameter)
+                        * minion::SHIELD_SCALE
+                        * minion::SCALE,
+                    rotation: Quat::from_rotation_y(side * minion::SHIELD_YAW)
+                        * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                });
+            }
+        }
+        MinionKind::Mage => visit(HitShape::Ellipsoid {
+            center: center(minion::MAGE_ORB_CENTER),
+            size: Vec3::splat(2.0 * minion::MAGE_ORB_RADIUS * minion::SCALE),
+        }),
+        MinionKind::Archer => {
+            for side in [-1.0, 1.0] {
+                visit(HitShape::Box {
+                    center: center(minion::archer_fin_center(side)),
+                    size: minion::ARCHER_FIN_SIZE * minion::SCALE,
+                    rotation: Quat::from_rotation_y(side * minion::ARCHER_FIN_YAW),
+                });
+            }
         }
     }
 }
@@ -247,13 +278,18 @@ mod tests {
         };
         for (actor, height, clearance) in [
             (sable, 0.30, 0.60),
-            (minion, 0.12, 0.51),
+            (minion, 0.12, 0.65),
             (tower, -0.05, 0.60),
         ] {
             let from = Vec3::new(-2.0, height, 0.0);
             let step = Vec3::X * 4.0;
-            assert!(body_contact(actor, Vec3::NEG_Z, from, step).is_some());
-            assert!(body_contact(actor, Vec3::NEG_Z, from + Vec3::Z * clearance, step).is_none());
+            let contact = |from| {
+                body_contact(Vec3::NEG_Z, from, step, |visit| {
+                    visit_hit_shapes(actor, visit)
+                })
+            };
+            assert!(contact(from).is_some());
+            assert!(contact(from + Vec3::Z * clearance).is_none());
         }
     }
 
@@ -265,7 +301,70 @@ mod tests {
             hero: HeroId::Ione,
         };
         let from = Vec3::new(-2.0, 1.03, 0.0);
-        let contact = body_contact(hero, Vec3::NEG_Z, from, Vec3::X * 4.0).unwrap();
+        let contact = body_contact(Vec3::NEG_Z, from, Vec3::X * 4.0, |visit| {
+            visit_hit_shapes(hero, visit)
+        })
+        .unwrap();
         assert!((0.4..0.5).contains(&contact));
+    }
+
+    #[test]
+    fn minion_projectiles_use_each_role_silhouette() {
+        let contact = |kind, from: Vec3, step| {
+            body_contact(Vec3::NEG_Z, from, step, |visit| {
+                visit_minion_hit_shapes(kind, visit)
+            })
+        };
+        for kind in [MinionKind::Warrior, MinionKind::Mage, MinionKind::Archer] {
+            let hull = Vec3::new(-2.0, MINION_MODEL_LIFT, 0.0);
+            assert!(
+                contact(kind, hull, Vec3::X * 4.0).is_some(),
+                "{kind:?} hull"
+            );
+            let orb = Vec3::Y * MINION_MODEL_LIFT + minion::MAGE_ORB_CENTER * minion::SCALE;
+            assert_eq!(
+                contact(kind, orb - Vec3::X * 2.0, Vec3::X * 4.0).is_some(),
+                kind == MinionKind::Mage,
+                "{kind:?} orb height",
+            );
+        }
+        for (kind, attachment) in [
+            (
+                MinionKind::Warrior,
+                minion::shield_center(1.0) + Vec3::Y * 0.22,
+            ),
+            (
+                MinionKind::Archer,
+                minion::archer_fin_center(1.0) + Vec3::Z * 0.15,
+            ),
+        ] {
+            let point = Vec3::Y * MINION_MODEL_LIFT + attachment * minion::SCALE;
+            let from = Vec3::new(2.0, point.y, point.z);
+            assert!(
+                contact(kind, from, point - from).is_some(),
+                "{kind:?} attachment"
+            );
+        }
+    }
+
+    #[test]
+    fn resting_minion_hit_shapes_fit_side_by_side_at_contact_distance() {
+        for kind in [MinionKind::Warrior, MinionKind::Mage, MinionKind::Archer] {
+            visit_minion_hit_shapes(kind, &mut |shape| {
+                let edge = match shape {
+                    HitShape::Ellipsoid { center, size } => center.x.abs() + size.x * 0.5,
+                    HitShape::Box {
+                        center,
+                        size,
+                        rotation,
+                    } => center.x.abs() + (rotation.inverse() * Vec3::X).abs().dot(size * 0.5),
+                    HitShape::Cylinder { center, radius, .. } => center.x.abs() + radius,
+                };
+                assert!(
+                    edge <= crate::MINION_RADIUS,
+                    "{kind:?} exceeds its half-width: {edge}"
+                );
+            });
+        }
     }
 }

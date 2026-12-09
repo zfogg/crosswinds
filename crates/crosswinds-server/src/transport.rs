@@ -91,14 +91,15 @@ fn fresh_key() -> io::Result<Key> {
 }
 
 pub fn serve(config: Config) -> io::Result<()> {
+    crate::logging::init();
     let (parent, room_id) = room_context();
     let startup = room_operation(&parent, room_id.as_deref(), "room.start");
-    let result = prepare_room(config, parent, room_id);
+    let result = prepare_room(config, startup.context(), room_id);
     match result {
         Ok(mut app) => {
             {
                 let _context = startup.context().attach();
-                bevy_log::info!(target: "campaign_telemetry", outcome = "ready", "Campaign room ready");
+                bevy_log::info!(name: "room.ready", { outcome = "ready" }, "Campaign room ready");
             }
             let running = startup.context();
             startup.finish("ready", None);
@@ -113,7 +114,7 @@ pub fn serve(config: Config) -> io::Result<()> {
             Ok(())
         }
         Err(error) => {
-            startup.finish("failed", Some("room.start"));
+            crate::finish_span!(startup, "room.start", "failed", Some("room.start"));
             Err(error)
         }
     }
@@ -212,15 +213,6 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
     let profiles = read_profiles(config.managed_room.as_deref())?;
     let mut app = App::new();
-    app.add_plugins(bevy_log::LogPlugin {
-        custom_layer: |_| {
-            let app = gotel::process::application()?;
-            Some(Box::new(gotel::tracers::tracing::logs(app, |event| {
-                event.target() == "campaign_telemetry"
-            })))
-        },
-        ..Default::default()
-    });
     app.add_plugins((
         TimePlugin,
         ScheduleRunnerPlugin::run_loop(tick_duration / 4),
@@ -347,7 +339,10 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 let next = session.reconnect.offer(proof, next);
                 session.reserved_until = None;
                 new_seats[slot] = true;
-                bevy_log::info!(seat = player.0 + 1, reconnect, "Campaign seat joined");
+                {
+                    let _context = room.trace_parent.clone().attach();
+                    bevy_log::info!(name: "room.seat_admitted", { reconnect }, "Campaign seat admitted");
+                }
                 sender.send::<RoomChannel>(ServerRoomMessage::Welcome {
                     player,
                     reconnect: next,
@@ -555,6 +550,8 @@ fn tick_room(
                 );
             }
             transition = room.lobby.disconnect(player).or(transition);
+            let _context = room.trace_parent.clone().attach();
+            bevy_log::info!(name: "room.seat_disconnected", "Campaign seat disconnected");
             changed = true;
         } else if session
             .reserved_until
@@ -565,6 +562,8 @@ fn tick_room(
                 if let Some(round) = &mut room.round {
                     round.sim.give_control_to_bot(player.into());
                 }
+                let _context = room.trace_parent.clone().attach();
+                bevy_log::info!(name: "room.seat_replaced", "A bot took over after reconnect grace expired");
                 changed = true;
             }
         }
@@ -586,6 +585,8 @@ fn tick_room(
             crate::play_telemetry::result(round.sim.outcome, round.sim.time, &round.trace_parent);
             finished = room.lobby.finish(winner);
             if finished && let Some(play) = room.play.take() {
+                let _context = play.context().attach();
+                bevy_log::info!(name: "room.round_completed", "Campaign round completed");
                 play.finish("completed", None);
             }
             changed |= finished;
@@ -759,7 +760,12 @@ impl Room {
     fn apply_transition(&mut self, transition: Option<Transition>) {
         match transition {
             Some(Transition::Load(id)) => {
-                self.load = Some(self.operation("room.load"));
+                let load = self.operation("room.load");
+                {
+                    let _context = load.context().attach();
+                    bevy_log::info!(name: "room.load_started", "Campaign room entered loading");
+                }
+                self.load = Some(load);
                 self.round = Some(LiveRound::new(id, self.lobby.roster(), self.arena_tickets));
             }
             Some(Transition::Start(_)) => {
@@ -773,6 +779,10 @@ impl Room {
                     "private_room"
                 };
                 play.attribute("game.mode", mode);
+                {
+                    let _context = play.context().attach();
+                    bevy_log::info!(name: "room.round_started", { game.mode = mode }, "Campaign round started");
+                }
                 let round = self.round.as_mut().expect("started round");
                 round.trace_parent = play.context();
                 let started =
@@ -783,6 +793,8 @@ impl Room {
             }
             Some(Transition::CancelLoad(_) | Transition::Reset) => {
                 if let Some(load) = self.load.take() {
+                    let _context = load.context().attach();
+                    bevy_log::info!(name: "room.load_cancelled", "Campaign room loading cancelled");
                     load.finish("abandoned", None);
                 }
                 self.play = None;
@@ -870,6 +882,8 @@ fn managed_room(
         if !seats.is_empty() {
             match atomic_write(&managed.path.join("abandoned"), seats.join(" ").as_bytes()) {
                 Ok(()) => {
+                    let _context = room.trace_parent.clone().attach();
+                    bevy_log::info!(name: "room.abandon_confirmed", "Campaign room abandonment recorded");
                     exit.write(AppExit::Success);
                     return;
                 }
@@ -907,10 +921,12 @@ fn managed_room(
         match atomic_write(&managed.path.join("result"), result) {
             Ok(()) => {
                 managed.result_written = Some(Instant::now());
+                let _context = write.context().attach();
+                bevy_log::info!(name: "room.result_committed", "Campaign room result written");
                 write.finish("committed", None);
             }
             Err(error) => {
-                write.finish("failed", Some("room.result_write"));
+                crate::finish_span!(write, "result.write", "failed", Some("room.result_write"));
                 bevy_log::warn!(%error, "Could not publish the Campaign result");
             }
         }

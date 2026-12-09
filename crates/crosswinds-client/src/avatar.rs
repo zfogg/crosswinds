@@ -7,7 +7,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, gltf::GltfMaterialName, prelude::*,
     world_serialization::WorldInstanceReady,
 };
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, HeroInstanceId, Team};
+use crosswinds_sim::{AbilityId, HeroDefinition, HeroId, HeroInstanceId, Player, Team};
 
 use crate::{
     Actor, Game, PreviousPositions,
@@ -204,9 +204,9 @@ fn bind_scene(
 
     let expected = if avatar.0 == HeroId::Brann { 4 } else { 6 };
     if joints != expected {
-        error!(hero = ?avatar.0, joints, expected, "hero model has an incomplete animation rig");
+        error!(name: "hero.rig_incomplete", { hero = ?avatar.0, joints, expected }, "hero model has an incomplete animation rig");
     } else {
-        debug!(hero = ?avatar.0, joints, "hero animation rig is ready");
+        debug!(name: "hero.rig_ready", { hero = ?avatar.0, joints }, "hero animation rig is ready");
     }
 }
 

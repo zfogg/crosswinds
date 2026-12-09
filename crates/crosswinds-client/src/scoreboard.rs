@@ -1,6 +1,6 @@
 use bevy::{prelude::*, text::FontSize};
 use crosswinds_protocol::PlayerId;
-use crosswinds_sim::{CombatBody, HeroStats, MatchState, Team, TeamRole};
+use crosswinds_sim::{CombatBody, Friend, HeroStats, MatchState, Team, TeamRole};
 
 use crate::{
     Game,
@@ -226,7 +226,7 @@ fn team_summary(game: &MatchState, team: Team) -> String {
     let towers = game
         .towers()
         .iter()
-        .filter(|tower| tower.team == team && tower.is_alive())
+        .filter(|tower| tower.is_friend_of(team) && tower.is_alive())
         .count();
     let (name, core) = match team {
         Team::Tide => ("Tide", game.tide_core),

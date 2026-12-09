@@ -2,9 +2,10 @@ use glam::Vec3;
 
 use crate::{
     AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant,
-    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, SimEvent, Terrain, Tower,
-    collision::GroundedBody, combat_body::Hurtbox, locomotion::BodyInteraction,
-    modes::arena::Barge, terrain::cast_fraction,
+    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SimEvent, Terrain,
+    Tower,
+    modes::arena::Barge,
+    physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
 };
 use parry3d::shape::Ball;
 
@@ -100,7 +101,12 @@ impl Shockwave {
                 BodyInteraction::Block,
                 blockers,
             );
-            hero.receive_hit(self.caster, 90.0 * self.power, events);
+            hero.receive_ability_hit(
+                self.caster,
+                90.0 * self.power,
+                crate::AbilityId::BrannShockwave,
+                events,
+            );
             self.hit_heroes.push(hero.instance);
             events.push(AttackResolution::event(
                 self.caster,
@@ -128,7 +134,12 @@ impl Shockwave {
                     BodyInteraction::Block,
                     blockers,
                 );
-                unit.receive_hit(self.caster, 90.0 * self.power, events);
+                unit.receive_ability_hit(
+                    self.caster,
+                    90.0 * self.power,
+                    crate::AbilityId::BrannShockwave,
+                    events,
+                );
                 self.hit_minions.push(unit.id);
                 events.push(AttackResolution::event(
                     self.caster,
@@ -142,7 +153,12 @@ impl Shockwave {
             && self.hit_barge != Some(body.id)
             && can_reach(body.hurtbox())
         {
-            body.receive_hit(self.caster, 90.0 * self.power, events);
+            body.receive_ability_hit(
+                self.caster,
+                90.0 * self.power,
+                crate::AbilityId::BrannShockwave,
+                events,
+            );
             self.hit_barge = Some(body.id);
             events.push(AttackResolution::event(
                 self.caster,
