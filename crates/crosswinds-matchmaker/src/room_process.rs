@@ -613,6 +613,9 @@ mod tests {
                 server: PathBuf::new(),
                 room_dir,
                 allow_legacy_credentials: false,
+                voice: crate::voice::VoiceHub::default(),
+                pairing_mode: crate::PairingMode::Role,
+                quality_limits: crate::pairing::QualityLimits::default(),
             };
             sqlx::query(
                 "INSERT INTO reservations (id,region,deadline,state,port,expires_at)
