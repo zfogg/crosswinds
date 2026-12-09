@@ -1,0 +1,18 @@
+version: 1
+id: c48823f9-c075-46ab-8dff-f7939bf8539b
+name: Crosswinds account provider repeatedly unavailable
+query: |
+  SELECT count(*) AS value
+  FROM telemetry_spans
+  WHERE service_name = 'crosswinds-matchmaker'
+    AND name = 'account.verify'
+    AND json_extract_string(attributes, '$.outcome') = 'unavailable'
+    AND start_ns > epoch_ns(current_timestamp) - 300000000000
+condition:
+  kind: threshold
+  operator: ">"
+  threshold: 4
+pending_for: 30s
+cooldown: 5m
+severity: warning
+pushover_enabled: false

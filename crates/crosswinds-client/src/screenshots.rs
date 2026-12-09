@@ -321,19 +321,43 @@ fn capture_path(plan: &CapturePlan, label: &str) -> std::io::Result<PathBuf> {
 
 fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboard) -> String {
     let directory = path.parent().unwrap_or(path).display();
+    let save = gotel::process::Span::start("screenshot.save");
+    let started = Instant::now();
     let result = (|| -> Result<_, Box<dyn std::error::Error>> {
         let pixels = capture.clone().try_into_dynamic()?.into_rgb8();
         pixels.save(path)?;
         info!("Screenshot saved to {}", path.display());
         Ok(pixels)
     })();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        meter
+            .f64_histogram("screenshot.save.duration")
+            .with_unit("ms")
+            .build()
+            .record(
+                started.elapsed().as_secs_f64() * 1000.0,
+                &[gotel::opentelemetry::KeyValue::new(
+                    "outcome",
+                    if result.is_ok() { "saved" } else { "failed" },
+                )],
+            );
+    }
     let pixels = match result {
-        Ok(pixels) => pixels,
+        Ok(pixels) => {
+            let _context = save.context().attach();
+            info!(name: "screenshot.saved", "Screenshot saved");
+            save.finish("saved", None);
+            pixels
+        }
         Err(error) => {
+            let _context = save.context().attach();
+            warn!(name: "screenshot.save_failed", "Screenshot could not be saved");
+            save.finish("failed", None);
             warn!("Could not save screenshot at {}: {error}", path.display());
             return format!("Could not save screenshot\n{directory}");
         }
     };
+    let copy = gotel::process::Span::start("screenshot.clipboard");
     let result = (|| {
         if clipboard.0.is_none() {
             clipboard.0 = Some(arboard::Clipboard::new()?);
@@ -354,8 +378,14 @@ fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboa
         })
     })();
     match result {
-        Ok(()) => format!("Screenshot saved and copied\n{directory}"),
+        Ok(()) => {
+            copy.finish("copied", None);
+            format!("Screenshot saved and copied\n{directory}")
+        }
         Err(error) => {
+            let _context = copy.context().attach();
+            warn!(name: "screenshot.clipboard_failed", "Screenshot could not be copied to the clipboard");
+            copy.finish("failed", None);
             warn!("Could not copy screenshot to the clipboard: {error}");
             format!("Screenshot saved · Clipboard unavailable\n{directory}")
         }
@@ -433,6 +463,7 @@ fn request_screenshot(
                 );
             }
             Err(error) => {
+                warn!(name: "screenshot.prepare_failed", { source = "hotkey" }, "Screenshot destination could not be prepared");
                 warn!("Could not create screenshot directory: {error}");
                 show_toast(
                     &mut commands,
@@ -448,6 +479,7 @@ fn request_screenshot(
         let path = match capture_path(&plan, &format!("script-{:03}", plan.script_submitted)) {
             Ok(path) => path,
             Err(error) => {
+                warn!(name: "screenshot.prepare_failed", { source = "script" }, "Screenshot destination could not be prepared");
                 error!("Could not prepare scripted screenshot: {error}");
                 plan.script_completed += 1;
                 return;
@@ -480,7 +512,10 @@ fn request_screenshot(
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(path));
             }
-            Err(error) => error!("Could not prepare scheduled screenshot: {error}"),
+            Err(error) => {
+                warn!(name: "screenshot.prepare_failed", { source = "scheduled" }, "Screenshot destination could not be prepared");
+                error!("Could not prepare scheduled screenshot: {error}");
+            }
         }
     }
 }

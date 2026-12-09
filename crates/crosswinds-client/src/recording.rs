@@ -210,6 +210,7 @@ impl Worker {
 }
 
 struct Clip {
+    operation: Option<gotel::process::Span>,
     id: u64,
     spec: RecordingSpec,
     stop: Option<u64>,
@@ -260,6 +261,11 @@ impl Clip {
     }
 
     fn cancel(&mut self, commands: &mut Commands) {
+        if let Some(operation) = self.operation.take() {
+            let _context = operation.context().attach();
+            info!(name: "recording.cancelled", "Recording clip cancelled");
+            operation.finish("cancelled", None);
+        }
         self.cancelled = true;
         for entity in self.pending.drain().map(|(entity, _)| entity) {
             commands.entity(entity).try_despawn();
@@ -271,6 +277,22 @@ impl Clip {
     }
 
     fn poll(&mut self, stopped: bool) -> Option<Result<(), String>> {
+        let result = self.poll_worker(stopped)?;
+        if let Some(operation) = self.operation.take() {
+            if result.is_ok() {
+                let _context = operation.context().attach();
+                info!(name: "recording.saved", "Recording clip saved");
+                operation.finish("saved", None);
+            } else {
+                let _context = operation.context().attach();
+                warn!(name: "recording.failed", "Recording clip could not be completed");
+                operation.finish("failed", None);
+            }
+        }
+        Some(result)
+    }
+
+    fn poll_worker(&mut self, stopped: bool) -> Option<Result<(), String>> {
         let now = Instant::now();
         if self.pending.values().any(|frame| now >= frame.deadline) {
             return Some(Err(format!(
@@ -360,7 +382,13 @@ impl Recorder {
         }
         let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
         let planned_frames = stop.map(|stop| stop.saturating_sub(self.tick).div_ceil(frame_ticks));
+        let operation = gotel::process::Span::start("recording.clip");
+        {
+            let _context = operation.context().attach();
+            info!(name: "recording.started", { fps = spec.fps }, "Recording clip started");
+        }
         self.active = Some(Clip {
+            operation: Some(operation),
             id: self.next_clip,
             spec,
             stop,
@@ -382,6 +410,11 @@ impl Recorder {
 
     pub(crate) fn stop(&mut self) {
         if let Some(clip) = self.active.take() {
+            let _context = clip
+                .operation
+                .as_ref()
+                .map(|operation| operation.context().attach());
+            info!(name: "recording.draining", "Recording stopped capturing and is draining");
             self.draining.push(clip);
         }
     }
@@ -432,6 +465,11 @@ impl Recorder {
                 .map(|clip| clip.pending.len())
                 .sum::<usize>();
         if in_flight >= MAX_READBACKS {
+            let _context = clip
+                .operation
+                .as_ref()
+                .map(|operation| operation.context().attach());
+            warn!(name: "recording.readback_saturated", "Recording exceeded the pending GPU readback limit");
             self.failure = Some("the GPU could not keep up with recording readbacks".into());
             return false;
         }
@@ -456,6 +494,11 @@ impl Recorder {
         let reservation = match self.budget.reserve(bytes, limit) {
             Ok(reservation) => reservation,
             Err(error) => {
+                let _context = clip
+                    .operation
+                    .as_ref()
+                    .map(|operation| operation.context().attach());
+                warn!(name: "recording.buffer_limited", { partial = clip.submitted > 0 }, "Recording reached its buffer limit");
                 let path = clip.spec.path.display();
                 if clip.submitted == 0 {
                     self.failure = Some(format!("{path}: {error}"));
