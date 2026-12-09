@@ -225,6 +225,8 @@ fn run() -> Result<AppExit, clap::Error> {
     .add_plugins(frame_pacing::FramePacing)
     .add_plugins((screenshots, recordings))
     .add_plugins(script)
+    .add_plugins(script::console::ScriptConsole)
+    .add_plugins(script::console::ScriptConsole)
     .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
@@ -550,6 +552,7 @@ fn tick(
     seats: Option<Res<script::ScriptSeats>>,
     (mut history, mut look, mut script): TickReplay,
     (mut batch, mut captures, mut recorder, mut fixed, mut exit): TickAutomation,
+    mut transcript: Option<ResMut<script::console::Transcript>>,
 ) {
     if online.is_some_and(|session| session.round.is_some()) {
         return;
@@ -559,7 +562,9 @@ fn tick(
     }
     let time_before = game.0.time;
     *previous = positions(&game.0);
-    let replay = history.as_mut().and_then(|history| history.next_frame());
+    let replay = history
+        .as_mut()
+        .and_then(|history| history.next_frame(transcript.as_deref_mut()));
     let replaying = history.as_ref().is_some_and(|history| history.replaying);
     let mut leaving_match = false;
     let previous_outcome = game.0.outcome;
@@ -571,6 +576,7 @@ fn tick(
             *screen.get() == Screen::Playing,
             look.as_deref_mut(),
             captures.as_deref_mut(),
+            transcript.as_deref_mut(),
         );
         if (before != batch.speed
             || disposition.is_some()

@@ -29,6 +29,9 @@ pub(crate) struct LiveRound {
     pub trace_parent: Context,
     pub script_rate: f64,
     pub script_feedback: Vec<(PlayerId, String, ScriptExit)>,
+    pub script_status: Vec<(PlayerId, Option<bool>)>,
+    pub script_commands: Vec<(PlayerId, String)>,
+    paused_rate: f64,
     pending_casts: [Option<u32>; SEAT_COUNT],
     metrics: Option<Box<crate::round_metrics::RoundMetrics>>,
 }
@@ -67,6 +70,9 @@ impl LiveRound {
             trace_parent: Context::new(),
             script_rate: 1.0,
             script_feedback: Vec::new(),
+            script_status: Vec::new(),
+            script_commands: Vec::new(),
+            paused_rate: 1.0,
         }
     }
 
@@ -95,6 +101,25 @@ impl LiveRound {
         run.started();
         self.script_run = Some(run);
         self.script = Some((player, batch));
+        self.script_status.push((player, Some(false)));
+        Ok(())
+    }
+
+    pub fn pause_script(&mut self, player: PlayerId, pause: bool) -> Result<(), &'static str> {
+        let Some((owner, batch)) = self.script.as_mut().filter(|(owner, _)| *owner == player)
+        else {
+            return Err("There is no active script owned by your seat.");
+        };
+        if batch.paused() != pause {
+            batch.set_paused(pause, self.sim.time);
+            if pause {
+                self.paused_rate = self.script_rate;
+                self.script_rate = 1.0;
+            } else {
+                self.script_rate = self.paused_rate;
+            }
+        }
+        self.script_status.push((*owner, Some(pause)));
         Ok(())
     }
 
@@ -103,11 +128,14 @@ impl LiveRound {
     }
 
     pub fn scripted_seats(&self) -> u16 {
-        self.script.as_ref().map_or(0, |(_, scripts)| {
-            (0..SEAT_COUNT).fold(0, |mask, index| {
-                mask | (u16::from(scripts.controls(PlayerId(index as u8).into())) << index)
+        self.script
+            .as_ref()
+            .filter(|(_, scripts)| !scripts.paused())
+            .map_or(0, |(_, scripts)| {
+                (0..SEAT_COUNT).fold(0, |mask, index| {
+                    mask | (u16::from(scripts.controls(PlayerId(index as u8).into())) << index)
+                })
             })
-        })
     }
 
     pub fn end_script(&mut self, message: String, apply_exit: bool, reason: &'static str) {
@@ -121,6 +149,7 @@ impl LiveRound {
                 ScriptExit::None
             };
             self.script_feedback.push((owner, message, exit));
+            self.script_status.push((owner, None));
         }
         self.script_rate = 1.0;
     }
@@ -132,6 +161,7 @@ impl LiveRound {
     ) -> Option<Team> {
         let mut commands = Vec::with_capacity(SEAT_COUNT * 5);
         let mut scripted = self.scripted_seats();
+        let script_owner = self.script_owner();
         let previous_rate = self.script_rate;
         if let Some((submitter, mut scripts)) = self.script.take() {
             let step = scripts.step(&self.sim);
@@ -148,6 +178,11 @@ impl LiveRound {
             {
                 run.report_failure("script.execution");
             }
+            self.script_commands.extend(
+                step.dispatched
+                    .into_iter()
+                    .map(|command| (submitter, command)),
+            );
             for error in step.errors {
                 self.script_feedback
                     .push((submitter, error, ScriptExit::None));
@@ -157,6 +192,7 @@ impl LiveRound {
                     run.complete();
                 }
                 self.script_rate = 1.0;
+                self.script_status.push((submitter, None));
                 self.script_feedback
                     .push((submitter, "Server script finished".into(), step.exit));
             } else {
@@ -164,15 +200,19 @@ impl LiveRound {
             }
         }
         for (i, input) in inputs.iter().enumerate() {
-            if scripted & (1 << i) != 0 {
+            let player = PlayerId(i as u8);
+            let scripted_seat = scripted & (1 << i) != 0;
+            if scripted_seat && script_owner != Some(player) {
                 continue;
             }
             let Some(input) = input else { continue };
-            let player = PlayerId(i as u8);
+            if scripted_seat && input.action.is_none() && !input.attack_held {
+                continue;
+            }
             let id = player.into();
             let hero = self.sim.hero_instance(id).expect("hero for every seat");
             let move_direction = [input.movement[0], 0.0, input.movement[1]];
-            if input.movement != [0.0; 2] {
+            if !scripted_seat && input.movement != [0.0; 2] {
                 commands.push((
                     id,
                     MatchCommand::Move {

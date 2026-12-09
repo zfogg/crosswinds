@@ -147,6 +147,25 @@ impl LocalScripts {
         self.batch.is_some()
     }
 
+    pub(crate) fn paused(&self) -> bool {
+        self.batch.as_ref().is_some_and(ScriptBatch::paused)
+    }
+
+    pub(crate) fn set_paused(&mut self, paused: bool, now: f32) {
+        if let Some(batch) = &mut self.batch {
+            batch.set_paused(paused, now);
+        }
+    }
+
+    pub(crate) fn cancel(&mut self, game: &mut MatchState) {
+        self.batch = None;
+        self.pending = None;
+        self.speed = Speed::default();
+        for actor in self.suspended_bots.drain(..) {
+            game.give_control_to_bot(actor);
+        }
+    }
+
     pub(crate) fn step(
         &mut self,
         game: &mut MatchState,
@@ -154,10 +173,11 @@ impl LocalScripts {
         playing: bool,
         look: Option<&mut ShoulderLook>,
         captures: Option<&mut screenshots::CapturePlan>,
+        transcript: Option<&mut super::console::Transcript>,
     ) -> Option<ScriptExit> {
         let batch = self.batch.as_mut()?;
         let primary = game.hero.instance;
-        let controlled = batch.controls(primary);
+        let controlled = !batch.paused() && batch.controls(primary);
         let mut step = batch.step(game);
         if let (Some(look), Some((view, zoom))) = (look, batch.view_for(primary)) {
             look.set_script_view(view, zoom);
@@ -192,7 +212,23 @@ impl LocalScripts {
                 .map(|command| (primary, command)),
             );
         }
+        if playing && controlled {
+            step.commands
+                .extend(input.pending.drain(..).map(|command| (primary, command)));
+        }
         input.pending.clear();
+        if let Some(transcript) = transcript {
+            for line in step
+                .dispatched
+                .into_iter()
+                .chain(step.errors.iter().cloned())
+            {
+                transcript.push(line);
+            }
+            if step.finished {
+                transcript.push("Multi-seat playback finished.".into());
+            }
+        }
         if !step.errors.is_empty() {
             if let Some(run) = &mut self.run {
                 run.report_failure("script.execution");

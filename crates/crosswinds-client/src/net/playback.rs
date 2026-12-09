@@ -159,9 +159,11 @@ impl Playback {
         input: &mut PlayerInput,
         active: bool,
         now: f64,
+        concurrent: bool,
     ) -> Option<InputFrame> {
         let newest = self.snapshots.back().expect("baseline");
-        if newest.scripted_seats & (1 << self.player.0) != 0 {
+        let scripted = newest.scripted_seats & (1 << self.player.0) != 0;
+        if scripted && !concurrent {
             input.pending.clear();
             self.queued_actions.clear();
             return None;
@@ -174,7 +176,7 @@ impl Playback {
             Vec3::from_array(game.hero.facing.to_array())
         }
         .normalize_or_zero();
-        let movement = if active {
+        let movement = if active && !scripted {
             input.movement.clamp_length_max(1.0)
         } else {
             Vec3::ZERO
@@ -709,12 +711,13 @@ pub(super) fn advance(
     let Ok(mut sender) = links.get_mut(link) else {
         return;
     };
+    let concurrent = online.console_script.is_some();
     let Some(round) = &mut online.round else {
         return;
     };
     let now = time.elapsed_secs_f64();
     let active = *screen.get() == Screen::Playing;
-    let frame = round.make_input(&game.0, &mut input, active, now);
+    let frame = round.make_input(&game.0, &mut input, active, now, concurrent);
     if let Some(history) = &mut history
         && let Some(snapshot) = round.snapshots.back()
     {
@@ -814,14 +817,22 @@ mod tests {
         let mut manual = Playback::new(snapshot, PlayerId(5), 1.0);
         let game = MatchState::new(HeroId::Sable);
         let mut input = PlayerInput::default();
-        assert!(scripted.make_input(&game, &mut input, true, 1.0).is_none());
-        let frame = manual.make_input(&game, &mut input, true, 1.0).unwrap();
+        assert!(
+            scripted
+                .make_input(&game, &mut input, true, 1.0, false)
+                .is_none()
+        );
+        let frame = manual
+            .make_input(&game, &mut input, true, 1.0, false)
+            .unwrap();
         assert_eq!(frame.tick, 160);
         assert!((manual.estimated_server_tick(1.25) - 240.0).abs() < 0.001);
         let mut reset = world(145);
         reset.simulation_rate = 1.0;
         manual.push(reset, 1.28);
-        let frame = manual.make_input(&game, &mut input, true, 1.28).unwrap();
+        let frame = manual
+            .make_input(&game, &mut input, true, 1.28, false)
+            .unwrap();
         assert_eq!(frame.tick, 150);
     }
 
@@ -927,14 +938,18 @@ mod tests {
             facing: Vec3::X,
             ..default()
         };
-        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        let first = playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
         let map = Terrain::gale_reach();
         let movement = [1.0, 0.0, 0.0].into();
         let expected = map.predict_hero_movement(start, movement, MATCH_TICK_SECONDS, 1.0, false);
         playback.present(&mut game, 0.0);
         assert_eq!(game.hero.position, expected);
         assert_ne!(game.hero.position, start);
-        playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        playback
+            .make_input(&game, &mut input, true, 0.04, false)
+            .unwrap();
         let mut correction = world(106);
         let authority = map.predict_hero_movement(
             start,
@@ -966,7 +981,9 @@ mod tests {
             facing: Vec3::X,
             ..default()
         };
-        playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
         playback.present(&mut game, 0.0);
         let expected = (0..8).fold(start, |position, _| {
             Terrain::gale_reach().predict_hero_movement(
@@ -982,7 +999,9 @@ mod tests {
         let reset = world(108);
         playback.push(reset, 1.0);
         assert!(playback.submitted.is_empty());
-        playback.make_input(&game, &mut input, true, 1.0).unwrap();
+        playback
+            .make_input(&game, &mut input, true, 1.0, false)
+            .unwrap();
         playback.present(&mut game, 1.0);
         assert_eq!(
             game.hero.position,
@@ -1013,9 +1032,13 @@ mod tests {
             ],
             ..default()
         };
-        let first = playback.make_input(&game, &mut input, true, 0.0).unwrap();
+        let first = playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
         assert_eq!(first.action, Some(Action::RankUp(AbilitySlot::Second)));
-        let second = playback.make_input(&game, &mut input, true, 0.04).unwrap();
+        let second = playback
+            .make_input(&game, &mut input, true, 0.04, false)
+            .unwrap();
         assert_eq!(second.action, Some(Action::Cast(AbilitySlot::Second)));
         assert_eq!(second.aim, Aim::GroundPoint(point));
     }
