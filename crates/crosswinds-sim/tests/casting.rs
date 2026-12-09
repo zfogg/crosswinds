@@ -136,6 +136,38 @@ fn final_tick_aim_controls_the_authoritative_basic_attack() {
 }
 
 #[test]
+fn final_tick_aim_controls_the_authoritative_ability_release() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    let player = game.hero.instance;
+    let ability = AbilityId::SablePiercingShot;
+    let windup = game
+        .hero
+        .definition
+        .abilities
+        .iter()
+        .find(|item| item.id == ability)
+        .unwrap()
+        .windup;
+    game.step_campaign([(player, MatchCommand::Cast { ability })]);
+    while (1.0 - game.cast_view(0.0).unwrap().pose) * windup > DT + 0.00001 {
+        game.step_campaign([]);
+        assert!(game.cast_view(0.0).unwrap().windup);
+    }
+    let results = game.step_campaign([(
+        player,
+        MatchCommand::Aim {
+            direction: Vec3::Z.to_array(),
+        },
+    )]);
+    assert!(results[0].2);
+    assert!(game.events.contains(&SimEvent::AbilityReleased(ability)));
+    assert_eq!(
+        game.projectile_frames().next().unwrap().direction,
+        Vec3::Z.to_array()
+    );
+}
+
+#[test]
 fn death_during_windup_cancels_without_cost_or_cooldown() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     let ability = AbilityId::BrannGuardStance;
