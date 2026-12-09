@@ -707,10 +707,9 @@ impl MatchState {
         } else {
             self.enemy.pending_attack.as_ref()
         }?;
-        let remaining = attack.remaining + seconds_before_tick.max(0.0);
         Some(BasicWindupView {
             direction: attack.direction,
-            progress: 1.0 - (remaining / attack.duration).clamp(0.0, 1.0),
+            progress: commands::ActionWindup::progress(attack, -seconds_before_tick.max(0.0)),
         })
     }
 

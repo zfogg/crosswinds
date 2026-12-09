@@ -293,6 +293,21 @@ pub(crate) struct AttackWindup {
     pub(crate) point: Option<Vec3>,
 }
 
+impl crate::commands::ActionWindup for AttackWindup {
+    fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>) {
+        self.direction = direction;
+        self.point = point;
+    }
+
+    fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    fn remaining(&self, elapsed: f32) -> f32 {
+        self.remaining - elapsed
+    }
+}
+
 impl AttackWindup {
     pub(crate) fn begin(actor: &mut HeroState) -> bool {
         if actor.attack_cooldown > 0.0
@@ -316,7 +331,7 @@ impl AttackWindup {
     pub(crate) fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
         let attack = pending.as_mut()?;
         attack.remaining -= dt;
-        if attack.remaining > 0.0 {
+        if !crate::commands::ActionWindup::released(attack, 0.0) {
             return None;
         }
         pending.take()

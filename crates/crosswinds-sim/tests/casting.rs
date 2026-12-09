@@ -15,7 +15,7 @@ fn cooldown(game: &MatchState, id: AbilityId) -> f32 {
 }
 
 #[test]
-fn cast_locks_aim_but_releases_from_the_current_origin() {
+fn cast_tracks_updated_aim_and_releases_from_the_current_origin() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let ability = AbilityId::SablePiercingShot;
     let mana = game.hero.mana;
@@ -46,8 +46,8 @@ fn cast_locks_aim_but_releases_from_the_current_origin() {
     }
     assert!(game.events.contains(&SimEvent::AbilityReleased(ability)));
     let shot = game.projectile_frames().next().unwrap();
-    assert_eq!(shot.direction, Vec3::X.to_array());
-    assert_eq!(shot.position[2], origin.z);
+    assert_eq!(shot.direction, Vec3::Z.to_array());
+    assert!(shot.position[2] >= origin.z);
     assert_eq!(game.hero.mana, mana - 40.0);
     assert_eq!(cooldown(&game, ability), 5.0);
     assert!(!game.cast_view(0.0).unwrap().windup);
@@ -60,6 +60,34 @@ fn cast_locks_aim_but_releases_from_the_current_origin() {
     assert!(game.cast_view(0.0).is_none());
     assert!(!game.cast(ability));
     assert!(game.cast(AbilityId::SableSidestep));
+}
+
+#[test]
+fn final_tick_aim_controls_the_authoritative_basic_attack() {
+    let mut game = MatchState::on_map(HeroId::Sable, common::arena());
+    let player = game.hero.instance;
+    game.step_campaign([(player, MatchCommand::BasicAttack)]);
+    let windup = game.hero.definition.attack_windup;
+    while game.basic_windup(game.hero.team, 0.0).unwrap().progress < 0.85 {
+        game.step_campaign([]);
+    }
+    let outcomes = game.step_campaign([(
+        player,
+        MatchCommand::Aim {
+            direction: Vec3::Z.to_array(),
+        },
+    )]);
+    assert!(outcomes[0].2);
+    for _ in 0..((windup / DT).ceil() as usize + 2) {
+        if game.projectile_frames().next().is_some() {
+            break;
+        }
+        game.step_campaign([]);
+    }
+    assert_eq!(
+        game.projectile_frames().next().unwrap().direction,
+        Vec3::Z.to_array()
+    );
 }
 
 #[test]

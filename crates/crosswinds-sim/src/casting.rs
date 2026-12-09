@@ -1,5 +1,7 @@
 use glam::Vec3;
 
+use crate::commands::ActionWindup;
+
 use crate::{
     AbilityId, AbilityRank, AbilityRejection, Bolt, BoltEffect, CombatBody, HeroInstanceId,
     MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave, SimEvent,
@@ -22,6 +24,23 @@ pub(crate) struct AbilityAction {
     started_at: f32,
     pub ready_at: f32,
     pub queued: Option<QueuedCast>,
+}
+
+impl crate::commands::ActionWindup for AbilityAction {
+    fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>) {
+        if self.queued.is_some() {
+            self.direction = direction;
+            self.point = point;
+        }
+    }
+
+    fn duration(&self) -> f32 {
+        self.release_at - self.started_at
+    }
+
+    fn remaining(&self, now: f32) -> f32 {
+        self.release_at - now
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,9 +119,9 @@ impl MatchState {
         let index = hero.ability_index(action.id)?;
         let definition = &hero.definition.abilities[index];
         let now = self.time - seconds_before_tick.max(0.0);
-        let windup = now < action.release_at;
+        let windup = !action.released(now);
         let pose = if windup {
-            1.0 - (action.release_at - now) / definition.windup
+            action.progress(now)
         } else {
             (action.ready_at - now) / definition.recovery
         };
@@ -138,18 +157,6 @@ impl MatchState {
                     .is_none()
             };
         Some((center, clear))
-    }
-
-    fn locked_placement_clear(
-        &self,
-        origin: Vec3,
-        ability: AbilityId,
-        placement: PlacementPreview,
-    ) -> bool {
-        self.placement_contact(origin, ability, placement.center)
-            .is_some_and(|(ground, clear)| {
-                clear && ground.distance_squared(placement.center) < 0.01
-            })
     }
 
     pub fn cast(&mut self, ability: AbilityId) -> bool {
@@ -253,9 +260,15 @@ impl MatchState {
         if action.queued.is_some()
             && let Some(placement) = &mut action.ground
         {
-            placement.ready = self.locked_placement_clear(position, ability, *placement);
+            let target = action.point.unwrap_or(position + action.direction * 12.0);
+            if let Some((center, clear)) = self.placement_contact(position, ability, target) {
+                placement.center = center;
+                placement.ready = clear;
+            } else {
+                placement.ready = false;
+            }
         }
-        if self.time < action.release_at {
+        if !action.released(self.time) {
             self.hero_instance_mut(id)
                 .expect("active caster")
                 .ability_action = Some(action);

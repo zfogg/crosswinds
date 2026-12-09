@@ -6,6 +6,21 @@ use crate::{
     MatchOutcome, MatchState, Player, SimEvent,
 };
 
+/// A pending action tracks its owner's latest validated aim until it releases.
+pub(crate) trait ActionWindup {
+    fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>);
+    fn duration(&self) -> f32;
+    fn remaining(&self, now: f32) -> f32;
+
+    fn progress(&self, now: f32) -> f32 {
+        (1.0 - self.remaining(now) / self.duration().max(f32::EPSILON)).clamp(0.0, 1.0)
+    }
+
+    fn released(&self, now: f32) -> bool {
+        self.remaining(now) <= 0.0
+    }
+}
+
 pub(super) const PLAYER_SPEED: f32 = 7.2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -21,7 +36,7 @@ pub enum MatchCommand {
 }
 
 impl MatchState {
-    /// Applies movement for the current tick, then queues attacks and casts for the next tick.
+    /// Applies movement and aim for the current tick, then queues attacks and casts for the next tick.
     /// The tick and the input phase both leave events available for presentation or replication.
     /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
     pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
@@ -36,6 +51,9 @@ impl MatchState {
                 MatchCommand::Rematch => {
                     deferred.push(command);
                     break;
+                }
+                MatchCommand::Aim { .. } | MatchCommand::AimAt { .. } => {
+                    self.apply_command(command);
                 }
                 _ => deferred.push(command),
             }
@@ -67,7 +85,16 @@ impl MatchState {
                         );
                     }
                     MatchCommand::Move { .. } | MatchCommand::Rematch => {}
-                    _ => deferred.push((id, command)),
+                    MatchCommand::Aim { .. } | MatchCommand::AimAt { .. } => {
+                        let accepted = self.apply_hero_command(
+                            id,
+                            command,
+                            PLAYER_SPEED * MATCH_TICK_SECONDS,
+                            false,
+                        );
+                        deferred.push((id, command, Some(accepted)));
+                    }
+                    _ => deferred.push((id, command, None)),
                 }
             }
         }
@@ -75,19 +102,23 @@ impl MatchState {
         let mut aim_valid = [true; CAMPAIGN_TEAM_SIZE * 2];
         deferred
             .into_iter()
-            .map(|(id, command)| {
+            .map(|(id, command, applied)| {
                 let valid = &mut aim_valid[usize::from(id.0)];
                 let needs_aim = matches!(
                     command,
                     MatchCommand::BasicAttack | MatchCommand::Cast { .. }
                 );
-                let accepted = (!needs_aim || *valid)
-                    && self.apply_hero_command(
-                        id,
-                        command,
-                        PLAYER_SPEED * MATCH_TICK_SECONDS,
-                        false,
-                    );
+                let accepted = if let Some(accepted) = applied {
+                    accepted
+                } else {
+                    (!needs_aim || *valid)
+                        && self.apply_hero_command(
+                            id,
+                            command,
+                            PLAYER_SPEED * MATCH_TICK_SECONDS,
+                            false,
+                        )
+                };
                 if matches!(
                     command,
                     MatchCommand::Aim { .. } | MatchCommand::AimAt { .. }
@@ -187,6 +218,12 @@ impl MatchState {
                 };
                 hero.aim_direction = direction;
                 hero.aim_position = None;
+                if let Some(attack) = &mut hero.pending_attack {
+                    attack.update_aim(direction, None);
+                }
+                if let Some(cast) = &mut hero.ability_action {
+                    cast.update_aim(direction, None);
+                }
                 true
             }
             MatchCommand::AimAt { point } => {
@@ -196,6 +233,12 @@ impl MatchState {
                 };
                 hero.aim_direction = direction;
                 hero.aim_position = Some(position);
+                if let Some(attack) = &mut hero.pending_attack {
+                    attack.update_aim(direction, Some(position));
+                }
+                if let Some(cast) = &mut hero.ability_action {
+                    cast.update_aim(direction, Some(position));
+                }
                 true
             }
             MatchCommand::BasicAttack => {
