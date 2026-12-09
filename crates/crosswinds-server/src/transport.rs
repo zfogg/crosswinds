@@ -417,9 +417,39 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                             .stop("rejected", "round_not_playing");
                         "Join a live match before sending a script".into()
                     };
+                    if message != "Server script started"
+                        && room
+                            .round
+                            .as_ref()
+                            .is_none_or(|round| round.script_owner() != Some(player))
+                    {
+                        sender.send::<RoomChannel>(ServerRoomMessage::ScriptStatus {
+                            match_id,
+                            paused: None,
+                        });
+                    }
                     sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
                         match_id,
                         message,
+                        exit: ScriptExit::None,
+                    });
+                    None
+                }
+                ClientRoomMessage::PauseScript { match_id, paused } => {
+                    let result = room
+                        .round
+                        .as_mut()
+                        .filter(|round| round.id == match_id)
+                        .ok_or("Join a live match before controlling a script.")
+                        .and_then(|round| round.pause_script(player, paused));
+                    let message = match result {
+                        Ok(()) if paused => "Hosted script paused.",
+                        Ok(()) => "Hosted script resumed.",
+                        Err(error) => error,
+                    };
+                    sender.send::<RoomChannel>(ServerRoomMessage::ScriptFeedback {
+                        match_id,
+                        message: message.into(),
                         exit: ScriptExit::None,
                     });
                     None
@@ -608,6 +638,27 @@ fn tick_room(
                     message,
                     exit,
                 });
+            }
+        }
+    }
+    if let Some(round) = &mut room.round {
+        let match_id = round.id;
+        let statuses = std::mem::take(&mut round.script_status);
+        let commands = std::mem::take(&mut round.script_commands);
+        for (player, event) in statuses
+            .into_iter()
+            .map(|(player, paused)| (player, ServerRoomMessage::ScriptStatus { match_id, paused }))
+            .chain(commands.into_iter().map(|(player, command)| {
+                (
+                    player,
+                    ServerRoomMessage::ScriptCommand { match_id, command },
+                )
+            }))
+        {
+            if let Some(entity) = room.sessions[usize::from(player.0)].connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                sender.send::<RoomChannel>(event);
             }
         }
     }

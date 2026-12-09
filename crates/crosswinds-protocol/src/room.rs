@@ -164,6 +164,10 @@ pub enum ClientRoomMessage {
         match_id: MatchId,
         ping: TeamPing,
     },
+    PauseScript {
+        match_id: MatchId,
+        paused: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -259,5 +263,13 @@ pub enum ServerRoomMessage {
         match_id: MatchId,
         player: PlayerId,
         ping: TeamPing,
+    },
+    ScriptStatus {
+        match_id: MatchId,
+        paused: Option<bool>,
+    },
+    ScriptCommand {
+        match_id: MatchId,
+        command: String,
     },
 }

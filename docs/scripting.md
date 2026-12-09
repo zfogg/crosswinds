@@ -4,6 +4,25 @@ You can replay a route, exercise an ability, or take screenshots while a match r
 
 The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
 
+## Open the scripting console
+
+Press **Ctrl + Backtick** in gameplay or a menu to open the scripting console in a release or debug client. Enter submits the command. Up and Down recall earlier commands, and Page Up, Page Down, or the wheel scrolls the output. Press Ctrl + Backtick again to close the panel and leave playback running.
+
+Type regular script commands such as `new game: bot-match`, `key: w down`, `mouse click: left`, and `quit: game`. A console key or mouse button held with `down` stays held until `up` or until you leave the match. You can chain commands with a single pipe and use `||` inside assertions.
+
+The console shows each file command as it runs and displays a red border during playback. You can submit console commands while a file waits for navigation, combat, or a timer. Navigation owns movement for the hero it is steering. Aim and attacks can run alongside it. A new navigation command for the same hero replaces the previous route.
+
+| Console directive                         | What it does                                                                                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start C:\Scripts\walk.crosswinds-script` | Starts a file against the current screen. Quote paths with spaces, as in `start "C:\My Scripts\walk.crosswinds-script"`. One file or local batch can be active at a time. |
+| `pause`                                   | Suspends the file's input, navigation, and timers while the match and console keep running. For a recorded tape, pauses exact playback.                                   |
+| `resume`                                  | Continues the paused file or tape.                                                                                                                                        |
+| `takeover`                                | Stops exact tape playback and gives you control at the current frame.                                                                                                     |
+
+These directives are accepted from the console. In a script, use `sleep` for a timed delay. Use the debug dashboard for pausing the local simulation and stepping it one tick at a time.
+
+In an online match, the console can send normal keyboard and mouse actions for your own seat. Use a debug client and debug host to start and control a hosted gameplay script. Its commands appear in the submitting client's console, and the submitting player can aim and attack while hosted navigation continues. Hosted commands and match-wide playback controls run on the server.
+
 ## Run a script
 
 For a quick check, pass a single quoted value to `--script`. Use `|` between commands. Quoting the value keeps the shell from treating the pipes as pipelines.

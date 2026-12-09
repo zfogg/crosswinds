@@ -41,26 +41,40 @@ impl ObjectiveView for ShoulderLook {
 }
 
 pub(super) fn drive_objective(
-    mut script: ResMut<ScriptInput>,
+    mut file: ResMut<ScriptInput>,
+    mut console: Option<ResMut<super::console::Interactive>>,
     game: Res<Game>,
     mut input: ResMut<PlayerInput>,
     mut look: ResMut<ShoulderLook>,
     mut seats: ResMut<ScriptSeats>,
 ) {
-    let game = &game.0;
-    let face_route = script.wait_for_navigation;
     seats.background = None;
-    let result = advance_objective(&mut script.objective, game, &mut input, &mut look, true)
-        .and_then(|()| {
-            advance_navigation(
-                &mut script.navigation,
-                game,
-                &mut input,
-                &mut look,
-                &mut seats,
-                face_route,
-            )
-        });
+    if let Some(console) = &mut console {
+        drive(
+            &mut console.runner,
+            &game.0,
+            &mut input,
+            &mut look,
+            &mut seats,
+        );
+    }
+    drive(&mut file, &game.0, &mut input, &mut look, &mut seats);
+}
+
+fn drive(
+    script: &mut ScriptInput,
+    game: &MatchState,
+    input: &mut PlayerInput,
+    look: &mut ShoulderLook,
+    seats: &mut ScriptSeats,
+) {
+    if script.suspended_at.is_some() {
+        return;
+    }
+    let face_route = script.wait_for_navigation;
+    let result = advance_objective(&mut script.objective, game, input, look, true).and_then(|()| {
+        advance_navigation(&mut script.navigation, game, input, look, seats, face_route)
+    });
     if let Err(reason) = result {
         script.objective = None;
         script.navigation = None;
