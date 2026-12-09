@@ -4,7 +4,8 @@ use parry3d::shape::Ball;
 use super::cast_fraction;
 
 use crate::{
-    AttackOutcome, AttackResolution, Combatant, HeroInstanceId, Player, SimEvent, Team, Terrain,
+    AbilityId, AttackOutcome, AttackResolution, Combatant, HeroInstanceId, Player, SimEvent, Team,
+    Terrain,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
@@ -53,6 +54,7 @@ pub(crate) struct Bolt {
     pub remaining: f32,
     pub flight_remaining: Option<f32>,
     pub damage: f32,
+    pub ability: Option<AbilityId>,
     pub effect: BoltEffect,
 }
 
@@ -141,6 +143,7 @@ impl Bolt {
             remaining: hero.definition().attack_range,
             flight_remaining: None,
             damage: hero.definition().attack_damage,
+            ability: None,
             effect: BoltEffect::Stop,
         }
     }

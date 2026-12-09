@@ -1,6 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crosswinds_matchmaker::{pairing, storage};
+use crosswinds_matchmaker::{
+    pairing,
+    ratings::{self, RoleRating},
+    storage,
+};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -28,6 +32,8 @@ fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
         uncertainty: 25.0 / 3.0,
         entry,
         locked_role: None,
+        role_ratings: [None; 5],
+        autofill_protected: false,
     }
 }
 
@@ -111,6 +117,543 @@ fn waiting_widens_skill_and_keeps_a_party_and_its_ping_cap_intact() {
     assert_eq!((pair.primary_roles, pair.secondary_roles), (9, 1));
     tickets[0].players[1].entry.max_ping_ms = 44;
     assert!(pairing::find(&tickets, 1_000).is_none());
+}
+
+fn experienced(rating: f64) -> Option<RoleRating> {
+    Some(RoleRating {
+        rating,
+        uncertainty: 2.0,
+        games: 10_000,
+    })
+}
+
+fn full_party(id: u128) -> pairing::Ticket {
+    pairing::Ticket {
+        id: Uuid::from_u128(100 + id),
+        queued_at: 0,
+        players: (0..5).map(|i| player(id + i, i as u8 + 1, 30)).collect(),
+    }
+}
+
+#[test]
+fn role_history_changes_the_best_assignment_inside_a_party() {
+    let mut tide = full_party(1);
+    let mut gale = full_party(6);
+    for member in &mut tide.players[..2] {
+        member.entry.primary = None;
+    }
+    tide.players[0].role_ratings[..2].copy_from_slice(&[experienced(5.0), experienced(55.0)]);
+    tide.players[1].role_ratings[..2].copy_from_slice(&[experienced(45.0), experienced(5.0)]);
+    gale.players[0].role_ratings[0] = experienced(45.0);
+    gale.players[1].role_ratings[1] = experienced(55.0);
+
+    let tickets = [tide, gale];
+    let overall = pairing::find_overall(&tickets, 0).unwrap();
+    let roles = pairing::find(&tickets, 0).unwrap();
+    assert_eq!(overall.seats[..2], [Uuid::from_u128(1), Uuid::from_u128(2)]);
+    assert_eq!(roles.seats[..2], [Uuid::from_u128(2), Uuid::from_u128(1)]);
+    assert_eq!(pairing::role_quality(&roles, &tickets), (0.5, 0.0));
+    assert!(pairing::role_quality(&overall, &tickets).1 > 80.0);
+    assert_eq!(roles.primary_roles, overall.primary_roles);
+}
+
+#[test]
+fn an_overall_rating_gap_does_not_exclude_a_good_role_match() {
+    let mut tide = full_party(1);
+    let mut gale = full_party(6);
+    for member in &mut tide.players {
+        member.role_ratings.fill(experienced(35.0));
+    }
+    for member in &mut gale.players {
+        member.rating = 50.0;
+        member.role_ratings.fill(experienced(35.0));
+    }
+    let tickets = [tide, gale];
+    assert!(pairing::find_overall(&tickets, 0).is_none());
+    let pair = pairing::find(&tickets, 0).expect("overlapping role skill");
+    assert!((pair.tide_win_odds - 0.5).abs() < 0.01);
+    assert_eq!(pair.primary_roles, 10);
+}
+
+#[test]
+fn quality_limits_wait_for_rating_evidence_and_relax_with_queue_age() {
+    let mut tide = full_party(1);
+    let mut gale = full_party(6);
+    for member in &mut tide.players {
+        member.rating = 34.0;
+        member.role_ratings.fill(experienced(34.0));
+    }
+    for member in &mut gale.players {
+        member.role_ratings.fill(experienced(25.0));
+    }
+    let mut tickets = [tide, gale];
+    let history = Default::default();
+    assert!(pairing::find(&tickets, 0).is_some());
+    for limits in [
+        pairing::QualityLimits {
+            win_odds_gap: Some(0.05),
+            role_rating_gap: None,
+        },
+        pairing::QualityLimits {
+            win_odds_gap: None,
+            role_rating_gap: Some(4.0),
+        },
+    ] {
+        let (strict, stats) = pairing::find_with_limits(&tickets, 0, &history, limits);
+        assert!(strict.is_none());
+        assert!(stats.quality_rejections > 0);
+        assert!(
+            pairing::find_with_limits(&tickets, 180, &history, limits)
+                .0
+                .is_some()
+        );
+    }
+
+    let limits = pairing::QualityLimits {
+        win_odds_gap: Some(0.05),
+        role_rating_gap: Some(4.0),
+    };
+    for member in &mut tickets[1].players {
+        member.role_ratings.fill(None);
+    }
+    let (early, stats) = pairing::find_with_limits(&tickets, 0, &history, limits);
+    assert!(early.is_some(), "a low-data team must still get a match");
+    assert_eq!(stats.quality_rejections, 0);
+}
+
+#[test]
+fn shortlist_finds_a_compatible_full_party_past_twenty_unsplittable_neighbors() {
+    let mut tickets = vec![full_party(1)];
+    for i in 0..20 {
+        let mut awkward = full_party(10 + 5 * i);
+        awkward.queued_at = 1 + i as i64;
+        awkward.players.truncate(4);
+        tickets.push(awkward);
+    }
+    let mut other = full_party(120);
+    other.queued_at = 21;
+    let other_id = other.id;
+    tickets.push(other);
+    assert!(pairing::find_overall(&tickets, 30).is_none());
+    let plan = pairing::find(&tickets, 30).expect("find the complementary party");
+    assert_eq!(plan.tickets, [tickets[0].id, other_id]);
+    assert_eq!(plan.primary_roles, 10);
+}
+
+#[test]
+fn autofill_prefers_same_role_parity_and_protects_the_primary() {
+    let mut tickets = [full_party(1), full_party(6)];
+    for ticket in &mut tickets {
+        for (member, (primary, secondary)) in ticket.players.iter_mut().zip([
+            (1, Some(2)),
+            (1, Some(3)),
+            (4, None),
+            (4, None),
+            (5, None),
+        ]) {
+            member.entry.primary = Some(primary);
+            member.entry.secondary = secondary;
+        }
+    }
+    tickets[0].players[1].autofill_protected = true;
+    let plan = pairing::find(&tickets, 0).unwrap();
+    assert_eq!(plan.autofill_by_team, [1, 1]);
+    assert_eq!(plan.seats[0], tickets[0].players[1].id);
+    let autofill_roles = plan.seats.map(|id| {
+        tickets
+            .iter()
+            .flat_map(|ticket| &ticket.players)
+            .find(|member| member.id == id)
+            .unwrap()
+    });
+    let auto_at = |team: usize| {
+        (0..5).find(|&seat| {
+            let member = autofill_roles[team * 5 + seat];
+            let role = Some((seat + 1) as u8);
+            role != member.entry.primary && role != member.entry.secondary
+        })
+    };
+    assert_eq!(auto_at(0), auto_at(1));
+}
+
+#[test]
+fn split_provisional_players_evenly_when_skill_and_roles_allow() {
+    let mut tickets: Vec<_> = (0..10)
+        .map(|i| pairing::Ticket {
+            id: Uuid::from_u128(100 + i),
+            queued_at: 0,
+            players: vec![player(1 + i, (i % 5 + 1) as u8, 30)],
+        })
+        .collect();
+    let baseline = pairing::find_overall(&tickets, 0).unwrap();
+    for ticket in &mut tickets {
+        let member = &mut ticket.players[0];
+        if !baseline.seats[..4].contains(&member.id) {
+            member.role_ratings.fill(experienced(25.0));
+            member.uncertainty = 2.0;
+        }
+    }
+    let plan = pairing::find(&tickets, 0).unwrap();
+    assert_eq!(plan.provisional_by_team, [2, 2]);
+    assert_eq!(plan.primary_roles, 10);
+}
+
+// A deterministic generator makes each failing queue reproducible in cargo test.
+struct QueueFuzzer(u64);
+
+impl QueueFuzzer {
+    fn below(&mut self, upper: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % upper
+    }
+
+    fn queue(&mut self, seed: u64) -> Vec<pairing::Ticket> {
+        let mut remaining = 9 + self.below(3);
+        let mut tickets = Vec::new();
+        let mut id = 1;
+        while remaining > 0 {
+            let size = match seed % 4 {
+                0 => 1,
+                1 => 5.min(remaining),
+                _ => (1 + self.below(5)).min(remaining),
+            };
+            remaining -= size;
+            let mut players = Vec::new();
+            for _ in 0..size {
+                let primary = self.below(6) as u8;
+                let mut member = player(id, primary, 0);
+                member.entry.primary = (primary != 0).then_some(primary);
+                if primary != 0 && self.below(2) == 0 {
+                    member.entry.secondary = Some((primary + self.below(4) as u8) % 5 + 1);
+                }
+                // Keep all overall ratings inside the initial skill window. The
+                // independent feasibility check can then ignore rating windows.
+                member.rating = 22.0 + self.below(7) as f64;
+                member.uncertainty = 0.5 + self.below(12) as f64;
+                member.role_ratings = std::array::from_fn(|_| {
+                    (self.below(4) != 0).then(|| RoleRating {
+                        rating: 10.0 + self.below(31) as f64,
+                        uncertainty: 0.5 + self.below(12) as f64,
+                        games: 1 + self.below(200) as i64,
+                    })
+                });
+                member.entry.max_ping_ms = 30 + self.below(65) as u16;
+                member.entry.region_ping_ms.clear();
+                if seed % 3 != 0 {
+                    member.entry.region_ping_ms.insert("common".into(), 15);
+                }
+                for region in ["east", "west", "central"] {
+                    if self.below(4) != 0 {
+                        member
+                            .entry
+                            .region_ping_ms
+                            .insert(region.into(), self.below(120) as u16);
+                    }
+                }
+                players.push(member);
+                id += 1;
+            }
+            tickets.push(pairing::Ticket {
+                id: Uuid::from_u128(100 + tickets.len() as u128),
+                queued_at: self.below(210) as i64 - 100,
+                players,
+            });
+        }
+        tickets
+    }
+}
+
+fn feasible(tickets: &[pairing::Ticket]) -> bool {
+    // Exhaustively enumerate whole-ticket five-player teams per region, then
+    // look for two disjoint teams. No matcher ranking or scoring is used here.
+    ["common", "east", "west", "central"]
+        .into_iter()
+        .any(|region| {
+            let compatible: Vec<_> = tickets
+                .iter()
+                .filter(|ticket| {
+                    ticket.players.iter().all(|player| {
+                        player
+                            .entry
+                            .region_ping_ms
+                            .get(region)
+                            .is_some_and(|&ping| ping <= player.entry.max_ping_ms)
+                    })
+                })
+                .collect();
+            let team_masks: Vec<_> = (1..1 << compatible.len())
+                .filter(|mask| {
+                    compatible
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| mask & (1 << i) != 0)
+                        .map(|(_, ticket)| ticket.players.len())
+                        .sum::<usize>()
+                        == 5
+                })
+                .collect();
+            team_masks
+                .iter()
+                .enumerate()
+                .any(|(i, a)| team_masks[i + 1..].iter().any(|b| a & b == 0))
+        })
+}
+
+#[test]
+fn fuzz_role_aware_pairing_against_exhaustive_feasibility() {
+    let mut matches = 0;
+    let mut rejections = 0;
+    for seed in 1..=512 {
+        let mut fuzzer = QueueFuzzer(seed * 0x9e3779b9);
+        let mut tickets = fuzzer.queue(seed);
+        let expected = feasible(&tickets);
+        let pair = pairing::find(&tickets, 100);
+        assert_eq!(pair.is_some(), expected, "seed {seed}");
+        let Some(pair) = pair else {
+            rejections += 1;
+            continue;
+        };
+        matches += 1;
+        let seats: BTreeSet<_> = pair.seats.into_iter().collect();
+        assert_eq!(seats.len(), 10, "seed {seed}");
+        let mut primary = 0;
+        let mut secondary = 0;
+        let mut max_ping = 0;
+        let mut count = 0;
+        for ticket in &tickets {
+            if !pair.tickets.contains(&ticket.id) {
+                assert!(
+                    ticket
+                        .players
+                        .iter()
+                        .all(|member| !seats.contains(&member.id)),
+                    "seed {seed}"
+                );
+                continue;
+            }
+            let mut team = None;
+            for member in &ticket.players {
+                let seat = pair
+                    .seats
+                    .iter()
+                    .position(|id| *id == member.id)
+                    .expect("whole ticket");
+                assert_eq!(*team.get_or_insert(seat / 5), seat / 5, "seed {seed}");
+                let role = (seat % 5 + 1) as u8;
+                primary += usize::from(member.entry.primary == Some(role));
+                secondary += usize::from(member.entry.secondary == Some(role));
+                let ping = member.entry.region_ping_ms[&pair.region];
+                assert!(ping <= member.entry.max_ping_ms, "seed {seed}");
+                max_ping = max_ping.max(ping);
+                assert_eq!(
+                    pair.waits_secs[seat],
+                    (100 - ticket.queued_at).max(0),
+                    "seed {seed}"
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 10, "seed {seed}");
+        assert_eq!(
+            (pair.primary_roles, pair.secondary_roles, pair.max_ping_ms),
+            (primary, secondary, max_ping),
+            "seed {seed}"
+        );
+        assert!((0.0..=1.0).contains(&pair.tide_win_odds), "seed {seed}");
+
+        let inputs = pair.seats.map(|id| {
+            tickets
+                .iter()
+                .flat_map(|t| &t.players)
+                .find(|p| p.id == id)
+                .unwrap()
+        });
+        let inputs: [_; 10] = std::array::from_fn(|i| {
+            ratings::effective(inputs[i].rating(), inputs[i].role_ratings[i % 5])
+        });
+        let (odds, _) = skillratings::weng_lin::expected_score_two_teams(
+            &inputs[..5],
+            &inputs[5..],
+            &Default::default(),
+        );
+        assert!((pair.tide_win_odds - odds).abs() < 1e-12, "seed {seed}");
+
+        tickets.reverse();
+        for ticket in &mut tickets {
+            ticket.players.reverse();
+        }
+        let reversed = pairing::find(&tickets, 100).unwrap();
+        assert_eq!(pair.seats, reversed.seats, "seed {seed}");
+        assert_eq!(pair.region, reversed.region, "seed {seed}");
+    }
+    assert!(
+        matches > 100 && rejections > 100,
+        "coverage: {matches} matches, {rejections} rejections"
+    );
+}
+
+#[tokio::test]
+async fn postgres_quality_limits_activate_only_after_diverse_established_matches() {
+    test_database::run(|pool| async move {
+        let mut players = Vec::new();
+        for _ in 0..40 {
+            players.push(storage::identify(&pool, Uuid::new_v4()).await?);
+        }
+        for i in 0..100 {
+            let room = Uuid::new_v4();
+            let seats: Vec<_> = (0..10).map(|j| players[(i * 10 + j) % 40]).collect();
+            sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,'near',0,'finished')")
+                .bind(room).execute(&pool).await?;
+            sqlx::query("INSERT INTO match_results (match_id,winning_team,seats) VALUES ($1,0,$2)")
+                .bind(room).bind(&seats).execute(&pool).await?;
+            sqlx::query("INSERT INTO matchmaking_quality_samples (match_id,win_odds_gap,role_gap,players) VALUES ($1,$2,$3,$4)")
+                .bind(room).bind(0.16_f64).bind(9.0_f64).bind(&seats).execute(&pool).await?;
+            if i == 98 {
+                let limits = storage::automatic_quality_limits(&pool).await?;
+                assert!(limits.win_odds_gap.is_none());
+                assert!(limits.role_rating_gap.is_none());
+            }
+        }
+        let limits = storage::automatic_quality_limits(&pool).await?;
+        assert_eq!(limits.win_odds_gap, Some(0.16));
+        assert_eq!(limits.role_rating_gap, Some(9.0));
+        sqlx::query("UPDATE matchmaking_quality_samples SET players=$1")
+            .bind(&players[..10]).execute(&pool).await?;
+        assert!(storage::automatic_quality_limits(&pool).await?.win_odds_gap.is_none());
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn postgres_autofill_protection_follows_completed_games() {
+    test_database::run(|pool| async move {
+        let mut players = Vec::new();
+        for _ in 0..10 {
+            players.push(storage::identify(&pool, Uuid::new_v4()).await?);
+        }
+        let mut previous = None;
+        for round in 0..2 {
+            for &id in &players {
+                let role = previous
+                    .as_ref()
+                    .and_then(|(seats, flex): &([Uuid; 10], Uuid)| {
+                        (id != *flex).then(|| {
+                            (seats.iter().position(|&seat| seat == id).unwrap() % 5 + 1) as u8
+                        })
+                    });
+                let primary = if round == 0 { Some(1) } else { role };
+                assert!(storage::join(&pool, id, entry(primary, None)).await?);
+            }
+            let waiting = storage::waiting(&pool).await?;
+            let pair = pairing::find(&waiting, storage::now()).unwrap();
+            let room = storage::reserve(&pool, &pair).await?.unwrap();
+            for &id in &players {
+                assert!(storage::answer(&pool, id, room, true).await?);
+            }
+            storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
+            assert!(storage::result(&pool, room, 0).await?);
+            let protected: Vec<Uuid> =
+                sqlx::query_scalar("SELECT id FROM players WHERE autofill_protected")
+                    .fetch_all(&pool)
+                    .await?;
+            if let Some((_, flex)) = previous {
+                assert_eq!(pair.primary_roles, 9);
+                assert_eq!(protected, [flex]);
+            } else {
+                assert_eq!(protected.len(), 8);
+                assert!(!protected.contains(&pair.seats[0]));
+                assert!(!protected.contains(&pair.seats[5]));
+                previous = Some((pair.seats, pair.seats[1]));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_historical_role_backfill_replays_and_resumes_without_double_counting() {
+    test_database::run(|pool| async move {
+        let mut seats = Vec::new();
+        for _ in 0..10 {
+            seats.push(storage::identify(&pool, Uuid::new_v4()).await?);
+        }
+        for time in [3, 1, 2] {
+            let room = Uuid::new_v4();
+            sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,'near',0,'finished')")
+                .bind(room)
+                .execute(&pool)
+                .await?;
+            let mut match_seats = seats.clone();
+            if time == 3 {
+                match_seats.swap(0, 9);
+            }
+            sqlx::query(
+                "INSERT INTO match_results (match_id,winning_team,recorded_at,seats)
+                 VALUES ($1,0,to_timestamp($2),$3)",
+            )
+            .bind(room)
+            .bind(f64::from(time))
+            .bind(&match_seats)
+            .execute(&pool)
+            .await?;
+            if time == 1 {
+                // Markers left behind by a previous deployment must not prevent
+                // a chronological rebuild when an older service writes results.
+                sqlx::query("UPDATE match_results SET role_ratings_recorded=true WHERE match_id=$1")
+                    .bind(room)
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        let (one, two) = tokio::join!(storage::backfill_role_ratings(&pool), storage::backfill_role_ratings(&pool));
+        let (one, two) = (one?, two?);
+        let report = if one.matches > 0 {
+            assert_eq!(two.matches, 0);
+            one
+        } else {
+            two
+        };
+        assert_eq!(report.matches, 3);
+        assert!(report.role_squared_error.is_finite());
+        assert!(report.overall_squared_error.is_finite());
+
+        let history: Vec<(i16, f64, i64)> = sqlx::query_as(
+            "SELECT role,rating,games FROM player_role_ratings WHERE player_id=$1 ORDER BY role",
+        )
+        .bind(seats[0])
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(history.len(), 2);
+        assert_eq!((history[0].0, history[0].2), (1, 2));
+        assert_eq!((history[1].0, history[1].2), (5, 1));
+        assert!(history[0].1 > 25.0);
+        let mut same_team = vec![seats[1], seats[2]];
+        same_team.sort();
+        let count: i64 = sqlx::query_scalar("SELECT games FROM teammate_ratings WHERE members=$1")
+            .bind(&same_team)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 3);
+        let mut opposite = vec![seats[1], seats[6]];
+        opposite.sort();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings WHERE members=$1")
+            .bind(&opposite)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 0);
+        assert!(report.teammate_groups > 22);
+        assert_eq!(storage::backfill_role_ratings(&pool).await?.matches, 0);
+        let overall: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id=$1")
+            .bind(seats[0])
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(overall, 25.0);
+        Ok(())
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -362,6 +905,14 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(unchanged, 10);
+    let role_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM player_role_ratings")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(role_rows, 0);
+    let group_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(group_rows, 0);
     sqlx::query("DROP TRIGGER reject_rating ON players")
         .execute(&pool)
         .await?;
@@ -402,6 +953,43 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         ));
         assert!(storage::join(&pool, player, entry(None, None)).await?);
     }
-    assert_eq!(storage::waiting(&pool).await?.len(), 10);
+    let completed_seats: Vec<Uuid> =
+        sqlx::query_scalar("SELECT seats FROM match_results WHERE match_id=$1")
+            .bind(ready)
+            .fetch_one(&pool)
+            .await?;
+    // All ten players queued solo. Only the ten pairs and one full lineup
+    // per team count, and both result submissions together must count once.
+    let groups: Vec<(Vec<Uuid>, i64)> =
+        sqlx::query_as("SELECT members,games FROM teammate_ratings")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(groups.len(), 22);
+    for (ids, games) in groups {
+        assert_eq!(games, 1);
+        let first_side = completed_seats[..5].contains(&ids[0]);
+        assert!(
+            ids.iter()
+                .all(|id| completed_seats[..5].contains(id) == first_side)
+        );
+    }
+    let waiting = storage::waiting(&pool).await?;
+    assert_eq!(waiting.len(), 10);
+    let history = storage::teammate_history(&pool, &waiting).await?;
+    let pair = pairing::find_with_history(&waiting, storage::now(), &history).unwrap();
+    let (odds, _) = pairing::quality_with_history(&pair, &waiting, &history);
+    assert!((odds - pair.tide_win_odds).abs() < 1e-12);
+    for member in waiting.iter().flat_map(|ticket| &ticket.players) {
+        let seat = completed_seats
+            .iter()
+            .position(|&id| id == member.id)
+            .unwrap();
+        let role = seat % 5;
+        assert_eq!(member.role_ratings.iter().flatten().count(), 1);
+        let history = member.role_ratings[role].unwrap();
+        assert_eq!(history.games, 1);
+        assert_eq!(history.rating > 25.0, seat < 5);
+    }
+    assert_eq!(storage::backfill_role_ratings(&pool).await?.matches, 0);
     Ok(())
 }

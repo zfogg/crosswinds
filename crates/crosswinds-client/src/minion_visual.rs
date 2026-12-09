@@ -292,13 +292,15 @@ fn record_asset_preparation(span: Span, duration_ms: f64, fallback_count: i64) {
     let _guard = span.context().attach();
     if fallback_count == 0 {
         info!(
-            name: "minion.visuals.prepare", outcome,
-            minion.texture_fallbacks = fallback_count, duration_ms, "Minion visual assets prepared"
+            name: ASSET_SPAN,
+            { outcome, minion.texture_fallbacks = fallback_count, duration_ms },
+            "Minion visual assets prepared"
         );
     } else {
         warn!(
-            name: "minion.visuals.prepare", outcome,
-            minion.texture_fallbacks = fallback_count, duration_ms, "Minion visual assets prepared"
+            name: ASSET_SPAN,
+            { outcome, minion.texture_fallbacks = fallback_count, duration_ms },
+            "Minion visual assets prepared"
         );
     }
     span.finish(outcome, None);

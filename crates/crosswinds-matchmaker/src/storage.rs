@@ -4,17 +4,18 @@ use std::{
 };
 
 use crosswinds_protocol::{
-    RoomMode,
+    RoomMode, TEAM_SIZE,
     matchmaking::{QueueEntry, QueueStatus},
 };
-use skillratings::{
-    Outcomes,
-    weng_lin::{WengLinConfig, WengLinRating, weng_lin_two_teams},
-};
+use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_teams};
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
-use crate::pairing::{Pairing, Player, Ticket};
+use crate::{
+    pairing::{Pairing, Player, Ticket},
+    ratings::{self, MATCH_SIZE, RoleRating},
+    teammates::{GroupRating, History},
+};
 
 pub const READY_SECONDS: i64 = 30;
 const QUEUE_LEASE_SECONDS: i64 = 35;
@@ -73,7 +74,9 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 pub(crate) async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres>> {
     let acquire = gotel::process::Span::start("db.begin");
     let begun = pool.begin().await;
-    acquire.finish(
+    crate::finish_span!(
+        acquire,
+        "db.begin",
         if begun.is_ok() { "begun" } else { "failed" },
         begun.as_ref().err().map(|_| "db.begin"),
     );
@@ -549,6 +552,8 @@ struct QueueRow {
     uncertainty: f64,
     preferences: Json<QueueEntry>,
     locked_role: Option<i16>,
+    autofill_protected: bool,
+    role_ratings: Json<BTreeMap<usize, RoleRating>>,
 }
 
 pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
@@ -557,10 +562,12 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             SELECT t.id,t.queued_at FROM tickets t JOIN queue_players q ON q.ticket_id=t.id
             GROUP BY t.id HAVING count(*)=t.expected_size AND bool_and(q.reservation_id IS NULL)
          )
-         SELECT q.ticket_id,e.queued_at,q.player_id,
-                CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0 ELSE p.rating END AS rating,
-                CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0/3 ELSE p.uncertainty END AS uncertainty,
-                q.preferences,q.locked_role
+         SELECT q.ticket_id,e.queued_at,q.player_id,CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0 ELSE p.rating END AS rating, CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0/3 ELSE p.uncertainty END AS uncertainty,q.preferences,q.locked_role,p.autofill_protected,
+            COALESCE((
+                SELECT jsonb_object_agg(rr.role, jsonb_build_object(
+                    'rating', rr.rating, 'uncertainty', rr.uncertainty, 'games', rr.games))
+                FROM player_role_ratings rr WHERE rr.player_id=p.id
+            ), '{}'::jsonb) AS role_ratings
          FROM eligible e JOIN queue_players q ON q.ticket_id=e.id JOIN players p ON p.id=q.player_id
          ORDER BY q.player_id",
     )
@@ -579,6 +586,8 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             uncertainty: row.uncertainty,
             entry: row.preferences.0,
             locked_role: row.locked_role.map(|role| role as u8),
+            autofill_protected: row.autofill_protected,
+            role_ratings: std::array::from_fn(|i| row.role_ratings.0.get(&(i + 1)).copied()),
         });
     }
     Ok(tickets.into_values().collect())
@@ -817,6 +826,317 @@ pub async fn finish_coop(pool: &PgPool, room: Uuid) -> sqlx::Result<bool> {
     Ok(changed)
 }
 
+fn seat_role(seat: usize) -> i16 {
+    (seat % TEAM_SIZE + 1) as i16
+}
+
+async fn save_role_ratings(
+    tx: &mut Transaction<'_, Postgres>,
+    rows: impl IntoIterator<Item = (Uuid, i16, RoleRating)>,
+) -> sqlx::Result<()> {
+    let mut ids = Vec::new();
+    let mut roles = Vec::new();
+    let mut ratings = Vec::new();
+    let mut uncertainties = Vec::new();
+    let mut games = Vec::new();
+    for (id, role, rating) in rows {
+        ids.push(id);
+        roles.push(role);
+        ratings.push(rating.rating);
+        uncertainties.push(rating.uncertainty);
+        games.push(rating.games);
+    }
+    sqlx::query(
+        "INSERT INTO player_role_ratings (player_id,role,rating,uncertainty,games)
+         SELECT * FROM unnest($1::uuid[], $2::smallint[], $3::float8[], $4::float8[], $5::bigint[])
+         ON CONFLICT (player_id,role) DO UPDATE SET
+            rating=EXCLUDED.rating, uncertainty=EXCLUDED.uncertainty, games=EXCLUDED.games",
+    )
+    .bind(ids)
+    .bind(roles)
+    .bind(ratings)
+    .bind(uncertainties)
+    .bind(games)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub async fn teammate_history(pool: &PgPool, tickets: &[Ticket]) -> sqlx::Result<History> {
+    let ids: Vec<_> = tickets
+        .iter()
+        .flat_map(|ticket| &ticket.players)
+        .map(|player| player.id)
+        .collect();
+    if ids.len() < MATCH_SIZE {
+        return Ok(History::default());
+    }
+    load_teammates(pool, &ids).await
+}
+
+async fn load_teammates<'a>(db: impl sqlx::PgExecutor<'a>, ids: &[Uuid]) -> sqlx::Result<History> {
+    let rows: Vec<(Vec<Uuid>, f64, i64)> = sqlx::query_as(
+        "SELECT members,effect,games FROM teammate_ratings WHERE members <@ $1::uuid[]",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(History {
+        groups: rows
+            .into_iter()
+            .map(|(members, effect, games)| (members, GroupRating { effect, games }))
+            .collect(),
+    })
+}
+
+#[derive(serde::Serialize)]
+struct GroupRow<'a> {
+    members: &'a [Uuid],
+    #[serde(flatten)]
+    rating: GroupRating,
+}
+
+async fn save_teammates(tx: &mut Transaction<'_, Postgres>, history: &History) -> sqlx::Result<()> {
+    let mut groups = history.groups.iter();
+    loop {
+        let rows: Vec<_> = groups
+            .by_ref()
+            .take(1_000)
+            .map(|(members, &rating)| GroupRow { members, rating })
+            .collect();
+        if rows.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT INTO teammate_ratings (members,effect,games)
+             SELECT members,effect,games FROM jsonb_to_recordset($1::jsonb)
+                 AS ratings(members uuid[], effect float8, games bigint)
+             ON CONFLICT (members) DO UPDATE SET effect=EXCLUDED.effect,games=EXCLUDED.games",
+        )
+        .bind(Json(rows))
+        .execute(&mut **tx)
+        .await?;
+    }
+}
+
+fn match_teams(seats: &[Uuid]) -> [[Uuid; TEAM_SIZE]; 2] {
+    std::array::from_fn(|team| std::array::from_fn(|role| seats[team * TEAM_SIZE + role]))
+}
+
+fn tide_odds(inputs: &[WengLinRating; MATCH_SIZE]) -> f64 {
+    expected_score_two_teams(
+        &inputs[..TEAM_SIZE],
+        &inputs[TEAM_SIZE..],
+        &WengLinConfig::default(),
+    )
+    .0
+}
+
+fn record_teammates(history: &mut History, teams: [[Uuid; TEAM_SIZE]; 2], winner: i16, odds: f64) {
+    let residual = f64::from(winner == 0) - odds;
+    history.observe(teams[0], residual);
+    history.observe(teams[1], -residual);
+}
+
+const CALIBRATION_SAMPLE: usize = 500;
+const CALIBRATION_MIN_MATCHES: usize = 100;
+const CALIBRATION_MIN_PLAYERS: usize = 40;
+
+fn calibration_sample(
+    seats: &[Uuid],
+    ratings: &[WengLinRating; MATCH_SIZE],
+    adjusted: &[WengLinRating; MATCH_SIZE],
+    history: &[Option<RoleRating>; MATCH_SIZE],
+) -> Option<(f64, f64, Vec<Uuid>)> {
+    if !history.iter().all(|role| {
+        role.is_some_and(|role| {
+            role.games >= 8 && role.uncertainty < WengLinRating::new().uncertainty
+        })
+    }) {
+        return None;
+    }
+    let worst = (0..TEAM_SIZE)
+        .map(|role| (ratings[role].rating - ratings[TEAM_SIZE + role].rating).abs())
+        .fold(0.0, f64::max);
+    Some(((tide_odds(adjusted) - 0.5).abs(), worst, seats.to_vec()))
+}
+
+async fn save_calibration(
+    tx: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    sample: Option<(f64, f64, Vec<Uuid>)>,
+) -> sqlx::Result<()> {
+    if let Some((odds, gap, seats)) = sample {
+        sqlx::query(
+            "INSERT INTO matchmaking_quality_samples (match_id, win_odds_gap, role_gap, players)
+             VALUES ($1,$2,$3,$4) ON CONFLICT (match_id) DO UPDATE
+             SET win_odds_gap=EXCLUDED.win_odds_gap, role_gap=EXCLUDED.role_gap, players=EXCLUDED.players",
+        )
+        .bind(room).bind(odds).bind(gap).bind(seats)
+        .execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Calibrate conservatively from a recent, diverse sample of completed games.
+/// An insufficient or non-diverse sample leaves the limits disabled.
+pub async fn automatic_quality_limits(
+    pool: &PgPool,
+) -> sqlx::Result<crate::pairing::QualityLimits> {
+    let rows: Vec<(f64, f64, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT s.win_odds_gap,s.role_gap,s.players
+         FROM matchmaking_quality_samples s JOIN match_results r ON r.match_id=s.match_id
+         ORDER BY r.recorded_at DESC,r.match_id DESC LIMIT $1",
+    )
+    .bind(CALIBRATION_SAMPLE as i64)
+    .fetch_all(pool)
+    .await?;
+    let players: std::collections::BTreeSet<_> = rows
+        .iter()
+        .flat_map(|(_, _, players)| players.iter().copied())
+        .collect();
+    if rows.len() < CALIBRATION_MIN_MATCHES || players.len() < CALIBRATION_MIN_PLAYERS {
+        return Ok(crate::pairing::QualityLimits::default());
+    }
+    let mut odds: Vec<_> = rows.iter().map(|row| row.0).collect();
+    let mut gaps: Vec<_> = rows.iter().map(|row| row.1).collect();
+    odds.sort_by(f64::total_cmp);
+    gaps.sort_by(f64::total_cmp);
+    // A generous 90th percentile avoids a feedback loop that steadily tightens
+    // limits when the matcher starts filtering out worse candidates.
+    let index = (rows.len() - 1) * 9 / 10;
+    Ok(crate::pairing::QualityLimits {
+        win_odds_gap: Some(odds[index].clamp(0.10, 0.40)),
+        role_rating_gap: Some(gaps[index].clamp(5.0, 30.0)),
+    })
+}
+
+#[derive(Debug, Default)]
+pub struct RoleReplay {
+    pub teammate_groups: usize,
+    pub matches: u64,
+    pub overall_squared_error: f64,
+    pub role_squared_error: f64,
+}
+
+impl RoleReplay {
+    fn record(
+        &mut self,
+        overall: &[WengLinRating; MATCH_SIZE],
+        roles: &[WengLinRating; MATCH_SIZE],
+        winner: i16,
+    ) {
+        let actual = if winner == 0 { 1.0 } else { 0.0 };
+        let error = |inputs: &[WengLinRating; MATCH_SIZE]| {
+            let (tide, _) = expected_score_two_teams(
+                &inputs[..TEAM_SIZE],
+                &inputs[TEAM_SIZE..],
+                &WengLinConfig::default(),
+            );
+            (tide - actual).powi(2)
+        };
+        self.matches += 1;
+        self.overall_squared_error += error(overall);
+        self.role_squared_error += error(roles);
+    }
+}
+
+/// Rebuild from the beginning whenever there are unprocessed results, including
+/// results written by an older matchmaker during a rollback. The queue write lock
+/// and single commit make the rebuild safe to retry after a failure.
+pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
+    let mut tx = edit(pool).await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM match_results m JOIN reservations r ON r.id=m.match_id
+           WHERE NOT r.arena AND NOT r.coop AND (NOT role_ratings_recorded OR NOT teammate_ratings_recorded OR NOT quality_sample_recorded))",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let mut report = RoleReplay::default();
+    if pending {
+        let results: Vec<(Uuid, i16, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT m.match_id,m.winning_team,m.seats FROM match_results m JOIN reservations r ON r.id=m.match_id
+             WHERE NOT r.arena AND NOT r.coop ORDER BY m.recorded_at,m.match_id",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut overall = BTreeMap::new();
+        let mut roles = BTreeMap::new();
+        let mut teammates = History::default();
+        for (match_id, winner, seats) in results {
+            let baseline =
+                std::array::from_fn(|i| overall.get(&seats[i]).copied().unwrap_or_default());
+            let history = std::array::from_fn(|i| roles.get(&(seats[i], seat_role(i))).copied());
+            let effective = std::array::from_fn(|i| ratings::effective(baseline[i], history[i]));
+            let teams = match_teams(&seats);
+            let effects = teams.map(|team| teammates.team(team));
+            let adjusted = ratings::with_teammates(&effective, effects);
+            save_calibration(
+                &mut tx,
+                match_id,
+                calibration_sample(&seats, &effective, &adjusted, &history),
+            )
+            .await?;
+            report.record(&baseline, &adjusted, winner);
+            let next_overall = ratings::update_with_teammates(&baseline, winner, effects);
+            let next_roles =
+                ratings::update_roles_with_teammates(&baseline, &history, winner, effects);
+            record_teammates(&mut teammates, teams, winner, tide_odds(&adjusted));
+            for (i, id) in seats.into_iter().enumerate() {
+                overall.insert(id, next_overall[i]);
+                roles.insert((id, seat_role(i)), next_roles[i]);
+            }
+        }
+
+        for chunk in roles.into_iter().collect::<Vec<_>>().chunks(1_000) {
+            save_role_ratings(
+                &mut tx,
+                chunk.iter().map(|&((id, role), rating)| (id, role, rating)),
+            )
+            .await?;
+        }
+        save_teammates(&mut tx, &teammates).await?;
+        report.teammate_groups = teammates.groups.len();
+        sqlx::query(
+            "UPDATE match_results m SET role_ratings_recorded=true, teammate_ratings_recorded=true, quality_sample_recorded=true
+             FROM reservations r WHERE r.id=m.match_id AND NOT r.arena AND NOT r.coop
+             AND (NOT role_ratings_recorded OR NOT teammate_ratings_recorded OR NOT quality_sample_recorded)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(report)
+}
+
+#[derive(sqlx::FromRow)]
+struct ResultPlayer {
+    id: Uuid,
+    seat: i16,
+    rating: f64,
+    uncertainty: f64,
+    preferences: Json<QueueEntry>,
+    #[sqlx(flatten)]
+    role: RoleColumns,
+}
+
+#[derive(sqlx::FromRow)]
+struct RoleColumns {
+    role_rating: Option<f64>,
+    role_uncertainty: Option<f64>,
+    role_games: Option<i64>,
+}
+
+impl RoleColumns {
+    fn history(&self) -> Option<RoleRating> {
+        Some(RoleRating {
+            rating: self.role_rating?,
+            uncertainty: self.role_uncertainty?,
+            games: self.role_games?,
+        })
+    }
+}
+
 pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool> {
     result_with_story(pool, room, winner, None).await
 }
@@ -850,7 +1170,7 @@ pub async fn result_with_details(
         return Ok(false);
     }
     let Some(arena) = sqlx::query_scalar::<_, bool>(
-        "SELECT arena FROM reservations WHERE id=$1 AND state='assigned'",
+        "SELECT arena FROM reservations WHERE id=$1 AND state='assigned' AND NOT coop",
     )
     .bind(room)
     .fetch_optional(&mut *tx)
@@ -858,26 +1178,31 @@ pub async fn result_with_details(
     else {
         return Ok(false);
     };
-    let players: Vec<(Uuid, f64, f64)> = sqlx::query_as(
-        "SELECT p.id,p.rating,p.uncertainty FROM queue_players q JOIN players p ON q.player_id=p.id
-         JOIN reservations r ON r.id=q.reservation_id WHERE r.id=$1 AND r.state='assigned' AND NOT r.coop
+    let players: Vec<ResultPlayer> = sqlx::query_as(
+        "SELECT p.id,q.seat,p.rating,p.uncertainty,q.preferences,rr.rating AS role_rating,
+            rr.uncertainty AS role_uncertainty,rr.games AS role_games
+         FROM queue_players q JOIN players p ON q.player_id=p.id
+         JOIN reservations r ON r.id=q.reservation_id
+         LEFT JOIN player_role_ratings rr ON rr.player_id=p.id AND rr.role=q.seat % 5 + 1
+         WHERE r.id=$1 AND r.state='assigned' AND q.seat IS NOT NULL
          ORDER BY q.seat",
     )
     .bind(room)
     .fetch_all(&mut *tx)
     .await?;
-    if players.len() != 10 {
+    if players.len() != MATCH_SIZE {
         return Ok(false);
     }
-    let seats: Vec<_> = players.iter().map(|row| row.0).collect();
+    let seats: Vec<_> = players.iter().map(|row| row.id).collect();
     sqlx::query(
-        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story,map_name) VALUES ($1,$2,$3,$4,$5)",
+        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story,map_name,role_ratings_recorded,teammate_ratings_recorded,quality_sample_recorded) VALUES ($1,$2,$3,$4,$5,$6,$6,$6)",
     )
     .bind(room)
     .bind(winner)
     .bind(&seats)
     .bind(story.map(Json))
     .bind(combat.and_then(|combat| combat.map_name.as_deref()))
+    .bind(!arena)
     .execute(&mut *tx)
     .await?;
     if let Some(combat) = combat {
@@ -928,30 +1253,58 @@ pub async fn result_with_details(
     }
     if !arena {
         crate::ladder::record_scores(&mut tx, room, &seats, winner).await?;
-        let ratings: Vec<_> = players
-            .iter()
-            .map(|&(_, rating, uncertainty)| WengLinRating {
-                rating,
-                uncertainty,
-            })
-            .collect();
-        let (tide, gale) = weng_lin_two_teams(
-            &ratings[..5],
-            &ratings[5..],
-            if winner == 0 {
-                &Outcomes::WIN
-            } else {
-                &Outcomes::LOSS
-            },
-            &WengLinConfig::default(),
-        );
-        for (id, rating) in seats.into_iter().zip(tide.into_iter().chain(gale)) {
-            sqlx::query("UPDATE players SET rating=$2,uncertainty=$3 WHERE id=$1")
-                .bind(id)
-                .bind(rating.rating)
-                .bind(rating.uncertainty)
-                .execute(&mut *tx)
-                .await?;
+        let overall = std::array::from_fn(|i| WengLinRating {
+            rating: players[i].rating,
+            uncertainty: players[i].uncertainty,
+        });
+        let history = std::array::from_fn(|i| players[i].role.history());
+        let mut teammates = load_teammates(&mut *tx, &seats).await?;
+        let teams = match_teams(&seats);
+        let effects = teams.map(|team| teammates.team(team));
+        let effective = std::array::from_fn(|i| ratings::effective(overall[i], history[i]));
+        let adjusted = ratings::with_teammates(&effective, effects);
+        let updated = ratings::update_with_teammates(&overall, winner, effects);
+        let updated_roles =
+            ratings::update_roles_with_teammates(&overall, &history, winner, effects);
+        // The query can include former teammates now assigned to opposite sides.
+        teammates.groups.retain(|members, _| {
+            teams
+                .iter()
+                .any(|team| members.iter().all(|id| team.contains(id)))
+        });
+        record_teammates(&mut teammates, teams, winner, tide_odds(&adjusted));
+
+        save_calibration(
+            &mut tx,
+            room,
+            calibration_sample(&seats, &effective, &adjusted, &history),
+        )
+        .await?;
+        save_teammates(&mut tx, &teammates).await?;
+        save_role_ratings(
+            &mut tx,
+            players
+                .iter()
+                .zip(updated_roles)
+                .map(|(player, role)| (player.id, seat_role(player.seat as usize), role)),
+        )
+        .await?;
+        for (player, rating) in players.iter().zip(updated) {
+            let pref = &player.preferences.0;
+            let role = Some(seat_role(player.seat as usize) as u8);
+            // Completing a preferred role clears protection. Flex preserves it.
+            let protection = (pref.primary.is_some() || pref.secondary.is_some())
+                .then_some(pref.primary != role && pref.secondary != role);
+            sqlx::query(
+                "UPDATE players SET rating=$2,uncertainty=$3,
+                autofill_protected=COALESCE($4,autofill_protected) WHERE id=$1",
+            )
+            .bind(player.id)
+            .bind(rating.rating)
+            .bind(rating.uncertainty)
+            .bind(protection)
+            .execute(&mut *tx)
+            .await?;
         }
     }
     sqlx::query(

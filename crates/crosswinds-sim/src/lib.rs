@@ -78,6 +78,29 @@ pub enum MatchOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
+    AbilityAttempt(AbilityId),
+    AbilityControl(AbilityId),
+    AbilityRejected {
+        ability: AbilityId,
+        reason: AbilityRejection,
+    },
+    AbilityCost {
+        ability: AbilityId,
+        windup_s: f32,
+        mana: f32,
+    },
+    AbilityShield {
+        ability: AbilityId,
+        amount: f32,
+    },
+    AbilityDash {
+        ability: AbilityId,
+        distance: f32,
+    },
+    AssistCredited {
+        killer: HeroInstanceId,
+        assistant: HeroInstanceId,
+    },
     Death(Death),
     HeroRespawned(Team),
     Damage(Damage),
@@ -120,6 +143,12 @@ pub enum SimEvent {
     ShieldApplied,
     ZoneCreated,
     ShockwaveReleased,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbilityRejection {
+    Cooldown,
+    Mana,
 }
 
 #[derive(Clone, Debug)]
@@ -660,6 +689,10 @@ impl MatchState {
                     hero.stats.assists += 1;
                     participants[count] = contributor;
                     count += 1;
+                    self.events.push(SimEvent::AssistCredited {
+                        killer,
+                        assistant: contributor,
+                    });
                 }
             }
             self.combat_relationships
@@ -895,6 +928,7 @@ impl MatchState {
     fn strike_hostile_units(
         &mut self,
         killer: Combatant,
+        ability: AbilityId,
         damage: f32,
         reaches: impl Fn(Hurtbox) -> bool,
     ) {
@@ -903,7 +937,7 @@ impl MatchState {
             .chain(&mut self.other_heroes)
             .filter(|hero| hero.team != killer.team() && hero.is_alive() && reaches(hero.hurtbox()))
         {
-            hero.receive_hit(killer, damage, &mut self.events);
+            hero.receive_ability_hit(killer, damage, ability, &mut self.events);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
@@ -915,7 +949,7 @@ impl MatchState {
                 unit.team != killer.team() && unit.is_alive() && reaches(unit.hurtbox())
             })
         {
-            unit.receive_hit(killer, damage, &mut self.events);
+            unit.receive_ability_hit(killer, damage, ability, &mut self.events);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
@@ -927,7 +961,7 @@ impl MatchState {
             && body.is_alive()
             && reaches(body.hurtbox())
         {
-            body.receive_hit(killer, damage, &mut self.events);
+            body.receive_ability_hit(killer, damage, ability, &mut self.events);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
@@ -958,14 +992,15 @@ impl MatchState {
                     hero.team != killer.team() && hero.is_alive() && zone.reaches(map, hero.position - Vec3::Y, bridge)
                 }) {
                     if zone.kind == ZoneKind::Storm {
-                        hero.receive_hit(killer, zone.damage, &mut self.events);
+                        hero.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
                     } else if !hero.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
                         hero.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
+                        self.events.push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
                     }
                 }
                 for unit in self.waves.units.iter_mut().filter(|unit| unit.team != killer.team() && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
                     if zone.kind == ZoneKind::Storm {
-                        unit.receive_hit(killer, zone.damage, &mut self.events);
+                        unit.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
                     } else {
                         unit.slow_remaining = unit.slow_remaining.max(0.6);
                     }
@@ -975,7 +1010,7 @@ impl MatchState {
                     && body.team != killer.team() && body.is_alive()
                     && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
                 {
-                    body.receive_hit(killer, zone.damage, &mut self.events);
+                    body.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
                 }
             }
             zone.remaining > 0.0
@@ -1298,22 +1333,27 @@ impl MatchState {
                 match target {
                     BasicTarget::Hero(id) => {
                         let opponent = heroes.iter_mut().find(|hero| hero.instance == id).expect("projectile target");
-                        opponent.receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events);
+                        opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_heroes, .. } => {
                                 hit_heroes.push(opponent.instance);
                                 continues = true;
                             }
-                            BoltEffect::Snare(remaining) => opponent.statuses.push(StatusEffect::Slowed {
-                                multiplier: 0.45,
-                                remaining: *remaining,
-                            }),
+                            BoltEffect::Snare(remaining) => {
+                                opponent.statuses.push(StatusEffect::Slowed {
+                                    multiplier: 0.45,
+                                    remaining: *remaining,
+                                });
+                                if let Some(ability) = bolt.ability {
+                                    self.events.push(SimEvent::AbilityControl(ability));
+                                }
+                            }
                             BoltEffect::Stop => {}
                         }
                     }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
-                        unit.receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events);
+                        unit.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_minions, .. } => {
                                 hit_minions.push(unit.id);
@@ -1325,9 +1365,9 @@ impl MatchState {
                             BoltEffect::Stop => {}
                         }
                     }
-                    BasicTarget::Tower(i) => self.towers[i].receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events),
+                    BasicTarget::Tower(i) => self.towers[i].receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
                     BasicTarget::Barge => self.barge.as_mut().unwrap().body.as_mut().unwrap()
-                        .receive_hit_at(bolt.source, bolt.damage, tick_fraction, &mut self.events),
+                        .receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
                             bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true);

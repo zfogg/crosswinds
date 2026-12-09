@@ -105,7 +105,7 @@ impl ScriptRun {
             context.span().set_status(Status::error(reason));
             let error = span("script.error", &context);
             error.attribute("script.execution", self.execution);
-            crate::logging::finish_span!(error, "script.error", "failed", Some(reason));
+            crate::finish_span!(error, "script.error", "failed", Some(reason));
         }
     }
 
@@ -117,7 +117,7 @@ impl ScriptRun {
         if self.failed {
             self.finish("failed");
         } else {
-            crate::logging::finish_span!(self.operation, "script.run", "failed", Some(reason));
+            crate::finish_span!(self.operation, "script.run", "failed", Some(reason));
         }
     }
 

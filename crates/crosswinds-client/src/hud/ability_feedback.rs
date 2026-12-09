@@ -115,7 +115,7 @@ impl Effect {
         }
         let _guard = self.span.as_ref().map(|span| span.context().attach());
         info!(
-            name: "hud.skill.feedback",
+            name: FEEDBACK_SPAN,
             { feedback.kind = self.kind, outcome, duration_ms },
             "Skill HUD feedback ended"
         );

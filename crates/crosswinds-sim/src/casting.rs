@@ -1,9 +1,9 @@
 use glam::Vec3;
 
 use crate::{
-    AbilityId, AbilityRank, Bolt, BoltEffect, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
-    PlacedZone, PlacementPreview, Player, Shockwave, SimEvent, StatusEffect, ZoneKind, brann,
-    physics::projectiles::OrbArc,
+    AbilityId, AbilityRank, AbilityRejection, Bolt, BoltEffect, CombatBody, HeroInstanceId,
+    MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave, SimEvent,
+    StatusEffect, ZoneKind, brann, physics::projectiles::OrbArc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -19,6 +19,7 @@ pub(crate) struct AbilityAction {
     point: Option<Vec3>,
     pub ground: Option<PlacementPreview>,
     pub release_at: f32,
+    started_at: f32,
     pub ready_at: f32,
     pub queued: Option<QueuedCast>,
 }
@@ -159,16 +160,18 @@ impl MatchState {
         let Some(hero) = self.hero_instance(id) else {
             return false;
         };
-        if self.outcome != MatchOutcome::InProgress
-            || !hero.is_alive()
-            || hero.ability_action.is_some()
-            || hero.pending_attack.is_some()
-        {
-            return false;
-        }
         let Some(index) = hero.ability_index(ability) else {
             return false;
         };
+        let busy = self.outcome != MatchOutcome::InProgress
+            || !hero.is_alive()
+            || hero.ability_action.is_some()
+            || hero.pending_attack.is_some();
+        self.events.push(SimEvent::AbilityAttempt(ability));
+        if busy {
+            return false;
+        }
+        let hero = self.hero_instance(id).expect("active caster");
         let definition = &hero.definition.abilities[index];
         let state = &hero.ability_states[index];
         let Some(&rank) = state
@@ -180,10 +183,18 @@ impl MatchState {
             return false;
         };
         if state.cooldown > 0.0 {
+            self.events.push(SimEvent::AbilityRejected {
+                ability,
+                reason: AbilityRejection::Cooldown,
+            });
             return false;
         }
         if hero.mana < definition.mana {
             self.events.push(SimEvent::NotEnoughMana);
+            self.events.push(SimEvent::AbilityRejected {
+                ability,
+                reason: AbilityRejection::Mana,
+            });
             return false;
         }
         let ground = if ability.uses_ground_target() {
@@ -210,6 +221,7 @@ impl MatchState {
             point: hero.aim_position,
             ground,
             release_at,
+            started_at: self.time,
             ready_at: release_at + definition.recovery,
             queued: Some(QueuedCast { index, rank }),
         };
@@ -254,6 +266,10 @@ impl MatchState {
             let definition = &hero.definition.abilities[cast.index];
             if hero.mana < definition.mana {
                 self.events.push(SimEvent::NotEnoughMana);
+                self.events.push(SimEvent::AbilityRejected {
+                    ability,
+                    reason: AbilityRejection::Mana,
+                });
                 self.events.push(SimEvent::AbilityCanceled(ability));
                 self.events.push(SimEvent::CastEnded {
                     caster: id,
@@ -285,7 +301,8 @@ impl MatchState {
 
     fn release_cast(&mut self, id: HeroInstanceId, action: &AbilityAction, cast: QueuedCast) {
         let hero = self.hero_instance_mut(id).expect("active caster");
-        hero.mana -= hero.definition.abilities[cast.index].mana;
+        let mana = hero.definition.abilities[cast.index].mana;
+        hero.mana -= mana;
         hero.ability_states[cast.index].cooldown = cast.rank.cooldown;
         let origin = hero.position;
         let facing = hero.facing;
@@ -295,6 +312,11 @@ impl MatchState {
         let direction = action.direction;
         let planar = || direction.with_y(0.0).try_normalize().unwrap_or(facing);
         self.events.push(SimEvent::AbilityReleased(ability));
+        self.events.push(SimEvent::AbilityCost {
+            ability,
+            mana,
+            windup_s: self.time - action.started_at,
+        });
         self.events.push(SimEvent::CastEnded {
             caster: id,
             ability,
@@ -324,17 +346,21 @@ impl MatchState {
                 );
                 self.hero_instance_mut(id).expect("active caster").position = end;
                 if ability == AbilityId::BrannShoulderCharge {
-                    self.strike_hostile_units(killer, 45.0 * power, |target| {
+                    self.strike_hostile_units(killer, ability, 45.0 * power, |target| {
                         brann::charge_hits(map, start, end + direction * 0.02, target)
                     });
                 }
                 self.events.push(SimEvent::Dash);
+                self.events.push(SimEvent::AbilityDash {
+                    ability,
+                    distance: start.distance(end),
+                });
             }
             AbilityId::BrannAnchorSweep => {
                 let terrain = self.map.clone();
                 let map = &*terrain;
                 let aim = planar();
-                self.strike_hostile_units(killer, 76.0 * power, |target| {
+                self.strike_hostile_units(killer, ability, 76.0 * power, |target| {
                     brann::sweep_hits(map, origin, aim, target)
                 });
             }
@@ -344,17 +370,21 @@ impl MatchState {
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {
                 let hero = self.hero_instance_mut(id).expect("active caster");
+                let amount = hero.definition.health * 0.18 * power;
                 hero.statuses.push(StatusEffect::Shield {
-                    amount: hero.definition.health * 0.18 * power,
+                    amount,
                     remaining: 2.5,
                 });
                 self.events.push(SimEvent::ShieldApplied);
+                self.events
+                    .push(SimEvent::AbilityShield { ability, amount });
             }
             AbilityId::SablePiercingShot => {
                 let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 1.65 * power;
+                bolt.ability = Some(ability);
                 bolt.speed = 38.0;
                 bolt.effect = BoltEffect::Pierce {
                     hit_heroes: Vec::new(),
@@ -367,6 +397,7 @@ impl MatchState {
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                 bolt.damage *= 0.7 * power;
+                bolt.ability = Some(ability);
                 bolt.effect = BoltEffect::Snare(2.0 * power);
                 self.bolts.push(bolt);
             }
@@ -377,14 +408,16 @@ impl MatchState {
                     let mut bolt =
                         Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
                     bolt.damage *= 0.85 * power;
+                    bolt.ability = Some(ability);
                     self.bolts.push(bolt);
                 }
             }
             AbilityId::IoneArcingOrb => {
                 let center = action.ground.expect("the orb has a ground target").center;
                 let arc = OrbArc::new(origin, center);
-                let bolt =
+                let mut bolt =
                     Bolt::arcing_orb(self.hero_instance(id).expect("active caster"), arc, power);
+                bolt.ability = Some(ability);
                 self.bolts.push(bolt);
             }
             AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {

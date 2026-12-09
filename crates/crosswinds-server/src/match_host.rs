@@ -31,6 +31,7 @@ pub(crate) struct LiveRound {
     pub script_rate: f64,
     pub script_feedback: Vec<(PlayerId, String, ScriptExit)>,
     pending_casts: [Option<u32>; SEAT_COUNT],
+    metrics: Option<Box<crate::round_metrics::RoundMetrics>>,
 }
 
 impl LiveRound {
@@ -62,6 +63,7 @@ impl LiveRound {
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
+            metrics: crate::round_metrics::RoundMetrics::new(roster.rules.mode).map(Box::new),
             script: None,
             script_run: None,
             trace_parent: Context::new(),
@@ -210,6 +212,12 @@ impl LiveRound {
         let outcomes = self.sim.step_campaign(commands);
         if let Some(story) = &mut self.bridge_story {
             story.capture(tick, &self.sim);
+        }
+        if let Some(metrics) = &mut self.metrics {
+            metrics.observe(&self.sim.events, self.sim.outcome);
+            if self.sim.outcome != MatchOutcome::InProgress {
+                self.metrics.take();
+            }
         }
         self.events.retain(|event| {
             tick - event.tick <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64

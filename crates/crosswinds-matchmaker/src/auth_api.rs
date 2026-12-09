@@ -14,6 +14,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use crosswinds_protocol::accounts::{
     AccountError, AccountSession, PlayerProfile, RenameProfile, SessionRequest,
 };
+use gotel::{opentelemetry::trace::FutureExt, process::Span};
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
@@ -257,28 +258,59 @@ async fn create_session(
                 .ok_or_else(invalid_input)
         })
         .transpose()?;
-    let id = state
+    let verification = Span::start("account.verify");
+    let verified = state
         .verifier
         .verify(request.playfab_session_ticket)
-        .await
-        .map_err(|failure| match failure {
-            VerificationError::InvalidTicket => unauthorized(),
-            VerificationError::Unavailable => unavailable(),
-            VerificationError::Throttled => throttled(),
-        })?;
+        .with_context(verification.context())
+        .await;
+    verification.finish(
+        match &verified {
+            Ok(_) => "verified",
+            Err(VerificationError::InvalidTicket) => "invalid_ticket",
+            Err(VerificationError::Unavailable) => "unavailable",
+            Err(VerificationError::Throttled) => "throttled",
+        },
+        None,
+    );
+    let id = verified.map_err(|failure| match failure {
+        VerificationError::InvalidTicket => unauthorized(),
+        VerificationError::Unavailable => unavailable(),
+        VerificationError::Throttled => throttled(),
+    })?;
+
+    let issue = Span::start("account.session_issue");
+    issue.attribute("account.claim_requested", legacy.is_some());
     let session = accounts::issue_session(&state.pool, &id, legacy, storage::now())
-        .await
-        .map_err(|_| unavailable())?
-        .ok_or_else(|| {
-            error(
+        .with_context(issue.context())
+        .await;
+    let session = match session {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            let _context = issue.context().attach();
+            bevy_log::info!(name: "account.claim_conflict", "Campaign installation claim was declined");
+            issue.finish("conflict", None);
+            return Err(error(
                 StatusCode::CONFLICT,
                 "claim_conflict",
                 "This installation cannot be linked to that account",
-            )
-        })?;
-    let expires_at = DateTime::<Utc>::from_timestamp(session.expires_at, 0)
-        .ok_or_else(unavailable)?
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
+            ));
+        }
+        Err(_) => {
+            issue.finish("unavailable", None);
+            return Err(unavailable());
+        }
+    };
+    let Some(expires_at) = DateTime::<Utc>::from_timestamp(session.expires_at, 0) else {
+        issue.finish("invalid_expiration", None);
+        return Err(unavailable());
+    };
+    let expires_at = expires_at.to_rfc3339_opts(SecondsFormat::Secs, true);
+    {
+        let _context = issue.context().attach();
+        bevy_log::info!(name: "account.session_issued", "Campaign account session issued");
+    }
+    issue.finish("issued", None);
     Ok((
         [(CACHE_CONTROL, "no-store")],
         Json(AccountSession {
@@ -314,11 +346,26 @@ async fn rename(
 ) -> Result<Json<PlayerProfile>, Error> {
     let account = current(&state, &headers).await?;
     let Json(request) = request.map_err(|_| invalid_input())?;
+    let update = Span::start("account.profile_update");
     let renamed = accounts::rename(&state.pool, account.id, &request.display_name)
-        .await
-        .map_err(|_| unavailable())?
-        .ok_or_else(invalid_input)?;
-    Ok(Json(renamed.profile()))
+        .with_context(update.context())
+        .await;
+    match renamed {
+        Ok(Some(account)) => {
+            let _context = update.context().attach();
+            bevy_log::info!(name: "account.profile_saved", "Campaign profile update saved");
+            update.finish("saved", None);
+            Ok(Json(account.profile()))
+        }
+        Ok(None) => {
+            update.finish("rejected", None);
+            Err(invalid_input())
+        }
+        Err(_) => {
+            update.finish("unavailable", None);
+            Err(unavailable())
+        }
+    }
 }
 
 async fn revoke_session(
@@ -326,13 +373,26 @@ async fn revoke_session(
     headers: HeaderMap,
 ) -> Result<StatusCode, Error> {
     let token = bearer(&headers).ok_or_else(unauthorized)?;
-    if !accounts::revoke(&state.pool, token, storage::now())
-        .await
-        .map_err(|_| unavailable())?
-    {
-        return Err(unauthorized());
+    let revoke = Span::start("account.session_revoke");
+    let revoked = accounts::revoke(&state.pool, token, storage::now())
+        .with_context(revoke.context())
+        .await;
+    match revoked {
+        Ok(true) => {
+            let _context = revoke.context().attach();
+            bevy_log::info!(name: "account.session_revoked", "Campaign account session revoked");
+            revoke.finish("revoked", None);
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(false) => {
+            revoke.finish("invalid_session", None);
+            Err(unauthorized())
+        }
+        Err(_) => {
+            revoke.finish("unavailable", None);
+            Err(unavailable())
+        }
     }
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

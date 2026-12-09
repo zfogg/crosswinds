@@ -345,6 +345,13 @@ fn update(
         let mut muted = social.muted.clone();
         if let Some(state) = &social.state {
             muted.extend(state.blocked.iter().cloned());
+            muted.extend(
+                state
+                    .mutes
+                    .iter()
+                    .filter(|mute| mute.voice)
+                    .map(|mute| mute.tag.clone()),
+            );
         }
         social.voice.update(talking, &muted);
         social.redraw |= status != social.voice.status();
@@ -564,9 +571,12 @@ fn render(mut commands: Commands, mut social: ResMut<Social>, panels: Query<Enti
                             columns
                                 .spawn(column(470.0))
                                 .with_children(|party| party_view(party, &social, state));
-                            columns
-                                .spawn(column(330.0))
-                                .with_children(|friends| { friends_view(friends, &social, state); if state.party.is_some() { chat_view(friends, &social, state); } });
+                            columns.spawn(column(330.0)).with_children(|friends| {
+                                friends_view(friends, &social, state);
+                                if state.party.is_some() {
+                                    chat_view(friends, &social, state);
+                                }
+                            });
                         });
                 },
             );
@@ -605,7 +615,13 @@ fn chat_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &SocialSt
     let mut visible = state
         .messages
         .iter()
-        .filter(|message| !social.muted.contains(&message.sender.tag))
+        .filter(|message| {
+            !social.muted.contains(&message.sender.tag)
+                && !state
+                    .mutes
+                    .iter()
+                    .any(|mute| mute.text && mute.tag == message.sender.tag)
+        })
         .rev()
         .take(8)
         .collect::<Vec<_>>();

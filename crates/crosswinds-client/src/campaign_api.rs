@@ -215,7 +215,9 @@ fn exchange(
                 };
                 operation.attribute("queue.reason", reason);
             }
-            operation.finish(
+            crate::finish_span!(
+                operation,
+                "queue.request",
                 if reason.is_some() {
                     "failed"
                 } else {

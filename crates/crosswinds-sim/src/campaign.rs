@@ -151,6 +151,8 @@ mod tests {
                 SimEvent::Damage(damage)
                     if damage.source == state.hero_instance(attacker).unwrap().combatant() =>
                 {
+                    assert_eq!(damage.ability, Some(AbilityId::SablePiercingShot));
+                    assert!(damage.amount > 0.0);
                     match damage.target {
                         Combatant::Hero { id, .. } => Some(id),
                         _ => None,

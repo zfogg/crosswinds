@@ -3,10 +3,14 @@ use std::{
     time::Duration,
 };
 
-use bevy::prelude::Resource;
+use bevy::{
+    log::{info, warn},
+    prelude::Resource,
+};
 use crosswinds_protocol::accounts::{
     AccountError, AccountSession, PlayerProfile, RenameProfile, SessionRequest,
 };
+use gotel::{opentelemetry::Context, process::Span, tracers::ureq::inject};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -67,10 +71,15 @@ enum Update {
     StandaloneAdded,
 }
 
+struct AccountResponse {
+    result: Result<Update, String>,
+    context: Context,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct Identity {
     session: Option<AccountSession>,
-    pending: Option<Mutex<mpsc::Receiver<Result<Update, String>>>>,
+    pending: Option<Mutex<mpsc::Receiver<AccountResponse>>>,
     pub(crate) opened: bool,
     pub(crate) notice: String,
     #[cfg(feature = "steam")]
@@ -116,7 +125,9 @@ impl Identity {
     }
 
     pub(crate) fn expire(&mut self) {
-        self.session = None;
+        if self.session.take().is_some() {
+            info!(name: "account.session_expired", "Campaign session expired");
+        }
         self.opened = false;
         #[cfg(feature = "steam")]
         {
@@ -137,19 +148,52 @@ impl Identity {
         } else {
             None
         };
+        let request = Span::start("account.client_request");
+        request.attribute(
+            "account.action",
+            match &action {
+                Action::SignIn { .. } => "sign_in",
+                Action::Register { .. } => "register",
+                Action::Recover { .. } => "recover",
+                Action::Rename(_) => "rename",
+                Action::SignOut => "sign_out",
+                #[cfg(feature = "steam")]
+                Action::SteamSignIn { .. } => "steam_sign_in",
+                #[cfg(feature = "steam")]
+                Action::LinkSteam { .. } => "link_steam",
+                #[cfg(feature = "steam")]
+                Action::AddStandalone { .. } => "add_standalone",
+            },
+        );
         let (sender, receiver) = mpsc::channel();
         self.pending = Some(Mutex::new(receiver));
         self.notice = "Contacting Campaign accounts…".into();
         std::thread::spawn(move || {
-            let result = AccountClient::configured().and_then(|client| {
-                client.run(
-                    action,
-                    token,
-                    #[cfg(feature = "steam")]
-                    steam_session_ticket,
-                )
-            });
-            let _ = sender.send(result);
+            let result = {
+                let _context = request.context().attach();
+                AccountClient::configured().and_then(|client| {
+                    client.run(
+                        action,
+                        token,
+                        #[cfg(feature = "steam")]
+                        steam_session_ticket,
+                    )
+                })
+            };
+            let failed = result.is_err();
+            if sender
+                .send(AccountResponse {
+                    result,
+                    context: request.context(),
+                })
+                .is_ok()
+            {
+                if failed {
+                    let _context = request.context().attach();
+                    warn!(name: "account.client_request_failed", "Campaign account request failed");
+                }
+                request.finish(if failed { "failed" } else { "completed" }, None);
+            }
         });
     }
 
@@ -157,17 +201,23 @@ impl Identity {
         let Some(receiver) = &mut self.pending else {
             return;
         };
-        let result = match receiver.get_mut().expect("account receiver").try_recv() {
-            Ok(result) => result,
+        let response = match receiver.get_mut().expect("account receiver").try_recv() {
+            Ok(response) => response,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
-                Err("Campaign account request stopped.".into())
+                warn!(name: "account.worker_stopped", "Campaign account worker stopped before responding");
+                AccountResponse {
+                    result: Err("Campaign account request stopped.".into()),
+                    context: Context::current(),
+                }
             }
         };
         self.pending = None;
         self.notice.clear();
-        match result {
+        let _context = response.context.attach();
+        match response.result {
             Ok(Update::SignedIn(session)) => {
+                info!(name: "account.signed_in", "Campaign sign-in completed");
                 self.session = Some(session);
                 self.opened = false;
                 #[cfg(feature = "steam")]
@@ -179,10 +229,12 @@ impl Identity {
             Ok(Update::Renamed(profile)) => {
                 if let Some(session) = &mut self.session {
                     session.player = profile;
+                    info!(name: "account.profile_updated", "Campaign profile updated locally");
                 }
                 self.notice = "Display name updated.".into();
             }
             Ok(Update::SignedOut) => {
+                info!(name: "account.signed_out", "Campaign sign-out completed");
                 self.session = None;
                 self.opened = false;
                 #[cfg(feature = "steam")]
@@ -192,6 +244,7 @@ impl Identity {
                 }
             }
             Ok(Update::RecoverySent) => {
+                info!(name: "account.recovery_requested", "Campaign account recovery request completed");
                 self.notice = "Check your inbox for recovery instructions.".into();
             }
             #[cfg(feature = "steam")]
@@ -334,12 +387,13 @@ impl AccountClient {
             }
             Action::Rename(display_name) => {
                 let token = token.ok_or_else(|| "Sign in to Campaign again.".to_owned())?;
-                let response = self
-                    .agent
-                    .patch(format!("{}/v1/me", self.endpoint))
-                    .header("Authorization", format!("Bearer {token}"))
-                    .send_json(RenameProfile { display_name })
-                    .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
+                let response = inject(
+                    self.agent.patch(format!("{}/v1/me", self.endpoint)),
+                    &Context::current(),
+                )
+                .header("Authorization", format!("Bearer {token}"))
+                .send_json(RenameProfile { display_name })
+                .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
                 decode(response).map(Update::Renamed)
             }
             Action::SignOut => {
@@ -392,24 +446,28 @@ impl AccountClient {
         ticket: String,
         legacy_credential: Option<String>,
     ) -> Result<AccountSession, String> {
-        let response = self
-            .agent
-            .post(format!("{}/v1/auth/session", self.endpoint))
-            .send_json(SessionRequest {
-                playfab_session_ticket: ticket,
-                legacy_credential,
-            })
-            .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
+        let response = inject(
+            self.agent
+                .post(format!("{}/v1/auth/session", self.endpoint)),
+            &Context::current(),
+        )
+        .send_json(SessionRequest {
+            playfab_session_ticket: ticket,
+            legacy_credential,
+        })
+        .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
         decode(response)
     }
 
     fn revoke_session(&self, token: &str) -> Result<(), String> {
-        let response = self
-            .agent
-            .delete(format!("{}/v1/auth/session", self.endpoint))
-            .header("Authorization", format!("Bearer {token}"))
-            .call()
-            .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
+        let response = inject(
+            self.agent
+                .delete(format!("{}/v1/auth/session", self.endpoint)),
+            &Context::current(),
+        )
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
         if response.status().is_success() || response.status() == 401 {
             Ok(())
         } else {

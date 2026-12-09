@@ -38,6 +38,7 @@ mod minimap;
 mod minion_visual;
 mod modal;
 mod net;
+mod ocean_fft;
 mod party_voice;
 mod party_voice_audio;
 mod player_avatar;

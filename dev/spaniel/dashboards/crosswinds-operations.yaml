@@ -1,0 +1,54 @@
+version: 1
+id: 60e9ed84-3144-4be7-8a98-2f9c4797bb33
+name: Crosswinds accounts, rooms, and capture
+description: Account request outcomes, room lifecycle, and capture latency in the selected session.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Account latency and outcomes
+    display_type: table
+    query: |
+      SELECT
+        service_name AS service,
+        name AS operation,
+        json_extract_string(attributes, '$.outcome') AS outcome,
+        count(*) AS attempts,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 1) AS p95_ms
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker')
+        AND name IN (
+          'account.client_request', 'account.verify', 'account.session_issue',
+          'account.profile_update', 'account.session_revoke'
+        )
+      GROUP BY 1, 2, 3
+      ORDER BY service, operation, attempts DESC
+    layout:
+      x: 1
+      y: 1
+      w: 12
+      h: 2
+    position: 0
+  - title: Recent room and capture operations
+    display_type: table
+    query: |
+      SELECT
+        start_ns,
+        service_name AS service,
+        name AS operation,
+        json_extract_string(attributes, '$.outcome') AS outcome,
+        round(duration_ns / 1000000.0, 1) AS duration_ms,
+        trace_id
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND name IN ('room.load', 'room.round', 'screenshot.save', 'screenshot.clipboard', 'recording.clip')
+      ORDER BY start_ns DESC
+      LIMIT 50
+    layout:
+      x: 1
+      y: 3
+      w: 12
+      h: 2
+    position: 1

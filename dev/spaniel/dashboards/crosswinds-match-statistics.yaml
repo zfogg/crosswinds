@@ -1,0 +1,116 @@
+version: 1
+id: 47a15383-759e-49cf-95f5-24aefa80d81c
+name: Crosswinds abilities, combat, and ranked play
+description: Authoritative round totals, match reservation quality, and ranked activity in the selected session.
+magic_variables:
+  - name: session_id
+    kind: string
+panels:
+  - title: Ability use and effects by game mode
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND service_name = 'crosswinds-server'
+          AND name IN ('ability.attempts', 'ability.releases', 'ability.hits',
+                       'ability.health_damage', 'ability.shield_granted', 'ability.hero_control_applications')
+          AND json_extract_string(attributes, '$."round.outcome"') = 'completed'
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT
+        json_extract_string(attributes, '$."game.mode"') AS game_mode,
+        json_extract_string(attributes, '$.ability') AS ability,
+        coalesce(sum(value) FILTER (WHERE name = 'ability.attempts'), 0) AS attempts,
+        coalesce(sum(value) FILTER (WHERE name = 'ability.releases'), 0) AS releases,
+        coalesce(sum(value) FILTER (WHERE name = 'ability.hits'), 0) AS hits,
+        round(coalesce(sum(value) FILTER (WHERE name = 'ability.health_damage'), 0), 1) AS health_damage,
+        round(coalesce(sum(value) FILTER (WHERE name = 'ability.shield_granted'), 0), 1) AS shield_granted,
+        coalesce(sum(value) FILTER (WHERE name = 'ability.hero_control_applications'), 0) AS hero_controls
+      FROM points
+      GROUP BY 1, 2
+      ORDER BY game_mode, releases DESC, ability
+    layout:
+      x: 1
+      y: 1
+      w: 12
+      h: 2
+    position: 0
+  - title: Bestie takedowns and hater duels
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, attributes, histogram_count, histogram_sum
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND service_name = 'crosswinds-server'
+          AND name IN ('combat.bestie.shared_takedowns', 'combat.hater.pair_damage')
+          AND json_extract_string(attributes, '$."round.outcome"') = 'completed'
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT json_extract_string(attributes, '$."game.mode"') AS game_mode,
+             CASE name WHEN 'combat.bestie.shared_takedowns' THEN 'Kill and assist credits per ally pair'
+                      ELSE 'Health damage exchanged per opponent pair' END AS interaction,
+             sum(histogram_count) AS active_pairs,
+             round(sum(histogram_sum) / nullif(sum(histogram_count), 0), 2) AS average_per_pair
+      FROM points
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    layout:
+      x: 1
+      y: 3
+      w: 12
+      h: 1
+    position: 1
+  - title: Reserved match quality
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, attributes, histogram_count, histogram_sum
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND service_name = 'crosswinds-matchmaker'
+          AND name IN ('queue.reservation.win_odds_gap', 'queue.reservation.max_ping',
+                       'queue.reservation.max_wait', 'queue.reservation.tickets_per_match')
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT json_extract_string(attributes, '$.policy') AS policy, name AS metric,
+             sum(histogram_count) AS matches,
+             round(sum(histogram_sum) / nullif(sum(histogram_count), 0), 2) AS average
+      FROM points
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    layout:
+      x: 1
+      y: 4
+      w: 6
+      h: 1
+    position: 2
+  - title: Rated population and recent activity
+    display_type: table
+    query: |
+      SELECT name AS metric, round(value, 2) AS value, timestamp_ns
+      FROM telemetry_metrics
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND name IN ('leaderboard.rated_players', 'leaderboard.active_players_7d',
+                     'leaderboard.matches_24h', 'leaderboard.rating.median',
+                     'leaderboard.rating.central_spread', 'leaderboard.tide_win_fraction_24h')
+      QUALIFY row_number() OVER (PARTITION BY name ORDER BY timestamp_ns DESC) = 1
+      ORDER BY name
+    layout:
+      x: 7
+      y: 4
+      w: 6
+      h: 1
+    position: 3

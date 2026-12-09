@@ -13,6 +13,7 @@ tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 gotel = { workspace = true, features = ["http-ureq", "tracing"] }
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 bevy.workspace = true
+bevy-aqua-fft = { git = "https://github.com/sayhisam1/bevy-aqua", rev = "98d755ff1ff13c509d8616bd41afeab403ae1409" }
 bevy_app.workspace = true
 bevy_log = "0.20.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }

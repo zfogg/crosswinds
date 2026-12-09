@@ -30,7 +30,10 @@ panels:
         ) AS session_bounds
       ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
-        AND name IN ('room.provision', 'result.persist')
+        AND name IN (
+          'room.provision', 'room.profiles_load', 'room.workspace_prepare', 'room.spawn',
+          'room.invitations_read', 'room.publish', 'room.abandon_persist', 'room.child_stop', 'result.persist'
+        )
       GROUP BY
         1
       ORDER BY

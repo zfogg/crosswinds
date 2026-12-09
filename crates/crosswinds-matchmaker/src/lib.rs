@@ -2,6 +2,10 @@ pub mod accounts;
 pub mod auth_api;
 pub mod ladder;
 pub mod ladder_api;
+#[path = "../../logging.rs"]
+pub mod logging;
 pub mod pairing;
+pub mod ratings;
 pub mod social;
 pub mod storage;
+pub mod teammates;

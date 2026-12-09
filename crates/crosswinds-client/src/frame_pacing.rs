@@ -224,7 +224,7 @@ fn pace(
         span.attribute("fps.window_seconds", sample.elapsed.as_secs_f64());
         span.attribute("window.focused", focused);
         span.attribute("window.vsync", settings.values().vsync);
-        crate::logging::finish_span!(
+        crate::finish_span!(
             span,
             "client.fps_below_target",
             "degraded",

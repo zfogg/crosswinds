@@ -1,6 +1,8 @@
 use crosswinds_protocol::{
     matchmaking::QueueEntry,
-    social::{FRIEND_LIMIT, Party, PartyMember, PartyMessage, SocialAction, SocialPlayer, SocialState},
+    social::{
+        FRIEND_LIMIT, Party, PartyMember, PartyMessage, SocialAction, SocialPlayer, SocialState,
+    },
 };
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
