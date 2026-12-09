@@ -17,7 +17,7 @@ use bevy::{
         Typed,
         enums::{DynamicEnum, DynamicVariant},
     },
-    window::{CursorMoved, PrimaryWindow},
+    window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
 use clap::error::ErrorKind;
 use crosswinds_sim::{MatchState, TeamRole};
@@ -35,6 +35,7 @@ use crosswinds_sim::script::{
 pub(crate) const FILE_EXTENSION: &str = "crosswinds-script";
 
 pub(crate) mod batch;
+pub(crate) mod console;
 #[cfg(debug_assertions)]
 pub(crate) mod dashboard;
 mod scenario;
@@ -181,6 +182,15 @@ impl Script {
     }
 
     pub(crate) fn parse_at(body: &str, inline: bool, initial: Screen) -> Result<Self, String> {
+        Self::parse_source(body, inline, initial, true)
+    }
+
+    fn parse_source(
+        body: &str,
+        inline: bool,
+        initial: Screen,
+        require_new_game: bool,
+    ) -> Result<Self, String> {
         let body = body.trim_start_matches('\u{feff}');
         let segments = if inline {
             inline_segments(body)
@@ -215,7 +225,7 @@ impl Script {
         if commands.is_empty() {
             return Err("1: no script commands".into());
         }
-        session::validate(&commands, initial)?;
+        session::validate(&commands, initial, require_new_game)?;
         Ok(Self(
             commands.into_iter().map(|(_, command)| command).collect(),
             None,
@@ -235,6 +245,9 @@ impl Script {
 }
 
 fn parse_instruction(line: &str) -> Result<Instruction, String> {
+    if console::is_directive(line) {
+        return Err("start, pause, resume, and takeover are scripting console commands".into());
+    }
     let Some((command, value)) = line.split_once(':') else {
         if let Some((command, value)) = line.split_once(char::is_whitespace)
             && command.eq_ignore_ascii_case("sleep")
@@ -388,6 +401,7 @@ pub(crate) struct ScriptInput {
     commands: VecDeque<Instruction>,
     source: VecDeque<Source>,
     current: Source,
+    name: Option<String>,
     elapsed: f64,
     command_started: f64,
     waiting: Option<WaitState>,
@@ -395,6 +409,8 @@ pub(crate) struct ScriptInput {
     failure: Option<String>,
     run: Option<crate::play_telemetry::ScriptRun>,
     pub(crate) paused: bool,
+    suspended_at: Option<f32>,
+    restore_held: bool,
     step_tick: bool,
     step_dispatched: bool,
     pub(crate) stop_requested: bool,
@@ -404,6 +420,7 @@ pub(crate) struct ScriptInput {
     wake: f64,
     sleep_ticks: TickSleep,
     speed: speed::Speed,
+    speed_override: bool,
     skip_tick: bool,
     pointer: Option<Vec2>,
     objective: Option<Objective>,
@@ -428,25 +445,42 @@ impl Plugin for Script {
         })
         .init_resource::<ScriptSeats>()
         .init_resource::<ScriptDevice>()
-        .add_systems(First, speed::configure.before(bevy::time::TimeSystems))
+        .add_systems(
+            First,
+            (
+                speed::configure
+                    .after(console::RouteInput)
+                    .before(bevy::time::TimeSystems),
+                flush_picking_input
+                    .after(console::RouteInput)
+                    .before(bevy::picking::PickingSystems::Input),
+            ),
+        )
         .add_systems(
             RunFixedMainLoop,
             speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
         )
         .add_systems(
             PreUpdate,
-            (reset_device_mode, play_script.run_if(frame_commands))
+            (
+                reset_device_mode,
+                flush_fixed_input,
+                play_script::<false>.run_if(frame_commands),
+                play_script::<true>.run_if(console::frame_commands),
+            )
                 .chain()
+                .in_set(console::FramePlayback)
                 .before(InputSystems),
         )
         .add_systems(
             FixedPreUpdate,
             (
                 begin_script_tick,
-                play_script.run_if(tick_commands),
+                play_script::<false>.run_if(tick_commands),
+                play_script::<true>.run_if(console::tick_commands),
                 (crate::shoulder::update_look, crate::sample_input)
                     .chain()
-                    .run_if(tick_commands)
+                    .run_if(device_on_tick)
                     .run_if(can_tick)
                     .run_if(crate::view_transition::accepts_input),
             )
@@ -463,7 +497,9 @@ impl Plugin for Script {
         .add_systems(FixedPostUpdate, speed::finish_batch_at_results)
         .add_systems(
             FixedUpdate,
-            remember_checks.after(crate::tick).run_if(can_check),
+            (remember_checks::<false>, remember_checks::<true>)
+                .chain()
+                .after(crate::tick),
         );
         if let Some(tape) = self.1.clone() {
             app.init_resource::<crate::action_recording::History>();
@@ -493,6 +529,10 @@ impl Script {
 }
 
 impl ScriptInput {
+    pub(crate) fn is_dispatching(&self) -> bool {
+        self.active && self.suspended_at.is_none()
+    }
+
     pub(crate) fn pointer(&self) -> Option<Vec2> {
         self.pointer
     }
@@ -514,15 +554,55 @@ pub(crate) struct ScriptDevice {
     pub(crate) mouse: ButtonInput<MouseButton>,
     pub(crate) motion: Vec2,
     pub(crate) scroll: f32,
+    frame_keys: Vec<KeyboardInput>,
+    frame_buttons: Vec<MouseButtonInput>,
+    frame_cursor: Vec<CursorMoved>,
+    picking_events: Vec<WindowEvent>,
+}
+
+// Bevy's pointer backend reads WindowEvent in First. Physical input is routed before
+// these scripted events are delivered, including events produced during a fixed tick.
+fn flush_picking_input(
+    mut device: ResMut<ScriptDevice>,
+    raw: Option<ResMut<Messages<WindowEvent>>>,
+) {
+    if let Some(mut raw) = raw {
+        raw.write_batch(device.picking_events.drain(..));
+    } else {
+        device.picking_events.clear();
+    }
+}
+
+fn flush_fixed_input(mut input: VirtualInput) {
+    let input = &mut input;
+    input.keys.write_batch(input.device.frame_keys.drain(..));
+    input
+        .buttons
+        .write_batch(input.device.frame_buttons.drain(..));
+    input
+        .cursor
+        .write_batch(input.device.frame_cursor.drain(..));
 }
 
 fn reset_device_mode(mut device: ResMut<ScriptDevice>) {
     device.fixed = false;
 }
 
-fn begin_script_tick(mut script: ResMut<ScriptInput>, mut device: ResMut<ScriptDevice>) {
+fn begin_script_tick(
+    mut script: ResMut<ScriptInput>,
+    mut console: Option<ResMut<console::Interactive>>,
+    screen: Res<State<Screen>>,
+    online: Option<Res<crate::net::Online>>,
+    mut device: ResMut<ScriptDevice>,
+) {
     script.skip_tick = false;
-    device.fixed = true;
+    if let Some(console) = &mut console {
+        console.runner.skip_tick = false;
+    }
+    device.fixed = *screen.get() == Screen::Playing
+        && !online.is_some_and(|online| online.round.is_some())
+        && ((script.active && script.suspended_at.is_none())
+            || console.is_some_and(|console| console.needs_device()));
     device.keys.clear();
     device.mouse.clear();
     device.motion = Vec2::ZERO;
@@ -551,54 +631,88 @@ fn frame_commands(
         || !tick_commands(script, screen, online)
 }
 
+fn device_on_tick(device: Res<ScriptDevice>) -> bool {
+    device.fixed
+}
+
 pub(crate) fn frame_controls(
+    console: Option<Res<console::Interactive>>,
     script: Option<Res<ScriptInput>>,
     online: Option<Res<crate::net::Online>>,
 ) -> bool {
-    !script.is_some_and(|script| script.active)
+    (!script.is_some_and(|script| script.active && script.suspended_at.is_none())
+        && !console.is_some_and(|console| console.needs_device()))
         || online.is_some_and(|online| online.round.is_some())
 }
 
 #[derive(SystemParam)]
-struct VirtualInput<'w> {
+struct VirtualInput<'w, 's> {
     device: ResMut<'w, ScriptDevice>,
     keys: MessageWriter<'w, KeyboardInput>,
     buttons: MessageWriter<'w, MouseButtonInput>,
     motion: MessageWriter<'w, MouseMotion>,
     cursor: MessageWriter<'w, CursorMoved>,
     scroll: MessageWriter<'w, MouseWheel>,
+    protected: Local<'s, Vec<Button>>,
 }
 
-impl VirtualInput<'_> {
+impl VirtualInput<'_, '_> {
     fn button(&mut self, window: Entity, button: Button, state: ButtonState) {
+        if state == ButtonState::Released && self.protected.contains(&button) {
+            return;
+        }
         match button {
             Button::Key(key_code) => {
                 match state {
                     ButtonState::Pressed => self.device.keys.press(key_code),
                     ButtonState::Released => self.device.keys.release(key_code),
                 }
-                self.keys.write(KeyboardInput {
+                let event = KeyboardInput {
                     key_code,
                     logical_key: Key::Unidentified(NativeKey::Unidentified),
                     state,
                     text: None,
                     repeat: false,
                     window,
-                });
+                };
+                if self.device.fixed {
+                    self.device.frame_keys.push(event);
+                } else {
+                    self.keys.write(event);
+                }
             }
             Button::Mouse(button) => {
                 match state {
                     ButtonState::Pressed => self.device.mouse.press(button),
                     ButtonState::Released => self.device.mouse.release(button),
                 }
-                self.buttons.write(MouseButtonInput {
+                let event = MouseButtonInput {
                     button,
                     state,
                     window,
-                });
+                };
+                self.device
+                    .picking_events
+                    .push(WindowEvent::MouseButtonInput(event));
+                if self.device.fixed {
+                    self.device.frame_buttons.push(event);
+                } else {
+                    self.buttons.write(event);
+                }
             }
         }
     }
+    fn move_cursor(&mut self, event: CursorMoved) {
+        self.device
+            .picking_events
+            .push(WindowEvent::CursorMoved(event.clone()));
+        if self.device.fixed {
+            self.device.frame_cursor.push(event);
+        } else {
+            self.cursor.write(event);
+        }
+    }
+
     fn motion(&mut self, delta: Vec2) {
         if self.device.fixed {
             self.device.motion += delta;
@@ -618,13 +732,19 @@ struct GameSession<'w> {
     seats: ResMut<'w, ScriptSeats>,
     player_input: ResMut<'w, PlayerInput>,
     shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
-    online: Option<Res<'w, crate::net::Online>>,
+    online: Option<ResMut<'w, crate::net::Online>>,
+    history: Option<ResMut<'w, crate::action_recording::History>>,
+    batch: Option<ResMut<'w, batch::LocalScripts>>,
     captures: Option<ResMut<'w, screenshots::CapturePlan>>,
     recorder: Option<ResMut<'w, crate::recording::Recorder>>,
 }
 
-fn play_script(
-    mut script: ResMut<ScriptInput>,
+fn play_script<const INTERACTIVE: bool>(
+    (mut file, mut console, mut transcript): (
+        ResMut<ScriptInput>,
+        Option<ResMut<console::Interactive>>,
+        Option<ResMut<console::Transcript>>,
+    ),
     (clock, screen): (Res<Time<Real>>, Res<State<Screen>>),
     mut session: GameSession,
     window: Query<(Entity, &Window), With<PrimaryWindow>>,
@@ -632,6 +752,25 @@ fn play_script(
     mut fixed: ResMut<Time<Fixed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
+    let (mut script, other) = if INTERACTIVE {
+        let Some(console) = console.as_mut() else {
+            return;
+        };
+        input.protected.clone_from(&file.held);
+        if file.suspended_at.is_some() {
+            input.protected.clear();
+        }
+        (&mut console.runner, Some(&mut *file))
+    } else {
+        input.protected.clear();
+        if let Some(console) = console.as_ref() {
+            input.protected.clone_from(&console.runner.held);
+        }
+        (
+            &mut *file,
+            console.as_mut().map(|console| &mut console.runner),
+        )
+    };
     if !script.active || *screen.get() == Screen::Loading {
         return;
     }
@@ -640,16 +779,17 @@ fn play_script(
     };
     if script.run.is_none() && script.failure.is_none() && !script.stop_requested {
         let run = crate::play_telemetry::ScriptRun::new(
-            "client",
+            if INTERACTIVE { "console" } else { "client" },
             &gotel::opentelemetry::Context::current(),
         );
         run.started();
         script.run = Some(run);
     }
-    if session
-        .online
-        .as_ref()
-        .is_some_and(|online| online.round.is_some())
+    if !INTERACTIVE
+        && session
+            .online
+            .as_ref()
+            .is_some_and(|online| online.round.is_some())
     {
         script.fail(
             session.game.0.time,
@@ -661,26 +801,59 @@ fn play_script(
         if let Some(run) = script.run.take() {
             run.stop("cancelled", "stopped");
         }
-        session
-            .seats
-            .default_player(&session.game.0, &mut session.look);
+        if !INTERACTIVE && let Some(transcript) = transcript.as_mut() {
+            transcript.push("Script stopped.".into());
+        }
+        if !INTERACTIVE {
+            session
+                .seats
+                .default_player(&session.game.0, &mut session.look);
+        }
         finish_script(&mut script, &mut input, entity);
         *session.player_input = PlayerInput::default();
         script.end_batch(&mut fixed, on_tick);
         return;
     }
     if let Some(failure) = script.failure.as_ref() {
-        error!("{failure}");
-        session
-            .seats
-            .default_player(&session.game.0, &mut session.look);
+        error!(interactive = INTERACTIVE, "Script execution failed");
+        if let Some(transcript) = transcript.as_mut() {
+            transcript.push(failure.clone());
+        }
+        if !INTERACTIVE {
+            session
+                .seats
+                .default_player(&session.game.0, &mut session.look);
+        }
         if script.exit_on_failure {
+            eprintln!("{failure}");
             session.exit.write(AppExit::error());
         }
         finish_script(&mut script, &mut input, entity);
         *session.player_input = PlayerInput::default();
         script.end_batch(&mut fixed, on_tick);
+        if INTERACTIVE {
+            let skip_tick = script.skip_tick;
+            *script = ScriptInput {
+                skip_tick,
+                ..default()
+            };
+        }
         return;
+    }
+    if script.suspended_at.is_some() {
+        return;
+    }
+    if script.restore_held {
+        script.restore_held = false;
+        for &button in &script.held {
+            input.button(entity, button, ButtonState::Pressed);
+            if on_tick {
+                match button {
+                    Button::Key(key) => input.device.keys.clear_just_pressed(key),
+                    Button::Mouse(button) => input.device.mouse.clear_just_pressed(button),
+                };
+            }
+        }
     }
     if session
         .captures
@@ -738,7 +911,7 @@ fn play_script(
         input.button(entity, button, ButtonState::Released);
         return;
     }
-    if *screen.get() == Screen::LoadFailed {
+    if !INTERACTIVE && *screen.get() == Screen::LoadFailed {
         script.fail_as(
             session.game.0.time,
             "script.map_load",
@@ -772,6 +945,14 @@ fn play_script(
     if command.is_some() {
         script.current = script.source.pop_front().unwrap_or_default();
         script.command_started = script.elapsed;
+        if !INTERACTIVE && let Some(transcript) = transcript.as_mut() {
+            transcript.push(format!(
+                "{}:{}  {}",
+                script.name.as_deref().unwrap_or("Script"),
+                script.current.line,
+                script.current.text
+            ));
+        }
     }
     match command {
         Some(Instruction::Button(button, Gesture::Up)) => {
@@ -779,11 +960,12 @@ fn play_script(
             input.button(entity, button, ButtonState::Released);
         }
         Some(Instruction::Button(button, gesture)) => {
-            if !script.held.contains(&button) {
+            let already_held = script.held.contains(&button);
+            if !already_held {
                 script.held.push(button);
             }
             input.button(entity, button, ButtonState::Pressed);
-            if gesture == Gesture::Tap {
+            if gesture == Gesture::Tap && (!INTERACTIVE || !already_held) {
                 script.release = Some(button);
             }
             if on_tick && let Button::Key(key) = button {
@@ -796,15 +978,16 @@ fn play_script(
         }
         Some(Instruction::MouseMove(point)) => {
             if *screen.get() == Screen::Playing
-                && ![KeyCode::AltLeft, KeyCode::Tab]
-                    .into_iter()
-                    .any(|key| script.held.contains(&Button::Key(key)))
+                && ![KeyCode::AltLeft, KeyCode::Tab].into_iter().any(|key| {
+                    let button = Button::Key(key);
+                    script.held.contains(&button) || input.protected.contains(&button)
+                })
             {
                 let center = window.resolution.size() * 0.5;
                 input.motion(point - center);
             } else {
                 let delta = script.pointer.replace(point).map(|old| point - old);
-                input.cursor.write(CursorMoved {
+                input.move_cursor(CursorMoved {
                     window: entity,
                     position: point,
                     delta,
@@ -837,6 +1020,7 @@ fn play_script(
                 return;
             }
             script.speed = speed;
+            script.speed_override = INTERACTIVE;
             // Apply the new rate when the next frame budgets its ticks.
             speed::discard_batch(&mut fixed);
         }
@@ -902,6 +1086,20 @@ fn play_script(
         }
         Some(Instruction::Navigate { point, wait }) if *screen.get() == Screen::Playing => {
             let game = &session.game.0;
+            if let Some(file) = other
+                && file
+                    .navigation
+                    .as_ref()
+                    .is_some_and(|route| route.actor == session.seats.controlled(game).instance)
+            {
+                file.navigation = None;
+                file.wait_for_navigation = false;
+                if let Some(transcript) = transcript.as_mut() {
+                    transcript.push(String::from(
+                        "The new navigation command replaced the previous route.",
+                    ));
+                }
+            }
             script.navigation = Some(Objective::new(
                 Goal::Navigate(point),
                 game,
@@ -1034,6 +1232,24 @@ fn play_script(
             script.wait_for_navigation = false;
             *session.seats = ScriptSeats::default();
             script.speed = speed::Speed::default();
+            script.speed_override = false;
+            if INTERACTIVE {
+                if let Some(file) = other {
+                    file.stop_requested = file.active;
+                }
+                if let Some(transcript) = transcript.as_mut() {
+                    transcript.push("Returned to the title screen.".into());
+                }
+                if let Some(batch) = session.batch.as_mut() {
+                    batch.cancel(&mut session.game.0);
+                }
+                if let Some(history) = session.history.as_mut() {
+                    history.stop_replay();
+                }
+                if let Some(online) = session.online.as_mut() {
+                    online.leave();
+                }
+            }
             script.end_batch(&mut fixed, on_tick);
             if *screen.get() != Screen::Title {
                 script.waiting_for_screen = Some(Screen::Title);
@@ -1041,6 +1257,17 @@ fn play_script(
             }
         }
         Some(Instruction::QuitCrosswinds) => {
+            if INTERACTIVE {
+                if let Some(file) = other {
+                    file.stop_requested = file.active;
+                }
+                if let Some(batch) = session.batch.as_mut() {
+                    batch.cancel(&mut session.game.0);
+                }
+                if let Some(history) = session.history.as_mut() {
+                    history.stop_replay();
+                }
+            }
             script.end_batch(&mut fixed, on_tick);
             finish_script(&mut script, &mut input, entity);
             if transition.is_some() {
@@ -1050,7 +1277,16 @@ fn play_script(
             }
         }
         None if script.navigation.is_some() => {}
+        None if INTERACTIVE => {
+            if let Some(run) = script.run.take() {
+                run.complete();
+            }
+            script.active = false;
+        }
         None => {
+            if let Some(transcript) = transcript.as_mut() {
+                transcript.push(String::from("Script finished."));
+            }
             script.end_batch(&mut fixed, on_tick);
             *session.player_input = PlayerInput::default();
             session
@@ -1074,7 +1310,10 @@ fn finish_script(script: &mut ScriptInput, input: &mut VirtualInput, window: Ent
     release_inputs(script, input, window);
     script.active = false;
     script.speed = speed::Speed::default();
+    script.speed_override = false;
     script.paused = false;
+    script.suspended_at = None;
+    script.restore_held = false;
     script.step_tick = false;
     script.stop_requested = false;
     script.waiting = None;
@@ -1113,6 +1352,15 @@ impl ScriptInput {
         self.step_dispatched = false;
     }
 
+    fn defer_timers(&mut self, duration: f32) {
+        if let Some(wait) = &mut self.waiting {
+            wait.deadline += duration;
+        }
+        for objective in self.objective.iter_mut().chain(self.navigation.iter_mut()) {
+            objective.defer(duration);
+        }
+    }
+
     pub(crate) fn consume_step(&mut self) {
         self.step_tick = false;
     }
@@ -1129,6 +1377,7 @@ pub(crate) fn can_tick(
     screen: Option<Res<State<Screen>>>,
     batch: Option<Res<batch::LocalScripts>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
+    console: Option<Res<console::Interactive>>,
 ) -> bool {
     if recorder.is_some_and(|recorder| recorder.frame_due()) {
         return false;
@@ -1140,32 +1389,52 @@ pub(crate) fn can_tick(
     {
         return false;
     }
-    let tape = history.is_some_and(|history| history.playing_tape());
+    let tape = history
+        .as_deref()
+        .is_some_and(|history| history.playing_tape());
+    if tape && history.is_some_and(|history| history.console_paused) {
+        return false;
+    }
     if (tape || script.as_ref().is_some_and(|script| script.active))
         && transition.is_some_and(|transition| transition.blocks_input())
     {
         return false;
     }
     online.is_some_and(|online| online.round.is_some())
-        || script.is_none_or(|script| {
-            !script.skip_tick
-                && (!script.active || !captures.is_some_and(|plan| plan.script_captures_pending()))
-                && !screen.is_some_and(|screen| {
-                    *screen.get() == Screen::Playing
-                        && script
-                            .waiting_for_screen
-                            .is_some_and(|expected| expected != Screen::Playing)
-                })
-                && ((!script.active && !tape) || !script.paused || script.step_tick)
-        })
+        || (!console.is_some_and(|console| console.runner.skip_tick)
+            && script.is_none_or(|script| {
+                !script.skip_tick
+                    && !captures.is_some_and(|plan| plan.script_captures_pending())
+                    && !screen.is_some_and(|screen| {
+                        *screen.get() == Screen::Playing
+                            && script
+                                .waiting_for_screen
+                                .is_some_and(|expected| expected != Screen::Playing)
+                    })
+                    && ((!script.active && !tape) || !script.paused || script.step_tick)
+            }))
 }
 
-fn can_check(script: Res<ScriptInput>, screen: Res<State<Screen>>) -> bool {
-    script.active && screen.get().match_is_live()
-}
-
-fn remember_checks(mut script: ResMut<ScriptInput>, game: Res<Game>, seats: Res<ScriptSeats>) {
-    if script.failure.is_some() {
+fn remember_checks<const INTERACTIVE: bool>(
+    mut file: ResMut<ScriptInput>,
+    mut console: Option<ResMut<console::Interactive>>,
+    game: Res<Game>,
+    seats: Res<ScriptSeats>,
+    screen: Res<State<Screen>>,
+) {
+    let script = if INTERACTIVE {
+        let Some(console) = console.as_mut() else {
+            return;
+        };
+        &mut console.runner
+    } else {
+        &mut *file
+    };
+    if !screen.get().match_is_live()
+        || !script.active
+        || script.suspended_at.is_some()
+        || script.failure.is_some()
+    {
         return;
     }
     script.checks.record(&game.0);

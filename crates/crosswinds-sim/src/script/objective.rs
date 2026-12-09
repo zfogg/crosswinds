@@ -48,6 +48,16 @@ pub struct Objective {
 }
 
 impl Objective {
+    pub fn defer(&mut self, seconds: f32) {
+        self.started_at += seconds;
+        self.deadline += seconds;
+        self.next_navigation_check += seconds;
+        self.next_pursuit_check += seconds;
+        if let Some(blocked) = &mut self.blocked_since {
+            *blocked += seconds;
+        }
+    }
+
     pub fn replanning(&self) -> bool {
         self.blocked_since.is_some()
     }
