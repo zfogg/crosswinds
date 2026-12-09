@@ -275,7 +275,11 @@ pub(crate) fn animate_joints(
         let attack = state.attack_pose(seconds_before_tick);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let turn = match joint.kind {
-            Motion::Leg => Quat::from_rotation_x(stride * 0.60),
+            Motion::Leg => {
+                let brace = cast.map_or(attack * 0.10, |cast| cast.pose * 0.18);
+                Quat::from_rotation_z(brace * joint.side)
+                    * Quat::from_rotation_x(stride * (0.60 - brace))
+            }
             Motion::Arm => {
                 if let Some(cast) = cast {
                     let (pitch, yaw, roll) = match cast.ability {
@@ -297,24 +301,47 @@ pub(crate) fn animate_joints(
                         AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
                     };
                     let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
-                    Quat::from_rotation_y(yaw * pose)
-                        * Quat::from_rotation_z(roll * pose)
+                    // A recovery-only arc gives the release a follow-through while
+                    // remaining continuous at both the release and the resting pose.
+                    let follow_through = recovery_arc(cast.windup, cast.pose) * joint.side;
+                    Quat::from_rotation_y(yaw * pose + follow_through * 0.24)
+                        * Quat::from_rotation_z(roll * pose - follow_through * 0.18)
                         * Quat::from_rotation_x(-pitch * pose)
                 } else {
-                    Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+                    Quat::from_rotation_y(attack * 0.22 * joint.side)
+                        * Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
                 }
             }
             Motion::Mantle => {
-                Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
+                let exertion = cast.map_or(attack, |cast| cast.pose);
+                Quat::from_rotation_x(
+                    stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16,
+                )
             }
         };
         transform.rotation = joint.rest * turn;
     }
 }
 
+fn recovery_arc(windup: bool, pose: f32) -> f32 {
+    if windup {
+        0.0
+    } else {
+        (std::f32::consts::PI * pose).sin()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_through_is_continuous_at_release_and_rest() {
+        assert_eq!(recovery_arc(true, 1.0), 0.0);
+        assert!(recovery_arc(false, 1.0).abs() < 0.00001);
+        assert_eq!(recovery_arc(false, 0.0), 0.0);
+        assert!((recovery_arc(false, 0.5) - 1.0).abs() < 0.00001);
+    }
 
     #[test]
     fn gale_tint_does_not_change_the_tide_model_material() {
