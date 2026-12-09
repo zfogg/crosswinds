@@ -195,6 +195,10 @@ pub enum GameplayEvent {
         slot: AbilitySlot,
         accepted: bool,
     },
+    AbilityStarted {
+        player: PlayerId,
+        slot: AbilitySlot,
+    },
     AbilityReleased {
         player: PlayerId,
         slot: AbilitySlot,

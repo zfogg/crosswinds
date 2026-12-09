@@ -1259,6 +1259,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
     let mut accelerated = false;
     let mut observed = [false; 2];
     let mut releases = [None; 2];
+    let mut starts = [None; 2];
     let mut accelerated_ticks = 0;
     for sequence in 0..150 {
         let now = server.world().resource::<Room>().tick;
@@ -1284,7 +1285,12 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
             accelerated = true;
             accelerated_ticks = accelerated_ticks.max(room.tick - now);
         }
-        for ((client, seen), release) in clients.iter().zip(&mut observed).zip(&mut releases) {
+        for (((client, seen), release), start) in clients
+            .iter()
+            .zip(&mut observed)
+            .zip(&mut releases)
+            .zip(&mut starts)
+        {
             *seen |= client
                 .app
                 .world()
@@ -1296,6 +1302,15 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
                 });
             if let Some(snapshot) = client.app.world().resource::<Inbox>().1.as_ref() {
                 for event in &snapshot.events {
+                    if matches!(
+                        event.effect,
+                        GameplayEvent::AbilityStarted {
+                            player: PlayerId(0),
+                            slot: AbilitySlot::Second
+                        }
+                    ) {
+                        *start = Some((event.tick, event.ordinal));
+                    }
                     if matches!(
                         event.effect,
                         GameplayEvent::AbilityReleased {
@@ -1318,6 +1333,11 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
     let room = server.world().resource::<Room>();
     let round = room.round.as_ref().unwrap();
     assert_eq!(observed, [true, true]);
+    assert!(
+        starts[0].is_some(),
+        "caster did not receive the start event"
+    );
+    assert_eq!(starts[0], starts[1], "clients saw different start ticks");
     assert!(
         releases[0].is_some(),
         "caster did not receive the release event"

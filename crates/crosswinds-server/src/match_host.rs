@@ -224,6 +224,16 @@ impl LiveRound {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick
                 }
+                SimEvent::CastStarted { caster, ability } => {
+                    if let Some(hero) = self.sim.hero_instance(caster)
+                        && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
+                    {
+                        effects.push(GameplayEvent::AbilityStarted {
+                            player: caster.into(),
+                            slot,
+                        });
+                    }
+                }
                 SimEvent::CastEnded {
                     caster,
                     ability,

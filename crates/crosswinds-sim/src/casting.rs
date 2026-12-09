@@ -236,6 +236,10 @@ impl MatchState {
             .expect("active caster")
             .ability_action = Some(action);
         self.events.push(SimEvent::AbilityStarted(ability));
+        self.events.push(SimEvent::CastStarted {
+            caster: id,
+            ability,
+        });
         true
     }
 

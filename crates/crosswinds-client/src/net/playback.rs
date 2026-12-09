@@ -685,15 +685,19 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 outcome,
             }))
         }
-        GameplayEvent::AbilityReleased { player, slot } => {
+        GameplayEvent::AbilityStarted { player, slot }
+        | GameplayEvent::AbilityReleased { player, slot } => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
             let pick: crosswinds_sim::HeroId = hero.pick.into();
             let definition = crosswinds_sim::HeroDefinition::roster()
                 .iter()
                 .find(|definition| definition.id == pick)?;
-            Some(SimEvent::AbilityReleased(
-                definition.abilities.get(slot.index())?.id,
-            ))
+            let ability = definition.abilities.get(slot.index())?.id;
+            Some(if matches!(event, GameplayEvent::AbilityStarted { .. }) {
+                SimEvent::AbilityStarted(ability)
+            } else {
+                SimEvent::AbilityReleased(ability)
+            })
         }
         GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
         GameplayEvent::Bridge { open: false } => Some(SimEvent::AnchorClosed),
@@ -796,6 +800,12 @@ mod tests {
             .id;
         assert!(matches!(convert_event(&event, &snapshot),
             Some(SimEvent::AbilityReleased(actual)) if actual == expected));
+        let start = GameplayEvent::AbilityStarted {
+            player: hero.player,
+            slot: AbilitySlot::First,
+        };
+        assert!(matches!(convert_event(&start, &snapshot),
+            Some(SimEvent::AbilityStarted(actual)) if actual == expected));
     }
 
     #[test]

@@ -124,6 +124,10 @@ pub enum SimEvent {
         tick_fraction: f32,
     },
     AbilityStarted(AbilityId),
+    CastStarted {
+        caster: HeroInstanceId,
+        ability: AbilityId,
+    },
     AbilityReleased(AbilityId),
     AbilityCanceled(AbilityId),
     CastEnded {
