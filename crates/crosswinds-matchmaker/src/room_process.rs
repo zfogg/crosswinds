@@ -48,8 +48,18 @@ impl Rooms {
                 return;
             }
         };
-        self.children
-            .retain(|_, child| matches!(child.process.try_wait(), Ok(None)));
+        let contexts = &self.context;
+        self.children.retain(|id, child| {
+            let outcome = match child.process.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(status)) if status.success() => "clean_exit",
+                Ok(Some(_)) => "failed_exit",
+                Err(_) => "wait_failed",
+            };
+            let _context = contexts.get(id).cloned().map(Context::attach);
+            bevy_log::info!(name: "room.child_exited", { outcome }, "Managed room process removed from supervision");
+            false
+        });
         let active = rooms
             .iter()
             .map(|room| room.id)
@@ -159,7 +169,26 @@ impl Rooms {
                         return Err("invalid departing Campaign seats".into());
                     }
                     self.stop(room.id).await;
-                    storage::abandon_room(&service.pool, room.id, &seats).await?;
+                    let abandon = Operation::at(
+                        "room.abandon_persist",
+                        SpanKind::Internal,
+                        &parent,
+                        std::time::SystemTime::now(),
+                    );
+                    let persisted = storage::abandon_room(&service.pool, room.id, &seats)
+                        .with_context(abandon.context())
+                        .await;
+                    finish_span!(
+                        abandon,
+                        "room.abandon_persist",
+                        if persisted.is_ok() {
+                            "completed"
+                        } else {
+                            "failed"
+                        },
+                        persisted.as_ref().err().map(|_| "db.abandon_room")
+                    );
+                    persisted?;
                     return Ok(());
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -168,10 +197,20 @@ impl Rooms {
         }
         let alive =
             self.children.contains_key(&room.id) || fresh(&directory.join("heartbeat")).await;
-        if room.expires_at <= storage::now() || (room.state == "assigned" && !alive) {
+        let lease_expired = room.expires_at <= storage::now();
+        if lease_expired || (room.state == "assigned" && !alive) {
             self.stop(room.id).await;
             storage::failed_room(&service.pool, room.id, room.state == "starting").await?;
-            self.finish_provision(room.id, Some("room.lease_expired"));
+            {
+                let _context = parent.clone().attach();
+                let reason = if lease_expired {
+                    "lease_expired"
+                } else {
+                    "assigned_room_unreachable"
+                };
+                bevy_log::warn!(name: "room.lease_released", { reason }, "Released an unavailable managed room");
+            }
+            self.finish_provision(room.id, "failed", Some("room.lease_expired"));
             return Ok(());
         }
         if room.state == "assigned" {
@@ -188,7 +227,24 @@ impl Rooms {
                     std::time::SystemTime::now(),
                 );
                 let result = async {
-                    let invitations = invitations(&directory).await?;
+                    let read = Operation::at(
+                        "room.invitations_read",
+                        SpanKind::Internal,
+                        &publish.context(),
+                        std::time::SystemTime::now(),
+                    );
+                    let invitations = invitations(&directory).await;
+                    finish_span!(
+                        read,
+                        "room.invitations_read",
+                        if invitations.is_ok() {
+                            "read"
+                        } else {
+                            "failed"
+                        },
+                        invitations.as_ref().err().map(|_| "room.invite_io")
+                    );
+                    let invitations = invitations?;
                     let assigned = db(
                         "publish_room",
                         storage::publish_room(&service.pool, room.id, &invitations),
@@ -201,14 +257,24 @@ impl Rooms {
                 finish_span!(
                     publish,
                     "room.publish",
-                    if result.is_ok() {
-                        "published"
-                    } else {
-                        "failed"
+                    match result {
+                        Ok(true) => "published",
+                        Ok(false) => "not_assigned",
+                        Err(_) => "failed",
                     },
                     result.as_ref().err().map(|_| "room.publish"),
                 );
-                if result? && gotel::process::application().is_some() {
+                let assigned = result?;
+                if assigned && gotel::process::application().is_some() {
+                    if let Some(child) = self.children.get(&room.id)
+                        && let Some(meter) = gotel::process::meter("crosswinds")
+                    {
+                        meter
+                            .f64_histogram("room.child.publish.duration")
+                            .with_unit("ms")
+                            .build()
+                            .record(child.launched.elapsed().as_secs_f64() * 1000.0, &[]);
+                    }
                     match storage::published_ticket_times(&service.pool, room.id).await {
                         Ok(tickets) => {
                             for queued_at in tickets {
@@ -223,7 +289,15 @@ impl Rooms {
                         ),
                     }
                 }
-                self.finish_provision(room.id, None);
+                self.finish_provision(
+                    room.id,
+                    if assigned {
+                        "published"
+                    } else {
+                        "not_assigned"
+                    },
+                    None,
+                );
             } else if self
                 .children
                 .get(&room.id)
@@ -231,7 +305,7 @@ impl Rooms {
             {
                 self.stop(room.id).await;
                 storage::failed_room(&service.pool, room.id, true).await?;
-                self.finish_provision(room.id, Some("room.ready_timeout"));
+                self.finish_provision(room.id, "failed", Some("room.ready_timeout"));
             }
             return Ok(());
         }
@@ -242,7 +316,7 @@ impl Rooms {
                 return Ok(());
             }
             storage::failed_room(&service.pool, room.id, true).await?;
-            self.finish_provision(room.id, Some("room.heartbeat_stale"));
+            self.finish_provision(room.id, "failed", Some("room.heartbeat_stale"));
             return Ok(());
         }
         let Some(region) = service
@@ -251,7 +325,7 @@ impl Rooms {
             .find(|region| region.name == room.region)
         else {
             storage::failed_room(&service.pool, room.id, false).await?;
-            self.finish_provision(room.id, Some("room.unknown_region"));
+            self.finish_provision(room.id, "failed", Some("room.unknown_region"));
             return Ok(());
         };
         let port = if let Some(port) = room.port {
@@ -266,7 +340,11 @@ impl Rooms {
             );
             let port = storage::assign_port(&service.pool, room, &ports).await;
             match &port {
-                Ok(Some(_)) => attempt.finish("leased", None),
+                Ok(Some(_)) => {
+                    let _context = attempt.context().attach();
+                    bevy_log::info!(name: "room.port_leased", "Managed room port leased");
+                    attempt.finish("leased", None);
+                }
                 Ok(None) => attempt.finish("exhausted", None),
                 Err(_) => finish_span!(attempt, "room.port", "failed", Some("db.port_lease")),
             }
@@ -275,13 +353,49 @@ impl Rooms {
         let Some(port) = port else {
             return Ok(());
         };
-        let profiles = accounts::room_profiles(&service.pool, room.id).await?;
-        fs::create_dir(&directory).await?;
-        fs::write(
-            directory.join(ROOM_PROFILES_FILE),
-            serde_json::to_vec(&profiles)?,
-        )
-        .await?;
+        let load_profiles = Operation::at(
+            "room.profiles_load",
+            SpanKind::Internal,
+            &parent,
+            std::time::SystemTime::now(),
+        );
+        let profiles = accounts::room_profiles(&service.pool, room.id)
+            .with_context(load_profiles.context())
+            .await;
+        finish_span!(
+            load_profiles,
+            "room.profiles_load",
+            if profiles.is_ok() { "loaded" } else { "failed" },
+            profiles.as_ref().err().map(|_| "db.room_profiles")
+        );
+        let profiles = profiles?;
+        let prepare = Operation::at(
+            "room.workspace_prepare",
+            SpanKind::Internal,
+            &parent,
+            std::time::SystemTime::now(),
+        );
+        let prepared = async {
+            fs::create_dir(&directory).await?;
+            fs::write(
+                directory.join(ROOM_PROFILES_FILE),
+                serde_json::to_vec(&profiles)?,
+            )
+            .await?;
+            Ok::<_, Error>(())
+        }
+        .await;
+        finish_span!(
+            prepare,
+            "room.workspace_prepare",
+            if prepared.is_ok() {
+                "prepared"
+            } else {
+                "failed"
+            },
+            prepared.as_ref().err().map(|_| "room.workspace_io")
+        );
+        prepared?;
         let bind = SocketAddr::new(region.bind_ip, port);
         let public = SocketAddr::new(region.public_ip, port);
         let mut child = Command::new(&service.server);
@@ -321,6 +435,8 @@ impl Rooms {
         );
         match spawned {
             Ok(process) => {
+                let _context = parent.attach();
+                bevy_log::info!(name: "room.child_started", "Managed room process started");
                 self.children.insert(
                     room.id,
                     Running {
@@ -331,31 +447,34 @@ impl Rooms {
             }
             Err(error) => {
                 storage::failed_room(&service.pool, room.id, false).await?;
-                self.finish_provision(room.id, Some("room.spawn"));
+                self.finish_provision(room.id, "failed", Some("room.spawn"));
                 return Err(error.into());
             }
         }
         Ok(())
     }
 
-    fn finish_provision(&mut self, room: Uuid, error: Option<&'static str>) {
+    fn finish_provision(&mut self, room: Uuid, outcome: &'static str, error: Option<&'static str>) {
         if let Some(operation) = self.provisioning.remove(&room) {
-            finish_span!(
-                operation,
-                "room.provision",
-                if error.is_some() {
-                    "failed"
-                } else {
-                    "published"
-                },
-                error,
-            );
+            finish_span!(operation, "room.provision", outcome, error,);
         }
     }
 
     async fn stop(&mut self, id: Uuid) {
         if let Some(mut child) = self.children.remove(&id) {
-            let _ = child.process.kill().await;
+            let stop = Operation::at(
+                "room.child_stop",
+                SpanKind::Internal,
+                &self.context.get(&id).cloned().unwrap_or_default(),
+                std::time::SystemTime::now(),
+            );
+            let result = child.process.kill().await;
+            finish_span!(
+                stop,
+                "room.child_stop",
+                if result.is_ok() { "stopped" } else { "failed" },
+                result.as_ref().err().map(|_| "room.child_stop")
+            );
         }
     }
 }

@@ -1,4 +1,4 @@
-use gotel::process::Span as Operation;
+use gotel::{opentelemetry::Context, process::Span as Operation};
 
 use std::{
     path::PathBuf,
@@ -47,6 +47,7 @@ pub(crate) struct Online {
     leaving: bool,
     room_id: Option<String>,
     connection_span: Option<Operation>,
+    admitted_context: Option<Context>,
     reconnect_span: Option<Operation>,
     load_span: Option<Operation>,
     baseline_span: Option<Operation>,
@@ -87,6 +88,7 @@ impl Online {
             leaving: false,
             room_id: None,
             connection_span: None,
+            admitted_context: None,
             reconnect_span: None,
             load_span: None,
             baseline_span: None,
@@ -132,8 +134,21 @@ impl Online {
     }
 
     pub(crate) fn leave(&mut self) {
+        if self.link.is_some() && !self.leaving {
+            let operation = self
+                .reconnect_span
+                .as_ref()
+                .or(self.load_span.as_ref())
+                .or(self.connection_span.as_ref());
+            let _context = operation
+                .map(Operation::context)
+                .or_else(|| self.admitted_context.clone())
+                .map(Context::attach);
+            info!(name: "client.room_left", { managed = self.managed }, "Left the online room");
+        }
         self.room_id = None;
         self.connection_span = None;
+        self.admitted_context = None;
         self.reconnect_span = None;
         self.load_span = None;
         self.baseline_span = None;
@@ -180,6 +195,8 @@ impl Online {
         if roster.phase == RoomPhase::ReadyUp {
             let was_loading = self.loading.take().is_some();
             if let Some(load) = self.load_span.take() {
+                let _context = load.context().attach();
+                info!(name: "client.load_cancelled", "Server returned to ready-up before loading completed");
                 load.finish("abandoned", None);
             }
             self.baseline_span = None;
@@ -262,6 +279,7 @@ pub(super) fn connect(
                 bytes
             }
             Err(error) => {
+                warn!(name: "client.invitation_unreadable", "Could not open the local room invitation");
                 online.status = format!("Could not open the invitation. {error}");
                 return;
             }
@@ -280,6 +298,7 @@ pub(super) fn connect(
     };
     let Ok(token) = ConnectToken::try_from_bytes(&bytes) else {
         online.joining_ticket = None;
+        warn!(name: "client.invitation_rejected", { reason = "invalid" }, "Room invitation rejected");
         online.status = "The invitation file is invalid.".into();
         return;
     };
@@ -289,15 +308,18 @@ pub(super) fn connect(
         .as_secs();
     if token.expire_timestamp() <= now {
         online.joining_ticket = None;
+        warn!(name: "client.invitation_rejected", { reason = "expired" }, "Room invitation rejected");
         online.status = "The Campaign invitation has expired.".into();
         return;
     }
     let client = NetcodeClient::new(Authentication::Token(token), NetcodeConfig::default()).ok();
     let Some(client) = client else {
+        warn!(name: "client.invitation_rejected", { reason = "netcode_setup" }, "Room invitation rejected");
         online.status = "The invitation file is invalid.".into();
         return;
     };
     online.started = time.elapsed();
+    let _context = online.admitted_context.clone().map(Context::attach);
     online.connection_span = Some(online.operation("client.connect"));
     if online.rejoin.is_some() {
         online.reconnect_span = Some(online.operation("client.reconnect"));
@@ -348,6 +370,10 @@ pub(super) fn exchange(
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
             commands.entity(entity).despawn();
             online.link = None;
+            if online.connection_span.is_none() && online.rejoin.is_some() {
+                let _context = online.admitted_context.clone().map(Context::attach);
+                warn!(name: "client.link_lost", { in_round = online.round.is_some() }, "Lost an admitted room connection");
+            }
             online.fail_connection("connection.timeout");
             online.status = "Connection lost. Reconnecting...".into();
             if online.rejoin.is_some() || online.joining_ticket.is_some() {
@@ -399,13 +425,17 @@ pub(super) fn exchange(
                 send.send::<RoomChannel>(ClientRoomMessage::ConfirmReconnect(reconnect));
                 online.status = "Connected".into();
                 if let Some(connection) = online.connection_span.take() {
-                    let _context = connection.context().attach();
+                    let context = connection.context();
+                    online.admitted_context = Some(context.clone());
+                    let _context = context.attach();
                     info!(name: "campaign.join_confirmed", { outcome = "connected" }, "Campaign join confirmed");
                     connection.finish("connected", None);
                 }
                 if online.round.is_none()
                     && let Some(reconnect) = online.reconnect_span.take()
                 {
+                    let _context = reconnect.context().attach();
+                    info!(name: "client.reconnect_restored", { phase = "room" }, "Online connection restored");
                     reconnect.finish("room_restored", None);
                 }
             }
@@ -415,6 +445,7 @@ pub(super) fn exchange(
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
+                online.admitted_context = None;
                 online.joining_ticket = None;
                 online.status =
                     format!("The invitation is for a different Crosswinds build. {reason:?}");
@@ -425,6 +456,7 @@ pub(super) fn exchange(
                 commands.entity(entity).insert(RetiredLink);
                 online.link = None;
                 online.rejoin = None;
+                online.admitted_context = None;
                 online.joining_ticket = None;
                 online.status =
                     "The seat is unavailable. Ask the host for a fresh invitation.".into();
@@ -464,8 +496,14 @@ pub(super) fn exchange(
                     continue;
                 }
                 if online.loading != Some(match_id) {
-                    online.load_span = Some(online.operation("client.load"));
-                    online.baseline_span = Some(online.operation("client.first_baseline"));
+                    let _context = online.admitted_context.clone().map(Context::attach);
+                    let load = online.operation("client.load");
+                    {
+                        let _context = load.context().attach();
+                        info!(name: "client.load_received", "Server requested loading the online match");
+                        online.baseline_span = Some(online.operation("client.first_baseline"));
+                    }
+                    online.load_span = Some(load);
                 }
                 online.loading = Some(match_id);
                 online.acked_load = None;
@@ -501,6 +539,14 @@ pub(super) fn exchange(
             let arena = snapshot.arena.is_some();
             let mut round = Playback::new(snapshot, player, time.elapsed_secs_f64());
             let Some(hero) = round.local_pick() else {
+                if let Some(baseline) = online.baseline_span.take() {
+                    crate::finish_span!(
+                        baseline,
+                        "client.baseline_unusable",
+                        "failed",
+                        Some("missing_local_pick")
+                    );
+                }
                 continue;
             };
             view.0.0 = if arena {
@@ -513,6 +559,8 @@ pub(super) fn exchange(
             *view.2 = positions(&view.0.0);
             online.round = Some(round);
             if let Some(baseline) = online.baseline_span.take() {
+                let _context = baseline.context().attach();
+                info!(name: "client.baseline_applied", "First usable online snapshot applied");
                 baseline.finish("usable", None);
             }
             let at_results = online
@@ -590,6 +638,8 @@ pub(super) fn exchange(
             send.send::<RoomChannel>(ClientRoomMessage::Loaded(match_id));
             online.status = "Waiting for the other players...".into();
             if let Some(load) = online.load_span.take() {
+                let _context = load.context().attach();
+                info!(name: "client.load_acknowledged", "Online client reported that assets are ready");
                 load.finish("assets_ready", None);
             }
         }
@@ -599,6 +649,8 @@ pub(super) fn exchange(
                 load.finish("assets_ready", None);
             }
             if let Some(reconnect) = online.reconnect_span.take() {
+                let _context = reconnect.context().attach();
+                info!(name: "client.reconnect_restored", { phase = "play" }, "Online connection restored");
                 reconnect.finish("play_restored", None);
             }
             next.set(Screen::Playing);
