@@ -94,7 +94,8 @@ fn rendered_combat_hud() {
         "tooltip stayed open away from the ability"
     );
     assert!(
-        ping.contains_color((1140..1161, 515..536), [250, 234, 126]),
+        !ability.contains_color((1140..1161, 515..536), [249, 241, 163])
+            && ping.contains_color((1140..1161, 515..536), [249, 241, 163]),
         "default ping missed its click"
     );
     assert!(
