@@ -19,6 +19,9 @@ pub(crate) struct CastGlow(u8);
 #[derive(Component)]
 pub(crate) struct CastSpark(u8);
 
+#[derive(Component)]
+pub(crate) struct UltimateLight(u8);
+
 const SPARKS_PER_HERO: u8 = 8;
 
 #[derive(Resource)]
@@ -55,6 +58,17 @@ pub(crate) fn spawn_glows(
     let mesh = meshes.add(Sphere::new(1.0));
     for seat in 0..10 {
         commands.spawn((
+            UltimateLight(seat),
+            PointLight {
+                intensity: 0.0,
+                range: 7.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+        commands.spawn((
             CastGlow(seat),
             Mesh3d(mesh.clone()),
             MeshMaterial3d(glow[0].clone()),
@@ -75,6 +89,54 @@ pub(crate) fn spawn_glows(
         }
     }
     commands.insert_resource(CastGlowMaterials(glow));
+}
+
+pub(crate) fn present_ultimate_lights(
+    game: Res<Game>,
+    screen: Res<State<crate::menu::Screen>>,
+    fixed: Res<Time<Fixed>>,
+    mut lights: Query<(
+        &UltimateLight,
+        &mut PointLight,
+        &mut Transform,
+        &mut Visibility,
+    )>,
+) {
+    let before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    for (seat, mut light, mut transform, mut visibility) in &mut lights {
+        let Some(hero) = game.0.hero_instance(crosswinds_sim::HeroInstanceId(seat.0)) else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        let Some(cast) = game
+            .0
+            .cast_view_for(hero.instance, before_tick)
+            .filter(|cast| {
+                screen.get().match_is_live()
+                    && matches!(
+                        cast.ability,
+                        AbilityId::BrannShockwave
+                            | AbilityId::SableVolley
+                            | AbilityId::IoneStormZone
+                    )
+            })
+        else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        light.color = match cast.ability {
+            AbilityId::BrannShockwave => Color::srgb(1.0, 0.38, 0.12),
+            AbilityId::SableVolley => Color::srgb(0.40, 1.0, 0.52),
+            _ => Color::srgb(0.65, 0.36, 1.0),
+        };
+        light.intensity = 80_000.0 * cast.pose.clamp(0.0, 1.0).powi(2);
+        transform.translation =
+            render_hero_position(hero, fixed.overstep_fraction()) + Vec3::Y * 1.25;
+        *visibility = Visibility::Visible;
+    }
 }
 
 pub(crate) fn present_glows(
@@ -653,6 +715,28 @@ fn draw_charge(
         let from = center + radial * (0.9 - 0.4 * ease);
         let to = center + radial * (0.7 - 0.35 * ease) + Vec3::Y * 0.18;
         gizmos.line(from, to, color);
+    }
+    if matches!(
+        cast.ability,
+        AbilityId::BrannShockwave | AbilityId::SableVolley | AbilityId::IoneStormZone
+    ) {
+        // Rising, rotating streaks make the crescendo legible from both teams.
+        for strand in 0..3 {
+            let phase = strand as f32 * std::f32::consts::TAU / 3.0 + ease * 2.8;
+            gizmos.linestrip(
+                (0..=12).map(|step| {
+                    let t = step as f32 / 12.0;
+                    let angle = phase + t * 2.4;
+                    let radius = 0.65 + 0.25 * t + 0.15 * ease;
+                    hero + Vec3::new(
+                        angle.cos() * radius,
+                        -0.55 + t * (1.8 + ease * 0.5),
+                        angle.sin() * radius,
+                    )
+                }),
+                color.with_alpha(0.35 + ease * 0.4),
+            );
+        }
     }
     match cast.ability {
         AbilityId::BrannGuardStance | AbilityId::IoneShield => {

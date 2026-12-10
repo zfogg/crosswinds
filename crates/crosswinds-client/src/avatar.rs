@@ -304,12 +304,22 @@ pub(crate) fn animate_joints(
                         AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
                     };
                     let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+                    let emphasis = if matches!(
+                        cast.ability,
+                        AbilityId::BrannShockwave
+                            | AbilityId::SableVolley
+                            | AbilityId::IoneStormZone
+                    ) {
+                        1.28
+                    } else {
+                        1.12
+                    };
                     // A recovery-only arc gives the release a follow-through while
                     // remaining continuous at both the release and the resting pose.
                     let follow_through = recovery_arc(cast.windup, cast.pose) * joint.side;
-                    Quat::from_rotation_y(yaw * pose + follow_through * 0.24)
-                        * Quat::from_rotation_z(roll * pose - follow_through * 0.18)
-                        * Quat::from_rotation_x(-pitch * pose)
+                    Quat::from_rotation_y(yaw * pose * emphasis + follow_through * 0.34)
+                        * Quat::from_rotation_z(roll * pose * emphasis - follow_through * 0.26)
+                        * Quat::from_rotation_x(-pitch * pose * emphasis)
                 } else {
                     Quat::from_rotation_y(attack * 0.22 * joint.side)
                         * Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)

@@ -264,6 +264,7 @@ fn run() -> Result<AppExit, clap::Error> {
             cast_visual::position_arrow,
             cast_visual::update_reticle_shadow.after(cast_visual::position_arrow),
             cast_visual::present_glows,
+            cast_visual::present_ultimate_lights,
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
