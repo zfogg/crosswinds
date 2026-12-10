@@ -42,13 +42,7 @@ impl Drop for Reservation {
 }
 
 impl Budget {
-    pub fn limit_for(&self, planned_bytes: Option<u64>) -> u64 {
-        planned_bytes.map_or(MAX_BYTES, |bytes| {
-            MAX_BYTES.min(self.reserved.load(Relaxed).saturating_add(bytes))
-        })
-    }
-
-    pub fn reserve(&mut self, bytes: u64, clip_limit: u64) -> Result<Reservation, String> {
+    pub fn reserve(&mut self, bytes: u64) -> Result<Reservation, String> {
         let used = self.reserved.load(Relaxed);
         let memory = self.memory.get_or_insert_with(|| {
             let mut memory = MemorySample {
@@ -62,7 +56,7 @@ impl Budget {
         if memory.checked.elapsed() >= Duration::from_secs(1) {
             memory.refresh(used);
         }
-        reserve(&self.reserved, bytes, memory.ceiling.min(clip_limit))
+        reserve(&self.reserved, bytes, memory.ceiling)
     }
 }
 
@@ -163,5 +157,24 @@ mod tests {
         drop(second);
         assert!(reserve(&used, GIB, GIB).is_ok());
         assert!(reserve(&used, GIB + 1, GIB).is_err());
+    }
+
+    #[test]
+    fn concurrent_clips_share_the_actual_memory_ceiling() {
+        let mut budget = Budget {
+            reserved: Arc::new(AtomicU64::new(0)),
+            memory: Some(MemorySample {
+                probe: MemoryProbe::new(),
+                checked: Instant::now() + Duration::from_secs(60),
+                ceiling: 100,
+            }),
+        };
+        let first_clip = budget.reserve(40).unwrap();
+        let second_clip = budget.reserve(40).unwrap();
+        let more_from_first = budget.reserve(20).unwrap();
+        assert!(budget.reserve(1).is_err());
+        drop(second_clip);
+        assert!(budget.reserve(40).is_ok());
+        drop((first_clip, more_from_first));
     }
 }

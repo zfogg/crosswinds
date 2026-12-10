@@ -244,8 +244,6 @@ struct Clip {
     stop: Option<u64>,
     next_frame: u64,
     frame_ticks: u64,
-    planned_frames: Option<u64>,
-    byte_limit: Option<u64>,
     due: bool,
     submitted: u64,
     handed_off: u64,
@@ -414,7 +412,6 @@ impl Recorder {
             ));
         }
         let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
-        let planned_frames = stop.map(|stop| stop.saturating_sub(self.tick).div_ceil(frame_ticks));
         let operation = gotel::process::Span::start("recording.clip");
         {
             let _context = operation.context().attach();
@@ -428,8 +425,6 @@ impl Recorder {
             stop,
             next_frame: self.tick.saturating_add(frame_ticks),
             frame_ticks,
-            planned_frames,
-            byte_limit: None,
             due: true,
             submitted: 0,
             handed_off: 0,
@@ -586,13 +581,7 @@ impl Recorder {
             self.failure = Some("recording window has zero dimensions".into());
             return None;
         }
-        let limit = *clip.byte_limit.get_or_insert_with(|| {
-            self.budget.limit_for(
-                clip.planned_frames
-                    .map(|frames| frames.saturating_mul(bytes)),
-            )
-        });
-        let reservation = match self.budget.reserve(bytes, limit) {
+        let reservation = match self.budget.reserve(bytes) {
             Ok(reservation) => reservation,
             Err(error) => {
                 let partial = clip.submitted > 0;
