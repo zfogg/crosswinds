@@ -160,10 +160,14 @@ pub(crate) fn spawn_arrow(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    textures: Res<crate::art_textures::PropTextures>,
 ) {
     let material = materials.add(StandardMaterial {
         base_color: Color::srgba(1.0, 0.82, 0.18, 0.9),
-        unlit: true,
+        base_color_texture: Some(textures.brass.clone()),
+        metallic: 0.22,
+        perceptual_roughness: 0.42,
+        reflectance: 0.55,
         alpha_mode: AlphaMode::Blend,
         ..default()
     });
@@ -208,9 +212,18 @@ pub(crate) fn spawn_arrow(
     let arrow = meshes.add(mesh);
     // A slim floating compass needle: the long nose points down the aim ray,
     // while the swept fins and small trailing jewel give it a readable tail.
-    let nose = meshes.add(Cone::new(0.16, 1.10));
-    let fin = meshes.add(Cuboid::new(0.055, 0.055, 0.72));
-    let jewel = meshes.add(Sphere::new(0.075).mesh().ico(2).expect("valid sphere"));
+    let nose = meshes.add(Cone::new(0.23, 1.35));
+    let fin = meshes.add(Cuboid::new(0.10, 0.14, 0.82));
+    let jewel = meshes.add(Sphere::new(0.12).mesh().ico(1).expect("valid sphere"));
+    let jewel_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 0.82, 0.18, 0.9),
+        base_color_texture: Some(textures.crystal.clone()),
+        metallic: 0.12,
+        perceptual_roughness: 0.22,
+        reflectance: 0.65,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
     use crate::cel_shading::CelShade;
     commands
         .spawn((CastArrow, Transform::default(), Visibility::Hidden))
@@ -222,25 +235,28 @@ pub(crate) fn spawn_arrow(
                 MeshMaterial3d(arrow_material),
                 NotShadowCaster,
             ));
-            for (shape, transform) in [
+            for (shape, transform, surface) in [
                 (
                     nose,
                     Transform::from_xyz(0.0, 0.72, -4.0)
                         .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                    material.clone(),
                 ),
                 (
                     fin.clone(),
                     Transform::from_xyz(-0.18, 0.72, -3.38)
                         .with_rotation(Quat::from_rotation_y(-0.52)),
+                    material.clone(),
                 ),
                 (
                     fin,
                     Transform::from_xyz(0.18, 0.72, -3.38)
                         .with_rotation(Quat::from_rotation_y(0.52)),
+                    material.clone(),
                 ),
-                (jewel, Transform::from_xyz(0.0, 0.72, -3.02)),
+                (jewel, Transform::from_xyz(0.0, 0.72, -3.02), jewel_material),
             ] {
-                parent.spawn((Mesh3d(shape), MeshMaterial3d(material.clone()), transform));
+                parent.spawn((Mesh3d(shape), MeshMaterial3d(surface), transform));
             }
         });
 }
