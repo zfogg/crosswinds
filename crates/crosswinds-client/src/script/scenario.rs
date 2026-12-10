@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 use crosswinds_sim::{
-    MATCH_TICK_SECONDS, MatchCommand, MatchState,
+    CombatBody, MATCH_TICK_SECONDS, MatchCommand, MatchState,
     script::{AimPose, ObjectiveInput, ObjectiveView},
 };
 
@@ -70,6 +70,20 @@ fn drive(
 ) {
     if script.suspended_at.is_some() {
         return;
+    }
+    // Death completes an explicit death wait and interrupts concurrent walking.
+    if let Some(wait) = script.objective.as_ref()
+        && matches!(wait.goal, Goal::Death)
+        && game
+            .hero_instance(wait.actor)
+            .is_some_and(|hero| !hero.is_alive())
+        && script
+            .navigation
+            .as_ref()
+            .is_some_and(|route| route.actor == wait.actor)
+    {
+        script.navigation = None;
+        input.movement = Vec3::ZERO;
     }
     let face_route = script.wait_for_navigation;
     let result = advance_objective(&mut script.objective, game, input, look, true).and_then(|()| {
@@ -216,7 +230,7 @@ mod tests {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/scripts/examples");
         let mut source =
             std::fs::read_to_string(format!("{folder}/kill-minions.crosswinds-script")).unwrap();
-        source.push_str("\nnavigate: x=109.422 y=32.326\nnavigate: x=157 y=56\nwait: player death timeout=80\nwait: player=self: alive timeout=80\nnavigate: x=-161.256 y=-58.189\n");
+        source.push_str("\nnavigate: x=109.422 y=32.326\nnavigate: x=157 y=56 async\nwait for: death\nwait: player=self: alive timeout=80\nnavigate: x=-161.256 y=-58.189\n");
         let game = exercise(&source);
         assert!(game.hero.is_alive());
         assert!(
