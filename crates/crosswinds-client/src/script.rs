@@ -1089,7 +1089,7 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::RecordStop) => {
             if let Some(recorder) = &mut session.recorder {
-                recorder.stop();
+                recorder.stop_script();
             }
             script.end_batch(&mut fixed, on_tick);
         }
