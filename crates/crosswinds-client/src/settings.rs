@@ -91,7 +91,7 @@ impl Default for PlayerSettings {
             cast_mode: CastMode::Quick,
             reticle_style: ReticleStyle::ThreeDimensional,
             reticle_color: [1.0, 0.82, 0.18],
-            reticle_opacity: 0.9,
+            reticle_opacity: 0.7,
             mouse_sensitivity: 1.0,
             invert_y: false,
             camera_shake: true,

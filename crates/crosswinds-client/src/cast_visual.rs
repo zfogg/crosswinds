@@ -163,7 +163,7 @@ pub(crate) fn spawn_arrow(
     textures: Res<crate::art_textures::PropTextures>,
 ) {
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 0.82, 0.18, 0.9),
+        base_color: Color::srgba(1.0, 0.82, 0.18, 0.7),
         base_color_texture: Some(textures.brass.clone()),
         metallic: 0.22,
         perceptual_roughness: 0.42,
@@ -172,7 +172,7 @@ pub(crate) fn spawn_arrow(
         ..default()
     });
     let arrow_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(1.0, 1.0, 1.0, 0.9),
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.7),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
         ..default()
@@ -283,11 +283,6 @@ pub(crate) fn position_arrow(
             if let Ok((handle, mesh, arrow)) = child_materials.get(*child) {
                 let [red, green, blue] = settings.values().reticle_color;
                 let opacity = settings.values().reticle_opacity;
-                let opacity = if shadow.0 && opacity > 0.0 {
-                    opacity.max(0.92)
-                } else {
-                    opacity
-                };
                 if let Some(mut material) = materials.get_mut(&handle.0) {
                     material.base_color = if arrow {
                         Color::srgba(1.0, 1.0, 1.0, opacity)
