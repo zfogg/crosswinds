@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -81,11 +81,22 @@ impl RecordingSpec {
         };
         Self::new(PathBuf::from(path), fps)
     }
+
+    pub(crate) fn parse_script_format(value: &str, extension: &str) -> Result<Self, String> {
+        let spec = Self::parse_script(value)?;
+        if (extension == "gif" && spec.format != Format::Gif)
+            || (extension == "mp4" && spec.format != Format::Mp4)
+        {
+            return Err(format!("expected a .{extension} filename"));
+        }
+        Ok(spec)
+    }
 }
 
-pub(crate) fn arg() -> Arg {
-    Arg::new("record")
-        .long("record")
+pub(crate) fn arg(name: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .action(clap::ArgAction::Append)
         .value_names(["FILE", "START", "STOP"])
         .num_args(1..=3)
         .allow_negative_numbers(true)
@@ -101,35 +112,55 @@ struct Scheduled {
     stop: Option<u64>,
 }
 
-pub(crate) struct Recordings(Option<Scheduled>);
+pub(crate) struct Recordings(VecDeque<Scheduled>);
 
 impl Recordings {
     pub(crate) fn from_args(args: &ArgMatches) -> Result<Self, clap::Error> {
-        let Some(values) = args.get_many::<OsString>("record") else {
-            return Ok(Self(None));
-        };
-        let mut values = values.cloned();
         let invalid =
             |message: String| crate::screenshots::cli().error(ErrorKind::InvalidValue, message);
-        let spec =
-            RecordingSpec::new(PathBuf::from(values.next().unwrap()), None).map_err(invalid)?;
-        let start = values
-            .next()
-            .map(seconds_to_tick)
-            .transpose()
-            .map_err(invalid)?
-            .unwrap_or(0);
-        let stop = values
-            .next()
-            .map(seconds_to_tick)
-            .transpose()
-            .map_err(invalid)?;
-        if stop.is_some_and(|stop| stop <= start) {
-            return Err(invalid(
-                "--record STOP must be at least one tick after START".into(),
-            ));
+        let mut plans = Vec::new();
+        for name in ["record", "gif", "mp4"] {
+            for values in args.get_occurrences::<OsString>(name).into_iter().flatten() {
+                let mut values = values.cloned();
+                let spec = RecordingSpec::new(PathBuf::from(values.next().unwrap()), None)
+                    .map_err(invalid)?;
+                let start = values
+                    .next()
+                    .map(seconds_to_tick)
+                    .transpose()
+                    .map_err(invalid)?
+                    .unwrap_or(0);
+                let stop = values
+                    .next()
+                    .map(seconds_to_tick)
+                    .transpose()
+                    .map_err(invalid)?;
+                if stop.is_some_and(|stop| stop <= start) {
+                    return Err(invalid(
+                        "--record STOP must be at least one tick after START".into(),
+                    ));
+                }
+                if (name == "gif" && spec.format != Format::Gif)
+                    || (name == "mp4" && spec.format != Format::Mp4)
+                {
+                    return Err(invalid(format!("--{name} requires a .{name} filename")));
+                }
+                plans.push(Scheduled { spec, start, stop });
+            }
         }
-        Ok(Self(Some(Scheduled { spec, start, stop })))
+        plans.sort_by_key(|plan| plan.start);
+        for (index, plan) in plans.iter().enumerate() {
+            if plans[..index]
+                .iter()
+                .any(|previous| previous.spec.path == plan.spec.path)
+            {
+                return Err(invalid("recording filenames must be unique".into()));
+            }
+            if index > 0 && plans[index - 1].stop.is_none_or(|stop| stop > plan.start) {
+                return Err(invalid("scheduled recordings must not overlap".into()));
+            }
+        }
+        Ok(Self(plans.into()))
     }
 }
 
@@ -334,7 +365,7 @@ impl Clip {
 pub(crate) struct Recorder {
     tick: u64,
     match_started: bool,
-    scheduled: Option<Scheduled>,
+    scheduled: VecDeque<Scheduled>,
     scripted_match: bool,
     active: Option<Clip>,
     draining: Vec<Clip>,
@@ -429,10 +460,17 @@ impl Recorder {
             self.tick += 1;
         }
         if self
-            .scheduled
+            .active
             .as_ref()
+            .is_some_and(|clip| clip.stop == Some(self.tick))
+        {
+            self.stop();
+        }
+        if self
+            .scheduled
+            .front()
             .is_some_and(|plan| self.tick == plan.start)
-            && let Some(plan) = self.scheduled.take()
+            && let Some(plan) = self.scheduled.pop_front()
             && let Err(error) = self.start(plan.spec, plan.stop)
         {
             self.failure = Some(error);
@@ -582,8 +620,8 @@ pub(crate) fn finish(
         }
     }
     let online = online.is_some_and(|online| online.round.is_some());
-    if online && (recorder.scheduled.is_some() || recorder.active.is_some()) {
-        recorder.scheduled.take();
+    if online && (!recorder.scheduled.is_empty() || recorder.active.is_some()) {
+        recorder.scheduled.clear();
         recorder.failure = Some("recording requires a local match".into());
     }
     let scripted = script.is_some_and(|script| script.active)
@@ -593,7 +631,8 @@ pub(crate) fn finish(
         && (!screen.get().match_is_live() || (recorder.scripted_match && !scripted));
 
     recorder.update_workers(&mut commands);
-    if ended && recorder.scheduled.take().is_some() {
+    if ended && !recorder.scheduled.is_empty() {
+        recorder.scheduled.clear();
         recorder.failure =
             Some("the match or script ended before the scheduled recording start".into());
     }
@@ -635,7 +674,7 @@ mod tests {
                 .into_iter()
                 .chain(values.iter().copied()),
         )?;
-        Recordings::from_args(&args).map(|recordings| recordings.0)
+        Recordings::from_args(&args).map(|mut recordings| recordings.0.pop_front())
     }
 
     #[test]
@@ -666,6 +705,60 @@ mod tests {
     }
 
     #[test]
+    fn repeated_record_flags_schedule_in_tick_order() {
+        let args = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--record",
+                "second.mp4",
+                "3",
+                "5",
+                "--record",
+                "first.gif",
+                "0",
+                "3",
+            ])
+            .unwrap();
+        let plans = Recordings::from_args(&args).unwrap().0;
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].spec.path, PathBuf::from("first.gif"));
+        assert_eq!(plans[1].spec.path, PathBuf::from("second.mp4"));
+        assert_eq!(plans[0].stop, Some(plans[1].start));
+        let overlap = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--record",
+                "a.gif",
+                "0",
+                "4",
+                "--record",
+                "b.mp4",
+                "3",
+                "5",
+            ])
+            .unwrap();
+        assert!(Recordings::from_args(&overlap).is_err());
+        let mixed = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--gif",
+                "a.gif",
+                "0",
+                "1",
+                "--mp4",
+                "b.mp4",
+                "1",
+                "2",
+            ])
+            .unwrap();
+        assert_eq!(Recordings::from_args(&mixed).unwrap().0.len(), 2);
+        let wrong = crate::screenshots::cli()
+            .try_get_matches_from(["crosswinds", "--gif", "wrong.mp4"])
+            .unwrap();
+        assert!(Recordings::from_args(&wrong).is_err());
+    }
+
+    #[test]
     fn record_script_options_and_command_order() {
         let spec = RecordingSpec::parse_script(r#""fight clip.gif" fps=15"#).unwrap();
         assert_eq!(spec.path, PathBuf::from("fight clip.gif"));
@@ -682,6 +775,8 @@ mod tests {
         assert!(parse("new game: bot-match|record start: duel.mp4|sleep: 1|record stop").is_ok());
         assert!(parse("new game: bot-match|record stop").is_err());
         assert!(parse("new game: bot-match|record start: a.gif|record start: b.mp4").is_err());
+        assert!(parse("new game: bot-match|gif start: a.gif|sleep: 1|gif stop|mp4 start: b.mp4|sleep: 1|mp4 stop").is_ok());
+        assert!(parse("new game: bot-match|gif start: wrong.mp4").is_err());
     }
 
     #[test]

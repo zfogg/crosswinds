@@ -60,7 +60,7 @@ impl Screenshots {
 pub(crate) fn cli() -> Command {
     let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
-        .arg(crate::recording::arg())
+        .args([crate::recording::arg("record"), crate::recording::arg("gif"), crate::recording::arg("mp4")])
         .arg(
             Arg::new("invite")
                 .long("invite")
@@ -387,7 +387,7 @@ fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboa
             warn!(name: "screenshot.clipboard_failed", "Screenshot could not be copied to the clipboard");
             copy.finish("failed", None);
             warn!("Could not copy screenshot to the clipboard: {error}");
-            format!("Screenshot saved · Clipboard unavailable\n{directory}")
+            format!("Screenshot saved Â· Clipboard unavailable\n{directory}")
         }
     }
 }

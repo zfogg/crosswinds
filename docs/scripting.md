@@ -260,9 +260,14 @@ Use `--record FILE [START [STOP]]` to record the rendered camera and HUD in a lo
 ```sh
 crosswinds-client --record match.mp4
 crosswinds-client --script-file demo.crosswinds-script --record fight.gif 8.5 13.5
+crosswinds-client --script-file demo.crosswinds-script --record opening.gif 0 3 --record fight.mp4 3 8
+crosswinds-client --script-file demo.crosswinds-script --gif opening.gif 0 3 --mp4 fight.mp4 3 8
 ```
 
 Both times are game seconds from the first rendered gameplay tick. Start defaults to zero. The client samples frames at or after START and before STOP, rounding each boundary up to a simulation tick. With no stop time, the clip ends when the script completes, the match ends, or you quit. The example records a five-second GIF regardless of script speed. A relative CLI output path is relative to the launch directory.
+
+Repeat `--record` to schedule multiple clips. Give every clip a different filename and a stop time before the next clip starts; clips cannot overlap. A clip can begin on the tick the previous clip stops.
+`--gif` and `--mp4` accept the same arguments and check the filename extension. You can also write `gif start: opening.gif`, `gif stop`, `mp4 start: fight.mp4`, and `mp4 stop` in a script; the existing `record start` and `record stop` commands work for both formats.
 
 Use `record start` and `record stop` inside a script to choose the clip boundaries by gameplay action.
 

@@ -256,7 +256,10 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         {
             return parse_sleep(value);
         }
-        if line.eq_ignore_ascii_case("record stop") {
+        if ["record stop", "gif stop", "mp4 stop"]
+            .iter()
+            .any(|command| line.eq_ignore_ascii_case(command))
+        {
             return Ok(Instruction::RecordStop);
         }
         return if line.eq_ignore_ascii_case("screenshot")
@@ -284,6 +287,10 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
         "record start" => {
             crate::recording::RecordingSpec::parse_script(value).map(Instruction::RecordStart)
+        }
+        kind @ ("gif start" | "mp4 start") => {
+            crate::recording::RecordingSpec::parse_script_format(value, &kind[..3])
+                .map(Instruction::RecordStart)
         }
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
