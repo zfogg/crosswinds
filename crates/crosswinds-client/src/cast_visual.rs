@@ -177,6 +177,13 @@ pub(crate) fn spawn_arrow(
         alpha_mode: AlphaMode::Blend,
         ..default()
     });
+    let outline_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.012, 0.014, 0.022, 0.105),
+        unlit: true,
+        cull_mode: Some(bevy::render::render_resource::Face::Front),
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
     // A shallow extruded arrow remains readable from the shoulder camera.
     let outline = [
         [-0.18, 0.0, -0.38],
@@ -215,7 +222,12 @@ pub(crate) fn spawn_arrow(
     let shaft = meshes.add(Cylinder::new(0.10, 1.45));
     use crate::cel_shading::CelShade;
     commands
-        .spawn((CastArrow, Transform::default(), Visibility::Hidden))
+        .spawn((
+            CastArrow,
+            Transform::default(),
+            Visibility::Hidden,
+            crate::cel_shading::CelShadeInk(outline_material),
+        ))
         .cel_shade()
         .with_children(|parent| {
             parent.spawn((
@@ -273,12 +285,28 @@ pub(crate) fn position_arrow(
     )>,
     seats: Option<Res<crate::script::ScriptSeats>>,
     shadow: Res<ReticleShadow>,
-    mut arrows: Query<(&mut Transform, &mut Visibility, &Children), With<CastArrow>>,
+    mut arrows: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &Children,
+            &crate::cel_shading::CelShadeInk,
+        ),
+        With<CastArrow>,
+    >,
 ) {
-    let Ok((mut transform, mut visibility, children)) = arrows.single_mut() else {
+    let Ok((mut transform, mut visibility, children, ink)) = arrows.single_mut() else {
         return;
     };
     if settings.is_changed() || shadow.is_changed() {
+        if let Some(mut material) = materials.get_mut(&ink.0) {
+            material.base_color = Color::srgba(
+                0.012,
+                0.014,
+                0.022,
+                settings.values().reticle_opacity * 0.15,
+            );
+        }
         for child in children {
             if let Ok((handle, mesh, arrow)) = child_materials.get(*child) {
                 let [red, green, blue] = settings.values().reticle_color;
