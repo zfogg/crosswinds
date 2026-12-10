@@ -206,10 +206,11 @@ pub(crate) fn spawn_arrow(
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32(indices));
     let arrow = meshes.add(mesh);
-    let orb = meshes.add(Sphere::new(0.27).mesh().ico(3).expect("valid sphere"));
-    let satellite = meshes.add(Sphere::new(0.11).mesh().ico(2).expect("valid sphere"));
-    let cone = meshes.add(Cone::new(0.17, 0.52));
-    let ring = meshes.add(Torus::new(0.34, 0.37));
+    // A slim floating compass needle: the long nose points down the aim ray,
+    // while the swept fins and small trailing jewel give it a readable tail.
+    let nose = meshes.add(Cone::new(0.16, 1.10));
+    let fin = meshes.add(Cuboid::new(0.055, 0.055, 0.72));
+    let jewel = meshes.add(Sphere::new(0.075).mesh().ico(2).expect("valid sphere"));
     use crate::cel_shading::CelShade;
     commands
         .spawn((CastArrow, Transform::default(), Visibility::Hidden))
@@ -222,17 +223,22 @@ pub(crate) fn spawn_arrow(
                 NotShadowCaster,
             ));
             for (shape, transform) in [
-                (orb, Transform::from_xyz(0.0, 0.78, -3.9)),
-                (satellite, Transform::from_xyz(0.0, 1.26, -3.9)),
                 (
-                    cone,
-                    Transform::from_xyz(0.0, 0.78, -4.28)
+                    nose,
+                    Transform::from_xyz(0.0, 0.72, -4.0)
                         .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
                 ),
                 (
-                    ring,
-                    Transform::from_xyz(0.0, 0.78, -3.9).with_rotation(Quat::from_rotation_z(0.35)),
+                    fin.clone(),
+                    Transform::from_xyz(-0.18, 0.72, -3.38)
+                        .with_rotation(Quat::from_rotation_y(-0.52)),
                 ),
+                (
+                    fin,
+                    Transform::from_xyz(0.18, 0.72, -3.38)
+                        .with_rotation(Quat::from_rotation_y(0.52)),
+                ),
+                (jewel, Transform::from_xyz(0.0, 0.72, -3.02)),
             ] {
                 parent.spawn((
                     Mesh3d(shape),
