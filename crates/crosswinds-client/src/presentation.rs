@@ -204,6 +204,7 @@ pub(crate) fn present_camera(
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
     director: Option<Res<script::DirectorMode>>,
+    script: Option<Res<script::ScriptInput>>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
     mut previous_subject: Local<Option<crosswinds_sim::HeroInstanceId>>,
 ) {
@@ -254,8 +255,8 @@ pub(crate) fn present_camera(
             *previous_subject = Some(viewed.instance_id());
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
-            let viewed_look = director
-                .is_none()
+            let directed = director.is_some() && script.is_some_and(|script| script.active);
+            let viewed_look = (!directed)
                 .then(|| {
                     view.seats
                         .as_ref()

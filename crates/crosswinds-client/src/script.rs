@@ -157,18 +157,36 @@ impl Script {
     /// authoritative batch drives the match. It cannot issue gameplay inputs.
     pub(crate) fn director(source: &str) -> Result<Self, String> {
         let script = Self::parse_at(source, true, Screen::Playing)?;
+        let (mut control, mut shift) = (false, false);
         for command in &script.0 {
+            if let Instruction::Button(Button::Key(key), gesture) = command {
+                let held = match key {
+                    KeyCode::ControlLeft => Some(&mut control),
+                    KeyCode::ShiftLeft => Some(&mut shift),
+                    _ => None,
+                };
+                if let Some(held) = held {
+                    match gesture {
+                        Gesture::Down => *held = true,
+                        Gesture::Up => *held = false,
+                        Gesture::Tap => return Err("director modifiers must use down or up".into()),
+                    }
+                }
+            }
+            if matches!(
+                command,
+                Instruction::MouseMove(_) | Instruction::MouseDelta(_)
+            ) && !(control && shift)
+            {
+                return Err(
+                    "director mouse movement requires Left Ctrl and Left Shift held for orbit"
+                        .into(),
+                );
+            }
             let allowed = matches!(
                 command,
-                Instruction::Button(
-                    Button::Key(
-                        KeyCode::ControlLeft
-                            | KeyCode::ControlRight
-                            | KeyCode::ShiftLeft
-                            | KeyCode::ShiftRight
-                    ),
-                    _
-                ) | Instruction::MouseMove(_)
+                Instruction::Button(Button::Key(KeyCode::ControlLeft | KeyCode::ShiftLeft), _)
+                    | Instruction::MouseMove(_)
                     | Instruction::MouseDelta(_)
                     | Instruction::Scroll(_)
                     | Instruction::Sleep(_)
@@ -1530,6 +1548,9 @@ mod tests {
             "player select: 2",
             "key: 1",
             "mouse click: left",
+            "mouse move: x=100 y=50",
+            "key: ControlRight down|key: ShiftLeft down|mouse move: x=100 y=50",
+            "key: ControlLeft down|key: ShiftLeft down|key: ControlLeft up|mouse move: x=100 y=50",
             "new game: bot-match",
             "quit: game",
             "speed: 8x",

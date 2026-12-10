@@ -122,9 +122,9 @@ crosswinds-client --script 'speed: 8x|navigate: x=-161.256 y=-58.189' `
 
 Supply one script per seat for up to ten running together. Crosswinds checks every `player select` before starting the batch. A script can switch to an unclaimed ally, and a seat selected by another script is already claimed. Shared speed changes apply to the whole match. If several scripts issue speed on the same tick, the submitting player's script takes priority, followed by seat order.
 
-Add `--batch-arena` to run a local scripted batch on The Bellring instead of Gale Reach. This debug-only option starts an Arena practice match with the usual starting levels and passive experience.
+Add `--batch-arena` to run a local scripted batch on The Bellring instead of Gale Reach. This debug-only option starts an Arena practice match with the usual starting levels and passive experience. It uses cover seed zero so repeated runs start with the same layout.
 
-For local visual tests, a debug build also accepts `--director-script` alongside one or more `--script-for-player` flags. This script starts when the match is ready and controls only the camera and captures; the player scripts still run the match. It accepts camera selection and reset, Ctrl and Shift keys, mouse movement, scrolling, sleep, screenshots, and recording commands. For example:
+For local visual tests, a debug build also accepts `--director-script` alongside one or more `--script-for-player` flags. This script starts when the match is ready and controls only the camera and captures; the player scripts still run the match. It accepts camera selection and reset, Left Ctrl and Left Shift, mouse movement, scrolling, sleep, screenshots, and recording commands. Hold both modifiers while moving the mouse so the movement stays in orbit mode. For example:
 
 ```powershell
 crosswinds-client --director-script 'camera select: 2|key: ControlLeft down|key: LeftShift down|mouse move: x=1800 y=300|sleep: 5|gif start: brann.gif|sleep: 4|gif stop|key: LeftShift up|key: ControlLeft up' `
@@ -292,7 +292,7 @@ record stop
 quit: crosswinds
 ```
 
-Script filenames are relative to the screenshot directory unless they are absolute. Use `--screenshot-dir` to choose that directory and double quotes around script filenames with spaces. Only one clip can be active at a time. Script commands work in single-player local scripts. The timed flag also works alongside a local seat batch. Recording needs a renderer and is available in local matches.
+Script filenames are relative to the screenshot directory unless they are absolute. Use `--screenshot-dir` to choose that directory and double quotes around script filenames with spaces. A script can have one active clip at a time, and that clip can overlap timed recordings. Recording commands work in single-player scripts and local director scripts. Timed flags also work alongside a local seat batch. Recording needs a renderer and is available in local matches.
 
 GIFs loop at 20 FPS by default. MP4s use silent H.264 at 30 FPS by default. A script can override the FPS with a divisor of 60, up to 30 for GIF or 60 for MP4. A clip's duration is rounded to whole output frames. Keep the window resolution fixed during capture. MP4 supports up to 3840 × 2160 and crops the right or bottom edge by one pixel when needed for even dimensions. The client queues GPU readbacks and encodes on a background thread. Gameplay continues while the encoder drains its queue, including after `record stop`. A normal application exit waits for the clips to finish. The client encodes both formats directly and publishes the file once it has finished writing it. Choose a fresh filename for each clip.
 

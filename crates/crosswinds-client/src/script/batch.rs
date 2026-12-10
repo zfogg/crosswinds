@@ -62,7 +62,8 @@ pub(crate) fn validate_local(sources: &Sources, arena: bool) -> Result<(), clap:
 
 fn local_game(arena: bool) -> MatchState {
     if arena {
-        MatchState::arena_practice(HeroId::Sable)
+        // Scripted batches need the same cover layout on every replay.
+        MatchState::arena_practice_with_seed(HeroId::Sable, 0)
     } else {
         MatchState::squad_practice(HeroId::Sable)
     }
@@ -319,6 +320,7 @@ mod tests {
     fn arena_batch_can_rank_and_cast_a_teammate_ultimate() {
         use crosswinds_sim::{AbilityId, MatchCommand, SimEvent, Team};
         let mut game = local_game(true);
+        assert_eq!(game.arena_cover_seed(), Some(0));
         let actor = TeamRole::Support.hero(Team::Tide);
         assert_eq!(
             game.hero_instance(actor).unwrap().definition.id,
