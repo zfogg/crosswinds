@@ -53,6 +53,7 @@ mod status_visual;
 mod storm_bridge;
 mod structure_markings;
 mod ui;
+mod ultimate_visual;
 pub(crate) use ui::campaign_account_ui;
 pub(crate) use ui::campaign_queue;
 pub(crate) use ui::debrief;
@@ -193,6 +194,7 @@ fn run() -> Result<AppExit, clap::Error> {
     .add_plugins((
         art_textures::ArtTextures,
         zone_visual::ZoneVisuals,
+        ultimate_visual::UltimateVisuals,
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
         team_hud::TeamHud,
