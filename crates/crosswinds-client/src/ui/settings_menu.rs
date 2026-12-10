@@ -68,7 +68,6 @@ enum Label {
     Resolution,
     Preference(Preference),
     Slider(SliderKind),
-    Mute(SliderKind),
     SaveStatus,
 }
 
@@ -290,6 +289,7 @@ impl SliderKind {
     }
     fn muted(self, v: &PlayerSettings) -> bool {
         match self {
+            Self::Master => v.master_muted,
             Self::Music => v.music_muted,
             Self::Effects => v.effects_muted,
             Self::Voice => v.voice_muted,
@@ -298,6 +298,7 @@ impl SliderKind {
     }
     fn toggle(self, v: &mut PlayerSettings) {
         match self {
+            Self::Master => v.master_muted = !v.master_muted,
             Self::Music => v.music_muted = !v.music_muted,
             Self::Effects => v.effects_muted = !v.effects_muted,
             Self::Voice => v.voice_muted = !v.voice_muted,
@@ -328,6 +329,9 @@ impl SliderKind {
 }
 #[derive(Component)]
 struct SettingThumb(SliderKind);
+
+#[derive(Component)]
+struct MuteMark(SliderKind);
 fn setting_slider(parent: &mut ChildSpawnerCommands, kind: SliderKind, value: f32, mute: bool) {
     const THUMB: f32 = 14.0;
     let fraction = kind.fraction(value);
@@ -410,22 +414,66 @@ fn setting_slider(parent: &mut ChildSpawnerCommands, kind: SliderKind, value: f3
                 row.spawn((
                     Checkbox,
                     kind,
-                    BackgroundColor(modal::BUTTON),
                     Node {
-                        width: Val::Px(74.0),
-                        height: Val::Px(30.0),
+                        width: Val::Px(82.0),
+                        height: Val::Px(36.0),
                         align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
+                        justify_content: JustifyContent::End,
+                        column_gap: Val::Px(5.0),
                         ..default()
                     },
                 ))
                 .observe(update_mute)
-                .with_child((
-                    Label::Mute(kind),
-                    Text::default(),
-                    font(13.0),
-                    Pickable::IGNORE,
-                ));
+                .with_children(|check| {
+                    check.spawn((Text::new("Mute"), font(12.0), Pickable::IGNORE));
+                    check
+                        .spawn((
+                            Pickable::IGNORE,
+                            BackgroundColor(Color::WHITE),
+                            Node {
+                                width: Val::Px(26.0),
+                                height: Val::Px(26.0),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|square| {
+                            square
+                                .spawn((
+                                    MuteMark(kind),
+                                    Pickable::IGNORE,
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        height: Val::Percent(100.0),
+                                        display: Display::None,
+                                        position_type: PositionType::Absolute,
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|mark| {
+                                    for (left, top, width, angle) in
+                                        [(5.0, 14.0, 8.0, 0.78), (10.0, 11.0, 14.0, -0.78)]
+                                    {
+                                        mark.spawn((
+                                            Pickable::IGNORE,
+                                            BackgroundColor(Color::BLACK),
+                                            UiTransform::from_rotation(Rot2::radians(angle)),
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                left: Val::Px(left),
+                                                top: Val::Px(top),
+                                                width: Val::Px(width),
+                                                height: Val::Px(3.5),
+                                                border_radius: BorderRadius::MAX,
+                                                ..default()
+                                            },
+                                        ));
+                                    }
+                                });
+                        });
+                });
             }
         });
 }
@@ -631,7 +679,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
             ))
             .with_children(|form| {
                 for (kind, mute) in [
-                    (SliderKind::Master, false),
+                    (SliderKind::Master, true),
                     (SliderKind::Music, true),
                     (SliderKind::Effects, true),
                     (SliderKind::Voice, true),
@@ -789,7 +837,14 @@ fn refresh(
     mut labels: Query<(&Label, &mut Text, Option<&mut Node>)>,
     mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
     pickers: Query<(Entity, &ColorInputValue)>,
-    mut thumbs: Query<(&SettingThumb, &mut Node), (Without<Page>, Without<Label>)>,
+    mut thumbs: Query<
+        (&SettingThumb, &mut Node),
+        (Without<Page>, Without<Label>, Without<MuteMark>),
+    >,
+    mut marks: Query<
+        (&MuteMark, &mut Node),
+        (Without<Page>, Without<Label>, Without<SettingThumb>),
+    >,
     sliders: Query<(Entity, &SliderKind, &SliderValue), With<Slider>>,
     checks: Query<(Entity, &SliderKind, Has<Checked>), With<Checkbox>>,
     mut commands: Commands,
@@ -830,6 +885,13 @@ fn refresh(
             commands.entity(entity).insert(SliderValue(value));
         }
     }
+    for (mark, mut node) in &mut marks {
+        node.display = if mark.0.muted(values) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     for (thumb, mut node) in &mut thumbs {
         node.left = Val::Percent(thumb.0.fraction(thumb.0.value(values)) * 100.0);
     }
@@ -855,13 +917,6 @@ fn refresh(
             ),
             Label::Preference(preference) => preference.text(values),
             Label::Slider(kind) => kind.text(values),
-            Label::Mute(kind) => {
-                if kind.muted(values) {
-                    "[x] Mute".into()
-                } else {
-                    "[ ] Mute".into()
-                }
-            }
             Label::SaveStatus => {
                 let display = if settings.save_failed() {
                     Display::Flex

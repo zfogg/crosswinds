@@ -17,6 +17,7 @@
     minimap_opacity: 1.0,
     reduced_motion: false,
     master_volume: 0.8,
+    master_muted: false,
     music_volume: 1.0,
     effects_volume: 1.0,
     voice_volume: 1.0,

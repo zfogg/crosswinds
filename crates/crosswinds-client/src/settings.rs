@@ -59,6 +59,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) minimap_opacity: f32,
     pub(crate) reduced_motion: bool,
     pub(crate) master_volume: f32,
+    pub(crate) master_muted: bool,
     pub(crate) music_volume: f32,
     pub(crate) effects_volume: f32,
     pub(crate) voice_volume: f32,
@@ -99,6 +100,7 @@ impl Default for PlayerSettings {
             minimap_opacity: 1.0,
             reduced_motion: false,
             master_volume: 0.8,
+            master_muted: false,
             music_volume: 1.0,
             effects_volume: 1.0,
             voice_volume: 1.0,
@@ -163,6 +165,9 @@ impl ClientSettings {
     }
 
     pub(crate) fn master_volume(&self) -> f32 {
+        if self.values.master_muted {
+            return 0.0;
+        }
         if self.values.master_volume.is_finite() {
             self.values.master_volume.clamp(0.0, 1.0)
         } else {
@@ -234,6 +239,7 @@ impl ClientSettings {
     pub(crate) fn window(&self) -> Window {
         Window {
             title: "Crosswinds".into(),
+            visible: false,
             position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
             present_mode: if self.values.vsync {
@@ -489,6 +495,7 @@ mod tests {
             values.music_volume = 0.2;
             values.effects_volume = 0.6;
             values.voice_volume = 0.4;
+            values.master_muted = true;
             values.music_muted = true;
             values.effects_muted = true;
             values.voice_muted = true;
@@ -505,6 +512,18 @@ mod tests {
         save_settings(&path, settings.values()).unwrap();
         assert_eq!(&read_settings(&path).unwrap(), settings.values());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn master_mute_silences_without_losing_the_saved_level() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.master_volume = 0.37;
+            values.master_muted = true;
+        });
+        assert_eq!(settings.master_volume(), 0.0);
+        settings.change(|values| values.master_muted = false);
+        assert_eq!(settings.master_volume(), 0.37);
     }
 
     #[test]

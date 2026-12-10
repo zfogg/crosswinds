@@ -66,7 +66,7 @@ panels:
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
         AND service_name IN ('crosswinds-client', 'crosswinds-server')
-        AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'settings.changed', 'script.started', 'script.error', 'script.console.submit', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
+        AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'settings.changed', 'screen.transition', 'window.presented', 'script.started', 'script.error', 'script.console.submit', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
       ORDER BY start_ns DESC
       LIMIT 50
     settings: {}

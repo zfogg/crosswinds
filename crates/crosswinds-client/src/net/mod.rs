@@ -1,4 +1,5 @@
 mod connect;
+#[path = "../ui/online_lobby.rs"]
 mod lobby;
 mod playback;
 mod telemetry;

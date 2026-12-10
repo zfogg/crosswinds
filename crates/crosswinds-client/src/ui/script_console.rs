@@ -217,7 +217,7 @@ fn directive(line: &str) -> Option<(&'static str, &str)> {
 }
 
 pub(super) fn is_directive(line: &str) -> bool {
-    directive(line).is_some()
+    directive(line).is_some() && !line.to_ascii_lowercase().starts_with("start game:")
 }
 
 pub(super) fn tick_commands(
