@@ -53,6 +53,7 @@ mod status_visual;
 mod storm_bridge;
 mod structure_markings;
 mod ui;
+mod ultimate_visual;
 pub(crate) use ui::campaign_account_ui;
 pub(crate) use ui::campaign_queue;
 pub(crate) use ui::debrief;
@@ -105,6 +106,13 @@ fn run() -> Result<AppExit, clap::Error> {
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let mut sources = script::batch::sources(&args)?;
     let targeted = !sources.is_empty();
+    let batch_arena = cfg!(debug_assertions) && args.get_flag("batch-arena");
+    if batch_arena && !targeted {
+        return Err(screenshots::cli().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--batch-arena requires a scripted player",
+        ));
+    }
     if (targeted || invite.is_some())
         && let Some(primary) = script::primary_source(&args)?
     {
@@ -122,9 +130,25 @@ fn run() -> Result<AppExit, clap::Error> {
         None
     };
     if targeted && invite.is_none() {
-        script::batch::validate_local(&sources)?;
+        script::batch::validate_local(&sources, batch_arena)?;
     }
-    let script = if targeted || invite.is_some() {
+    let director = if cfg!(debug_assertions) {
+        args.get_one::<String>("director-script")
+    } else {
+        None
+    };
+    if director.is_some() && !targeted {
+        return Err(screenshots::cli().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--director-script requires --script-for-player or --script-file-for-player",
+        ));
+    }
+    let director_mode = director.is_some();
+    let script = if let Some(source) = director {
+        script::Script::director(source).map_err(|error| {
+            screenshots::cli().error(clap::error::ErrorKind::InvalidValue, error)
+        })?
+    } else if targeted || invite.is_some() {
         script::Script::empty()
     } else {
         script::Script::from_args(&args)?
@@ -167,6 +191,9 @@ fn run() -> Result<AppExit, clap::Error> {
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     let mut app = App::new();
+    if director_mode {
+        app.insert_resource(script::DirectorMode);
+    }
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
@@ -193,6 +220,7 @@ fn run() -> Result<AppExit, clap::Error> {
     .add_plugins((
         art_textures::ArtTextures,
         zone_visual::ZoneVisuals,
+        ultimate_visual::UltimateVisuals,
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
         team_hud::TeamHud,
@@ -209,7 +237,7 @@ fn run() -> Result<AppExit, clap::Error> {
     .add_plugins((screenshots, recordings))
     .add_plugins(script)
     .add_plugins(script::console::ScriptConsole)
-    .add_plugins(script::batch::LocalScriptPlugin(local_scripts))
+    .add_plugins(script::batch::LocalScriptPlugin(local_scripts, batch_arena))
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
     app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));
@@ -264,6 +292,7 @@ fn run() -> Result<AppExit, clap::Error> {
             cast_visual::position_arrow,
             cast_visual::update_reticle_shadow.after(cast_visual::position_arrow),
             cast_visual::present_glows,
+            cast_visual::present_ultimate_lights,
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,

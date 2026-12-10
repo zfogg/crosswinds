@@ -125,7 +125,11 @@ pub(crate) fn present_actors(
             }
             Actor::Enemy => {
                 let facing = Vec3::from_array(state.facing.to_array());
-                if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
+                if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
+                    let aim = Vec3::from_array(cast.direction.to_array()).with_y(0.0);
+                    transform.look_to(aim.try_normalize().unwrap_or(facing), Vec3::Y);
+                    transform.rotate_local_z(-0.25 * cast.pose);
+                } else if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
                     let aim = Vec3::from_array(windup.direction.to_array()).with_y(0.0);
                     let heading = aim.try_normalize().unwrap_or(facing);
                     transform.look_to(heading, Vec3::Y);
@@ -151,6 +155,9 @@ pub(crate) fn present_actors(
                         ),
                 );
             }
+        }
+        if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
+            transform.rotation *= avatar::cast_body_pose(cast.ability, cast.pose, cast.windup);
         }
         standing_rotations.insert(actor, transform.rotation);
     }
@@ -196,6 +203,8 @@ pub(crate) fn present_camera(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
+    director: Option<Res<script::DirectorMode>>,
+    script: Option<Res<script::ScriptInput>>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
     mut previous_subject: Local<Option<crosswinds_sim::HeroInstanceId>>,
 ) {
@@ -246,14 +255,18 @@ pub(crate) fn present_camera(
             *previous_subject = Some(viewed.instance_id());
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
-            let viewed_look = view
-                .seats
-                .as_ref()
-                .map(|seats| seats.look_for(&game.0, viewed, &look))
-                .or_else(|| {
-                    (viewed.instance_id() != game.0.hero.instance)
-                        .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
-                });
+            let directed = director.is_some() && script.is_some_and(|script| script.active);
+            let viewed_look = (!directed)
+                .then(|| {
+                    view.seats
+                        .as_ref()
+                        .map(|seats| seats.look_for(&game.0, viewed, &look))
+                        .or_else(|| {
+                            (viewed.instance_id() != game.0.hero.instance)
+                                .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
+                        })
+                })
+                .flatten();
             *transform = viewed_look.as_ref().unwrap_or(&look).camera(
                 game.0.terrain(),
                 position,
