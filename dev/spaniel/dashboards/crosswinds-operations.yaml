@@ -52,3 +52,48 @@ panels:
       w: 12
       h: 2
     position: 1
+  - title: Recording failures
+    display_type: table
+    query: |
+      SELECT
+        timestamp_ns,
+        body AS event,
+        json_extract_string(attributes, '$.reason') AS reason,
+        trace_id
+      FROM telemetry_logs
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-client'
+        AND body IN ('recording.start_rejected', 'recording.capture_failed')
+      ORDER BY timestamp_ns DESC
+      LIMIT 50
+    layout:
+      x: 1
+      y: 5
+      w: 12
+      h: 2
+    position: 2
+  - title: Recording outcomes
+    display_type: table
+    query: |
+      SELECT format, outcome, sum(clips) AS clips
+      FROM (
+        SELECT
+          series_key,
+          json_extract_string(resource, '$."service.instance.id"') AS instance,
+          json_extract_string(attributes, '$.format') AS format,
+          json_extract_string(attributes, '$.outcome') AS outcome,
+          arg_max(value, timestamp_ns) AS clips
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND service_name = 'crosswinds-client'
+          AND name = 'recording.clips'
+        GROUP BY 1, 2, 3, 4
+      )
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    layout:
+      x: 1
+      y: 7
+      w: 12
+      h: 2
+    position: 3

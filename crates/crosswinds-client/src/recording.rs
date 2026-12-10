@@ -29,6 +29,22 @@ enum Format {
     Mp4,
 }
 
+fn record_outcome(format: Format, outcome: &'static str) {
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        let format = match format {
+            Format::Gif => "gif",
+            Format::Mp4 => "mp4",
+        };
+        meter.u64_counter("recording.clips").build().add(
+            1,
+            &[
+                gotel::opentelemetry::KeyValue::new("format", format),
+                gotel::opentelemetry::KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RecordingSpec {
     path: PathBuf,
@@ -155,6 +171,18 @@ impl Recordings {
                 .any(|previous| previous.spec.path == plan.spec.path)
             {
                 return Err(invalid("recording filenames must be unique".into()));
+            }
+            if plans
+                .iter()
+                .filter(|other| {
+                    other.start <= plan.start && other.stop.is_none_or(|stop| stop > plan.start)
+                })
+                .count()
+                > MAX_CLIPS
+            {
+                return Err(invalid(format!(
+                    "at most {MAX_CLIPS} recordings can overlap"
+                )));
             }
         }
         Ok(Self(plans.into()))
@@ -290,6 +318,7 @@ impl Clip {
         if let Some(operation) = self.operation.take() {
             let _context = operation.context().attach();
             info!(name: "recording.cancelled", "Recording clip cancelled");
+            record_outcome(self.spec.format, "cancelled");
             operation.finish("cancelled", None);
         }
         self.cancelled = true;
@@ -308,10 +337,12 @@ impl Clip {
             if result.is_ok() {
                 let _context = operation.context().attach();
                 info!(name: "recording.saved", "Recording clip saved");
+                record_outcome(self.spec.format, "saved");
                 operation.finish("saved", None);
             } else {
                 let _context = operation.context().attach();
                 warn!(name: "recording.failed", "Recording clip could not be completed");
+                record_outcome(self.spec.format, "failed");
                 operation.finish("failed", None);
             }
         }
@@ -394,18 +425,24 @@ impl Recorder {
 
     fn start(&mut self, spec: RecordingSpec, stop: Option<u64>) -> Result<u64, String> {
         if self.active.len() + self.draining.len() >= MAX_CLIPS {
+            record_outcome(spec.format, "rejected");
+            error!(name: "recording.start_rejected", { reason = "capacity" }, "Recording could not start");
             return Err("too many recordings are still encoding".into());
         }
         let path = &spec.path;
-        if self
+        let in_use = self
             .active
             .iter()
             .chain(&self.draining)
-            .any(|clip| clip.spec.path == *path)
-            || path
-                .try_exists()
-                .map_err(|error| format!("{}: {error}", path.display()))?
-        {
+            .any(|clip| clip.spec.path == *path);
+        let exists = path.try_exists().map_err(|error| {
+            record_outcome(spec.format, "rejected");
+            error!(name: "recording.start_rejected", { reason = "output_unavailable" }, "Recording could not start");
+            format!("{}: {error}", path.display())
+        })?;
+        if in_use || exists {
+            record_outcome(spec.format, "rejected");
+            error!(name: "recording.start_rejected", { reason = "output_exists" }, "Recording could not start");
             return Err(format!(
                 "recording output already exists or is being written: {}",
                 path.display()
@@ -672,6 +709,7 @@ pub(crate) fn finish(
             Some("the match or script ended before the scheduled recording start".into());
     }
     if let Some(error) = recorder.failure.take() {
+        error!(name: "recording.capture_failed", "Recording could not be completed");
         error!("Recording failed: {error}");
         recorder.exit_requested = Some(AppExit::error());
     }
@@ -791,6 +829,22 @@ mod tests {
             .try_get_matches_from(["crosswinds", "--gif", "wrong.mp4"])
             .unwrap();
         assert!(Recordings::from_args(&wrong).is_err());
+        let too_many = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--gif",
+                "a.gif",
+                "--gif",
+                "b.gif",
+                "--gif",
+                "c.gif",
+                "--gif",
+                "d.gif",
+                "--gif",
+                "e.gif",
+            ])
+            .unwrap();
+        assert!(Recordings::from_args(&too_many).is_err());
     }
 
     #[test]
