@@ -98,6 +98,10 @@ pub(crate) struct Script(
     Vec<Source>,
 );
 
+/// Marks a local observer script whose input drives the selected camera only.
+#[derive(Resource)]
+pub(crate) struct DirectorMode;
+
 mod builtins;
 mod headless;
 pub(crate) use headless::{run as run_headless, run_batch as run_headless_batch};
@@ -147,6 +151,39 @@ pub(crate) fn primary_source(args: &clap::ArgMatches) -> Result<Option<String>, 
 impl Script {
     pub(crate) fn empty() -> Self {
         Self(Vec::new(), None, Vec::new())
+    }
+
+    /// A local-only observer may control the camera and capture media while the
+    /// authoritative batch drives the match. It cannot issue gameplay inputs.
+    pub(crate) fn director(source: &str) -> Result<Self, String> {
+        let script = Self::parse_at(source, true, Screen::Playing)?;
+        for command in &script.0 {
+            let allowed = matches!(
+                command,
+                Instruction::Button(
+                    Button::Key(
+                        KeyCode::ControlLeft
+                            | KeyCode::ControlRight
+                            | KeyCode::ShiftLeft
+                            | KeyCode::ShiftRight
+                    ),
+                    _
+                ) | Instruction::MouseMove(_)
+                    | Instruction::MouseDelta(_)
+                    | Instruction::Scroll(_)
+                    | Instruction::Sleep(_)
+                    | Instruction::Screenshot
+                    | Instruction::RecordStart(_)
+                    | Instruction::RecordStop
+                    | Instruction::SelectCamera(_)
+                    | Instruction::ResetCameraPlayer
+                    | Instruction::ResetCameraView
+            );
+            if !allowed {
+                return Err("director scripts only support camera and capture commands".into());
+            }
+        }
+        Ok(script)
     }
 
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
@@ -780,7 +817,12 @@ fn play_script<const INTERACTIVE: bool>(
             console.as_mut().map(|console| &mut console.runner),
         )
     };
-    if !script.active || *screen.get() == Screen::Loading {
+    if !script.active
+        || *screen.get() == Screen::Loading
+        || (!INTERACTIVE
+            && session.batch.as_ref().is_some_and(|batch| batch.pending())
+            && !screen.get().match_is_live())
+    {
         return;
     }
     let Ok((entity, window)) = window.single() else {
@@ -1193,8 +1235,8 @@ fn play_script<const INTERACTIVE: bool>(
             let _script_context = script.run.as_ref().map(|run| run.context().attach());
             crate::menu::mode_selected("bots", "script");
             release_inputs(&mut script, &mut input, entity);
-            let arena = matches!(mode, MatchMode::Arena(_));
-            if let MatchMode::Arena(seed) = mode {
+            let arena = matches!(mode, MatchMode::Arena(..));
+            if let MatchMode::Arena(seed, _) = mode {
                 reset_arena_match(
                     hero,
                     seed,
@@ -1480,6 +1522,21 @@ fn remember_checks<const INTERACTIVE: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn director_accepts_camera_controls_but_not_gameplay() {
+        assert!(Script::director("camera select: 2|key: ControlLeft down|key: LeftShift down|mouse move: x=100 y=50|sleep: 1|screenshot|key: LeftShift up|key: ControlLeft up").is_ok());
+        for command in [
+            "player select: 2",
+            "key: 1",
+            "mouse click: left",
+            "new game: bot-match",
+            "quit: game",
+            "speed: 8x",
+        ] {
+            assert!(Script::director(command).is_err(), "{command}");
+        }
+    }
 
     #[test]
     fn print_screen_uses_the_same_script_capture_as_screenshot() {

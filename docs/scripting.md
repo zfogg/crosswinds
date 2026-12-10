@@ -2,6 +2,8 @@
 
 You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after the game loads. At the title screen, start with `new game: bot-match` for Gale Reach or `new game: arena` for The Bellring. Both start an offline match as Sable.
 
+To choose another hero, use `new game: bot-match hero=brann` or `new game: arena hero=ione`. The names `brann`, `sable`, and `ione` work in either mode. Arena also accepts a seed, for example `new game: arena hero=ione seed=42`.
+
 The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
 
 ## Open the scripting console
@@ -120,6 +122,15 @@ crosswinds-client --script 'speed: 8x|navigate: x=-161.256 y=-58.189' `
 
 Supply one script per seat for up to ten running together. Crosswinds checks every `player select` before starting the batch. A script can switch to an unclaimed ally, and a seat selected by another script is already claimed. Shared speed changes apply to the whole match. If several scripts issue speed on the same tick, the submitting player's script takes priority, followed by seat order.
 
+Add `--batch-arena` to run a local scripted batch on The Bellring instead of Gale Reach. This debug-only option starts an Arena practice match with the usual starting levels and passive experience.
+
+For local visual tests, a debug build also accepts `--director-script` alongside one or more `--script-for-player` flags. This script starts when the match is ready and controls only the camera and captures; the player scripts still run the match. It accepts camera selection and reset, Ctrl and Shift keys, mouse movement, scrolling, sleep, screenshots, and recording commands. For example:
+
+```powershell
+crosswinds-client --director-script 'camera select: 2|key: ControlLeft down|key: LeftShift down|mouse move: x=1800 y=300|sleep: 5|gif start: brann.gif|sleep: 4|gif stop|key: LeftShift up|key: ControlLeft up' `
+  --script-for-player friend jungler 'sleep: 6|1|sleep: 3'
+```
+
 A script that calls `quit: game` or `quit: crosswinds` ends its part of the batch. Crosswinds waits for the other scripts to finish. If any called `quit: crosswinds`, the submitting client's application exits. Otherwise a `quit: game` returns that client to the title screen. The match keeps running if neither command was used.
 
 ## Run scripts in an online match
@@ -185,13 +196,13 @@ Scroll up to zoom in and down to zoom out, including while orbiting. Each match 
 
 ```text
 new game: bot-match
-key: LeftAlt down
+key: ControlLeft down
 key: LeftShift down
 mouse move: x=1737 y=300
 sleep: 0.65
 screenshot
 key: LeftShift up
-key: LeftAlt up
+key: ControlLeft up
 ```
 
 This move turns the camera about 180° in a 960 × 600 window with the default sensitivity. Change the X coordinate if you use a different window width or sensitivity.
@@ -266,7 +277,7 @@ crosswinds-client --script-file demo.crosswinds-script --gif opening.gif 0 3 --m
 
 Both times are game seconds from the first rendered gameplay tick. Start defaults to zero. The client samples frames at or after START and before STOP, rounding each boundary up to a simulation tick. With no stop time, the clip ends when the script completes, the match ends, or you quit. The example records a five-second GIF regardless of script speed. A relative CLI output path is relative to the launch directory.
 
-Repeat `--record` to schedule multiple clips. Give every clip a different filename and a stop time before the next clip starts; clips cannot overlap. A clip can begin on the tick the previous clip stops.
+Repeat `--record`, `--gif`, or `--mp4` to schedule multiple clips, including clips whose times overlap. Give each clip a different filename. Up to four clips can be capturing or finishing their encoding at once.
 `--gif` and `--mp4` accept the same arguments and check the filename extension. You can also write `gif start: opening.gif`, `gif stop`, `mp4 start: fight.mp4`, and `mp4 stop` in a script; the existing `record start` and `record stop` commands work for both formats.
 
 Use `record start` and `record stop` inside a script to choose the clip boundaries by gameplay action.

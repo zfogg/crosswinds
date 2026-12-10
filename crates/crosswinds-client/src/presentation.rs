@@ -203,6 +203,7 @@ pub(crate) fn present_camera(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     look: Res<ShoulderLook>,
+    director: Option<Res<script::DirectorMode>>,
     mut camera: Query<(&mut Transform, Option<&mut DistanceFog>), With<CameraRig>>,
     mut previous_subject: Local<Option<crosswinds_sim::HeroInstanceId>>,
 ) {
@@ -253,14 +254,18 @@ pub(crate) fn present_camera(
             *previous_subject = Some(viewed.instance_id());
             let position =
                 camera_subject_position(&game.0, viewed, &previous, time.overstep_fraction());
-            let viewed_look = view
-                .seats
-                .as_ref()
-                .map(|seats| seats.look_for(&game.0, viewed, &look))
-                .or_else(|| {
-                    (viewed.instance_id() != game.0.hero.instance)
-                        .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
-                });
+            let viewed_look = director
+                .is_none()
+                .then(|| {
+                    view.seats
+                        .as_ref()
+                        .map(|seats| seats.look_for(&game.0, viewed, &look))
+                        .or_else(|| {
+                            (viewed.instance_id() != game.0.hero.instance)
+                                .then(|| ShoulderLook::for_spawn(viewed.facing().to_array()))
+                        })
+                })
+                .flatten();
             *transform = viewed_look.as_ref().unwrap_or(&look).camera(
                 game.0.terrain(),
                 position,

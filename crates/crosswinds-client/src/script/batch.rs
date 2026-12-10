@@ -53,14 +53,22 @@ fn seat(side: &str, name: &str) -> Result<i8, &'static str> {
     Ok(side * role.number() as i8)
 }
 
-pub(crate) fn validate_local(sources: &Sources) -> Result<(), clap::Error> {
-    let game = MatchState::squad_practice(HeroId::Sable);
+pub(crate) fn validate_local(sources: &Sources, arena: bool) -> Result<(), clap::Error> {
+    let game = local_game(arena);
     ScriptBatch::compile(&game, game.hero.instance, sources, [1280, 720], false)
         .map(|_| ())
         .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))
 }
 
-pub(crate) struct LocalScriptPlugin(pub Sources);
+fn local_game(arena: bool) -> MatchState {
+    if arena {
+        MatchState::arena_practice(HeroId::Sable)
+    } else {
+        MatchState::squad_practice(HeroId::Sable)
+    }
+}
+
+pub(crate) struct LocalScriptPlugin(pub Sources, pub bool);
 
 impl Plugin for LocalScriptPlugin {
     fn build(&self, app: &mut App) {
@@ -74,6 +82,7 @@ impl Plugin for LocalScriptPlugin {
             speed: Speed::default(),
             failure: None,
             suspended_bots: Vec::new(),
+            arena: self.1,
         })
         .add_systems(OnEnter(Screen::Title), start);
     }
@@ -87,6 +96,7 @@ pub(crate) struct LocalScripts {
     pub speed: Speed,
     pub failure: Option<String>,
     suspended_bots: Vec<HeroInstanceId>,
+    arena: bool,
 }
 
 fn start(
@@ -111,7 +121,7 @@ fn start(
         "client_batch",
         &gotel::opentelemetry::Context::current(),
     );
-    let new_game = MatchState::squad_practice(HeroId::Sable);
+    let new_game = local_game(scripts.arena);
     let viewport = crate::net::script_viewport(window.single().ok());
     match ScriptBatch::compile(&new_game, new_game.hero.instance, &sources, viewport, false) {
         Ok(batch) => {
@@ -295,12 +305,49 @@ mod tests {
             parsed.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
             [3, -5]
         );
-        assert!(validate_local(&parsed).is_ok());
+        assert!(validate_local(&parsed, false).is_ok());
+        assert!(validate_local(&parsed, true).is_ok());
         assert!(
-            validate_local(&vec![(1, "sleep: 1".into())])
+            validate_local(&vec![(1, "sleep: 1".into())], false)
                 .unwrap_err()
                 .to_string()
                 .contains("--script")
+        );
+    }
+
+    #[test]
+    fn arena_batch_can_rank_and_cast_a_teammate_ultimate() {
+        use crosswinds_sim::{AbilityId, MatchCommand, SimEvent, Team};
+        let mut game = local_game(true);
+        let actor = TeamRole::Support.hero(Team::Tide);
+        assert_eq!(
+            game.hero_instance(actor).unwrap().definition.id,
+            HeroId::Brann
+        );
+        let sources = vec![(4, "sleep: 64|f4|sleep: 0.1|4|sleep: 1".to_owned())];
+        let mut batch =
+            ScriptBatch::compile(&game, game.hero.instance, &sources, [1280, 720], false).unwrap();
+        let mut cast = false;
+        for _ in 0..(crosswinds_sim::MATCH_TICK_HZ * 68) {
+            let step = batch.step(&game);
+            assert!(step.errors.is_empty(), "{:?}", step.errors);
+            assert!(
+                !step.commands.iter().any(|(_, command)| matches!(
+                    command,
+                    MatchCommand::Cast {
+                        ability: AbilityId::BrannShockwave
+                    }
+                )) || game.hero_instance(actor).unwrap().level >= 6
+            );
+            game.step_campaign(step.commands);
+            cast |= game.events.iter().any(|event| matches!(event, SimEvent::CastStarted { caster, ability: AbilityId::BrannShockwave } if *caster == actor));
+            if step.finished {
+                break;
+            }
+        }
+        assert!(
+            cast,
+            "the scripted Brann ultimate should begin after leveling"
         );
     }
 }

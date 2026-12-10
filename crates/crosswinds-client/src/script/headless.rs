@@ -103,7 +103,7 @@ fn make_app_with_console(script: Script, sources: super::batch::Sources, console
         .add_plugins((
             script,
             ActionRecording,
-            super::batch::LocalScriptPlugin(sources),
+            super::batch::LocalScriptPlugin(sources, false),
         ))
         .add_systems(OnEnter(Screen::Playing), shoulder::capture_cursor)
         .add_systems(

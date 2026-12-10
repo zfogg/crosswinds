@@ -113,6 +113,27 @@ pub(crate) fn cli() -> Command {
     if cfg!(debug_assertions) {
         command
             .arg(
+                Arg::new("batch-arena")
+                    .long("batch-arena")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                    .help("Run scripted local player batches on the Arena map."),
+            )
+            .arg(
+                Arg::new("director-script")
+                    .long("director-script")
+                    .value_name("COMMANDS")
+                    .conflicts_with_all([
+                        "script",
+                        "script-file",
+                        "script-builtin",
+                        "script-list-builtins",
+                        "headless",
+                        "invite",
+                    ])
+                    .help("Run a local camera and capture script alongside scripted players."),
+            )
+            .arg(
                 Arg::new("script-for-player")
                     .long("script-for-player")
                     .value_names(["SIDE", "ROLE", "SCRIPT"])
