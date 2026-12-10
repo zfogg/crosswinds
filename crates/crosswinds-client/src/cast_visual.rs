@@ -150,13 +150,25 @@ fn spark_pose(index: u8, pose: f32, time: f32, aim: Vec3, side: Vec3) -> (Vec3, 
 #[derive(Component)]
 pub(crate) struct CastArrow;
 
+#[derive(Default, Resource)]
+pub(crate) struct ReticleShadow(bool);
+
+#[derive(Component)]
+pub(crate) struct ArrowSurface;
+
 pub(crate) fn spawn_arrow(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.35, 0.82, 1.0, 0.5),
+        base_color: Color::srgba(1.0, 0.82, 0.18, 0.9),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    let arrow_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.9),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
         ..default()
@@ -189,16 +201,64 @@ pub(crate) fn spawn_arrow(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, arrow_gradient([1.0, 0.82, 0.18]))
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_indices(Indices::U32(indices));
+    let arrow = meshes.add(mesh);
+    let orb = meshes.add(Sphere::new(0.27).mesh().ico(3).expect("valid sphere"));
+    let satellite = meshes.add(Sphere::new(0.11).mesh().ico(2).expect("valid sphere"));
+    let cone = meshes.add(Cone::new(0.17, 0.52));
+    let ring = meshes.add(Torus::new(0.34, 0.37));
+    use crate::cel_shading::CelShade;
     commands
         .spawn((CastArrow, Transform::default(), Visibility::Hidden))
-        .with_child((
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(material),
-            NotShadowCaster,
-        ));
+        .cel_shade()
+        .with_children(|parent| {
+            parent.spawn((
+                ArrowSurface,
+                Mesh3d(arrow),
+                MeshMaterial3d(arrow_material),
+                NotShadowCaster,
+            ));
+            for (shape, transform) in [
+                (orb, Transform::from_xyz(0.0, 0.78, -3.9)),
+                (satellite, Transform::from_xyz(0.0, 1.26, -3.9)),
+                (
+                    cone,
+                    Transform::from_xyz(0.0, 0.78, -4.28)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                ),
+                (
+                    ring,
+                    Transform::from_xyz(0.0, 0.78, -3.9).with_rotation(Quat::from_rotation_z(0.35)),
+                ),
+            ] {
+                parent.spawn((
+                    Mesh3d(shape),
+                    MeshMaterial3d(material.clone()),
+                    transform,
+                    NotShadowCaster,
+                ));
+            }
+        });
+}
+
+fn arrow_gradient(color: [f32; 3]) -> Vec<[f32; 4]> {
+    let along = [0.0_f32, 0.0, 0.64, 0.64, 1.0, 0.64, 0.64];
+    along
+        .into_iter()
+        .cycle()
+        .take(14)
+        .map(|t| {
+            [
+                1.0 + (color[0] - 1.0) * t,
+                1.0 + (color[1] - 1.0) * t,
+                1.0 + (color[2] - 1.0) * t,
+                1.0,
+            ]
+        })
+        .collect()
 }
 
 pub(crate) fn position_arrow(
@@ -208,21 +268,42 @@ pub(crate) fn position_arrow(
     screen: Res<State<crate::menu::Screen>>,
     settings: Res<crate::settings::ClientSettings>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    child_materials: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    child_materials: Query<(
+        &MeshMaterial3d<StandardMaterial>,
+        &Mesh3d,
+        Has<ArrowSurface>,
+    )>,
     seats: Option<Res<crate::script::ScriptSeats>>,
+    shadow: Res<ReticleShadow>,
     mut arrows: Query<(&mut Transform, &mut Visibility, &Children), With<CastArrow>>,
 ) {
     let Ok((mut transform, mut visibility, children)) = arrows.single_mut() else {
         return;
     };
-    if settings.is_changed() {
+    if settings.is_changed() || shadow.is_changed() {
         for child in children {
-            if let Ok(material) = child_materials.get(*child)
-                && let Some(mut material) = materials.get_mut(&material.0)
-            {
+            if let Ok((handle, mesh, arrow)) = child_materials.get(*child) {
                 let [red, green, blue] = settings.values().reticle_color;
-                material.base_color =
-                    Color::srgba(red, green, blue, settings.values().reticle_opacity);
+                let opacity = settings.values().reticle_opacity;
+                let opacity = if shadow.0 && opacity > 0.0 {
+                    opacity.max(0.92)
+                } else {
+                    opacity
+                };
+                if let Some(mut material) = materials.get_mut(&handle.0) {
+                    material.base_color = if arrow {
+                        Color::srgba(1.0, 1.0, 1.0, opacity)
+                    } else {
+                        Color::srgba(red, green, blue, opacity)
+                    };
+                }
+                if arrow && let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+                    mesh.insert_attribute(
+                        Mesh::ATTRIBUTE_COLOR,
+                        arrow_gradient([red, green, blue]),
+                    );
+                }
             }
         }
     }
@@ -259,6 +340,36 @@ pub(crate) fn position_arrow(
     transform.translation = ground + direction * 0.65 + Vec3::Y * 0.18;
     transform.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, direction);
     *visibility = Visibility::Visible;
+}
+
+pub(crate) fn update_reticle_shadow(
+    arrows: Query<(&Transform, &Visibility), With<CastArrow>>,
+    lights: Query<&GlobalTransform, With<DirectionalLight>>,
+    noncasters: Query<(), With<NotShadowCaster>>,
+    mut ray: bevy::picking::mesh_picking::ray_cast::MeshRayCast,
+    time: Res<Time>,
+    mut next_check: Local<f32>,
+    mut shadow: ResMut<ReticleShadow>,
+) {
+    use crate::shadow_query::ShadowQuery;
+    if time.elapsed_secs() < *next_check {
+        return;
+    }
+    *next_check = time.elapsed_secs() + 0.25;
+    let Ok((transform, visibility)) = arrows.single() else {
+        return;
+    };
+    if *visibility == Visibility::Hidden {
+        return;
+    }
+    let toward_light = lights.iter().next().map_or(Vec3::Y, |light| *light.back());
+    let point = transform.translation + transform.rotation * Vec3::new(0.0, 0.35, -3.9);
+    let blocked = ray.is_shadowed(point, toward_light, 35.0, &|entity| {
+        !noncasters.contains(entity)
+    });
+    if shadow.0 != blocked {
+        shadow.0 = blocked;
+    }
 }
 
 pub(crate) fn present(

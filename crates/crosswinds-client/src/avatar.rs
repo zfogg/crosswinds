@@ -89,6 +89,7 @@ pub(crate) fn sync_match_avatars(
         commands
             .spawn((
                 Avatar(id),
+                crate::cel_shading::CelShadeRoot,
                 actor,
                 MatchAvatar(hero.instance, hero.team),
                 WorldAssetRoot(scene),
@@ -143,6 +144,7 @@ fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Gam
         commands
             .spawn((
                 Avatar(hero.id),
+                crate::cel_shading::CelShadeRoot,
                 Actor::Player,
                 WorldAssetRoot(scene.clone()),
                 InitialScene::default(),
@@ -155,6 +157,7 @@ fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Gam
             commands
                 .spawn((
                     Avatar(hero.id),
+                    crate::cel_shading::CelShadeRoot,
                     Actor::Enemy,
                     WorldAssetRoot(scene),
                     InitialScene::default(),

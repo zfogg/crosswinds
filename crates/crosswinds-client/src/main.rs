@@ -19,6 +19,7 @@ mod campaign_identity;
 mod campaign_queue;
 mod capture_file;
 mod cast_visual;
+mod cel_shading;
 mod core_foliage;
 mod deaths;
 mod debrief;
@@ -49,6 +50,7 @@ mod screenshots;
 mod script;
 mod settings;
 mod settings_menu;
+mod shadow_query;
 mod shoreline;
 mod shoulder;
 mod sound;
@@ -221,6 +223,11 @@ fn run() -> Result<AppExit, clap::Error> {
         team_hud::TeamHud,
         practice::Practice,
     ))
+    .add_plugins(cel_shading::CelShading)
+    .add_plugins(bevy::feathers::FeathersPlugins)
+    .insert_resource(bevy::feathers::theme::UiTheme(
+        bevy::feathers::dark_theme::create_dark_theme(),
+    ))
     .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(ui::arena_hud::ArenaHud)
     .add_plugins(frame_pacing::FramePacing)
@@ -246,6 +253,7 @@ fn run() -> Result<AppExit, clap::Error> {
     .insert_resource(previous)
     .init_resource::<PlayerInput>()
     .init_resource::<shoulder::CameraShake>()
+    .init_resource::<cast_visual::ReticleShadow>()
     .insert_resource(look)
     .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))
     .add_systems(
@@ -279,6 +287,7 @@ fn run() -> Result<AppExit, clap::Error> {
             present_shockwaves,
             cast_visual::present.run_if(in_state(LiveMatch)),
             cast_visual::position_arrow,
+            cast_visual::update_reticle_shadow.after(cast_visual::position_arrow),
             cast_visual::present_glows,
             present_towers,
             avatar::animate_joints,
@@ -446,14 +455,23 @@ fn sample_input(
             pressed(Control::Back) - pressed(Control::Forward),
         );
     input.placement = None;
-    if look.orbiting() {
-        input.held_ground_slots = [false; 4];
-        return;
-    }
-    let mut casts = [None; 4];
     let hero = seats
         .as_ref()
         .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
+    if look.orbiting() {
+        // Keep the marker visible while a held key is inspected from orbit, but
+        // cancel if it is released there so a later click cannot cast it.
+        if let Some(index) = input.selected_cast {
+            if bindings.get(Control::Ability(index)).pressed(keys) {
+                input.placement = Some(hero.definition.abilities[index].id);
+            } else {
+                input.selected_cast = None;
+                input.held_ground_slots = [false; 4];
+            }
+        }
+        return;
+    }
+    let mut casts = [None; 4];
     let cancel = mouse.just_pressed(MouseButton::Right);
     let confirm = mouse.just_pressed(MouseButton::Left);
     if cancel {
@@ -1095,6 +1113,7 @@ fn spawn_towers(
         commands
             .spawn((
                 TowerVisual(index, layer),
+                cel_shading::CelShadeRoot,
                 ChildOf(parent),
                 Transform::from_translation(center),
                 Visibility::Inherited,
@@ -1658,6 +1677,65 @@ mod input_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn releasing_a_quick_cast_in_orbit_cancels_the_selection() {
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        let game = MatchState::new(HeroId::Sable);
+        let mut app = App::new();
+        app.insert_resource(look)
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<Time<Fixed>>()
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, sample_input);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Digit1);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.world_mut()
+            .resource_mut::<ShoulderLook>()
+            .set_test_orbit(true);
+        app.update();
+        assert!(app.world().resource::<PlayerInput>().placement.is_some());
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Digit1);
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PlayerInput>()
+                .selected_cast
+                .is_none()
+        );
+        app.world_mut()
+            .resource_mut::<ShoulderLook>()
+            .set_test_orbit(false);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert!(
+            !input
+                .pending
+                .iter()
+                .any(|command| matches!(command, MatchCommand::Cast { .. }))
+        );
+        assert!(
+            input
+                .pending
+                .iter()
+                .any(|command| matches!(command, MatchCommand::BasicAttack))
+        );
     }
 
     #[test]
