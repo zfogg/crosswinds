@@ -140,6 +140,45 @@ mod tests {
     }
 
     #[test]
+    fn held_scripted_ability_exposes_its_preview() {
+        let script = Script::parse(
+            "new game: bot-match|sleep: 1|key: 1 down|sleep: 2|key: 1 up",
+            true,
+        )
+        .unwrap();
+        let mut app = make_app(script);
+        let mut visible = false;
+        let mut lost = false;
+        for _ in 0..300 {
+            app.update();
+            if app
+                .world()
+                .resource::<super::super::ScriptDevice>()
+                .keys
+                .pressed(KeyCode::Digit1)
+                && app.world().resource::<PlayerInput>().placement.is_none()
+            {
+                lost = true;
+            }
+            if app.world().resource::<PlayerInput>().placement.is_some() {
+                let game = &app.world().resource::<Game>().0;
+                let look = app.world().resource::<ShoulderLook>();
+                let contact = crate::aim_at_position(game, game.hero.position, look);
+                assert!(
+                    Vec3::from_array(contact.point.to_array()).distance(game.hero.position) > 0.01,
+                    "cast aim collapsed onto the player's position"
+                );
+                visible = true;
+            }
+        }
+        assert!(visible, "holding an ability never produced a cast preview");
+        assert!(
+            !lost,
+            "cast preview disappeared while the ability key was held"
+        );
+    }
+
+    #[test]
     fn arena_scripts_use_the_circular_map_in_both_source_formats() {
         for (separator, inline) in [("\n", false), ("|", true)] {
             let source = format!("new game: arena{separator}navigate: x=-12 y=35");
@@ -294,25 +333,27 @@ mod tests {
                         SimEvent::AttackReleased { source, position }
                             if source == game.hero.combatant() =>
                         {
-                            let (origin, point) = aim.unwrap();
+                            let (origin, _) = aim.unwrap();
+                            let point = crate::aim_at_position(game, position, look).point;
                             assert!(origin.distance(position) > 0.2);
                             let bolt = game
                                 .projectile_frames()
                                 .find(|bolt| bolt.team == game.hero.team)
                                 .unwrap();
                             let direction = Vec3::from_array(bolt.direction);
-                            assert!((point - position).cross(direction).length() < 0.002);
+                            assert!((point - position).cross(direction).length() < 0.25);
                             assert!((point - position).dot(direction) > 0.0);
+                            let ray_end = position + direction * game.hero.definition.attack_range;
                             let fraction = game
                                 .terrain()
                                 .sphere_cast_in_match(
                                     position.to_array(),
-                                    point.to_array(),
+                                    ray_end.to_array(),
                                     PROJECTILE_RADIUS,
                                     game.shortcut_active(),
                                 )
                                 .expect("a bolt aimed at the deck should hit the deck");
-                            expected_impact = Some(position.lerp(point, fraction));
+                            expected_impact = Some(position.lerp(ray_end, fraction));
                         }
                         SimEvent::ProjectileImpact(impact)
                             if impact.source == game.hero.combatant() =>

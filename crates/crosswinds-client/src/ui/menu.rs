@@ -55,7 +55,8 @@ pub(crate) enum SettingsTab {
     #[default]
     Display,
     Controls,
-    AimAudio,
+    Aim,
+    Audio,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -817,32 +818,41 @@ mod tests {
 
     #[test]
     fn match_keeps_running_with_gameplay_input_disabled_in_menus() {
+        use bevy::asset::AssetApp;
+
         #[derive(Default, Resource)]
         struct MatchEntries(usize);
 
         let mut app = App::new();
         let initial = MatchState::new(HeroId::Sable);
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_millis(17),
-            ))
-            .init_resource::<crate::settings::ClientSettings>()
-            .insert_resource(positions(&initial))
-            .insert_resource(Game(initial))
-            .init_resource::<ShoulderLook>()
-            .init_resource::<PlayerInput>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<MatchEntries>()
-            .add_plugins((MatchMenu, crate::settings_menu::SettingsMenu))
-            .add_systems(OnEnter(LiveMatch), |mut entries: ResMut<MatchEntries>| {
-                entries.0 += 1
-            })
-            .add_systems(
-                PreUpdate,
-                crate::sample_input.run_if(in_state(Screen::Playing)),
-            )
-            .add_systems(FixedUpdate, crate::tick.run_if(in_state(LiveMatch)));
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Font>()
+        .init_asset::<Image>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(17),
+        ))
+        .init_resource::<crate::settings::ClientSettings>()
+        .insert_resource(positions(&initial))
+        .insert_resource(Game(initial))
+        .init_resource::<ShoulderLook>()
+        .init_resource::<PlayerInput>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<MatchEntries>()
+        .add_plugins((MatchMenu, crate::settings_menu::SettingsMenu))
+        .add_systems(OnEnter(LiveMatch), |mut entries: ResMut<MatchEntries>| {
+            entries.0 += 1
+        })
+        .add_systems(
+            PreUpdate,
+            crate::sample_input.run_if(in_state(Screen::Playing)),
+        )
+        .add_systems(FixedUpdate, crate::tick.run_if(in_state(LiveMatch)));
         app.world_mut()
             .resource_mut::<NextState<Screen>>()
             .set(Screen::Title);

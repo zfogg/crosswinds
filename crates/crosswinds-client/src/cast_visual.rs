@@ -1,4 +1,9 @@
-use bevy::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
 use crosswinds_sim::{
     AbilityId, BasicWindupView, CastView, HeroId, MatchState, PROJECTILE_RADIUS, PlacementPreview,
     Terrain,
@@ -8,12 +13,403 @@ use crate::{
     Game, PlayerInput, PreviousPositions, ShoulderLook, aim_at_position, render_hero_position,
 };
 
+#[derive(Component)]
+pub(crate) struct CastGlow(u8);
+
+#[derive(Component)]
+pub(crate) struct CastSpark(u8);
+
+const SPARKS_PER_HERO: u8 = 8;
+
+#[derive(Resource)]
+pub(crate) struct CastGlowMaterials([Handle<StandardMaterial>; 3]);
+
+pub(crate) fn spawn_glows(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let colors = [
+        (
+            Color::srgba(1.0, 0.50, 0.18, 0.35),
+            LinearRgba::rgb(3.0, 0.8, 0.15),
+        ),
+        (
+            Color::srgba(0.45, 1.0, 0.58, 0.35),
+            LinearRgba::rgb(0.7, 2.4, 0.8),
+        ),
+        (
+            Color::srgba(0.72, 0.52, 1.0, 0.35),
+            LinearRgba::rgb(1.2, 0.65, 3.0),
+        ),
+    ];
+    let glow = colors.map(|(base_color, emissive)| {
+        materials.add(StandardMaterial {
+            base_color,
+            emissive,
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            ..default()
+        })
+    });
+    let mesh = meshes.add(Sphere::new(1.0));
+    for seat in 0..10 {
+        commands.spawn((
+            CastGlow(seat),
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(glow[0].clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            NotShadowCaster,
+        ));
+        for spark in 0..SPARKS_PER_HERO {
+            commands.spawn((
+                CastGlow(seat),
+                CastSpark(spark),
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(glow[0].clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
+    }
+    commands.insert_resource(CastGlowMaterials(glow));
+}
+
+pub(crate) fn present_glows(
+    game: Res<Game>,
+    screen: Res<State<crate::menu::Screen>>,
+    fixed: Res<Time<Fixed>>,
+    materials: Res<CastGlowMaterials>,
+    mut glows: Query<(
+        &CastGlow,
+        Option<&CastSpark>,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    let before_tick = fixed
+        .timestep()
+        .saturating_sub(fixed.overstep())
+        .as_secs_f32();
+    for (seat, spark, mut transform, mut visibility, mut material) in &mut glows {
+        let Some(hero) = game.0.hero_instance(crosswinds_sim::HeroInstanceId(seat.0)) else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        let Some(cast) = game
+            .0
+            .cast_view_for(hero.instance, before_tick)
+            .filter(|cast| cast.windup)
+        else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        if !screen.get().match_is_live() {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
+        let tint = match hero.definition.id {
+            HeroId::Brann => 0,
+            HeroId::Sable => 1,
+            HeroId::Ione => 2,
+        };
+        if material.0 != materials.0[tint] {
+            material.0 = materials.0[tint].clone();
+        }
+        let aim = Vec3::from_array(cast.direction.to_array()).normalize_or_zero();
+        let position = render_hero_position(hero, fixed.overstep_fraction());
+        let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+        let side = Vec3::Y.cross(aim).normalize_or_zero();
+        if let Some(spark) = spark {
+            let (offset, size) = spark_pose(spark.0, cast.pose, game.0.time, aim, side);
+            transform.translation = position + offset;
+            transform.scale = Vec3::splat(size);
+        } else {
+            transform.translation = position + Vec3::Y * 0.48 + aim * 0.28 + side * 0.72;
+            transform.scale = Vec3::splat(0.18 + 0.42 * ease);
+        }
+        *visibility = Visibility::Visible;
+    }
+}
+
+// Sparks spiral toward the casting hand as the wind-up reaches its release.
+// Their paths are derived from match time, so observers see the same motion.
+fn spark_pose(index: u8, pose: f32, time: f32, aim: Vec3, side: Vec3) -> (Vec3, f32) {
+    let ease = pose.clamp(0.0, 1.0).powi(2) * (3.0 - 2.0 * pose.clamp(0.0, 1.0));
+    let angle = index as f32 * std::f32::consts::TAU / f32::from(SPARKS_PER_HERO) + time * 3.0;
+    let radius = 1.15 - 0.60 * ease;
+    let offset = side * (0.48 + angle.cos() * radius)
+        + aim * (0.28 + angle.sin() * radius * 0.55)
+        + Vec3::Y * (0.40 + 0.35 * (angle * 1.5).sin() + 0.35 * ease);
+    (offset, 0.055 + 0.045 * ease)
+}
+
+#[derive(Component)]
+pub(crate) struct CastArrow;
+
+#[derive(Default, Resource)]
+pub(crate) struct ReticleShadow(bool);
+
+#[derive(Component)]
+pub(crate) struct ArrowSurface;
+
+pub(crate) fn spawn_arrow(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    textures: Res<crate::art_textures::PropTextures>,
+) {
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 0.82, 0.18, 0.7),
+        base_color_texture: Some(textures.brass.clone()),
+        metallic: 0.22,
+        perceptual_roughness: 0.42,
+        reflectance: 0.55,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    let arrow_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.7),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    let outline_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.012, 0.014, 0.022, 0.105),
+        unlit: true,
+        cull_mode: Some(bevy::render::render_resource::Face::Front),
+        alpha_mode: AlphaMode::Blend,
+        ..default()
+    });
+    // A shallow extruded arrow remains readable from the shoulder camera.
+    let outline = [
+        [-0.18, 0.0, -0.38],
+        [0.18, 0.0, -0.38],
+        [0.18, 0.0, -4.4],
+        [0.64, 0.0, -4.4],
+        [0.0, 0.0, -6.7],
+        [-0.64, 0.0, -4.4],
+        [-0.18, 0.0, -4.4],
+    ];
+    let mut vertices = Vec::new();
+    let mut normals = Vec::new();
+    let mut indices = Vec::new();
+    for height in [0.0, 0.06] {
+        for point in outline {
+            vertices.push([point[0], height, point[2]]);
+            normals.push([0.0, 1.0, 0.0]);
+        }
+    }
+    indices.extend([7, 8, 9, 7, 9, 13, 13, 9, 10, 13, 10, 12, 12, 10, 11]);
+    for index in 0..7_u32 {
+        let next = (index + 1) % 7;
+        indices.extend([index, next, next + 7, index, next + 7, index + 7]);
+    }
+    let mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, arrow_gradient([1.0, 0.82, 0.18]))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices));
+    let arrow = meshes.add(mesh);
+    // The cone and shaft share an axis, with the tip pointing down the aim ray.
+    let nose = meshes.add(Cone::new(0.23, 1.35));
+    let shaft = meshes.add(Cylinder::new(0.10, 1.45));
+    use crate::cel_shading::CelShade;
+    commands
+        .spawn((
+            CastArrow,
+            Transform::default(),
+            Visibility::Hidden,
+            crate::cel_shading::CelShadeInk(outline_material),
+        ))
+        .cel_shade()
+        .with_children(|parent| {
+            parent.spawn((
+                ArrowSurface,
+                Mesh3d(arrow),
+                MeshMaterial3d(arrow_material),
+                NotShadowCaster,
+            ));
+            for (shape, transform) in [
+                (
+                    nose,
+                    Transform::from_xyz(0.0, 0.72, -4.0)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                ),
+                (
+                    shaft,
+                    Transform::from_xyz(0.0, 0.72, -2.60)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+                ),
+            ] {
+                parent.spawn((Mesh3d(shape), MeshMaterial3d(material.clone()), transform));
+            }
+        });
+}
+
+fn arrow_gradient(color: [f32; 3]) -> Vec<[f32; 4]> {
+    let along = [0.0_f32, 0.0, 0.64, 0.64, 1.0, 0.64, 0.64];
+    along
+        .into_iter()
+        .cycle()
+        .take(14)
+        .map(|t| {
+            [
+                1.0 + (color[0] - 1.0) * t,
+                1.0 + (color[1] - 1.0) * t,
+                1.0 + (color[2] - 1.0) * t,
+                1.0,
+            ]
+        })
+        .collect()
+}
+
+pub(crate) fn position_arrow(
+    game: Res<Game>,
+    input: Res<PlayerInput>,
+    look: Res<ShoulderLook>,
+    screen: Res<State<crate::menu::Screen>>,
+    settings: Res<crate::settings::ClientSettings>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    child_materials: Query<(
+        &MeshMaterial3d<StandardMaterial>,
+        &Mesh3d,
+        Has<ArrowSurface>,
+    )>,
+    seats: Option<Res<crate::script::ScriptSeats>>,
+    shadow: Res<ReticleShadow>,
+    mut arrows: Query<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &Children,
+            &crate::cel_shading::CelShadeInk,
+        ),
+        With<CastArrow>,
+    >,
+) {
+    let Ok((mut transform, mut visibility, children, ink)) = arrows.single_mut() else {
+        return;
+    };
+    if settings.is_changed() || shadow.is_changed() {
+        if let Some(mut material) = materials.get_mut(&ink.0) {
+            material.base_color = Color::srgba(
+                0.012,
+                0.014,
+                0.022,
+                settings.values().reticle_opacity * 0.15,
+            );
+        }
+        for child in children {
+            if let Ok((handle, mesh, arrow)) = child_materials.get(*child) {
+                let [red, green, blue] = settings.values().reticle_color;
+                let opacity = settings.values().reticle_opacity;
+                if let Some(mut material) = materials.get_mut(&handle.0) {
+                    material.base_color = if arrow {
+                        Color::srgba(1.0, 1.0, 1.0, opacity)
+                    } else {
+                        Color::srgba(red, green, blue, opacity)
+                    };
+                }
+                if arrow && let Some(mut mesh) = meshes.get_mut(&mesh.0) {
+                    mesh.insert_attribute(
+                        Mesh::ATTRIBUTE_COLOR,
+                        arrow_gradient([red, green, blue]),
+                    );
+                }
+            }
+        }
+    }
+    let hero = seats
+        .as_ref()
+        .map_or(&game.0.hero, |seats| seats.viewed(&game.0));
+    let controlled = seats
+        .as_ref()
+        .is_none_or(|seats| seats.controlled(&game.0).instance == hero.instance);
+    if *screen.get() != crate::menu::Screen::Playing
+        || input.placement.is_none()
+        || !look.captured
+        || !controlled
+        || settings.values().reticle_style != crate::settings::ReticleStyle::ThreeDimensional
+    {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+    let position = Vec3::from_array(hero.position.to_array());
+    let target = aim_at_position(&game.0, position, &look).point;
+    let direction = (Vec3::from_array(target.to_array()) - position)
+        .with_y(0.0)
+        .normalize_or_zero();
+    if direction == Vec3::ZERO {
+        *visibility = Visibility::Hidden;
+        return;
+    }
+    let ground = game
+        .0
+        .terrain()
+        .ground_point(position.to_array().into(), game.0.shortcut_active())
+        .map(|point| Vec3::from_array(point.to_array()))
+        .unwrap_or(position - Vec3::Y);
+    transform.translation = ground + direction * 0.65 + Vec3::Y * 0.18;
+    transform.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, direction);
+    *visibility = Visibility::Visible;
+}
+
+pub(crate) fn update_reticle_shadow(
+    arrows: Query<(Entity, &Transform, &Visibility), With<CastArrow>>,
+    parents: Query<&ChildOf>,
+    lights: Query<&GlobalTransform, With<DirectionalLight>>,
+    noncasters: Query<(), With<NotShadowCaster>>,
+    mut ray: bevy::picking::mesh_picking::ray_cast::MeshRayCast,
+    time: Res<Time>,
+    mut next_check: Local<f32>,
+    mut shadow: ResMut<ReticleShadow>,
+) {
+    use crate::shadow_query::ShadowQuery;
+    if time.elapsed_secs() < *next_check {
+        return;
+    }
+    *next_check = time.elapsed_secs() + 0.25;
+    let Ok((arrow, transform, visibility)) = arrows.single() else {
+        return;
+    };
+    if *visibility == Visibility::Hidden {
+        return;
+    }
+    let toward_light = lights.iter().next().map_or(Vec3::Y, |light| *light.back());
+    let point = transform.translation + transform.rotation * Vec3::new(0.0, 0.35, -3.9);
+    let blocked = ray.is_shadowed(point, toward_light, 35.0, &|entity| {
+        if noncasters.contains(entity) {
+            return false;
+        }
+        let mut current = Some(entity);
+        while let Some(id) = current {
+            if id == arrow {
+                return false;
+            }
+            current = parents.get(id).ok().map(ChildOf::parent);
+        }
+        true
+    });
+    if shadow.0 != blocked {
+        shadow.0 = blocked;
+    }
+}
+
 pub(crate) fn present(
     game: Res<Game>,
     input: Res<PlayerInput>,
     look: Res<ShoulderLook>,
     previous: Res<PreviousPositions>,
     fixed: Res<Time<Fixed>>,
+    settings: Res<crate::settings::ClientSettings>,
     mut gizmos: Gizmos,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
@@ -41,6 +437,56 @@ pub(crate) fn present(
     } else {
         render_hero_position(hero, alpha)
     };
+    for other in game
+        .heroes()
+        .filter(|other| other.instance != hero.instance)
+    {
+        if let Some(cast) = game
+            .cast_view_for(other.instance, before_tick)
+            .filter(|cast| cast.windup)
+        {
+            let origin = render_hero_position(other, alpha);
+            draw_charge(
+                &mut gizmos,
+                game.terrain(),
+                origin,
+                other.definition.id,
+                cast,
+                bridge,
+            );
+        }
+    }
+    if input.placement.is_some()
+        && look.captured
+        && settings.values().reticle_style == crate::settings::ReticleStyle::FloorLine
+        && seats
+            .as_ref()
+            .is_none_or(|seats| seats.controlled(game).instance == hero.instance)
+    {
+        let target = Vec3::from_array(aim_at_position(game, position, &look).point.to_array());
+        let offset = (target - position).with_y(0.0).clamp_length_max(16.5);
+        let direction = offset.normalize_or_zero();
+        let ground = |point: Vec3| {
+            game.terrain()
+                .ground_point(point.to_array().into(), bridge)
+                .map(|point| Vec3::from_array(point.to_array()) + Vec3::Y * 0.18)
+        };
+        let [r, g, b] = settings.values().reticle_color;
+        let color = Color::srgba(r, g, b, settings.values().reticle_opacity);
+        let mut previous = ground(position);
+        for step in 1..=32 {
+            let next = ground(position + offset * (step as f32 / 32.0));
+            if let (Some(from), Some(to)) = (previous, next) {
+                gizmos.line(from, to, color);
+            }
+            previous = next;
+        }
+        if let Some(end) = previous {
+            let side = Vec3::Y.cross(direction);
+            gizmos.line(end, end - direction * 0.7 + side * 0.4, color);
+            gizmos.line(end, end - direction * 0.7 - side * 0.4, color);
+        }
+    }
     if let Some(cast) = game
         .cast_view_for(hero.instance, before_tick)
         .filter(|cast| cast.windup)
@@ -190,6 +636,24 @@ fn draw_charge(
         HeroId::Ione => [0.77, 0.55, 1.0],
     };
     let color = Color::srgba(red, green, blue, 0.42 + 0.58 * cast.pose);
+    let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+    let center = hero + Vec3::Y * (0.1 + 0.45 * ease);
+    let vertical = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for ring in 0..2 {
+        let height = ring as f32 * 0.22;
+        gizmos.circle(
+            Isometry3d::new(center + Vec3::Y * height, vertical),
+            0.4 + 0.25 * ease + ring as f32 * 0.12,
+            color.with_alpha(0.28 + 0.25 * ease),
+        );
+    }
+    for spark in 0..6 {
+        let angle = spark as f32 * std::f32::consts::TAU / 6.0 + cast.pose * 2.4;
+        let radial = Vec3::new(angle.cos(), 0.0, angle.sin());
+        let from = center + radial * (0.9 - 0.4 * ease);
+        let to = center + radial * (0.7 - 0.35 * ease) + Vec3::Y * 0.18;
+        gizmos.line(from, to, color);
+    }
     match cast.ability {
         AbilityId::BrannGuardStance | AbilityId::IoneShield => {
             let horizontal = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
@@ -247,5 +711,24 @@ pub(crate) fn ground_ring(
             gizmos.line(start, end, color);
         }
         last = hit;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cast_sparks_converge_and_remain_deterministic() {
+        let (early, early_size) = spark_pose(0, 0.0, 0.0, Vec3::Z, Vec3::X);
+        let (late, late_size) = spark_pose(0, 1.0, 0.0, Vec3::Z, Vec3::X);
+        assert!(early.x > late.x);
+        assert!(late_size > early_size);
+        assert_eq!(spark_pose(0, 1.0, 0.0, Vec3::Z, Vec3::X), (late, late_size));
+        assert_ne!(spark_pose(0, 1.0, 0.2, Vec3::Z, Vec3::X).0, late);
+        for index in 0..SPARKS_PER_HERO {
+            let (position, size) = spark_pose(index, 0.5, 10.0, Vec3::Z, Vec3::X);
+            assert!(position.is_finite() && size.is_finite() && size > 0.0);
+        }
     }
 }

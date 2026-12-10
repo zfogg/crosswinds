@@ -282,6 +282,30 @@ impl Playback {
             return;
         };
         let mut hero = hero_view(local);
+        // The local player uses the newest snapshot for responsiveness. Project its
+        // presentation pose a short distance between snapshots without predicting hits.
+        if let Some(previous) = self.snapshots.iter().rev().nth(1)
+            && previous.simulation_rate == newest.simulation_rate
+            && let Some(older) = previous
+                .heroes
+                .iter()
+                .find(|hero| hero.player == self.player)
+            && older.alive
+            && local.alive
+        {
+            let spacing = (newest.tick - previous.tick) as f64;
+            let ahead = (self.estimated_server_tick(now) - newest.tick as f64).clamp(0.0, 3.0);
+            let fraction = (ahead / spacing) as f32;
+            hero.attack_pose = (local.attack_pose
+                + (local.attack_pose - older.attack_pose) * fraction)
+                .clamp(0.0, 1.0);
+            if let (Some(cast), Some(old_cast)) = (&mut hero.cast, hero_view(older).cast)
+                && cast.ability == old_cast.ability
+                && cast.windup == old_cast.windup
+            {
+                cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
+            }
+        }
         if hero.health > 0.0 {
             let map = game.terrain();
             let blockers = newest
@@ -377,6 +401,23 @@ impl Playback {
                             .lerp(Vec3::from_array(next.facing), blend)
                             .normalize_or(Vec3::NEG_Z),
                     );
+                    view.attack_pose += (next.attack_pose - view.attack_pose) * blend;
+                    if let (Some(cast), Some(next_cast)) = (&mut view.cast, hero_view(next).cast)
+                        && cast.ability == next_cast.ability
+                        && cast.windup == next_cast.windup
+                    {
+                        cast.pose += (next_cast.pose - cast.pose) * blend;
+                        cast.direction = cast
+                            .direction
+                            .lerp(next_cast.direction, blend)
+                            .normalize_or(cast.direction);
+                        if let (Some(ground), Some(next_ground)) =
+                            (&mut cast.ground, next_cast.ground)
+                        {
+                            ground.center = ground.center.lerp(next_ground.center, blend);
+                            ground.radius += (next_ground.radius - ground.radius) * blend;
+                        }
+                    }
                 }
                 view
             });
@@ -559,6 +600,7 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         skill_points: frame.skill_points,
         respawn_seconds: frame.respawn_seconds,
         attack_cooldown: frame.attack_cooldown,
+        attack_pose: frame.attack_pose,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -669,6 +711,27 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 outcome,
             }))
         }
+        GameplayEvent::AbilityStarted { player, slot }
+        | GameplayEvent::AbilityReleased { player, slot } => {
+            let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
+            let pick: crosswinds_sim::HeroId = hero.pick.into();
+            let definition = crosswinds_sim::HeroDefinition::roster()
+                .iter()
+                .find(|definition| definition.id == pick)?;
+            let ability = definition.abilities.get(slot.index())?.id;
+            Some(if matches!(event, GameplayEvent::AbilityStarted { .. }) {
+                SimEvent::CastStarted {
+                    caster: player.into(),
+                    ability,
+                }
+            } else {
+                SimEvent::CastEnded {
+                    caster: player.into(),
+                    ability,
+                    released: true,
+                }
+            })
+        }
         GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
         GameplayEvent::Bridge { open: false } => Some(SimEvent::AnchorClosed),
         GameplayEvent::MinionStrike {
@@ -753,6 +816,125 @@ mod tests {
     use crosswinds_sim::Terrain;
 
     use super::*;
+
+    #[test]
+    fn replicated_release_uses_the_casters_ability_slot() {
+        let snapshot = world(120);
+        let hero = &snapshot.heroes[0];
+        let event = GameplayEvent::AbilityReleased {
+            player: hero.player,
+            slot: AbilitySlot::First,
+        };
+        let pick: HeroId = hero.pick.into();
+        let expected = crosswinds_sim::HeroDefinition::roster()
+            .iter()
+            .find(|definition| definition.id == pick)
+            .unwrap()
+            .abilities[0]
+            .id;
+        assert!(matches!(convert_event(&event, &snapshot),
+            Some(SimEvent::CastEnded { caster, ability: actual, released: true }) if actual == expected && caster == hero.player.into()));
+        let start = GameplayEvent::AbilityStarted {
+            player: hero.player,
+            slot: AbilitySlot::First,
+        };
+        assert!(matches!(convert_event(&start, &snapshot),
+            Some(SimEvent::CastStarted { caster, ability: actual }) if actual == expected && caster == hero.player.into()));
+    }
+
+    #[test]
+    fn replicated_release_is_presented_once_at_its_server_tick() {
+        let mut playback = Playback::new(world(120), PlayerId(0), 0.0);
+        let mut snapshot = world(126);
+        snapshot.events.push(MatchEvent {
+            tick: 124,
+            ordinal: 0,
+            effect: GameplayEvent::AbilityReleased {
+                player: PlayerId(5),
+                slot: AbilitySlot::First,
+            },
+        });
+        assert!(playback.push(snapshot.clone(), 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.0);
+        assert!(game.events.is_empty());
+        let release_time = 5.0 / f64::from(MATCH_TICK_HZ);
+        playback.present(&mut game, release_time);
+        assert!(matches!(
+            game.events.as_slice(),
+            [SimEvent::CastEnded { released: true, .. }]
+        ));
+        snapshot.tick = 129;
+        assert!(playback.push(snapshot, release_time));
+        playback.present(&mut game, release_time);
+        assert!(game.events.is_empty(), "repeated event played twice");
+    }
+
+    #[test]
+    fn remote_cast_pose_and_aim_blend_between_authoritative_snapshots() {
+        use crosswinds_protocol::CastFrame;
+        use crosswinds_sim::Player;
+
+        let mut first = world(123);
+        first.heroes[1].attack_pose = 0.2;
+        first.heroes[1].cast = Some(CastFrame {
+            slot: AbilitySlot::First,
+            direction: [1.0, 0.0, 0.0],
+            pose: 0.2,
+            windup: true,
+            ground: None,
+        });
+        let mut second = first.clone();
+        second.tick = 129;
+        second.time = 129.0 * MATCH_TICK_SECONDS;
+        second.heroes[1].attack_pose = 0.8;
+        let cast = second.heroes[1].cast.as_mut().unwrap();
+        cast.pose = 0.8;
+        cast.direction = [0.0, 0.0, 1.0];
+        let mut playback = Playback::new(first, PlayerId(0), 0.0);
+        assert!(playback.push(second, 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 4.0 / f64::from(MATCH_TICK_HZ));
+        let cast = game.cast_view_for(PlayerId(5).into(), 0.0).unwrap();
+        assert!((cast.pose - 0.5).abs() < 0.001);
+        assert!((cast.direction.x - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        assert!((cast.direction.z - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        assert!(
+            (game
+                .hero_instance(PlayerId(5).into())
+                .unwrap()
+                .attack_pose(0.0)
+                - 0.5)
+                .abs()
+                < 0.001
+        );
+    }
+
+    #[test]
+    fn local_cast_and_attack_poses_advance_between_snapshots() {
+        use crosswinds_protocol::CastFrame;
+        use crosswinds_sim::Player;
+
+        let mut first = world(123);
+        first.heroes[0].attack_pose = 0.2;
+        first.heroes[0].cast = Some(CastFrame {
+            slot: AbilitySlot::First,
+            direction: [1.0, 0.0, 0.0],
+            pose: 0.3,
+            windup: true,
+            ground: None,
+        });
+        let mut second = first.clone();
+        second.tick = 126;
+        second.heroes[0].attack_pose = 0.4;
+        second.heroes[0].cast.as_mut().unwrap().pose = 0.6;
+        let mut playback = Playback::new(first, PlayerId(0), 0.0);
+        assert!(playback.push(second, 0.0));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 1.5 / f64::from(MATCH_TICK_HZ));
+        assert!((game.cast_view(0.0).unwrap().pose - 0.75).abs() < 0.001);
+        assert!((game.hero.attack_pose(0.0) - 0.5).abs() < 0.001);
+    }
 
     #[test]
     fn arena_reconnect_presents_live_objectives_and_finishes_on_tickets() {

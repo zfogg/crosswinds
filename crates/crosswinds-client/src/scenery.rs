@@ -166,6 +166,7 @@ fn spawn_arena_cover(
         commands
             .spawn((
                 Name::new("Bellring rising cover"),
+                crate::cel_shading::CelShadeRoot,
                 MapLayer::Arena,
                 ArenaCoverModel { index, height },
                 Visibility::Hidden,
@@ -381,6 +382,7 @@ pub(crate) fn build_cores(
         }
         let mut core = commands.spawn((
             ChildOf(parent),
+            crate::cel_shading::CelShadeRoot,
             Name::new(if layer == MapLayer::Arena {
                 "Bellring base monument"
             } else {

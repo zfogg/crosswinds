@@ -35,8 +35,10 @@ use crosswinds_sim::script::{
 pub(crate) const FILE_EXTENSION: &str = "crosswinds-script";
 
 pub(crate) mod batch;
+#[path = "ui/script_console.rs"]
 pub(crate) mod console;
 #[cfg(debug_assertions)]
+#[path = "ui/script_dashboard.rs"]
 pub(crate) mod dashboard;
 mod scenario;
 mod seats;

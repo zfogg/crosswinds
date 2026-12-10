@@ -25,19 +25,70 @@ impl Plugin for LoadGaleReach {
     fn build(&self, app: &mut App) {
         let warmup = Warmup::default();
         let match_frames = MatchFrames::default();
+        let startup_frame = StartupFrame::default();
         app.insert_resource(warmup.clone())
             .insert_resource(match_frames.clone())
+            .insert_resource(startup_frame.clone())
+            .add_systems(Update, reveal_startup_window)
             .add_systems(OnEnter(LiveMatch), begin_match_warmup)
             .add_systems(Update, finish_loading.run_if(in_state(Screen::Loading)));
         app.sub_app_mut(RenderApp)
             .insert_resource(warmup)
             .insert_resource(match_frames)
+            .insert_resource(startup_frame)
             .init_resource::<ExtractedMatch>()
             .add_systems(ExtractSchedule, extract_match_warmup)
             .add_systems(
                 Render,
-                (finish_warmup, finish_match_warmup).after(RenderSystems::Render),
+                (finish_warmup, finish_match_warmup, finish_startup_frame)
+                    .after(RenderSystems::Render),
             );
+    }
+}
+
+#[derive(Resource, Clone, Default)]
+struct StartupFrame(Arc<StartupFrameProgress>);
+
+#[derive(Default)]
+struct StartupFrameProgress {
+    submitted: AtomicBool,
+    finished: AtomicBool,
+}
+
+fn finish_startup_frame(
+    startup: Res<StartupFrame>,
+    queue: Res<RenderQueue>,
+    views: Query<(&ExtractedCamera, &ViewTarget)>,
+) {
+    if startup.0.submitted.load(Ordering::Acquire) {
+        return;
+    }
+    if views.iter().any(|(camera, target)| {
+        matches!(camera.target, Some(NormalizedRenderTarget::Window(_))) && target.needs_present()
+    }) {
+        startup.0.submitted.store(true, Ordering::Release);
+        let progress = startup.0.clone();
+        queue.on_submitted_work_done(move || progress.finished.store(true, Ordering::Release));
+    }
+}
+
+fn reveal_startup_window(
+    startup: Res<StartupFrame>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if startup.0.finished.load(Ordering::Acquire) {
+        for mut window in &mut windows {
+            if !window.visible {
+                window.visible = true;
+                let span = gotel::process::Span::at(
+                    "window.presented",
+                    gotel::opentelemetry::trace::SpanKind::Internal,
+                    &gotel::opentelemetry::Context::current(),
+                    std::time::SystemTime::now(),
+                );
+                span.finish("ready", None);
+            }
+        }
     }
 }
 
@@ -217,6 +268,32 @@ mod tests {
     use bevy::{asset::AssetPlugin, state::app::StatesPlugin};
 
     use super::*;
+
+    #[test]
+    fn startup_window_stays_hidden_until_a_render_submission_completes() {
+        let mut app = App::new();
+        let startup = StartupFrame::default();
+        app.insert_resource(startup.clone())
+            .add_systems(Update, reveal_startup_window);
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    visible: false,
+                    ..default()
+                },
+                bevy::window::PrimaryWindow,
+            ))
+            .id();
+        app.update();
+        assert!(!app.world().get::<Window>(window).unwrap().visible);
+        startup.0.submitted.store(true, Ordering::Release);
+        app.update();
+        assert!(!app.world().get::<Window>(window).unwrap().visible);
+        startup.0.finished.store(true, Ordering::Release);
+        app.update();
+        assert!(app.world().get::<Window>(window).unwrap().visible);
+    }
 
     #[test]
     fn match_waits_for_three_complete_frames_and_gpu_completion() {

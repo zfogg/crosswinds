@@ -22,6 +22,21 @@ pub(crate) enum DisplayMode {
     Fullscreen,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum CastMode {
+    Regular,
+    #[default]
+    Quick,
+    Instant,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum ReticleStyle {
+    #[default]
+    ThreeDimensional,
+    FloorLine,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct PlayerSettings {
@@ -32,6 +47,10 @@ pub(crate) struct PlayerSettings {
     pub(crate) ability_keys: [String; 4],
     pub(crate) rank_keys: [String; 4],
     pub(crate) basic_attack: String,
+    pub(crate) cast_mode: CastMode,
+    pub(crate) reticle_style: ReticleStyle,
+    pub(crate) reticle_color: [f32; 3],
+    pub(crate) reticle_opacity: f32,
     pub(crate) mouse_sensitivity: f32,
     pub(crate) invert_y: bool,
     pub(crate) camera_shake: bool,
@@ -40,6 +59,13 @@ pub(crate) struct PlayerSettings {
     pub(crate) minimap_opacity: f32,
     pub(crate) reduced_motion: bool,
     pub(crate) master_volume: f32,
+    pub(crate) master_muted: bool,
+    pub(crate) music_volume: f32,
+    pub(crate) effects_volume: f32,
+    pub(crate) voice_volume: f32,
+    pub(crate) music_muted: bool,
+    pub(crate) effects_muted: bool,
+    pub(crate) voice_muted: bool,
     pub(crate) window_width: u32,
     pub(crate) window_height: u32,
     pub(crate) window_mode: DisplayMode,
@@ -62,6 +88,10 @@ impl Default for PlayerSettings {
             ability_keys: ["1".into(), "2".into(), "3".into(), "4".into()],
             rank_keys: ["F1", "F2", "F3", "F4"].map(str::to_owned),
             basic_attack: "Space".into(),
+            cast_mode: CastMode::Quick,
+            reticle_style: ReticleStyle::ThreeDimensional,
+            reticle_color: [1.0, 0.82, 0.18],
+            reticle_opacity: 0.7,
             mouse_sensitivity: 1.0,
             invert_y: false,
             camera_shake: true,
@@ -70,6 +100,13 @@ impl Default for PlayerSettings {
             minimap_opacity: 1.0,
             reduced_motion: false,
             master_volume: 0.8,
+            master_muted: false,
+            music_volume: 1.0,
+            effects_volume: 1.0,
+            voice_volume: 1.0,
+            music_muted: false,
+            effects_muted: false,
+            voice_muted: false,
             window_width: 1280,
             window_height: 720,
             window_mode: DisplayMode::Windowed,
@@ -128,6 +165,9 @@ impl ClientSettings {
     }
 
     pub(crate) fn master_volume(&self) -> f32 {
+        if self.values.master_muted {
+            return 0.0;
+        }
         if self.values.master_volume.is_finite() {
             self.values.master_volume.clamp(0.0, 1.0)
         } else {
@@ -199,6 +239,7 @@ impl ClientSettings {
     pub(crate) fn window(&self) -> Window {
         Window {
             title: "Crosswinds".into(),
+            visible: false,
             position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
             present_mode: if self.values.vsync {
@@ -253,8 +294,20 @@ fn valid(settings: &PlayerSettings) -> bool {
         && (0.05..=10.0).contains(&settings.mouse_sensitivity)
         && settings.master_volume.is_finite()
         && (0.0..=1.0).contains(&settings.master_volume)
+        && [
+            settings.music_volume,
+            settings.effects_volume,
+            settings.voice_volume,
+        ]
+        .into_iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(&value))
         && (0.75..=1.5).contains(&settings.ui_scale)
         && (0.0..=1.0).contains(&settings.minimap_opacity)
+        && (0.0..=1.0).contains(&settings.reticle_opacity)
+        && settings
+            .reticle_color
+            .iter()
+            .all(|channel| (0.0..=1.0).contains(channel))
         && Bindings::parse(settings).is_some()
 }
 
@@ -435,6 +488,17 @@ mod tests {
         assert_eq!(settings.bindings().get(Control::Rank(2)).label(), "F1");
         settings.change(|values| {
             values.invert_y = true;
+            values.cast_mode = CastMode::Regular;
+            values.reticle_style = ReticleStyle::FloorLine;
+            values.reticle_color = [0.2, 0.4, 0.8];
+            values.reticle_opacity = 0.65;
+            values.music_volume = 0.2;
+            values.effects_volume = 0.6;
+            values.voice_volume = 0.4;
+            values.master_muted = true;
+            values.music_muted = true;
+            values.effects_muted = true;
+            values.voice_muted = true;
             values.camera_shake = false;
             values.master_volume = 0.43;
             values.minimap_opacity = 0.8;
@@ -448,6 +512,18 @@ mod tests {
         save_settings(&path, settings.values()).unwrap();
         assert_eq!(&read_settings(&path).unwrap(), settings.values());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn master_mute_silences_without_losing_the_saved_level() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.master_volume = 0.37;
+            values.master_muted = true;
+        });
+        assert_eq!(settings.master_volume(), 0.0);
+        settings.change(|values| values.master_muted = false);
+        assert_eq!(settings.master_volume(), 0.37);
     }
 
     #[test]

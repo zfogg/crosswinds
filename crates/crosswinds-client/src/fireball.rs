@@ -102,7 +102,12 @@ fn spawn_fireball(
     team: Team,
 ) -> Entity {
     commands
-        .spawn((Fireball(team), transform, Visibility::Inherited))
+        .spawn((
+            Fireball(team),
+            crate::cel_shading::CelShadeRoot,
+            transform,
+            Visibility::Inherited,
+        ))
         .with_children(|fireball| {
             fireball.spawn((
                 Mesh3d(assets.sphere.clone()),

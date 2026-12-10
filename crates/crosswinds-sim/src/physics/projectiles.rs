@@ -238,7 +238,7 @@ mod tests {
     };
 
     #[test]
-    fn piercing_shot_uses_its_locked_point_from_the_release_position() {
+    fn piercing_shot_uses_the_latest_aim_from_the_release_position() {
         let mut game = MatchState::on_map(HeroId::Sable, test_arena());
         let ability = AbilityId::SablePiercingShot;
         let initial = game.hero.position;
@@ -265,7 +265,7 @@ mod tests {
                 .find(|bolt| bolt.source == game.hero.combatant())
             {
                 assert!(bolt.position.distance(initial) > 0.2);
-                assert!((target - bolt.position).normalize().dot(bolt.direction) > 0.99999);
+                assert!(bolt.direction.dot(Vec3::NEG_X) > 0.99999);
                 return;
             }
         }

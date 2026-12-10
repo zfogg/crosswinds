@@ -1,5 +1,7 @@
 use glam::Vec3;
 
+use crate::commands::ActionWindup;
+
 use crate::{
     AbilityId, AbilityRank, AbilityRejection, Bolt, BoltEffect, CombatBody, HeroInstanceId,
     MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave, SimEvent,
@@ -18,10 +20,26 @@ pub(crate) struct AbilityAction {
     pub direction: Vec3,
     point: Option<Vec3>,
     pub ground: Option<PlacementPreview>,
-    pub release_at: f32,
+    pub clock: crate::commands::WindupClock,
     started_at: f32,
     pub ready_at: f32,
     pub queued: Option<QueuedCast>,
+}
+
+impl crate::commands::ActionWindup for AbilityAction {
+    fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>) {
+        if self.queued.is_some() {
+            self.direction = direction;
+            self.point = point;
+        }
+    }
+
+    fn clock(&self) -> &crate::commands::WindupClock {
+        &self.clock
+    }
+    fn clock_mut(&mut self) -> &mut crate::commands::WindupClock {
+        &mut self.clock
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,9 +118,9 @@ impl MatchState {
         let index = hero.ability_index(action.id)?;
         let definition = &hero.definition.abilities[index];
         let now = self.time - seconds_before_tick.max(0.0);
-        let windup = now < action.release_at;
+        let windup = !action.released(-seconds_before_tick.max(0.0));
         let pose = if windup {
-            1.0 - (action.release_at - now) / definition.windup
+            action.progress(-seconds_before_tick.max(0.0))
         } else {
             (action.ready_at - now) / definition.recovery
         };
@@ -138,18 +156,6 @@ impl MatchState {
                     .is_none()
             };
         Some((center, clear))
-    }
-
-    fn locked_placement_clear(
-        &self,
-        origin: Vec3,
-        ability: AbilityId,
-        placement: PlacementPreview,
-    ) -> bool {
-        self.placement_contact(origin, ability, placement.center)
-            .is_some_and(|(ground, clear)| {
-                clear && ground.distance_squared(placement.center) < 0.01
-            })
     }
 
     pub fn cast(&mut self, ability: AbilityId) -> bool {
@@ -220,7 +226,7 @@ impl MatchState {
             direction,
             point: hero.aim_position,
             ground,
-            release_at,
+            clock: crate::commands::WindupClock::new(definition.windup),
             started_at: self.time,
             ready_at: release_at + definition.recovery,
             queued: Some(QueuedCast { index, rank }),
@@ -229,10 +235,14 @@ impl MatchState {
             .expect("active caster")
             .ability_action = Some(action);
         self.events.push(SimEvent::AbilityStarted(ability));
+        self.events.push(SimEvent::CastStarted {
+            caster: id,
+            ability,
+        });
         true
     }
 
-    pub(crate) fn advance_cast_for(&mut self, id: HeroInstanceId) {
+    pub(crate) fn advance_cast_for(&mut self, id: HeroInstanceId, dt: f32) {
         let hero = self.hero_instance_mut(id).expect("active caster");
         let Some(mut action) = hero.ability_action.take() else {
             return;
@@ -253,9 +263,15 @@ impl MatchState {
         if action.queued.is_some()
             && let Some(placement) = &mut action.ground
         {
-            placement.ready = self.locked_placement_clear(position, ability, *placement);
+            let target = action.point.unwrap_or(position + action.direction * 12.0);
+            if let Some((center, clear)) = self.placement_contact(position, ability, target) {
+                placement.center = center;
+                placement.ready = clear;
+            } else {
+                placement.ready = false;
+            }
         }
-        if self.time < action.release_at {
+        if !action.advance(dt) {
             self.hero_instance_mut(id)
                 .expect("active caster")
                 .ability_action = Some(action);
@@ -288,7 +304,6 @@ impl MatchState {
                 });
                 return;
             }
-            action.release_at = self.time;
             action.ready_at = self.time + definition.recovery;
             self.release_cast(id, &action, cast);
         }

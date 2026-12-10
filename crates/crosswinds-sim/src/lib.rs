@@ -124,6 +124,10 @@ pub enum SimEvent {
         tick_fraction: f32,
     },
     AbilityStarted(AbilityId),
+    CastStarted {
+        caster: HeroInstanceId,
+        ability: AbilityId,
+    },
     AbilityReleased(AbilityId),
     AbilityCanceled(AbilityId),
     CastEnded {
@@ -498,7 +502,7 @@ impl MatchState {
         self.advance_zones(dt);
         self.advance_shockwaves(dt);
         self.advance_basic_attack(self.hero.instance, dt);
-        self.advance_cast_for(self.hero.instance);
+        self.advance_cast_for(self.hero.instance, dt);
         for tower in &mut self.towers {
             let charging = tower.attack_telegraph().is_some();
             if let Some(bolt) = tower.shoot(
@@ -517,11 +521,11 @@ impl MatchState {
             }
         }
         self.advance_basic_attack(self.enemy.instance, dt);
-        self.advance_cast_for(self.enemy.instance);
+        self.advance_cast_for(self.enemy.instance, dt);
         for i in 0..self.other_heroes.len() {
             let id = self.other_heroes[i].instance;
             self.advance_basic_attack(id, dt);
-            self.advance_cast_for(id);
+            self.advance_cast_for(id, dt);
         }
         self.award_defeat_xp();
         if let Some(site) = arena_site {
@@ -707,10 +711,9 @@ impl MatchState {
         } else {
             self.enemy.pending_attack.as_ref()
         }?;
-        let remaining = attack.remaining + seconds_before_tick.max(0.0);
         Some(BasicWindupView {
             direction: attack.direction,
-            progress: 1.0 - (remaining / attack.duration).clamp(0.0, 1.0),
+            progress: commands::ActionWindup::progress(attack, -seconds_before_tick.max(0.0)),
         })
     }
 

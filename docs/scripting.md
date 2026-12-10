@@ -39,6 +39,8 @@ cargo run -p crosswinds-client -- --script-file share/scripts/examples/kill-mini
 
 Blank lines and comments starting with `#` are allowed. Parse errors identify the file line or the numbered segment of an inline script.
 
+Ability keys follow the player's casting setting. Quick casting is the default. Hold a skill key to preview its target and release it to start the windup. A left click confirms the target while the key is held, and a right click cancels it. Regular casting keeps the targeter open until a left click or right click. Instant casting starts the windup on key down. Mouse movement can change aim during the windup, and the authoritative match uses the aim supplied for the release tick. The 3D arrow and floor-line reticles, their color, and their opacity can be changed in Aim and audio settings.
+
 Choose one script source per launch.
 
 | Flag                    | Input                                                                    |
