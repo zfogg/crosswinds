@@ -29,20 +29,32 @@ enum Format {
     Mp4,
 }
 
+impl Format {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gif => "gif",
+            Self::Mp4 => "mp4",
+        }
+    }
+}
+
 fn record_outcome(format: Format, outcome: &'static str) {
     if let Some(meter) = gotel::process::meter("crosswinds") {
-        let format = match format {
-            Format::Gif => "gif",
-            Format::Mp4 => "mp4",
-        };
         meter.u64_counter("recording.clips").build().add(
             1,
             &[
-                gotel::opentelemetry::KeyValue::new("format", format),
+                gotel::opentelemetry::KeyValue::new("format", format.label()),
                 gotel::opentelemetry::KeyValue::new("outcome", outcome),
             ],
         );
     }
+}
+
+fn reject_start(operation: gotel::process::Span, format: Format, reason: &'static str) {
+    let _context = operation.context().attach();
+    error!(name: "recording.start_rejected", { reason }, "recording.start_rejected");
+    record_outcome(format, "rejected");
+    operation.finish("rejected", Some(reason));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,9 +436,11 @@ impl Recorder {
     }
 
     fn start(&mut self, spec: RecordingSpec, stop: Option<u64>) -> Result<u64, String> {
+        let operation = gotel::process::Span::start("recording.clip");
+        operation.attribute("recording.format", spec.format.label());
+        operation.attribute("recording.fps", i64::from(spec.fps));
         if self.active.len() + self.draining.len() >= MAX_CLIPS {
-            record_outcome(spec.format, "rejected");
-            error!(name: "recording.start_rejected", { reason = "capacity" }, "Recording could not start");
+            reject_start(operation, spec.format, "capacity");
             return Err("too many recordings are still encoding".into());
         }
         let path = &spec.path;
@@ -435,21 +449,21 @@ impl Recorder {
             .iter()
             .chain(&self.draining)
             .any(|clip| clip.spec.path == *path);
-        let exists = path.try_exists().map_err(|error| {
-            record_outcome(spec.format, "rejected");
-            error!(name: "recording.start_rejected", { reason = "output_unavailable" }, "Recording could not start");
-            format!("{}: {error}", path.display())
-        })?;
+        let exists = match path.try_exists() {
+            Ok(exists) => exists,
+            Err(error) => {
+                reject_start(operation, spec.format, "output_unavailable");
+                return Err(format!("{}: {error}", path.display()));
+            }
+        };
         if in_use || exists {
-            record_outcome(spec.format, "rejected");
-            error!(name: "recording.start_rejected", { reason = "output_exists" }, "Recording could not start");
+            reject_start(operation, spec.format, "output_exists");
             return Err(format!(
                 "recording output already exists or is being written: {}",
                 path.display()
             ));
         }
         let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
-        let operation = gotel::process::Span::start("recording.clip");
         {
             let _context = operation.context().attach();
             info!(name: "recording.started", { fps = spec.fps }, "Recording clip started");
@@ -709,7 +723,7 @@ pub(crate) fn finish(
             Some("the match or script ended before the scheduled recording start".into());
     }
     if let Some(error) = recorder.failure.take() {
-        error!(name: "recording.capture_failed", "Recording could not be completed");
+        error!(name: "recording.capture_failed", "recording.capture_failed");
         error!("Recording failed: {error}");
         recorder.exit_requested = Some(AppExit::error());
     }
