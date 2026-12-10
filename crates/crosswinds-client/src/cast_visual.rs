@@ -240,12 +240,7 @@ pub(crate) fn spawn_arrow(
                 ),
                 (jewel, Transform::from_xyz(0.0, 0.72, -3.02)),
             ] {
-                parent.spawn((
-                    Mesh3d(shape),
-                    MeshMaterial3d(material.clone()),
-                    transform,
-                    NotShadowCaster,
-                ));
+                parent.spawn((Mesh3d(shape), MeshMaterial3d(material.clone()), transform));
             }
         });
 }
@@ -349,7 +344,8 @@ pub(crate) fn position_arrow(
 }
 
 pub(crate) fn update_reticle_shadow(
-    arrows: Query<(&Transform, &Visibility), With<CastArrow>>,
+    arrows: Query<(Entity, &Transform, &Visibility), With<CastArrow>>,
+    parents: Query<&ChildOf>,
     lights: Query<&GlobalTransform, With<DirectionalLight>>,
     noncasters: Query<(), With<NotShadowCaster>>,
     mut ray: bevy::picking::mesh_picking::ray_cast::MeshRayCast,
@@ -362,7 +358,7 @@ pub(crate) fn update_reticle_shadow(
         return;
     }
     *next_check = time.elapsed_secs() + 0.25;
-    let Ok((transform, visibility)) = arrows.single() else {
+    let Ok((arrow, transform, visibility)) = arrows.single() else {
         return;
     };
     if *visibility == Visibility::Hidden {
@@ -371,7 +367,17 @@ pub(crate) fn update_reticle_shadow(
     let toward_light = lights.iter().next().map_or(Vec3::Y, |light| *light.back());
     let point = transform.translation + transform.rotation * Vec3::new(0.0, 0.35, -3.9);
     let blocked = ray.is_shadowed(point, toward_light, 35.0, &|entity| {
-        !noncasters.contains(entity)
+        if noncasters.contains(entity) {
+            return false;
+        }
+        let mut current = Some(entity);
+        while let Some(id) = current {
+            if id == arrow {
+                return false;
+            }
+            current = parents.get(id).ok().map(ChildOf::parent);
+        }
+        true
     });
     if shadow.0 != blocked {
         shadow.0 = blocked;
