@@ -125,7 +125,11 @@ pub(crate) fn present_actors(
             }
             Actor::Enemy => {
                 let facing = Vec3::from_array(state.facing.to_array());
-                if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
+                if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
+                    let aim = Vec3::from_array(cast.direction.to_array()).with_y(0.0);
+                    transform.look_to(aim.try_normalize().unwrap_or(facing), Vec3::Y);
+                    transform.rotate_local_z(-0.25 * cast.pose);
+                } else if let Some(windup) = game.0.basic_windup(state.team, seconds_before_tick) {
                     let aim = Vec3::from_array(windup.direction.to_array()).with_y(0.0);
                     let heading = aim.try_normalize().unwrap_or(facing);
                     transform.look_to(heading, Vec3::Y);
@@ -151,6 +155,9 @@ pub(crate) fn present_actors(
                         ),
                 );
             }
+        }
+        if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
+            transform.rotation *= avatar::cast_body_pose(cast.ability, cast.pose, cast.windup);
         }
         standing_rotations.insert(actor, transform.rotation);
     }

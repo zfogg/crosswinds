@@ -344,6 +344,31 @@ fn recovery_arc(windup: bool, pose: f32) -> f32 {
     }
 }
 
+/// A whole-body anticipation and release, layered over the facing supplied by
+/// the simulation. It never changes the collision body or authoritative aim.
+pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Quat {
+    let pose = pose.clamp(0.0, 1.0);
+    let ease = pose * pose * (3.0 - 2.0 * pose);
+    let release = recovery_arc(windup, pose);
+    let (pitch, twist, roll) = match ability {
+        AbilityId::BrannShoulderCharge => (0.35, 0.10, -0.20),
+        AbilityId::BrannGuardStance => (-0.12, 0.12, 0.22),
+        AbilityId::BrannAnchorSweep => (0.12, 0.52, 0.18),
+        AbilityId::BrannShockwave => (-0.38, 0.12, -0.16),
+        AbilityId::SablePiercingShot => (-0.16, -0.25, 0.13),
+        AbilityId::SableSidestep => (0.22, 0.16, -0.30),
+        AbilityId::SableSnaringLine => (-0.08, 0.38, 0.20),
+        AbilityId::SableVolley => (-0.30, -0.20, 0.10),
+        AbilityId::IoneArcingOrb => (-0.12, 0.25, -0.18),
+        AbilityId::IoneGroundSlow => (0.26, -0.18, 0.18),
+        AbilityId::IoneShield => (-0.12, 0.15, -0.20),
+        AbilityId::IoneStormZone => (-0.40, 0.34, -0.12),
+    };
+    Quat::from_rotation_y(twist * ease - twist * release * 0.45)
+        * Quat::from_rotation_z(roll * ease - roll * release * 0.35)
+        * Quat::from_rotation_x(pitch * ease - pitch * release * 0.5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +379,20 @@ mod tests {
         assert!(recovery_arc(false, 1.0).abs() < 0.00001);
         assert_eq!(recovery_arc(false, 0.0), 0.0);
         assert!((recovery_arc(false, 0.5) - 1.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn body_cast_poses_return_smoothly_to_the_resting_facing() {
+        for hero in HeroDefinition::roster() {
+            for ability in &hero.abilities {
+                let rest = cast_body_pose(ability.id, 0.0, false);
+                assert!(rest.abs_diff_eq(Quat::IDENTITY, 0.00001));
+                let crescendo = cast_body_pose(ability.id, 1.0, true);
+                let release = cast_body_pose(ability.id, 1.0, false);
+                assert!(crescendo.is_finite() && crescendo.abs_diff_eq(release, 0.00001));
+                assert!(!crescendo.abs_diff_eq(Quat::IDENTITY, 0.001));
+            }
+        }
     }
 
     #[test]
