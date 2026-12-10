@@ -795,7 +795,6 @@ mod input_tests {
     }
 
     #[test]
-    #[ignore = "requires a running local Spaniel collector"]
     fn cancelled_cast_emits_telemetry_from_the_simulation() {
         let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
         let mut game = MatchState::new(HeroId::Sable);
