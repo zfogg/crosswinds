@@ -59,6 +59,12 @@ pub(crate) struct PlayerSettings {
     pub(crate) minimap_opacity: f32,
     pub(crate) reduced_motion: bool,
     pub(crate) master_volume: f32,
+    pub(crate) music_volume: f32,
+    pub(crate) effects_volume: f32,
+    pub(crate) voice_volume: f32,
+    pub(crate) music_muted: bool,
+    pub(crate) effects_muted: bool,
+    pub(crate) voice_muted: bool,
     pub(crate) window_width: u32,
     pub(crate) window_height: u32,
     pub(crate) window_mode: DisplayMode,
@@ -93,6 +99,12 @@ impl Default for PlayerSettings {
             minimap_opacity: 1.0,
             reduced_motion: false,
             master_volume: 0.8,
+            music_volume: 1.0,
+            effects_volume: 1.0,
+            voice_volume: 1.0,
+            music_muted: false,
+            effects_muted: false,
+            voice_muted: false,
             window_width: 1280,
             window_height: 720,
             window_mode: DisplayMode::Windowed,
@@ -276,6 +288,13 @@ fn valid(settings: &PlayerSettings) -> bool {
         && (0.05..=10.0).contains(&settings.mouse_sensitivity)
         && settings.master_volume.is_finite()
         && (0.0..=1.0).contains(&settings.master_volume)
+        && [
+            settings.music_volume,
+            settings.effects_volume,
+            settings.voice_volume,
+        ]
+        .into_iter()
+        .all(|value| value.is_finite() && (0.0..=1.0).contains(&value))
         && (0.75..=1.5).contains(&settings.ui_scale)
         && (0.0..=1.0).contains(&settings.minimap_opacity)
         && (0.0..=1.0).contains(&settings.reticle_opacity)
@@ -467,6 +486,12 @@ mod tests {
             values.reticle_style = ReticleStyle::FloorLine;
             values.reticle_color = [0.2, 0.4, 0.8];
             values.reticle_opacity = 0.65;
+            values.music_volume = 0.2;
+            values.effects_volume = 0.6;
+            values.voice_volume = 0.4;
+            values.music_muted = true;
+            values.effects_muted = true;
+            values.voice_muted = true;
             values.camera_shake = false;
             values.master_volume = 0.43;
             values.minimap_opacity = 0.8;

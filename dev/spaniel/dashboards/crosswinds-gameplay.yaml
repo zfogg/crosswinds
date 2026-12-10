@@ -43,6 +43,8 @@ panels:
         json_extract_string(attributes, '$."script.execution"') AS executor,
         json_extract_string(attributes, '$."script.console.action"') AS console_action,
         json_extract_string(attributes, '$."outcome"') AS outcome,
+        json_extract_string(attributes, '$."settings.name"') AS setting,
+        json_extract_string(attributes, '$."settings.control"') AS control,
         json_extract_string(attributes, '$."feedback.kind"') AS skill_feedback,
         json_extract_string(attributes, '$."minion.texture_fallbacks"') AS texture_fallbacks,
         json_extract_string(attributes, '$."foliage.plants"') AS foliage_plants,
@@ -64,7 +66,7 @@ panels:
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
         AND service_name IN ('crosswinds-client', 'crosswinds-server')
-        AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'script.started', 'script.error', 'script.console.submit', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
+        AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'settings.changed', 'script.started', 'script.error', 'script.console.submit', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare')
       ORDER BY start_ns DESC
       LIMIT 50
     settings: {}
@@ -80,6 +82,8 @@ panels:
       SELECT
         json_extract_string(attributes, '$."script.execution"') AS executor,
         json_extract_string(attributes, '$."outcome"') AS outcome,
+        json_extract_string(attributes, '$."settings.name"') AS setting,
+        json_extract_string(attributes, '$."settings.control"') AS control,
         count(*) AS runs,
         quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms
       FROM telemetry_spans
@@ -108,6 +112,8 @@ panels:
         start_ns AS timestamp_ns,
         json_extract_string(attributes, '$."script.execution"') AS executor,
         json_extract_string(attributes, '$."outcome"') AS outcome,
+        json_extract_string(attributes, '$."settings.name"') AS setting,
+        json_extract_string(attributes, '$."settings.control"') AS control,
         coalesce(
           json_extract_string(attributes, '$."error.type"'),
           json_extract_string(attributes, '$."script.reason"')

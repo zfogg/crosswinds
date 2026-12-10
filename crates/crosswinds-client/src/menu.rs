@@ -55,7 +55,8 @@ pub(crate) enum SettingsTab {
     #[default]
     Display,
     Controls,
-    AimAudio,
+    Aim,
+    Audio,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

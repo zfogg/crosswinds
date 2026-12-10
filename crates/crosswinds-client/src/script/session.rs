@@ -184,7 +184,8 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
             Screen::Title,
             Screen::TITLE_SETTINGS,
             Screen::TitleSettings(crate::menu::SettingsTab::Controls),
-            Screen::TitleSettings(crate::menu::SettingsTab::AimAudio),
+            Screen::TitleSettings(crate::menu::SettingsTab::Aim),
+            Screen::TitleSettings(crate::menu::SettingsTab::Audio),
         ],
         Screen::Heroes => vec![Screen::Heroes, Screen::Title, Screen::Playing],
         Screen::EscMenu => vec![
@@ -198,7 +199,8 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
             Screen::EscMenu,
             Screen::MATCH_SETTINGS,
             Screen::MatchSettings(crate::menu::SettingsTab::Controls),
-            Screen::MatchSettings(crate::menu::SettingsTab::AimAudio),
+            Screen::MatchSettings(crate::menu::SettingsTab::Aim),
+            Screen::MatchSettings(crate::menu::SettingsTab::Audio),
         ],
         Screen::LeaveConfirm => vec![
             Screen::LeaveConfirm,
