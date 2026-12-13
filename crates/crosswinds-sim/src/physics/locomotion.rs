@@ -54,11 +54,43 @@ pub struct CollisionFootprint {
 pub struct PushableWall {
     bounds: TerrainBox,
     transfer: f32,
+    rail: Option<PushRail>,
+    last_push: Option<f32>,
+}
+
+/// A one-way rail limits a wall to a fixed distance along its opening direction.
+#[derive(Clone, Copy, Debug)]
+struct PushRail {
+    origin: Vec3,
+    direction: Vec3,
+    distance: f32,
 }
 
 impl PushableWall {
     pub fn bounds(&self) -> &TerrainBox {
         &self.bounds
+    }
+
+    pub fn opening_direction(&self) -> Option<[f32; 3]> {
+        self.rail.map(|rail| rail.direction.to_array())
+    }
+
+    pub(crate) fn sphere_cast(&self, from: Vec3, to: Vec3, radius: f32) -> Option<f32> {
+        let half = Vec3::from_array(self.bounds.size) * 0.5;
+        let hit = cast_shapes(
+            &Pose::from_translation(Vector::from_array(from.to_array())),
+            Vector::from_array((to - from).to_array()),
+            &Ball::new(radius),
+            &Pose::from_translation(Vector::from_array(self.bounds.center)),
+            Vector::ZERO,
+            &Cuboid::new(Vector::from_array(half.to_array())),
+            ShapeCastOptions {
+                max_time_of_impact: 1.0,
+                ..Default::default()
+            },
+        )
+        .expect("sphere and box support shape casts")?;
+        Some(hit.time_of_impact)
     }
 }
 
@@ -547,6 +579,145 @@ mod tests {
     }
 
     #[test]
+    fn one_way_wall_resists_reverse_pushes_and_stops_at_the_end_of_its_rail() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(-6.0, 1.0, -2.6);
+        game.hero.facing = Vec3::X;
+        let wall = game
+            .add_one_way_wall(
+                TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+                Vec3::X,
+                0.4,
+            )
+            .unwrap();
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        let open = game.pushable_walls()[wall].bounds.center[0];
+        assert!((open + 5.0).abs() < 0.02, "wall stopped at {open}");
+        game.hero.position = Vec3::new(-4.35, 1.0, -2.6);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..30 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert_eq!(game.pushable_walls()[wall].bounds.center[0], open);
+    }
+
+    #[test]
+    fn movable_cover_blocks_projectiles_and_rejects_invalid_snapshots() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        let index = game
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let wall = &game.pushable_walls()[index];
+        assert!(
+            wall.sphere_cast(Vec3::new(-7.0, 0.5, -2.6), Vec3::new(-4.0, 0.5, -2.6), 0.1)
+                .is_some()
+        );
+        assert!(
+            wall.sphere_cast(Vec3::new(-7.0, 3.0, -2.6), Vec3::new(-4.0, 3.0, -2.6), 0.1)
+                .is_none()
+        );
+        let before = wall.bounds.center;
+        assert!(!game.set_replica_pushable_walls(&[[f32::NAN, 0.0, 0.0]]));
+        assert_eq!(game.pushable_walls()[index].bounds.center, before);
+    }
+
+    #[test]
+    fn shipped_maps_install_their_movable_cover() {
+        let campaign = MatchState::new(HeroId::Sable);
+        assert_eq!(campaign.pushable_walls().len(), 1);
+        assert!(campaign.pushable_walls()[0].rail.is_some());
+        let arena = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert_eq!(arena.pushable_walls().len(), 1);
+        assert!(arena.pushable_walls()[0].rail.is_none());
+    }
+
+    #[test]
+    fn arena_cover_can_be_pushed_from_either_side() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let start = game.pushable_walls()[0].bounds.center;
+        game.hero.position = Vec3::new(-2.5, 1.0, -19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..80 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        let right = game.pushable_walls()[0].bounds.center[0];
+        assert!(right > start[0] + 0.2, "block did not move right: {right}");
+        game.hero.position = Vec3::new(right + 2.5, 1.0, -19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..80 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(game.pushable_walls()[0].bounds.center[0] < right - 0.2);
+    }
+
+    #[test]
+    fn jungle_gate_moves_toward_the_lane_under_sustained_pressure() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-172.0, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x < -170.0,
+            "closed gate let a lane-side player through"
+        );
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], -170.0);
+        game.hero.position = Vec3::new(-168.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..1200 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        let center = game.pushable_walls()[0].bounds.center[0];
+        assert!(center < -175.0, "gate only reached x={center}");
+        game.hero.position = Vec3::new(-172.0, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x > -170.0,
+            "opened gate still blocks its original crossing"
+        );
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    crate::SimEvent::TerrainPushStarted { one_way: true }
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn wave_spawns_and_respawns_clear_occupied_footprints() {
         let map = test_arena();
         let mut game = MatchState::on_map(HeroId::Sable, map);
@@ -595,6 +766,7 @@ impl HorizontalCollider for CoreSite {
 pub(crate) struct WalkCollider<K> {
     footprint: CollisionFootprint,
     pushable: Option<(K, GroundedBody, f32)>,
+    rail: Option<PushRail>,
 }
 
 impl<K: Copy> WalkCollider<K> {
@@ -602,6 +774,7 @@ impl<K: Copy> WalkCollider<K> {
         Self {
             footprint,
             pushable: None,
+            rail: None,
         }
     }
 
@@ -609,7 +782,14 @@ impl<K: Copy> WalkCollider<K> {
         Some(Self {
             footprint: target.collision_footprint()?,
             pushable: Some((key, body, target.push_transfer())),
+            rail: None,
         })
+    }
+
+    fn wall(key: K, wall: &PushableWall) -> Option<Self> {
+        let mut collider = Self::pushable(key, GroundedBody::Wall, wall)?;
+        collider.rail = wall.rail;
+        Some(collider)
     }
 }
 
@@ -661,6 +841,12 @@ impl Terrain {
             .filter_map(|other| {
                 let (key, body, transfer) = other.pushable?;
                 let hit = mover.sweep(step, other.footprint)?;
+                if let Some(rail) = other.rail {
+                    let from_wall = (mover.position - other.footprint.position).dot(rail.direction);
+                    if step.dot(rail.direction) <= 0.0 || from_wall >= 0.0 {
+                        return None;
+                    }
+                }
                 // Static cover and any nearer contact take precedence over a push.
                 (hit.fraction * distance <= stopped + 0.001).then_some((
                     hit,
@@ -668,13 +854,19 @@ impl Terrain {
                     key,
                     body,
                     transfer,
+                    other.rail,
                 ))
             })
             .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction))
-            .and_then(|(hit, footprint, key, body, transfer)| {
+            .and_then(|(hit, footprint, key, body, transfer, rail)| {
                 let normal = hit.normal.with_y(0.0).normalize_or_zero();
                 let remaining = step * (1.0 - hit.fraction);
-                let push = normal * remaining.dot(normal).min(0.0) * transfer;
+                let mut push = normal * remaining.dot(normal).min(0.0) * transfer;
+                if let Some(rail) = rail {
+                    let travelled = (footprint.position - rail.origin).dot(rail.direction);
+                    let remaining = (rail.distance - travelled).max(0.0);
+                    push = rail.direction * push.dot(rail.direction).clamp(0.0, remaining);
+                }
                 let blockers = || {
                     colliders
                         .clone()
@@ -792,7 +984,12 @@ impl MatchState {
         {
             return None;
         }
-        let mut wall = PushableWall { bounds, transfer };
+        let mut wall = PushableWall {
+            bounds,
+            transfer,
+            rail: None,
+            last_push: None,
+        };
         let footprint = wall.collision_footprint()?;
         let floor = self.map.wall_floor(footprint)?;
         wall.bounds.center[1] = floor - footprint.bottom;
@@ -811,8 +1008,43 @@ impl MatchState {
         Some(index)
     }
 
+    /// Installs a wall that can only be pushed from behind along a finite rail.
+    pub fn add_one_way_wall(
+        &mut self,
+        bounds: TerrainBox,
+        transfer: f32,
+        direction: Vec3,
+        distance: f32,
+    ) -> Option<usize> {
+        let direction = direction.with_y(0.0).try_normalize()?;
+        if !distance.is_finite() || distance <= 0.0 {
+            return None;
+        }
+        let index = self.add_pushable_wall(bounds, transfer)?;
+        let wall = &mut self.pushable_walls[index];
+        wall.rail = Some(PushRail {
+            origin: wall.bounds.center.into(),
+            direction,
+            distance,
+        });
+        Some(index)
+    }
+
     pub fn pushable_walls(&self) -> &[PushableWall] {
         &self.pushable_walls
+    }
+
+    /// Applies the authoritative positions from a server snapshot.
+    pub fn set_replica_pushable_walls(&mut self, positions: &[[f32; 3]]) -> bool {
+        if positions.len() != self.pushable_walls.len()
+            || positions.iter().flatten().any(|value| !value.is_finite())
+        {
+            return false;
+        }
+        for (wall, position) in self.pushable_walls.iter_mut().zip(positions) {
+            wall.bounds.center = *position;
+        }
+        true
     }
 
     fn blockers(&self) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
@@ -898,9 +1130,7 @@ impl MatchState {
                 self.pushable_walls
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, wall)| {
-                        WalkCollider::pushable(PushTarget::Wall(index), GroundedBody::Wall, wall)
-                    }),
+                    .filter_map(|(index, wall)| WalkCollider::wall(PushTarget::Wall(index), wall)),
             );
         let motion = self.map.walk_with_push(
             mover,
@@ -952,7 +1182,16 @@ impl MatchState {
             PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
                 unreachable!("non-pushable body")
             }
-            PushTarget::Wall(index) => self.pushable_walls[index].bounds.center = end.to_array(),
+            PushTarget::Wall(index) => {
+                let wall = &mut self.pushable_walls[index];
+                if wall.last_push.is_none_or(|last| self.time - last > 0.3) {
+                    self.events.push(crate::SimEvent::TerrainPushStarted {
+                        one_way: wall.rail.is_some(),
+                    });
+                }
+                wall.last_push = Some(self.time);
+                wall.bounds.center = end.to_array();
+            }
         }
     }
 

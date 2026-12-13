@@ -147,6 +147,9 @@ pub enum SimEvent {
     ShieldApplied,
     ZoneCreated,
     ShockwaveReleased,
+    TerrainPushStarted {
+        one_way: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +226,7 @@ impl MatchState {
 
     fn on_match_terrain(hero: HeroId, terrain: MatchTerrain) -> Self {
         let map = &*terrain;
-        Self {
+        let mut state = Self {
             map: terrain.clone(),
             time: 0.0,
             hero: HeroState::at_spawn(TeamRole::Top.hero(Team::Tide), hero, Team::Tide, map),
@@ -265,7 +268,24 @@ impl MatchState {
                     tower
                 })
                 .collect(),
+        };
+        for site in &map.pushables {
+            let placed = match (site.direction, site.distance) {
+                (Some(direction), Some(distance)) => state.add_one_way_wall(
+                    site.bounds.clone(),
+                    site.transfer,
+                    direction.into(),
+                    distance,
+                ),
+                (None, None) => state.add_pushable_wall(site.bounds.clone(), site.transfer),
+                _ => None,
+            };
+            assert!(
+                placed.is_some(),
+                "invalid or obstructed pushable terrain: {site:?}"
+            );
         }
+        state
     }
 
     pub fn campaign(
@@ -1272,7 +1292,10 @@ impl MatchState {
             let fraction = if dt > 0.0 { step_fraction * (flight_dt / dt) } else { 0.0 };
             let end = bolt.position + step * step_fraction;
             let target_team = bolt.team.opponent();
-            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active);
+            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active)
+                .into_iter()
+                .chain(self.pushable_walls.iter().filter_map(|wall| wall.sphere_cast(bolt.position, end, BOLT_RADIUS)))
+                .min_by(f32::total_cmp);
             loop {
             let firing_tower = match bolt.source {
                 Combatant::Tower { id, team } => self.towers.iter().find(|tower| tower.id == id && tower.team == team),

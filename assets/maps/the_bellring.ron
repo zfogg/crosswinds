@@ -26,6 +26,10 @@
         (center: (46.0, 1.80, -9.0), size: (6.0, 3.6, 1.7)),
         (center: (46.0, 1.80, 9.0), size: (6.0, 3.6, 1.7)),
     ],
+    // Free-moving cover can reshape a fight in the northern half of the ring.
+    pushables: [
+        (bounds: (center: (0.0, 1.5, -19.0), size: (3.0, 3.0, 3.0)), transfer: 0.2),
+    ],
     lanes: [
         (id: "arena_wave", name: "Arena wave route", waypoints: [(-19.0, 0.0, 0.0), (0.0, 0.0, 0.0), (19.0, 0.0, 0.0)]),
     ],

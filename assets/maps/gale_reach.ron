@@ -240,6 +240,11 @@
         (center: (-11.625, 2.100, 31.760), size: (2.250, 4.200, 6.400)),
         (center: (11.625, 2.100, -31.760), size: (2.250, 4.200, 6.400)),
     ],
+    // A heavy door lets a jungle team force its way toward Low Docks.
+    pushables: [
+        (bounds: (center: (-170.0, -0.5, 19.0), size: (1.2, 3.0, 12.0)),
+         transfer: 0.12, direction: Some((-1.0, 0.0, 0.0)), distance: Some(8.0)),
+    ],
     outcrops: (
         profile: [
             (-0.45, -0.50, -0.35), (-0.11, -0.47, -0.50), (0.33, -0.50, -0.40),

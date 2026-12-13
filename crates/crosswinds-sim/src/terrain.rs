@@ -43,6 +43,17 @@ pub struct TerrainBox {
     pub size: [f32; 3],
 }
 
+/// Movable map geometry. A direction and distance constrain a one-way door.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct PushableSite {
+    pub bounds: TerrainBox,
+    pub transfer: f32,
+    #[serde(default)]
+    pub direction: Option<[f32; 3]>,
+    #[serde(default)]
+    pub distance: Option<f32>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct RockOutcrops {
     pub profile: Vec<[f32; 3]>,
@@ -70,6 +81,8 @@ pub struct Terrain {
     #[serde(skip)]
     queries: OnceLock<TerrainQueries>,
     cover: Vec<TerrainBox>,
+    #[serde(default)]
+    pub(crate) pushables: Vec<PushableSite>,
     #[serde(skip)]
     moving_cover: Option<MovingCover>,
     #[serde(default)]
@@ -190,6 +203,7 @@ impl Terrain {
             shortcut: OnceLock::new(),
             queries: OnceLock::new(),
             cover: self.cover.clone(),
+            pushables: self.pushables.clone(),
             moving_cover: Some(MovingCover {
                 center_clearance: self
                     .cover
