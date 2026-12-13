@@ -39,6 +39,11 @@ impl Visibility {
             scripted_seats: round.scripted_seats(),
             last_input,
             time: sim.time,
+            pushable_walls: sim
+                .pushable_walls()
+                .iter()
+                .map(|wall| wall.bounds().center)
+                .collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
                 cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
                 tickets,
@@ -265,6 +270,24 @@ mod tests {
     use super::*;
     use crate::lobby::{Lobby, SEAT_COUNT};
     use crosswinds_protocol::{AbilitySlot, HeroPick, MatchEvent, MatchId};
+
+    #[test]
+    fn snapshots_publish_the_authoritative_movable_wall_position() {
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let baseline = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert_eq!(baseline.pushable_walls.len(), 1);
+        let mut moved = baseline.pushable_walls.clone();
+        moved[0][0] -= 1.0;
+        assert!(round.sim.set_replica_pushable_walls(&moved));
+        let update = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
+        assert_eq!(update.pushable_walls, moved);
+    }
 
     #[test]
     fn snapshots_scope_hero_state_and_cast_responses_before_sending() {

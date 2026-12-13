@@ -248,6 +248,7 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
+        game.set_replica_pushable_walls(&newest.pushable_walls);
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
             game.set_replica_objectives(&newest.objectives);
         }
@@ -818,6 +819,22 @@ pub(in crate::net) mod tests {
     use super::*;
 
     #[test]
+    fn movable_cover_follows_the_latest_authoritative_snapshot() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let start = game.pushable_walls()[0].bounds().center;
+        let mut baseline = world(120);
+        baseline.pushable_walls = vec![start];
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut update = world(121);
+        let mut moved = start;
+        moved[0] -= 1.0;
+        update.pushable_walls = vec![moved];
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.pushable_walls()[0].bounds().center, moved);
+    }
+
+    #[test]
     fn replicated_release_uses_the_casters_ability_slot() {
         let snapshot = world(120);
         let hero = &snapshot.heroes[0];
@@ -1062,6 +1079,7 @@ pub(in crate::net) mod tests {
             ],
             minions: Vec::new(),
             towers: Vec::new(),
+            pushable_walls: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
                 team,
                 health: crosswinds_sim::CORE_MAX_HEALTH,

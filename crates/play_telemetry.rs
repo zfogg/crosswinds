@@ -15,6 +15,19 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::TerrainPushStarted { one_way } = event {
+        static PUSHES: OnceLock<Counter<u64>> = OnceLock::new();
+        let kind = if *one_way { "one_way" } else { "free" };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            PUSHES
+                .get_or_init(|| meter.u64_counter("terrain.pushes").build())
+                .add(1, &[KeyValue::new("terrain.kind", kind)]);
+        }
+        let operation = span("game.terrain_push", &parent());
+        operation.attribute("terrain.kind", kind);
+        operation.finish("started", None);
+        return;
+    }
     let cast = match *event {
         SimEvent::CastStarted { ability, .. } => Some((ability, "started", None, None)),
         SimEvent::AbilityCost {

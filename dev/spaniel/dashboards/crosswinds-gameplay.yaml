@@ -139,3 +139,19 @@ panels:
       w: 6
       h: 1
     position: 3
+  - title: Movable terrain pushes
+    display_type: table
+    query: |
+      SELECT service_name, json_extract_string(attributes, '$."terrain.kind"') AS kind,
+             count(*) AS pushes
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.terrain_push'
+      GROUP BY 1, 2
+      ORDER BY pushes DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 3
+      w: 6
+      h: 1
+    position: 4

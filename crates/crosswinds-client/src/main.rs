@@ -35,6 +35,7 @@ mod impacts;
 mod ladder;
 mod loading;
 mod minion_visual;
+mod movable_terrain;
 mod net;
 mod ocean_fft;
 mod party_voice;
@@ -248,6 +249,7 @@ fn run() -> Result<AppExit, clap::Error> {
         too_small::MinimumViewport,
     ))
     .add_plugins(cel_shading::CelShading)
+    .add_plugins(movable_terrain::MovableTerrain)
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(
         bevy::feathers::dark_theme::create_dark_theme(),
