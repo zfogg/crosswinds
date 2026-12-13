@@ -12,6 +12,24 @@ const BARGE_ARRIVAL: usize = 12;
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
 
+#[derive(Resource)]
+pub(crate) struct PresenceSounds {
+    online: Handle<AudioSource>,
+    offline: Handle<AudioSource>,
+}
+
+impl PresenceSounds {
+    pub(crate) fn play(&self, commands: &mut Commands, online: bool, master: f32) {
+        if master > 0.0 {
+            let cue = if online { &self.online } else { &self.offline };
+            commands.spawn((
+                AudioPlayer::new(cue.clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.36)),
+            ));
+        }
+    }
+}
+
 impl CombatSounds {
     pub(crate) fn play_barge_arrival(&self, commands: &mut Commands, master: f32) {
         if master > 0.0 {
@@ -59,6 +77,10 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/ione-shield.ogg")),
         cue(include_bytes!("../../../assets/audio/ione-storm.ogg")),
     ]));
+    commands.insert_resource(PresenceSounds {
+        online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
+        offline: cue(include_bytes!("../../../assets/audio/friend-offline.ogg")),
+    });
     commands.spawn((
         CoastAmbience,
         AudioPlayer::new(cue(include_bytes!(
@@ -335,8 +357,9 @@ mod tests {
             .add_systems(Startup, load);
         app.update();
         let sounds = app.world().resource::<CombatSounds>();
+        let presence = app.world().resource::<PresenceSounds>();
         let assets = app.world().resource::<Assets<AudioSource>>();
-        for cue in &sounds.0 {
+        for cue in sounds.0.iter().chain([&presence.online, &presence.offline]) {
             assert!(
                 assets
                     .get(cue)

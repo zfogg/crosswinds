@@ -3,20 +3,23 @@ use crate::{
     frame_pacing::NativeRefresh,
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
-    settings::{CastMode, ClientSettings, DisplayMode, PlayerSettings, ReticleStyle},
+    settings::{
+        self, CastMode, ClientSettings, DisplayMode, DisplayNotice, Monitors, PlayerSettings,
+        ReticleStyle,
+    },
     ui_style as style,
 };
 use bevy::{
     a11y::AccessibilityNode,
     feathers::controls::{ColorInputValue, FeathersColorInput},
-    picking::hover::Hovered,
+    picking::Pickable,
     prelude::*,
-    ui::{Checked, Pressed},
+    ui::{Checked, InteractionDisabled, Pressed},
     ui_widgets::{
         Button, Checkbox, Slider, SliderPrecision, SliderStep, SliderThumb, SliderValue,
         TrackClick, ValueChange,
     },
-    window::{Monitor, PrimaryMonitor},
+    window::PrimaryWindow,
 };
 
 pub(crate) struct SettingsMenu;
@@ -29,7 +32,9 @@ impl Plugin for SettingsMenu {
             .add_systems(OnExit(SettingsOpen), despawn)
             .add_systems(
                 Update,
-                (interact, refresh).chain().run_if(in_state(SettingsOpen)),
+                (interact.run_if(crate::too_small::fits), refresh)
+                    .chain()
+                    .run_if(in_state(SettingsOpen)),
             );
     }
 }
@@ -56,6 +61,7 @@ enum Action {
     Page(Page),
     Mode(DisplayMode),
     Resolution(i32),
+    Dpi(i32),
     Bind(Control),
     Change(Preference, f32),
     DefaultFrameRate,
@@ -66,6 +72,8 @@ enum Action {
 enum Label {
     Binding(Control),
     Resolution,
+    Dpi,
+    DisplayNotice,
     Preference(Preference),
     Slider(SliderKind),
     SaveStatus,
@@ -193,7 +201,7 @@ fn button(
     parent
         .spawn((
             Button,
-            Hovered::default(),
+            crate::ui_style::HoverMotion::button(false),
             action,
             BackgroundColor(modal::BUTTON),
             Node {
@@ -590,6 +598,13 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                     Action::Resolution(-1),
                     Action::Resolution(1),
                 );
+                adjustment(form, Label::Dpi, Action::Dpi(-1), Action::Dpi(1));
+                form.spawn((
+                    Label::DisplayNotice,
+                    Text::default(),
+                    font(13.0),
+                    TextColor(style::PEACH),
+                ));
                 Preference::Vsync.show(form);
                 Preference::FrameRate.show(form);
                 button(
@@ -720,7 +735,7 @@ fn interact(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
-    monitors: Query<&Monitor, With<PrimaryMonitor>>,
+    (monitors, windows): (Monitors, Query<&Window, With<PrimaryWindow>>),
     native_refresh: Option<Res<NativeRefresh>>,
     mut settings: ResMut<ClientSettings>,
     mut page: ResMut<SettingsPage>,
@@ -758,58 +773,42 @@ fn interact(
             }
             Action::Bind(control) => page.rebinding = Some(control),
             Action::Back => back(*screen.get(), &mut next),
-            Action::Mode(DisplayMode::Fullscreen) => {
-                if let Ok(monitor) = monitors.single() {
-                    let values = settings.values();
-                    let size = UVec2::new(values.window_width, values.window_height);
-                    if let Some(mode) = monitor.video_modes.iter().min_by_key(|mode| {
-                        u64::from(mode.physical_size.x.abs_diff(size.x))
-                            + u64::from(mode.physical_size.y.abs_diff(size.y))
-                    }) {
-                        settings.change(|values| {
-                            values.window_mode = DisplayMode::Fullscreen;
-                            values.window_width = mode.physical_size.x;
-                            values.window_height = mode.physical_size.y;
-                        });
-                    }
-                }
-            }
-            Action::Mode(mode) => settings.set_display_mode(mode),
+            Action::Mode(mode) => settings::select_mode(
+                &mut settings,
+                mode,
+                windows
+                    .single()
+                    .ok()
+                    .and_then(|window| settings::current_monitor(window, &monitors))
+                    .map(|(_, monitor)| monitor),
+            ),
             Action::Resolution(step) => {
-                let mut sizes = vec![(640, 360), (1280, 720), (1920, 1080)];
-                if let Ok(monitor) = monitors.single() {
-                    if settings.values().window_mode == DisplayMode::Fullscreen {
-                        sizes.clear();
-                    }
-                    sizes.extend(
-                        monitor
-                            .video_modes
-                            .iter()
-                            .map(|mode| (mode.physical_size.x, mode.physical_size.y)),
-                    );
-                }
-                sizes.sort_unstable();
-                sizes.dedup();
+                let monitor = windows
+                    .single()
+                    .ok()
+                    .and_then(|window| settings::current_monitor(window, &monitors))
+                    .map(|(_, monitor)| monitor);
+                let sizes = settings::resolution_presets(monitor, settings.values().window_mode);
                 settings.change(|values| {
                     let current = (values.window_width, values.window_height);
                     let next = if step > 0 {
-                        sizes
-                            .iter()
-                            .find(|&&size| size > current)
-                            .or_else(|| sizes.first())
+                        sizes.iter().find(|size| (size.x, size.y) > current)
                     } else {
-                        sizes
-                            .iter()
-                            .rev()
-                            .find(|&&size| size < current)
-                            .or_else(|| sizes.last())
+                        sizes.iter().rev().find(|size| (size.x, size.y) < current)
                     };
-                    if let Some(&(width, height)) = next {
-                        values.window_width = width;
-                        values.window_height = height;
+                    if let Some(size) = next {
+                        values.window_width = size.x;
+                        values.window_height = size.y;
                     }
                 });
             }
+            Action::Dpi(step) => settings.change(|values| {
+                let current = values
+                    .dpi_scale
+                    .map_or(0, |scale| (scale * 4.0).round() as i32 - 1);
+                let next = (current + step).clamp(0, 15);
+                values.dpi_scale = (next != 0).then_some((next + 1) as f32 / 4.0);
+            }),
             Action::Change(preference, step) => {
                 let default_fps = native_refresh
                     .as_deref()
@@ -830,12 +829,23 @@ fn back(screen: Screen, next: &mut NextState<Screen>) {
 }
 
 fn refresh(
+    mut commands: Commands,
     settings: Res<ClientSettings>,
     page: Res<SettingsPage>,
     screen: Res<State<Screen>>,
     mut pages: Query<(&Page, &mut Node), Without<Label>>,
     mut labels: Query<(&Label, &mut Text, Option<&mut Node>)>,
-    mut buttons: Query<(&Action, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
+    mut buttons: Query<(
+        Entity,
+        &Action,
+        &mut crate::ui_style::HoverMotion,
+        Has<InteractionDisabled>,
+    )>,
+    (monitors, windows, notice): (
+        Monitors,
+        Query<&Window, With<PrimaryWindow>>,
+        Option<Res<DisplayNotice>>,
+    ),
     pickers: Query<(Entity, &ColorInputValue)>,
     mut thumbs: Query<
         (&SettingThumb, &mut Node),
@@ -847,7 +857,6 @@ fn refresh(
     >,
     sliders: Query<(Entity, &SliderKind, &SliderValue), With<Slider>>,
     checks: Query<(Entity, &SliderKind, Has<Checked>), With<Checkbox>>,
-    mut commands: Commands,
 ) {
     let (Screen::TitleSettings(active) | Screen::MatchSettings(active)) = *screen.get() else {
         return;
@@ -863,6 +872,12 @@ fn refresh(
         }
     }
     let values = settings.values();
+    let window = windows.single().ok();
+    let monitor = window
+        .and_then(|window| settings::current_monitor(window, &monitors))
+        .map(|(_, monitor)| monitor);
+    let presets = settings::resolution_presets(monitor, values.window_mode);
+    let size = (values.window_width, values.window_height);
     let [r, g, b] = values.reticle_color;
     let selected = Color::srgba(r, g, b, values.reticle_opacity);
     for (entity, picker) in &pickers {
@@ -906,15 +921,35 @@ fn refresh(
                 format!("{}  {key}", control.name())
             }
             Label::Resolution => format!(
-                "{}   {} x {}",
+                "{}   {} × {} px",
                 if values.window_mode == DisplayMode::Fullscreen {
                     "Resolution"
                 } else {
-                    "Window size"
+                    "Windowed size"
                 },
                 values.window_width,
                 values.window_height
             ),
+            Label::Dpi => values.dpi_scale.map_or_else(
+                || {
+                    format!(
+                        "DPI scale   Auto ({:.2}×)",
+                        window.map_or(1.0, Window::scale_factor)
+                    )
+                },
+                |scale| format!("DPI scale   {scale:.2}×"),
+            ),
+            Label::DisplayNotice => {
+                let message = notice.as_ref().and_then(|notice| notice.0).unwrap_or("");
+                if let Some(mut node) = node {
+                    node.display = if message.is_empty() {
+                        Display::None
+                    } else {
+                        Display::Flex
+                    };
+                }
+                message.into()
+            }
             Label::Preference(preference) => preference.text(values),
             Label::Slider(kind) => kind.text(values),
             Label::SaveStatus => {
@@ -935,16 +970,35 @@ fn refresh(
             **text = value;
         }
     }
-    for (action, hovered, pressed, mut color) in &mut buttons {
+    for (entity, action, mut motion, disabled) in &mut buttons {
         let selected = match *action {
             Action::Page(tab) => active == tab,
             Action::Mode(mode) => values.window_mode == mode,
             Action::Bind(control) => page.rebinding == Some(control),
             _ => false,
         };
-        let desired = modal::button_color(hovered.get(), selected || pressed);
-        if color.0 != desired {
-            color.0 = desired;
+        motion.select(selected);
+        let unavailable = match *action {
+            Action::Mode(mode) => !settings::mode_available(mode, monitor),
+            Action::Resolution(step) => !presets.iter().any(|preset| {
+                if step > 0 {
+                    (preset.x, preset.y) > size
+                } else {
+                    (preset.x, preset.y) < size
+                }
+            }),
+            Action::Dpi(step) if step > 0 => {
+                values.dpi_scale.is_some_and(|dpi| dpi >= settings::MAX_DPI)
+            }
+            Action::Dpi(_) => values.dpi_scale.is_none(),
+            _ => false,
+        };
+        if unavailable != disabled {
+            if unavailable {
+                commands.entity(entity).insert(InteractionDisabled);
+            } else {
+                commands.entity(entity).remove::<InteractionDisabled>();
+            }
         }
     }
 }

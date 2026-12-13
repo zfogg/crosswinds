@@ -231,6 +231,8 @@ pub(crate) fn present_camera(
         | Screen::Title
         | Screen::TitleSettings(_)
         | Screen::Debug(menu::DebugOrigin::Title, _)
+        | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::Heroes => {

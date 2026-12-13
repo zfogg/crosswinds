@@ -55,7 +55,7 @@ pub use physics::{
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
-pub use terrain::{HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
+pub use terrain::{BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const CORE_MAX_HEALTH: f32 = 1000.0;
@@ -182,6 +182,7 @@ pub struct MatchState {
     campaign_bots: Vec<(HeroInstanceId, bot::Bot)>,
     pub anchor: AnchorState,
     pub events: Vec<SimEvent>,
+    pub combat_relationships: bodies::CombatRelationships,
     recent_actions: Vec<(HeroInstanceId, MatchCommand)>,
     pub tide_core: f32,
     pub gale_core: f32,
@@ -236,6 +237,7 @@ impl MatchState {
             campaign_bots: Vec::new(),
             anchor: AnchorState::Ready,
             events: Vec::new(),
+            combat_relationships: bodies::CombatRelationships::default(),
             recent_actions: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
@@ -676,8 +678,12 @@ impl MatchState {
             Combatant::Minion { .. } => hero.stats.minion_kills += 1,
             _ => {}
         }
-        if let Some(contributions) = recent_attackers {
+        if let Combatant::Hero { id: victim, .. } = death.victim
+            && let Some(contributions) = recent_attackers
+        {
             let earliest = self.time - ASSIST_WINDOW_SECONDS;
+            let mut participants = [killer; CAMPAIGN_TEAM_SIZE];
+            let mut count = 1;
             for role in TeamRole::ALL {
                 let contributor = role.hero(team);
                 if contributor != killer
@@ -685,12 +691,16 @@ impl MatchState {
                     && let Some(hero) = self.hero_instance_mut(contributor)
                 {
                     hero.stats.assists += 1;
+                    participants[count] = contributor;
+                    count += 1;
                     self.events.push(SimEvent::AssistCredited {
                         killer,
                         assistant: contributor,
                     });
                 }
             }
+            self.combat_relationships
+                .record_takedown(killer, victim, &participants[..count]);
         }
     }
 

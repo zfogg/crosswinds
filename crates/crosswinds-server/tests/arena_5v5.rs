@@ -23,11 +23,16 @@ use udp::{Inbox, TestClient};
 struct Server {
     child: Child,
     directory: PathBuf,
+    invites: PathBuf,
     address: SocketAddr,
 }
 
 impl Server {
     fn start(mode: &str, options: &[&str]) -> Self {
+        Self::start_room(mode, options, false)
+    }
+
+    fn start_room(mode: &str, options: &[&str], managed: bool) -> Self {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap();
         drop(socket);
@@ -36,9 +41,30 @@ impl Server {
             .unwrap()
             .as_nanos();
         let directory = std::env::temp_dir().join(format!("crosswinds-arena-{unique}"));
-        let child = Command::new(env!("CARGO_BIN_EXE_crosswinds-server"))
+        let invites = if managed {
+            directory.join("invites")
+        } else {
+            directory.clone()
+        };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_crosswinds-server"));
+        if managed {
+            let profiles: crosswinds_protocol::RoomProfiles = std::array::from_fn(|seat| {
+                Some(crosswinds_protocol::RoomProfile {
+                    display_name: format!("Player{}", seat + 1),
+                    public_tag: format!("{:06}", seat + 1),
+                })
+            });
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(
+                directory.join(crosswinds_protocol::ROOM_PROFILES_FILE),
+                serde_json::to_vec(&profiles).unwrap(),
+            )
+            .unwrap();
+            command.arg("--managed-room").arg(&directory);
+        }
+        let child = command
             .args(["--mode", mode, "--bind", &address.to_string(), "--invites"])
-            .arg(&directory)
+            .arg(&invites)
             .args(options)
             .stdout(Stdio::null())
             .spawn()
@@ -46,6 +72,7 @@ impl Server {
         let mut server = Self {
             child,
             directory,
+            invites,
             address,
         };
         until(Duration::from_secs(10), || {
@@ -53,14 +80,14 @@ impl Server {
                 server.child.try_wait().unwrap().is_none(),
                 "room server exited"
             );
-            server.directory.join("seat-10.token").is_file()
+            server.invites.join("seat-10.token").is_file()
         });
         server
     }
 
     fn connect(&self, index: usize) -> Peer {
         let invitation =
-            fs::read(self.directory.join(format!("seat-{:02}.token", index + 1))).unwrap();
+            fs::read(self.invites.join(format!("seat-{:02}.token", index + 1))).unwrap();
         Peer::new(self.address, &invitation, None)
     }
 }
@@ -71,7 +98,18 @@ impl Drop for Server {
         let _ = self.child.wait();
         // Remove only the files this server creates inside its disposable directory.
         for seat in 1..=10 {
-            let _ = fs::remove_file(self.directory.join(format!("seat-{seat:02}.token")));
+            let _ = fs::remove_file(self.invites.join(format!("seat-{seat:02}.token")));
+        }
+        for file in [
+            crosswinds_protocol::ROOM_PROFILES_FILE,
+            "ready",
+            "heartbeat",
+            "result",
+        ] {
+            let _ = fs::remove_file(self.directory.join(file));
+        }
+        if self.invites != self.directory {
+            let _ = fs::remove_dir(&self.invites);
         }
         let _ = fs::remove_dir(&self.directory);
     }
@@ -217,9 +255,19 @@ fn enter_match(server: &Server, mode: RoomMode) -> Vec<Peer> {
 }
 
 #[test]
-fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
-    let server = Server::start("arena", &["--arena-tickets", "18"]);
+fn ten_udp_clients_finish_managed_arena_rejoin_and_then_play_campaign() {
+    let server = Server::start_room("arena", &["--arena-tickets", "18"], true);
     let mut peers = enter_match(&server, RoomMode::Arena);
+    assert_eq!(
+        peers[0]
+            .roster
+            .as_ref()
+            .unwrap()
+            .profile(PlayerId(0))
+            .unwrap()
+            .handle(),
+        "Player1#000001"
+    );
     let starting = ArenaTickets {
         tide: 18,
         gale: 18,
@@ -323,6 +371,16 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
         saw_barge,
         "completed objective never appeared in an Arena snapshot"
     );
+    let result_path = server.directory.join("result");
+    until(Duration::from_secs(5), || result_path.is_file());
+    let result: crosswinds_protocol::campaign_result::CampaignResult =
+        serde_json::from_slice(&fs::read(result_path).unwrap()).unwrap();
+    assert_eq!(result.winner, Team::Tide);
+    assert!(result.bridge_story.is_empty());
+    assert_eq!(
+        result.combat.unwrap().map_name.as_deref(),
+        Some("The Bellring")
+    );
     drop(peers);
     drop(server);
     let campaign = Server::start("campaign", &[]);
@@ -334,4 +392,42 @@ fn ten_udp_clients_finish_arena_rejoin_and_then_play_campaign() {
             .iter()
             .all(|core| core.health > 0.0)
     }));
+}
+
+#[test]
+fn campaign_reconnect_restores_the_same_player_and_round() {
+    let server = Server::start("campaign", &[]);
+    let mut peers = enter_match(&server, RoomMode::Campaign);
+    let disconnected = &mut peers[9];
+    let seat = disconnected.seat;
+    let round = disconnected.snapshot().unwrap().match_id;
+    let entity = disconnected.udp.entity;
+    disconnected
+        .udp
+        .app
+        .world_mut()
+        .trigger(Disconnect { entity });
+    let mut rejoined = Peer::new(
+        server.address,
+        &disconnected.reconnect_ticket,
+        disconnected.reconnect,
+    );
+    until(Duration::from_secs(10), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers[0]
+            .roster
+            .as_ref()
+            .is_some_and(|room| !room.seats[9].connected)
+    });
+    until(Duration::from_secs(10), || {
+        peers[..9].iter_mut().for_each(Peer::cycle);
+        rejoined.cycle();
+        rejoined.snapshot().is_some()
+    });
+    assert_eq!(rejoined.seat, seat);
+    assert_eq!(
+        rejoined.rules,
+        Some(RoomRules::for_mode(RoomMode::Campaign))
+    );
+    assert_eq!(rejoined.snapshot().unwrap().match_id, round);
 }

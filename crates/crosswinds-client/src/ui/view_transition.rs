@@ -91,6 +91,8 @@ fn route(from: Screen, to: Screen) -> (ViewAnimation, Timing) {
         (Title, Heroes) => (combo(0.5), Timing::SCREEN),
         (Title, CampaignQueue) => (combo(0.38), Timing::SCREEN),
         (Title, OnlineRoom) => (combo(0.62), Timing::SCREEN),
+        (Title, Leaderboard(_)) => (combo(0.12), Timing::SCREEN),
+        (Title, Social) => (combo(0.88), Timing::SCREEN),
         (Title, TitleSettings(_)) => (combo(0.25), Timing::SCREEN),
         (Title, Debug(crate::menu::DebugOrigin::Title, _)) => (combo(0.75), Timing::SCREEN),
         // Back goes right; deeper navigation goes left.
@@ -98,6 +100,8 @@ fn route(from: Screen, to: Screen) -> (ViewAnimation, Timing) {
             Heroes
             | CampaignQueue
             | OnlineRoom
+            | Leaderboard(_)
+            | Social
             | TitleSettings(_)
             | Debug(crate::menu::DebugOrigin::Title, _),
             Title,
@@ -624,6 +628,8 @@ mod tests {
             Screen::Heroes,
             Screen::CampaignQueue,
             Screen::OnlineRoom,
+            Screen::Leaderboard(false),
+            Screen::Social,
             Screen::TITLE_SETTINGS,
         ];
         let animations: Vec<_> = routes

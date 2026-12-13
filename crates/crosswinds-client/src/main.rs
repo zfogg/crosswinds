@@ -32,10 +32,15 @@ mod debug_view;
 mod fireball;
 mod frame_pacing;
 mod impacts;
+mod ladder;
 mod loading;
 mod minion_visual;
 mod net;
 mod ocean_fft;
+mod party_voice;
+mod party_voice_audio;
+mod player_avatar;
+mod player_context;
 mod practice;
 mod recording;
 mod renderer;
@@ -48,10 +53,12 @@ mod settings;
 mod shadow_query;
 mod shoreline;
 mod shoulder;
+mod social;
 mod sound;
 mod status_visual;
 mod storm_bridge;
 mod structure_markings;
+mod too_small;
 mod ui;
 mod ultimate_visual;
 pub(crate) use ui::campaign_account_ui;
@@ -186,7 +193,13 @@ fn run() -> Result<AppExit, clap::Error> {
     }
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
-    let settings = settings::ClientSettings::load();
+    let settings = match settings::ClientSettings::load() {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("{error}");
+            return Ok(AppExit::error());
+        }
+    };
     let game = MatchState::new(HeroId::Sable);
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
@@ -226,12 +239,19 @@ fn run() -> Result<AppExit, clap::Error> {
         team_hud::TeamHud,
         practice::Practice,
     ))
+    .add_plugins((
+        campaign_queue::CampaignQueueMenu,
+        ladder::CampaignLadder,
+        social::FriendsParty,
+        player_context::PlayerContexts,
+        ui_style::InterfaceStyle,
+        too_small::MinimumViewport,
+    ))
     .add_plugins(cel_shading::CelShading)
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(
         bevy::feathers::dark_theme::create_dark_theme(),
     ))
-    .add_plugins((campaign_queue::CampaignQueueMenu, ui_style::InterfaceStyle))
     .add_plugins(ui::arena_hud::ArenaHud)
     .add_plugins(frame_pacing::FramePacing)
     .add_plugins((screenshots, recordings))
@@ -246,6 +266,7 @@ fn run() -> Result<AppExit, clap::Error> {
         script: online_script,
     })
     .insert_resource(settings)
+    .init_resource::<settings::DisplayNotice>()
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.77, 0.83, 1.0),
@@ -275,6 +296,8 @@ fn run() -> Result<AppExit, clap::Error> {
         (shoulder::update_look, sample_input)
             .chain()
             .after(InputSystems)
+            .after(too_small::measure)
+            .run_if(too_small::fits)
             .run_if(script::can_tick)
             .run_if(script::frame_controls)
             .run_if(view_transition::accepts_input)
@@ -309,12 +332,12 @@ fn run() -> Result<AppExit, clap::Error> {
         Update,
         (settings::select_display_mode, settings::apply_display_mode).chain(),
     )
-    .add_systems(Last, settings::flush)
+    .add_systems(Last, (settings::enforce_display_limits, settings::flush))
     .add_systems(
         OnEnter(Screen::Playing),
         (
             show_match_hud,
-            shoulder::capture_cursor,
+            shoulder::capture_cursor.run_if(too_small::fits),
             shoulder::clear_shake,
         ),
     )

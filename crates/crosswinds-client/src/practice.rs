@@ -1,4 +1,4 @@
-use bevy::{picking::hover::Hovered, prelude::*, ui::Pressed, ui_widgets::Button};
+use bevy::{prelude::*, ui::Pressed, ui_widgets::Button};
 use crosswinds_sim::{Combatant, HeroId, MatchState, PracticeDrill, SimEvent, Terrain};
 
 use crate::{
@@ -113,7 +113,7 @@ fn spawn(mut commands: Commands) {
                         row.spawn((
                             choice,
                             Button,
-                            Hovered::default(),
+                            style::HoverMotion::button(false),
                             BackgroundColor(style::SURFACE),
                             Node {
                                 padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
@@ -131,12 +131,7 @@ fn choose(
     mut practice: ResMut<PracticeSession>,
     keys: Res<ButtonInput<KeyCode>>,
     transition: Res<crate::view_transition::ViewTransition>,
-    mut controls: Query<(
-        &Choice,
-        &Hovered,
-        Option<Ref<Pressed>>,
-        &mut BackgroundColor,
-    )>,
+    mut controls: Query<(&Choice, Option<Ref<Pressed>>)>,
     mut next: ResMut<NextState<Screen>>,
 ) {
     if practice.hero.is_none() || transition.blocks_input() {
@@ -156,8 +151,7 @@ fn choose(
         })
         .flatten();
     let mut clicked = None;
-    for (&choice, hover, pressed, mut color) in &mut controls {
-        color.set_if_neq(BackgroundColor(style::control_color(false, hover.get())));
+    for (&choice, pressed) in &mut controls {
         if pressed.is_some_and(|pressed| pressed.is_added()) {
             clicked = Some(choice);
         }

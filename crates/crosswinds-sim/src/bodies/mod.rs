@@ -6,6 +6,7 @@ pub mod foe;
 pub mod friend;
 pub mod minions;
 pub mod player;
+mod relationships;
 pub mod towers;
 
 pub use foe::Foe;
@@ -17,6 +18,7 @@ pub use player::{
     HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats, Player,
     StatusEffect,
 };
+pub use relationships::*;
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

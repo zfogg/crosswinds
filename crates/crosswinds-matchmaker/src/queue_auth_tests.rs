@@ -39,6 +39,7 @@ fn app(pool: PgPool, allow_legacy_credentials: bool) -> Router {
             server: PathBuf::new(),
             room_dir: PathBuf::new(),
             allow_legacy_credentials,
+            voice: voice::VoiceHub::default(),
             pairing_mode: crate::PairingMode::Role,
             quality_limits: pairing::QualityLimits::default(),
         }),
@@ -131,7 +132,7 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
             .await,
         )
         .await;
-        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        assert!(matches!(status, QueueStatus::Party { joined: 1, .. }));
         let status: QueueStatus = decode(
             request(
                 &app,
@@ -143,7 +144,7 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
             .await,
         )
         .await;
-        assert!(matches!(status, QueueStatus::Party { joined: 1 }));
+        assert!(matches!(status, QueueStatus::Party { joined: 1, .. }));
         let status: QueueStatus = decode(
             request(
                 &app,
@@ -333,6 +334,20 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
     test_database::run(|pool| async move {
         let old_app = app(pool.clone(), true);
         let legacy = Uuid::new_v4().to_string();
+        let mut arena = entry(None);
+        arena["mode"] = json!("Arena");
+        assert_eq!(
+            request(
+                &old_app,
+                Method::POST,
+                "/v1/queue",
+                Some(&legacy),
+                Some(arena)
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED,
+        );
         let old_status: QueueStatus = decode(
             request(
                 &old_app,
@@ -383,4 +398,100 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_social_http_requires_account_and_reports_ready_check_conflicts() {
+    let _telemetry = std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .map(|_| telemetry_config::Telemetry::start("crosswinds-matchmaker"));
+    test_database::run(|pool| async move {
+        use crosswinds_protocol::social::SocialState;
+
+        let app = app(pool, true);
+        let unauthenticated = request(&app, Method::GET, "/v1/social", None, None).await;
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let session = sign_in(&app, "standalone").await;
+        let token = Some(session.access_token.as_str());
+        let post = |body| request(&app, Method::POST, "/v1/social", token, Some(body));
+        assert_eq!(
+            post(json!({"action":"start_check"})).await.status(),
+            StatusCode::CONFLICT
+        );
+        let created: SocialState = decode(post(json!({"action":"create_party"})).await).await;
+        assert_eq!(created.party.unwrap().members[0].role, 1);
+        let running: SocialState = decode(post(json!({"action":"start_check"})).await).await;
+        let check = running.party.unwrap().check.unwrap();
+        let cancelled: SocialState =
+            decode(post(json!({"action":"cancel_check","check":check})).await).await;
+        assert!(cancelled.party.unwrap().check.is_none());
+        assert_eq!(
+            post(json!({"action":"launch","check":check}))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_party_voice_relays_only_to_party_members_and_honors_blocks() {
+    let _telemetry = std::env::var_os("CROSSWINDS_TRACE_VOICE_TEST")
+        .map(|_| telemetry_config::Telemetry::start("crosswinds-matchmaker"));
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    test_database::run(|pool| async move {
+        let app = app(pool, false);
+        let alice = sign_in(&app, "standalone").await;
+        let bob = sign_in(&app, "GuestBob").await;
+        let outsider = sign_in(&app, "GuestOutsider").await;
+        let act = |token, body| request(&app, Method::POST, "/v1/social", Some(token), Some(body));
+        for (token, body) in [
+            (&alice.access_token, json!({"action":"create_party"})),
+            (&alice.access_token, json!({"action":"request_friend","handle":bob.player.handle})),
+            (&bob.access_token, json!({"action":"accept_friend","tag":alice.player.public_tag})),
+            (&alice.access_token, json!({"action":"invite","tag":bob.player.public_tag})),
+            (&bob.access_token, json!({"action":"accept_invite","tag":alice.player.public_tag})),
+        ] {
+            assert_eq!(act(token, body).await.status(), StatusCode::OK);
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let socket_request = |token: &str| {
+            let mut request = format!("ws://{address}/v1/social/voice").into_client_request().unwrap();
+            request.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+            request
+        };
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        assert!(matches!(tokio_tungstenite::connect_async(socket_request(&outsider.access_token)).await,
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == StatusCode::FORBIDDEN));
+        let (mut from, _) = tokio_tungstenite::connect_async(socket_request(&alice.access_token)).await.unwrap();
+        let (mut to, _) = tokio_tungstenite::connect_async(socket_request(&bob.access_token)).await.unwrap();
+        assert!(matches!(to.next().await.unwrap().unwrap(), Message::Text(ready) if ready.as_str() == "ready"));
+        from.send(Message::Binary(vec![42; 640].into())).await.unwrap();
+        let packet = tokio::time::timeout(Duration::from_secs(3), to.next()).await.unwrap().unwrap().unwrap();
+        assert!(matches!(packet, Message::Binary(data) if data.len() == 648 && data[8..] == [42; 640]));
+        // Reconnect after the block so the test does not depend on scheduling of the refresh.
+        to.close(None).await.unwrap();
+        let client = ureq::Agent::new_with_defaults();
+        let token = bob.access_token.clone();
+        let tag = alice.player.public_tag.clone();
+        tokio::task::spawn_blocking(move || {
+            client.post(format!("http://{address}/v1/social"))
+                .header("Authorization", format!("Bearer {token}"))
+                .send_json(json!({"action":"set_chat_block","tag":tag,"blocked":true})).unwrap();
+        }).await.unwrap();
+        let (mut blocked, _) = tokio_tungstenite::connect_async(socket_request(&bob.access_token)).await.unwrap();
+        assert!(matches!(blocked.next().await.unwrap().unwrap(), Message::Text(ready) if ready.as_str() == "ready"));
+        from.send(Message::Binary(vec![43; 640].into())).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(300), blocked.next()).await.is_err());
+        let _ = from.close(None).await;
+        let _ = blocked.close(None).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), from.next()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), blocked.next()).await;
+        server.abort();
+        Ok(())
+    }).await.unwrap();
 }

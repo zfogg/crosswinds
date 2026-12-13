@@ -5,8 +5,8 @@ use bevy_ecs::prelude::*;
 use bevy_time::{Fixed, Real, Time, TimePlugin, TimeSystems, Virtual};
 use crosswinds_protocol::{
     Baseline, CampaignProtocol, ClientRoomMessage, InputFrame, NETCODE_PROTOCOL_ID, PlayerId,
-    ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles, ScriptExit,
-    ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
+    ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles,
+    ScriptExit, ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
 use crosswinds_sim::MATCH_TICK_HZ;
 use gotel::{
@@ -91,6 +91,13 @@ fn fresh_key() -> io::Result<Key> {
 }
 
 pub fn serve(config: Config) -> io::Result<()> {
+    if config
+        .managed_room
+        .as_ref()
+        .is_some_and(|path| path.join(ROOM_CANCEL_FILE).is_file())
+    {
+        return Ok(());
+    }
     crate::logging::init();
     let (parent, room_id) = room_context();
     let startup = room_operation(&parent, room_id.as_deref(), "room.start");
@@ -212,6 +219,23 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     }
     let tick_duration = Duration::from_secs_f64(1.0 / f64::from(MATCH_TICK_HZ));
     let profiles = read_profiles(config.managed_room.as_deref())?;
+    let bots = if rules.mode == RoomMode::Coop {
+        if profiles[..crosswinds_protocol::TEAM_SIZE]
+            .iter()
+            .all(Option::is_none)
+            || profiles[crosswinds_protocol::TEAM_SIZE..]
+                .iter()
+                .any(Option::is_some)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid co-op roster",
+            ));
+        }
+        std::array::from_fn(|seat| profiles[seat].is_none())
+    } else {
+        [false; SEAT_COUNT]
+    };
     let mut app = App::new();
     app.add_plugins((
         TimePlugin,
@@ -224,7 +248,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         key,
         lobby: Lobby::new(u64::from(config.load_timeout) * u64::from(MATCH_TICK_HZ))
             .with_rules(rules)
-            .with_profiles(profiles),
+            .with_profiles(profiles)
+            .with_bots(bots),
         sessions: std::array::from_fn(|_| Session::default()),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
@@ -432,7 +457,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                 ClientRoomMessage::Ping { match_id, ping } => {
                     let roster = room.lobby.roster();
                     let terrain = match roster.rules.mode {
-                        RoomMode::Campaign => crosswinds_sim::Terrain::gale_reach(),
+                        RoomMode::Campaign | RoomMode::Coop => {
+                            crosswinds_sim::Terrain::gale_reach()
+                        }
                         RoomMode::Arena => crosswinds_sim::Terrain::the_bellring(),
                     };
                     if matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id)
@@ -773,10 +800,11 @@ impl Room {
                     load.finish("ready", None);
                 }
                 let play = self.operation("room.round");
-                let mode = if self.managed {
-                    "campaign"
-                } else {
-                    "private_room"
+                let mode = match (self.managed, self.lobby.roster().rules.mode) {
+                    (true, RoomMode::Arena) => "arena",
+                    (true, RoomMode::Campaign) => "campaign",
+                    (true, RoomMode::Coop) => "coop",
+                    (false, _) => "private_room",
                 };
                 play.attribute("game.mode", mode);
                 {
@@ -872,6 +900,10 @@ fn managed_room(
         return;
     }
     managed.heartbeat = Instant::now();
+    if managed.path.join(ROOM_CANCEL_FILE).is_file() {
+        exit.write(AppExit::Success);
+        return;
+    }
     let phase = room.lobby.roster().phase;
     managed.started |= matches!(phase, RoomPhase::Playing { .. } | RoomPhase::Results { .. });
     if !managed.started {
@@ -913,12 +945,59 @@ fn managed_room(
     if managed.result_written.is_none()
         && let RoomPhase::Results { winner, .. } = phase
     {
-        let result = match winner {
-            crosswinds_protocol::Team::Tide => b"0",
-            crosswinds_protocol::Team::Gale => b"1",
+        use crosswinds_protocol::campaign_result::{
+            CampaignCombat, CampaignResult, CombatLink, CombatRecord,
+        };
+
+        let result = CampaignResult {
+            version: CampaignResult::VERSION,
+            winner,
+            bridge_story: room
+                .round
+                .as_ref()
+                .and_then(|round| round.bridge_story.as_ref())
+                .map(|story| story.openings.clone())
+                .unwrap_or_default(),
+            combat: room.round.as_ref().map(|round| CampaignCombat {
+                duration_seconds: round.sim.time.round() as u32,
+                map_name: Some(room.lobby.roster().rules.map.name().to_owned()),
+                seats: std::array::from_fn(|seat| {
+                    let hero = round
+                        .sim
+                        .hero_instance(PlayerId(seat as u8).into())
+                        .expect("hero for every Campaign seat");
+                    CombatRecord {
+                        kills: hero.stats.kills,
+                        deaths: hero.stats.deaths,
+                        assists: hero.stats.assists,
+                        hero_name: Some(hero.definition.name.clone()),
+                    }
+                }),
+                pairs: round
+                    .sim
+                    .combat_relationships
+                    .pairs()
+                    .map(|(first, second, stats)| CombatLink {
+                        first,
+                        second,
+                        shared_assists: stats.shared_assists,
+                        first_kills: stats.first_kills,
+                        second_kills: stats.second_kills,
+                    })
+                    .collect(),
+            }),
         };
         let write = room.operation("result.write");
-        match atomic_write(&managed.path.join("result"), result) {
+        write.attribute("bridge.openings", result.bridge_story.len() as i64);
+        write.attribute(
+            "combat.relationship_pairs",
+            result
+                .combat
+                .as_ref()
+                .map_or(0, |combat| combat.pairs.len()) as i64,
+        );
+        let result = serde_json::to_vec(&result).expect("Campaign result has no fallible fields");
+        match atomic_write(&managed.path.join("result"), &result) {
             Ok(()) => {
                 managed.result_written = Some(Instant::now());
                 let _context = write.context().attach();

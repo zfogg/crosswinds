@@ -809,7 +809,7 @@ pub(super) fn advance(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::net) mod tests {
     use crosswinds_protocol::{
         AbilityFrame, AnchorFrame, CoreFrame, HeroPick, HeroVitals, MinionFrame,
     };
@@ -1018,7 +1018,7 @@ mod tests {
         assert_eq!(frame.tick, 150);
     }
 
-    fn world(tick: u64) -> Snapshot {
+    pub(in crate::net) fn world(tick: u64) -> Snapshot {
         let map = Terrain::gale_reach();
         let hero = |player, team: crosswinds_sim::Team| HeroFrame {
             player: PlayerId(player),

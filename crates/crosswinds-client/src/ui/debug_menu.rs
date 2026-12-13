@@ -6,7 +6,6 @@ use std::{
 
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
-    picking::hover::Hovered,
     prelude::*,
     ui::Pressed,
 };
@@ -202,12 +201,7 @@ fn interact(
     (screen, mut next): (Res<State<Screen>>, ResMut<NextState<Screen>>),
     (game, mut online): (Res<Game>, ResMut<crate::net::Online>),
     (keys, mut wheel): (Res<ButtonInput<KeyCode>>, MessageReader<MouseWheel>),
-    mut buttons: Query<(
-        &ButtonAction,
-        &Hovered,
-        Option<Ref<Pressed>>,
-        &mut BackgroundColor,
-    )>,
+    mut buttons: Query<(&ButtonAction, Option<Ref<Pressed>>)>,
     mut panel: ResMut<Panel>,
     (mut history, mut input): (ResMut<History>, ResMut<ScriptInput>),
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -226,11 +220,7 @@ fn interact(
         return;
     }
     let mut action = None;
-    for (&button, hovered, pressed, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(modal::button_color(
-            hovered.get(),
-            pressed.is_some(),
-        )));
+    for (&button, pressed) in &mut buttons {
         if pressed.is_some_and(|pressed| pressed.is_added()) {
             action = Some(button);
         }
@@ -487,9 +477,9 @@ fn draw(
                     root.spawn((
                         ButtonAction::ReplayRow(index),
                         bevy::ui_widgets::Button,
-                        Hovered::default(),
+                        crate::ui_style::HoverMotion::data(),
                         HistoryRow(index),
-                        BackgroundColor(crate::ui_style::SURFACE),
+                        BackgroundColor(crate::ui_style::CARD),
                         Node {
                             display: Display::None,
                             min_height: Val::Px(20.0),

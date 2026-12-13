@@ -89,6 +89,14 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    #[cfg(test)]
+    pub(crate) fn with_test_session(session: AccountSession) -> Self {
+        Self {
+            session: Some(session),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn required() -> bool {
         std::env::var_os("CROSSWINDS_PLAYFAB_TITLE_ID").is_some()
     }

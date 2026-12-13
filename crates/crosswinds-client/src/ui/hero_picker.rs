@@ -1,7 +1,9 @@
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
+    input_focus::InputFocus,
     picking::hover::Hovered,
     prelude::*,
+    ui::UiStack,
     ui_widgets::Button,
 };
 use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
@@ -9,12 +11,14 @@ use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
 use crate::ui_style as style;
 
 #[derive(Component)]
+#[require(Hovered)]
 pub(crate) struct ScrollPanel;
 
 pub(crate) fn scroll_panels(
     mut wheel: MessageReader<MouseWheel>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut panels: Query<(&ComputedNode, &mut ScrollPosition), With<ScrollPanel>>,
+    (stack, focus, parents): (Res<UiStack>, Res<InputFocus>, Query<&ChildOf>),
+    mut panels: Query<(&ComputedNode, &Hovered, &mut ScrollPosition), With<ScrollPanel>>,
 ) {
     let mut delta: f32 = wheel
         .read()
@@ -29,9 +33,41 @@ pub(crate) fn scroll_panels(
     if delta == 0.0 {
         return;
     }
-    for (node, mut scroll) in &mut panels {
+    let focused = (keys.just_pressed(KeyCode::PageDown) || keys.just_pressed(KeyCode::PageUp))
+        .then(|| focus.get())
+        .flatten()
+        .and_then(|entity| {
+            std::iter::once(entity)
+                .chain(parents.iter_ancestors(entity))
+                .find(|id| panels.contains(*id))
+        });
+    let target = focused
+        .or_else(|| {
+            stack
+                .uinodes
+                .iter()
+                .rev()
+                .copied()
+                .find(|id| panels.get(*id).is_ok_and(|(_, hovered, _)| hovered.get()))
+        })
+        .or_else(|| {
+            stack
+                .uinodes
+                .iter()
+                .copied()
+                .find(|id| panels.contains(*id))
+        });
+    let Some(target) = target else { return };
+    for id in std::iter::once(target).chain(parents.iter_ancestors(target)) {
+        let Ok((node, _, mut scroll)) = panels.get_mut(id) else {
+            continue;
+        };
         let max = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
-        scroll.0.y = (scroll.0.y + delta).clamp(0.0, max);
+        let next = (scroll.0.y + delta).clamp(0.0, max);
+        if (next - scroll.0.y).abs() > 0.001 {
+            scroll.0.y = next;
+            break;
+        }
     }
 }
 
@@ -72,7 +108,7 @@ pub(crate) fn card(
     row.spawn((
         control,
         Button,
-        Hovered::default(),
+        style::HoverMotion::button(false),
         BackgroundColor(style::SURFACE),
         BorderColor::all(style::RULE),
         Node {

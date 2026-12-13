@@ -21,6 +21,7 @@ pub struct Lobby {
     load_timeout_ticks: u64,
     load_deadline: ServerTick,
     returned: [bool; SEAT_COUNT],
+    permanent_bots: [bool; SEAT_COUNT],
 }
 
 impl Lobby {
@@ -48,6 +49,7 @@ impl Lobby {
             load_timeout_ticks,
             load_deadline: 0,
             returned: [false; SEAT_COUNT],
+            permanent_bots: [false; SEAT_COUNT],
         }
     }
 
@@ -62,6 +64,17 @@ impl Lobby {
 
     pub(crate) fn with_profiles(mut self, profiles: RoomProfiles) -> Self {
         self.roster.profiles = profiles;
+        self
+    }
+
+    pub(crate) fn with_bots(mut self, bots: [bool; SEAT_COUNT]) -> Self {
+        self.permanent_bots = bots;
+        for (index, seat) in self.roster.seats.iter_mut().enumerate() {
+            if bots[index] {
+                seat.bot = true;
+                seat.hero = Some([HeroPick::Brann, HeroPick::Sable, HeroPick::Ione][index % 3]);
+            }
+        }
         self
     }
 
@@ -113,7 +126,7 @@ impl Lobby {
             .roster
             .seats
             .iter()
-            .all(|seat| seat.connected && seat.ready)
+            .all(|seat| seat.bot || (seat.connected && seat.ready))
         {
             return None;
         }
@@ -134,7 +147,7 @@ impl Lobby {
             return None;
         }
         self.connected_seat(player)?.loaded = true;
-        if !self.roster.seats.iter().all(|seat| seat.loaded) {
+        if !self.roster.seats.iter().all(|seat| seat.bot || seat.loaded) {
             return None;
         }
         self.roster.phase = RoomPhase::Scheduled {
@@ -216,10 +229,10 @@ impl Lobby {
     fn reset(&mut self) {
         self.roster.phase = RoomPhase::ReadyUp;
         self.returned.fill(false);
-        for seat in &mut self.roster.seats {
+        for (seat, bot) in self.roster.seats.iter_mut().zip(self.permanent_bots) {
             seat.ready = false;
             seat.loaded = false;
-            seat.bot = false;
+            seat.bot = bot;
         }
     }
 }
@@ -227,6 +240,31 @@ impl Lobby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coop_bots_need_no_client_and_survive_a_lobby_reset() {
+        let human = PlayerId(2);
+        let bots = std::array::from_fn(|index| index != usize::from(human.0));
+        let mut lobby = Lobby::new(300).with_bots(bots);
+        assert!(!lobby.connect(PlayerId(0)));
+        assert!(lobby.connect(human));
+        assert!(lobby.pick(human, HeroPick::Sable));
+        let Some(Transition::Load(game)) = lobby.ready(human, true, 1) else {
+            panic!("human did not start load");
+        };
+        assert_eq!(
+            lobby.loaded(human, game, 2),
+            Some(Transition::Scheduled(game))
+        );
+        assert_eq!(lobby.tick(62), Some(Transition::Start(game)));
+        assert!(lobby.finish(Team::Tide));
+        assert_eq!(lobby.return_to_room(human), Some(Transition::Reset));
+        assert!(lobby.roster().seats[0].bot);
+        assert_eq!(
+            lobby.roster().seats.iter().filter(|seat| seat.bot).count(),
+            9
+        );
+    }
 
     #[test]
     fn reconnect_keeps_the_matchmakers_profile_on_its_original_seat() {

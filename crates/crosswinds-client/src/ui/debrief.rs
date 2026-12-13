@@ -5,6 +5,26 @@ use crosswinds_sim::{
 
 use crate::{net::Playback, scoreboard, ui_style as style};
 
+#[derive(Component)]
+pub(crate) struct ResultSeat(pub usize);
+
+fn score_row() -> Node {
+    Node {
+        display: Display::Grid,
+        grid_template_columns: vec![
+            GridTrack::flex(1.0),
+            GridTrack::flex(1.0),
+            GridTrack::px(68.0),
+            GridTrack::px(57.0),
+        ],
+        column_gap: Val::Px(8.0),
+        padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+        border: UiRect::all(Val::Px(1.0)),
+        border_radius: BorderRadius::all(Val::Px(7.0)),
+        ..default()
+    }
+}
+
 pub(crate) fn draw(panel: &mut ChildSpawnerCommands, game: &MatchState, online: Option<&Playback>) {
     panel
         .spawn(Node {
@@ -36,66 +56,51 @@ pub(crate) fn draw(panel: &mut ChildSpawnerCommands, game: &MatchState, online: 
                                     style::heading(23.0),
                                     TextColor(accent),
                                 ));
-                                table
-                                    .spawn(Node {
-                                        display: Display::Grid,
-                                        grid_template_columns: vec![
-                                            GridTrack::flex(1.0),
-                                            GridTrack::flex(1.0),
-                                            GridTrack::px(68.0),
-                                            GridTrack::px(57.0),
-                                        ],
-                                        row_gap: Val::Px(3.0),
-                                        column_gap: Val::Px(8.0),
-                                        ..default()
-                                    })
-                                    .with_children(|grid| {
-                                        for label in ["Role", "Hero", "K / D / A", "Minions"] {
-                                            grid.spawn((
-                                                Text::new(label),
-                                                style::heading(12.0),
-                                                TextColor(style::MUTED),
-                                            ));
-                                        }
-                                        for role in TeamRole::ALL {
-                                            let row = scoreboard::row(game, team, role, online);
-                                            for text in row.into_iter().take(4) {
-                                                grid.spawn((
+                                table.spawn(score_row()).with_children(|grid| {
+                                    for label in ["Role", "Hero", "K / D / A", "Minions"] {
+                                        grid.spawn((
+                                            Text::new(label),
+                                            style::heading(12.0),
+                                            TextColor(style::MUTED),
+                                        ));
+                                    }
+                                });
+                                for role in TeamRole::ALL {
+                                    let values = scoreboard::row(game, team, role, online);
+                                    let seat = role.hero(team);
+                                    table
+                                        .spawn((
+                                            ResultSeat(usize::from(seat.0)),
+                                            BackgroundColor(style::CARD),
+                                            score_row(),
+                                        ))
+                                        .with_children(|row| {
+                                            for text in values.into_iter().take(4) {
+                                                row.spawn((
                                                     Text::new(text),
                                                     style::text(15.0),
-                                                    TextColor(
-                                                        if role.hero(team) == game.hero.instance {
-                                                            style::PINK
-                                                        } else {
-                                                            style::CREAM
-                                                        },
-                                                    ),
+                                                    TextColor(if seat == game.hero.instance {
+                                                        style::PINK
+                                                    } else {
+                                                        style::CREAM
+                                                    }),
                                                 ));
                                             }
-                                        }
-                                    });
+                                        });
+                                }
                             });
                     }
                 });
-            contents
-                .spawn((
-                    BackgroundColor(style::SURFACE),
-                    Node {
-                        flex_grow: 1.0,
-                        flex_basis: Val::Px(250.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(7.0),
-                        padding: UiRect::all(Val::Px(13.0)),
-                        border_radius: BorderRadius::all(Val::Px(12.0)),
-                        ..default()
-                    },
-                ))
-                .with_children(|story| {
-                    story.spawn((
-                        Text::new("Bridge Stories"),
-                        style::heading(22.0),
-                        TextColor(style::PINK),
-                    ));
+            style::bridge_card(
+                contents,
+                Node {
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(250.0),
+                    min_width: Val::Px(0.0),
+                    padding: UiRect::all(Val::Px(18.0)),
+                    ..style::card()
+                },
+                |story| {
                     let events = game.objective_events();
                     let key_events = story_events(events);
                     if key_events.is_empty() {
@@ -133,7 +138,8 @@ pub(crate) fn draw(panel: &mut ChildSpawnerCommands, game: &MatchState, online: 
                                 ));
                             });
                     }
-                });
+                },
+            );
         });
 }
 

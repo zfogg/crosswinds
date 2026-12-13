@@ -1,4 +1,4 @@
-use bevy::{picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button};
+use bevy::{prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button};
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus, ReadyAnswer};
 use crosswinds_sim::TeamRole;
 
@@ -81,6 +81,17 @@ impl Default for Queue {
 }
 
 impl Queue {
+    pub(crate) fn select_mode(&mut self, mode: crosswinds_protocol::RoomMode) {
+        if self.entry.mode != mode {
+            self.entry.party = None;
+            self.entry.mode = mode;
+        }
+    }
+
+    fn visible_mode(&self) -> crosswinds_protocol::RoomMode {
+        self.status.mode().unwrap_or(self.entry.mode)
+    }
+
     pub(crate) fn leave_assignment(&mut self) {
         self.leaving_assignment = self.assignment.take();
     }
@@ -93,6 +104,9 @@ impl Queue {
 
 #[derive(Component)]
 struct QueuePanel;
+
+#[derive(Component)]
+struct QueueTitle;
 
 #[derive(Component)]
 struct QueueNotice;
@@ -221,7 +235,16 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
     queue.status = QueueStatus::Idle;
     queue.error = None;
     queue.action = None;
-    match Connection::configured(identity.token(), Identity::required()) {
+    let require_account =
+        Identity::required() || queue.entry.mode == crosswinds_protocol::RoomMode::Arena;
+    match Connection::configured(identity.token(), require_account) {
+        Ok(None)
+            if queue.entry.mode == crosswinds_protocol::RoomMode::Arena
+                && !Identity::required() =>
+        {
+            queue.connection = None;
+            queue.error = Some("Arena matchmaking requires Crosswinds account sign-in.".into());
+        }
         Ok(connection) => queue.connection = connection,
         Err(error) => {
             queue.connection = None;
@@ -261,7 +284,8 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
             ))
             .with_children(|panel| {
                 panel.spawn((
-                    Text::new("Campaign"),
+                    QueueTitle,
+                    Text::new(queue.visible_mode().name()),
                     style::heading(38.0),
                     TextColor(style::CREAM),
                 ));
@@ -308,7 +332,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
                                     .spawn((
                                         action,
                                         Button,
-                                        Hovered::default(),
+                                        style::HoverMotion::button(action.highlight()),
                                         Node {
                                             display: if action.shown(&queue) {
                                                 Display::Flex
@@ -399,7 +423,7 @@ fn update(
                 }
                 let before = crate::campaign_api::queue_state(&queue.status);
                 let after = crate::campaign_api::queue_state(&status);
-                if before != after {
+                if before != after || queue.status.mode() != status.mode() {
                     let transition = gotel::process::Span::at(
                         "queue.state_changed",
                         gotel::opentelemetry::trace::SpanKind::Internal,
@@ -408,6 +432,10 @@ fn update(
                     );
                     transition.attribute("queue.previous_state", before);
                     transition.attribute("queue.state", after);
+                    transition.attribute(
+                        "game.mode",
+                        status.mode().unwrap_or(queue.entry.mode).name(),
+                    );
                     transition.finish("observed", None);
                 }
                 queue.known = true;
@@ -439,11 +467,13 @@ fn update(
         && matches!(queue.status, QueueStatus::Assigned { .. })
         && let QueueStatus::Assigned {
             match_id,
+            mode,
             role,
             invitation,
             ..
         } = std::mem::take(&mut queue.status)
     {
+        queue.select_mode(mode);
         queue.assignment = Some(match_id.clone());
         online.assign(
             match_id,
@@ -474,9 +504,9 @@ type QueueButtons<'w, 's> = Query<
     's,
     (
         &'static QueueControl,
-        &'static Hovered,
         Option<Ref<'static, Pressed>>,
-        &'static mut BackgroundColor,
+        &'static Children,
+        &'static mut Node,
     ),
 >;
 
@@ -501,13 +531,10 @@ fn controls(
     }
     let allow_input = !transition.blocks_input();
     let mut selected = None;
-    for (&action, hovered, pressed, mut color) in &mut buttons {
-        color.set_if_neq(BackgroundColor(style::control_color(
-            action.highlight(),
-            hovered.get(),
-        )));
-        if allow_input && action.shown(&queue) && pressed.is_some_and(|pressed| pressed.is_added())
-        {
+    for (&action, pressed, _, mut node) in &mut buttons {
+        let shown = action.shown(&queue);
+        node.display = if shown { Display::Flex } else { Display::None };
+        if allow_input && shown && pressed.is_some_and(|pressed| pressed.is_added()) {
             selected = Some(action);
         }
     }
@@ -588,7 +615,7 @@ fn controls(
                     queue.error =
                         Some("Party invite added. Select Find match when you're ready.".into());
                 }
-                _ => queue.error = Some("Copy a valid Campaign party invite first.".into()),
+                _ => queue.error = Some("Copy a valid party invite first.".into()),
             }
         }
         QueueControl::Join => {
@@ -629,16 +656,21 @@ fn refresh_labels(
     time: Res<Time<Real>>,
     queue: Res<Queue>,
     mut buttons: Query<(&QueueControl, &Children, &mut Node)>,
-    mut labels: Query<&mut Text, Without<QueueNotice>>,
-    mut notices: Query<&mut Text, With<QueueNotice>>,
+    mut labels: Query<&mut Text, (Without<QueueNotice>, Without<QueueTitle>)>,
+    mut notices: Query<&mut Text, (With<QueueNotice>, Without<QueueTitle>)>,
+    mut titles: Query<&mut Text, With<QueueTitle>>,
     mut contents: Query<&mut PanelMotion, With<QueueContents>>,
 ) {
+    let mode = queue.visible_mode().name();
+    for mut title in &mut titles {
+        title.set_if_neq(Text::new(mode));
+    }
     let stage = match queue.status {
         QueueStatus::Idle => QueueStage::Form,
         QueueStatus::Party { .. } => QueueStage::Party,
         QueueStatus::Searching { .. } => QueueStage::Searching,
         QueueStatus::Ready { .. } => QueueStage::Ready,
-        QueueStatus::Starting | QueueStatus::Assigned { .. } => QueueStage::Starting,
+        QueueStatus::Starting { .. } | QueueStatus::Assigned { .. } => QueueStage::Starting,
     } as u8;
     for mut motion in &mut contents {
         motion.set_stage(stage);
@@ -662,19 +694,21 @@ fn refresh_labels(
     let busy = queue.connection.as_ref().is_some_and(Connection::busy);
     let mut notice = match queue.status {
         _ if queue.connection.is_none() => "Public matchmaking is unavailable.".into(),
-        _ if queue.leaving_assignment.is_some() => "Leaving your Campaign room...".into(),
+        _ if queue.leaving_assignment.is_some() => format!("Leaving your {mode} room..."),
         _ if queue.finished_assignment.is_some() => "Recording your last match…".into(),
-        QueueStatus::Idle if !queue.known => "Connecting to Campaign...".into(),
-        QueueStatus::Idle if busy => "Checking Campaign...".into(),
+        QueueStatus::Idle if !queue.known => {
+            format!("Connecting to {}...", queue.entry.mode.name())
+        }
+        QueueStatus::Idle if busy => format!("Checking {}...", queue.entry.mode.name()),
         QueueStatus::Idle if queue.entry.party.is_some() => format!(
             "Party of {}. Everyone uses the same invite.",
             queue.party_size
         ),
         QueueStatus::Idle => "Choose roles or queue as Flex.".into(),
-        QueueStatus::Party { joined } => {
+        QueueStatus::Party { joined, .. } => {
             format!("Waiting for crew · {joined}/{} ready", queue.party_size)
         }
-        QueueStatus::Searching { age_secs } => {
+        QueueStatus::Searching { age_secs, .. } => {
             format!("Searching · {} in queue", clock(age_secs + elapsed))
         }
         QueueStatus::Ready {
@@ -685,7 +719,9 @@ fn refresh_labels(
             "Match found · {accepted}/10 accepted · {} left",
             clock(remaining_secs.saturating_sub(elapsed))
         ),
-        QueueStatus::Starting | QueueStatus::Assigned { .. } => "Preparing hero select…".into(),
+        QueueStatus::Starting { .. } | QueueStatus::Assigned { .. } => {
+            "Preparing hero select…".into()
+        }
     };
     if let Some(error) = &queue.error {
         notice.push('\n');
@@ -698,4 +734,36 @@ fn refresh_labels(
 
 fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosswinds_protocol::RoomMode;
+
+    #[test]
+    fn ready_check_heading_uses_the_server_mode() {
+        let mut app = App::new();
+        app.init_resource::<Queue>()
+            .init_resource::<Time<Real>>()
+            .add_systems(Update, refresh_labels);
+        app.world_mut()
+            .resource_mut::<Queue>()
+            .select_mode(RoomMode::Arena);
+        let title = app.world_mut().spawn((QueueTitle, Text::default())).id();
+        app.update();
+        assert_eq!(app.world().get::<Text>(title).unwrap().0, "Arena");
+
+        app.world_mut().resource_mut::<Queue>().status = QueueStatus::Ready {
+            mode: RoomMode::Campaign,
+            match_id: "campaign-match".into(),
+            age_secs: 0,
+            remaining_secs: 30,
+            accepted: 0,
+            you_accepted: false,
+        };
+        app.update();
+        assert_eq!(app.world().get::<Text>(title).unwrap().0, "Campaign");
+        assert_eq!(app.world().resource::<Queue>().entry.mode, RoomMode::Arena);
+    }
 }

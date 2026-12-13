@@ -85,6 +85,15 @@ the ECS and network hot paths.
 | Is lag from simulation, send pressure, delivery, or rendering? | In server `transport.rs` and `metrics.rs`, measure tick runtime, scheduler lateness and catch-up work separately. Profile simulation and snapshot construction independently, then use the existing Lightyear receive/send boundaries for aggregate traffic. On the client, `net/playback.rs` can distinguish rejected snapshots, arrival gaps and interpolation starvation. Measure client frame time independently. Record exceptions such as a sustained starvation interval or a late tick burst as rate-limited diagnostic spans with `reason`; retain the normal hot path as numeric samples.                            |
 | Did we save the outcome?                                       | Record `result.write` around the managed room's atomic terminal result write. In `room_process.rs` and `storage.rs`, record `result.persist` for a real persistence attempt, with outcomes for committed, already applied and failed. Track time from room completion to durable commit so fast matches and slow persistence are visible separately.                                                                                                                                                                                                                                                                           |
 
+Campaign standings, profiles, and match results use client `ladder.request` and
+matchmaker `ladder.read` spans. The client propagates trace context and records
+`cancelled` when the UI discards an in-flight response. The matchmaker counts
+`ladder.requests` by view and outcome, including `pending`, `published`, and
+`unavailable` for results. The room lifecycle dashboard shows request latency and
+outcomes. Look at `bridge.openings` on `result.write` and `result.persist` to
+check whether the server's story reached persistence. The persistence span
+also distinguishes legacy and versioned payloads through `result.format`.
+
 For one-to-one handoffs, propagate W3C Trace Context and keep the original trace. For
 fan-in and work resumed by a later poll, use links to the relevant earlier traces rather
 than keeping requests open through a queue wait. Use bounded static operation names.

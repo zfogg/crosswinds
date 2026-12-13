@@ -15,7 +15,10 @@ use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{
     accounts, auth_api, finish_span, logging, pairing, storage, teammates::History,
 };
-use crosswinds_protocol::matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer};
+use crosswinds_protocol::{
+    RoomMode,
+    matchmaking::{QueueEntry, QueueRegion, QueueStatus, ReadyAnswer},
+};
 use gotel::{
     metrics::WindowGauge,
     opentelemetry::{
@@ -133,6 +136,7 @@ struct Service {
     server: PathBuf,
     room_dir: PathBuf,
     allow_legacy_credentials: bool,
+    voice: voice::VoiceHub,
     pairing_mode: PairingMode,
     quality_limits: pairing::QualityLimits,
 }
@@ -255,6 +259,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 server: server.canonicalize()?,
                 room_dir: room_dir.canonicalize()?,
                 allow_legacy_credentials,
+                voice: voice::VoiceHub::default(),
                 pairing_mode,
                 quality_limits: pairing::QualityLimits {
                     win_odds_gap: max_win_odds_gap,
@@ -285,19 +290,29 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
     Ok(())
 }
 
+mod social_api;
+mod voice;
+
 fn campaign_router(
     state: Arc<Service>,
     verifier: impl auth_api::TicketVerifier + 'static,
 ) -> Router {
     let accounts = auth_api::router(state.pool.clone(), verifier);
+    let ladder = crosswinds_matchmaker::ladder_api::router(state.pool.clone());
     Router::new()
         .route("/v1/ping", get(|| async { StatusCode::NO_CONTENT }))
         .route("/v1/regions", get(regions_list))
+        .route(
+            "/v1/social",
+            get(social_api::status).post(social_api::update),
+        )
+        .route("/v1/social/voice", get(voice::upgrade))
         .route("/v1/queue", get(status).post(join).delete(cancel))
         .route("/v1/ready", post(ready))
         .route("/v1/queue/{match_id}/leave", post(leave_assignment))
         .with_state(state)
         .merge(accounts)
+        .merge(ladder)
 }
 
 async fn shutdown_signal() {
@@ -437,9 +452,17 @@ async fn identify(
     service: &Service,
     headers: &HeaderMap,
 ) -> Result<Uuid, (StatusCode, &'static str)> {
+    identify_queue_player(service, headers, RoomMode::Campaign).await
+}
+
+async fn identify_queue_player(
+    service: &Service,
+    headers: &HeaderMap,
+    mode: RoomMode,
+) -> Result<Uuid, (StatusCode, &'static str)> {
     let unauthorized = (
         StatusCode::UNAUTHORIZED,
-        "Campaign sign-in is missing or expired",
+        "Crosswinds sign-in is missing or expired",
     );
     let token = auth_api::bearer(headers).ok_or(unauthorized)?;
     if let Some(account) = accounts::authenticate(&service.pool, token, storage::now())
@@ -448,7 +471,8 @@ async fn identify(
     {
         return Ok(account.id);
     }
-    if service.allow_legacy_credentials
+    if mode == RoomMode::Campaign
+        && service.allow_legacy_credentials
         && let Ok(credential) = Uuid::parse_str(token)
         && credential.get_version_num() == 4
     {
@@ -459,24 +483,35 @@ async fn identify(
     Err(unauthorized)
 }
 
+fn valid_regions(service: &Service, entry: &mut QueueEntry) -> bool {
+    entry.region_ping_ms.retain(|name, ping| {
+        *ping != 0 && service.regions.iter().any(|region| region.name == *name)
+    });
+    (20..=500).contains(&entry.max_ping_ms)
+        && entry
+            .region_ping_ms
+            .values()
+            .any(|&ping| ping <= entry.max_ping_ms)
+}
+
 async fn join(
     State(service): State<Arc<Service>>,
     headers: HeaderMap,
     Json(mut entry): Json<QueueEntry>,
 ) -> ApiResult<QueueStatus> {
-    let player = identify(&service, &headers).await?;
+    if entry.mode == RoomMode::Coop {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Start a co-op match from your party",
+        ));
+    }
+    let player = identify_queue_player(&service, &headers, entry.mode).await?;
     let valid_role = |role| (1..=5).contains(&role);
-    entry.region_ping_ms.retain(|name, ping| {
-        *ping != 0 && service.regions.iter().any(|region| region.name == *name)
-    });
+    let valid_regions = valid_regions(&service, &mut entry);
     if entry.primary.is_some_and(|role| !valid_role(role))
         || entry.secondary.is_some_and(|role| !valid_role(role))
         || (entry.primary.is_some() && entry.primary == entry.secondary)
-        || !(20..=500).contains(&entry.max_ping_ms)
-        || !entry
-            .region_ping_ms
-            .values()
-            .any(|&ping| ping <= entry.max_ping_ms)
+        || !valid_regions
         || entry
             .party
             .as_deref()

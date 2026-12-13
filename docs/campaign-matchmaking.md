@@ -173,3 +173,13 @@ Each player has an `id` UUID, a Weng–Lin `rating` and `uncertainty` (new profi
 Each match line gives the wait for every seat, worst player ping, primary and secondary role counts, region, seats in team and role order, and Tide's predicted win odds. The last line counts players still unmatched.
 
 With Compose PostgreSQL running, use `cargo test --locked -p crosswinds-matchmaker`. The tests select the persistent `crosswinds_test` database, apply migrations automatically, and isolate each test in its own schema. See [AGENTS.md](../AGENTS.md) for the configuration checks.
+
+## Friends & Party
+
+Open **Friends & Party** from the title menu. Add a friend using their full Crosswinds handle, accept their request, then invite them to a party. Pick an open role or move through **Unassigned** to swap. The party leader picks **Find Campaign match** or **Play Co-op Bot Match**, waits for the active lineup to ready up, then starts it.
+
+Co-op puts your party on Tide and fills the vacant seats on both teams with bots. It uses the same hero select and Gale Reach map as Campaign. Co-op does not change matchmaking ratings or appear in public results. Solo Bot Match remains available offline.
+
+**Party chat** accepts messages from the current party. Select **Join voice**, then hold **B** to transmit from the party screen or during a match while the game window is focused. Voice continues through a match until you leave voice, leave the party, or lose your session. It uses the system default microphone and output device. Mute is local. Block hides text and voice in both directions, and a message report saves that message for moderation. Voice audio is relayed in memory and is not recorded.
+
+Deployments that terminate TLS at a reverse proxy must forward WebSocket upgrades on `/v1/social/voice`. Voice uses the same Crosswinds session as the party panel and requires no separate chat service.

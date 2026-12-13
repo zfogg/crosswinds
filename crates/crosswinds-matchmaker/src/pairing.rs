@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crosswinds_protocol::{TEAM_SIZE, matchmaking::QueueEntry};
+use crosswinds_protocol::{RoomMode, TEAM_SIZE, matchmaking::QueueEntry};
 use serde::{Deserialize, Serialize};
 use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_teams};
 use uuid::Uuid;
@@ -35,6 +35,8 @@ pub struct Player {
     pub rating: f64,
     pub uncertainty: f64,
     pub entry: QueueEntry,
+    #[serde(default)]
+    pub locked_role: Option<u8>,
     /// Historical ticket exports can omit this field.
     #[serde(default)]
     pub role_ratings: [Option<RoleRating>; TEAM_SIZE],
@@ -85,6 +87,7 @@ pub struct Ticket {
 
 #[derive(Debug, Serialize)]
 pub struct Pairing {
+    pub mode: RoomMode,
     pub tickets: Vec<Uuid>,
     pub region: String,
     pub seats: [Uuid; MATCH_SIZE],
@@ -133,8 +136,22 @@ fn find_match(
     let role_aware = history.is_some();
     let mut ordered: Vec<_> = tickets
         .iter()
-        .filter(|ticket| (1..=TEAM_SIZE).contains(&ticket.players.len()))
-        .map(|ticket| (ticket, skill_range(ticket, role_aware)))
+        .filter(|ticket| {
+            (1..=TEAM_SIZE).contains(&ticket.players.len())
+                && ticket
+                    .players
+                    .iter()
+                    .all(|player| player.entry.mode == ticket.players[0].entry.mode)
+        })
+        .map(|ticket| {
+            (
+                ticket,
+                skill_range(
+                    ticket,
+                    role_aware && ticket.players[0].entry.mode != RoomMode::Arena,
+                ),
+            )
+        })
         .collect();
     ordered.sort_by_key(|(ticket, _)| (ticket.queued_at, ticket.id));
     for (index, &(oldest, (low, high))) in ordered.iter().enumerate() {
@@ -146,6 +163,7 @@ fn find_match(
                 *candidate_low <= high + skill_window && low <= *candidate_high + skill_window
             })
             .map(|&(ticket, _)| ticket)
+            .filter(|candidate| candidate.players[0].entry.mode == oldest.players[0].entry.mode)
             .filter(|candidate| compatible_region(&[oldest, candidate]).is_some())
             .collect();
         if role_aware {
@@ -481,6 +499,13 @@ fn role_score<'a>(seats: [&'a Candidate<'a>; TEAM_SIZE], protect: bool) -> Roles
     for (index, member) in seats.iter().enumerate() {
         let role = index as u8 + 1;
         let entry = &member.player.entry;
+        if member
+            .player
+            .locked_role
+            .is_some_and(|locked| locked != role)
+        {
+            preference_cost = f64::INFINITY;
+        }
         if entry.primary.is_none() && entry.secondary.is_none() {
             continue;
         }
@@ -553,6 +578,7 @@ fn balance(
     limits: QualityLimits,
     stats: &mut SearchStats,
 ) -> Option<Pairing> {
+    let history = history.filter(|_| tickets[0].players[0].entry.mode != RoomMode::Arena);
     let role_aware = history.is_some();
     let (region, max_ping_ms) = compatible_region(tickets)?;
     let candidates: Vec<Vec<_>> = tickets
@@ -595,8 +621,13 @@ fn balance(
                 history.team(std::array::from_fn(|i| team[i].player.id))
             })
         });
-        let tide_choices = roles(&teams[0], shortlist, role_aware);
-        let gale_choices = roles(&teams[1], shortlist, role_aware);
+        let tide_choices = roles(&teams[0], shortlist, role_aware)
+            .into_iter()
+            .filter(|choice| choice.preference_cost.is_finite());
+        let gale_choices = roles(&teams[1], shortlist, role_aware)
+            .into_iter()
+            .filter(|choice| choice.preference_cost.is_finite())
+            .collect::<Vec<_>>();
         let provisional = teams
             .each_ref()
             .map(|team| team.iter().filter(|seat| seat.provisional).count());
@@ -642,6 +673,7 @@ fn balance(
                         }
                     });
                     best = Some(Pairing {
+                        mode: tickets[0].players[0].entry.mode,
                         tickets: tickets.iter().map(|ticket| ticket.id).collect(),
                         region: region.clone(),
                         seats: seats.map(|seat| seat.player.id),
@@ -759,6 +791,7 @@ mod tests {
                     id: Uuid::from_u128(1 + i as u128),
                     rating: 25.0,
                     uncertainty: 25.0 / 3.0,
+                    locked_role: None,
                     role_ratings: [None; TEAM_SIZE],
                     autofill_protected: false,
                     entry: QueueEntry {

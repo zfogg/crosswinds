@@ -137,6 +137,17 @@ impl Online {
         self.status = status;
     }
 
+    pub(crate) fn managed_match_id(&self) -> Option<&str> {
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|room| room.rules.mode == crosswinds_protocol::RoomMode::Coop)
+        {
+            return None;
+        }
+        self.room_id.as_deref()
+    }
+
     pub(crate) fn control_script(&mut self, paused: bool) -> Result<(), String> {
         let Some(round) = &self.round else {
             return Err("Join a live match before controlling a script.".into());
@@ -383,6 +394,12 @@ pub(super) fn exchange(
     else {
         return;
     };
+    let viewing_results = matches!(
+        screen.get(),
+        Screen::Results
+            | Screen::Leaderboard(true)
+            | Screen::Debug(crate::menu::DebugOrigin::Results, _)
+    );
     if !connected {
         let elapsed = time.elapsed().saturating_sub(online.started);
         if (disconnected && elapsed > Duration::from_secs(2)) || elapsed > Duration::from_secs(10) {
@@ -399,7 +416,7 @@ pub(super) fn exchange(
             } else {
                 online.status = "Could not reach the Campaign host.".into();
             }
-            if online.round.is_some() {
+            if online.round.is_some() && !viewing_results {
                 next.set(Screen::OnlineLoading);
             }
         }
@@ -661,10 +678,7 @@ pub(super) fn exchange(
         return;
     };
     if let RoomPhase::Results { match_id, winner } = phase
-        && !matches!(
-            screen.get(),
-            Screen::Results | Screen::Debug(crate::menu::DebugOrigin::Results, _)
-        )
+        && !viewing_results
         && let Some(round) = &mut online.round
         && round.id == match_id
         && round.has_finished(winner)
@@ -717,6 +731,88 @@ pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
 mod tests {
     use super::*;
     use crosswinds_protocol::Seat;
+
+    #[test]
+    fn campaign_finish_after_reconnect_keeps_the_assignment_uuid() {
+        use lightyear::prelude::{PeerId, RemoteId};
+
+        let id = "af804256-e788-42a6-a632-e02650688bc4";
+        let round = MatchId(17);
+        let mut online = Online::new(None);
+        online.assign(id.into(), vec![42], "Assigned".into());
+        let roster = |phase| RoomRoster {
+            phase,
+            rules: Default::default(),
+            profiles: Default::default(),
+            seats: std::array::from_fn(|i| Seat {
+                player: PlayerId(i as u8),
+                team: Team::Tide,
+                connected: true,
+                hero: None,
+                ready: false,
+                loaded: false,
+                bot: false,
+            }),
+        };
+        online.update_roster(
+            roster(RoomPhase::Playing { match_id: round }),
+            Screen::OnlineRoom,
+        );
+        online.loading = Some(round);
+        assert!(online.expects_baseline(round));
+        assert!(!online.expects_baseline(MatchId(18)));
+        online.update_roster(
+            roster(RoomPhase::Results {
+                match_id: round,
+                winner: Team::Gale,
+            }),
+            Screen::OnlineLoading,
+        );
+        let mut final_frame = crate::net::playback::tests::world(120);
+        final_frame.match_id = round;
+        final_frame
+            .cores
+            .iter_mut()
+            .find(|core| core.team == Team::Tide)
+            .unwrap()
+            .health = 0.0;
+        online.round = Some(Playback::new(final_frame, PlayerId(0), 0.0));
+        online.hello_sent = true;
+        let mut app = App::new();
+        online.link = Some(
+            app.world_mut()
+                .spawn((
+                    RemoteId(PeerId::Server),
+                    Connected,
+                    MessageSender::<ClientRoomMessage>::default(),
+                ))
+                .id(),
+        );
+        let game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        app.insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .init_resource::<ShoulderLook>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(State::new(Screen::OnlineLoading))
+            .init_resource::<NextState<Screen>>()
+            .insert_resource(online);
+        app.world_mut().run_system_cached(exchange).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::Pending(Screen::Results)
+        ));
+        app.insert_resource(State::new(Screen::Leaderboard(true)))
+            .insert_resource(NextState::<Screen>::Unchanged);
+        app.world_mut().run_system_cached(exchange).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::Unchanged
+        ));
+        let mut online = app.world_mut().resource_mut::<Online>();
+        assert_eq!(online.managed_match_id(), Some(id));
+        online.leave();
+        assert_eq!(online.managed_match_id(), None);
+    }
 
     #[test]
     fn ready_up_invalidates_a_baseline_that_arrives_in_the_same_update() {

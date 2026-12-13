@@ -9,7 +9,7 @@ use crosswinds_matchmaker::{
     accounts, finish_span,
     storage::{self, Room},
 };
-use crosswinds_protocol::ROOM_PROFILES_FILE;
+use crosswinds_protocol::{ROOM_CANCEL_FILE, ROOM_PROFILES_FILE};
 use gotel::opentelemetry::trace::FutureExt;
 use gotel::{
     opentelemetry::{Context, trace::SpanKind},
@@ -104,6 +104,9 @@ impl Rooms {
 
     async fn update_room(&mut self, service: &Service, room: &Room) -> Result<(), Error> {
         let directory = service.room_dir.join(room.id.to_string());
+        if room.state == "canceled" {
+            return self.reap_canceled_room(service, room, &directory).await;
+        }
         let parent = self.context.get(&room.id).cloned().unwrap_or_default();
         if room.state == "assigned" {
             match fs::read_to_string(directory.join("result")).await {
@@ -114,19 +117,57 @@ impl Rooms {
                         &parent,
                         std::time::SystemTime::now(),
                     );
-                    operation.attribute("room.id", room.id.to_string());
-                    let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() else {
-                        finish_span!(
-                            operation,
-                            "result.persist",
-                            "failed",
-                            Some("result.invalid")
-                        );
-                        return Err("invalid managed Campaign result".into());
-                    };
+                    let (winner, story, combat) =
+                        if let Ok(winner @ (0 | 1)) = result.trim().parse::<i16>() {
+                            (winner, None, None)
+                        } else if let Ok(parsed) = serde_json::from_str::<
+                            crosswinds_protocol::campaign_result::CampaignResult,
+                        >(&result)
+                            && parsed.version
+                                == crosswinds_protocol::campaign_result::CampaignResult::VERSION
+                        {
+                            (
+                                parsed.winner_index(),
+                                Some(parsed.bridge_story),
+                                parsed.combat,
+                            )
+                        } else {
+                            operation.finish("failed", Some("result.invalid"));
+                            return Err("invalid managed Campaign result".into());
+                        };
+                    if room.coop {
+                        operation.attribute("room.mode", "coop");
+                        let saved = storage::finish_coop(&service.pool, room.id).await;
+                        match &saved {
+                            Ok(true) => operation.finish("committed", None),
+                            Ok(false) => operation.finish("already_applied", None),
+                            Err(_) => operation.finish("failed", Some("db.result")),
+                        }
+                        saved?;
+                        return Ok(());
+                    }
+                    operation.attribute(
+                        "result.format",
+                        if story.is_some() {
+                            "versioned"
+                        } else {
+                            "legacy"
+                        },
+                    );
+                    if let Some(story) = &story {
+                        operation.attribute("bridge.openings", story.len() as i64);
+                    }
+                    operation.attribute("result.combat_recorded", combat.is_some());
+                    operation.attribute("game.mode", room.mode().name());
                     let saved = db(
                         "persist_result",
-                        storage::result(&service.pool, room.id, winner),
+                        storage::result_with_details(
+                            &service.pool,
+                            room.id,
+                            winner,
+                            story.as_deref(),
+                            combat.as_ref(),
+                        ),
                     )
                     .with_context(operation.context())
                     .await;
@@ -424,6 +465,12 @@ impl Rooms {
             .arg(directory.join("invites"))
             .arg("--managed-room")
             .arg(&directory)
+            .arg("--mode")
+            .arg(if room.coop {
+                "coop".into()
+            } else {
+                room.mode().name().to_ascii_lowercase()
+            })
             .arg("--load-timeout")
             .arg("120")
             .spawn();
@@ -458,6 +505,42 @@ impl Rooms {
         if let Some(operation) = self.provisioning.remove(&room) {
             finish_span!(operation, "room.provision", outcome, error,);
         }
+    }
+
+    async fn reap_canceled_room(
+        &mut self,
+        service: &Service,
+        room: &Room,
+        directory: &Path,
+    ) -> Result<(), Error> {
+        // After a worker restart the room can still be alive without a Child handle.
+        if fs::try_exists(directory).await? {
+            fs::write(directory.join(ROOM_CANCEL_FILE), []).await?;
+        }
+        if let Some(child) = self.children.get_mut(&room.id) {
+            child.process.kill().await?;
+            self.children.remove(&room.id);
+        }
+        let Some(region) = service
+            .regions
+            .iter()
+            .find(|region| region.name == room.region)
+        else {
+            return Ok(());
+        };
+        let port = u16::try_from(room.port.expect("canceled room holds a lease"))?;
+        let socket = match tokio::net::UdpSocket::bind((region.bind_ip, port)).await {
+            Ok(socket) => socket,
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        db(
+            "release_canceled_room_port",
+            storage::clear_canceled_port(&service.pool, room.id),
+        )
+        .await?;
+        drop(socket);
+        Ok(())
     }
 
     async fn stop(&mut self, id: Uuid) {
@@ -501,4 +584,70 @@ async fn fresh(path: &Path) -> bool {
     age(path.to_owned())
         .await
         .is_ok_and(|elapsed| elapsed < Duration::from_secs(12))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Region;
+    use tokio::net::UdpSocket;
+
+    #[tokio::test]
+    async fn postgres_canceled_room_holds_port_until_the_socket_closes() {
+        crate::test_database::run(|pool| async move {
+            let held = UdpSocket::bind(("127.0.0.1", 0)).await?;
+            let bind = held.local_addr()?;
+            let canceled = Uuid::new_v4();
+            let replacement = Uuid::new_v4();
+            let room_dir = std::env::temp_dir().join(format!("crosswinds-cancel-{canceled}"));
+            let service = Service {
+                pool: pool.clone(),
+                regions: vec![Region {
+                    name: "local".into(),
+                    probe: String::new(),
+                    bind_ip: bind.ip(),
+                    public_ip: bind.ip(),
+                    first_port: bind.port(),
+                    last_port: bind.port(),
+                }],
+                server: PathBuf::new(),
+                room_dir,
+                allow_legacy_credentials: false,
+                voice: crate::voice::VoiceHub::default(),
+                pairing_mode: crate::PairingMode::Role,
+                quality_limits: crate::pairing::QualityLimits::default(),
+            };
+            sqlx::query(
+                "INSERT INTO reservations (id,region,deadline,state,port,expires_at)
+                         VALUES ($1,'local',0,'canceled',$2,0), ($3,'local',0,'starting',NULL,0)",
+            )
+            .bind(canceled)
+            .bind(i32::from(bind.port()))
+            .bind(replacement)
+            .execute(&pool)
+            .await?;
+            let rows = storage::rooms(&pool).await?;
+            let old = rows.iter().find(|row| row.id == canceled).unwrap();
+            let next = rows.iter().find(|row| row.id == replacement).unwrap();
+            let mut rooms = Rooms::default();
+            rooms.update_room(&service, old).await.unwrap();
+            assert_eq!(
+                storage::assign_port(&pool, next, &[bind.port()]).await?,
+                None
+            );
+            drop(held);
+            rooms.update_room(&service, old).await.unwrap();
+            assert_eq!(
+                storage::assign_port(&pool, old, &[bind.port()]).await?,
+                None
+            );
+            assert_eq!(
+                storage::assign_port(&pool, next, &[bind.port()]).await?,
+                Some(bind.port())
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 }

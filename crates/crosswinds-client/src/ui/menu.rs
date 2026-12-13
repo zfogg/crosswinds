@@ -22,6 +22,8 @@ pub(crate) enum Screen {
     TitleSettings(SettingsTab),
     Heroes,
     CampaignQueue,
+    Leaderboard(bool),
+    Social,
     OnlineRoom,
     OnlineLoading,
     Playing,
@@ -100,6 +102,7 @@ impl ComputedStates for LiveMatch {
 enum Action {
     Heroes,
     ArenaHeroes,
+    ArenaOnline,
     JoinPrivate,
     Online,
     Title,
@@ -110,6 +113,8 @@ enum Action {
     Resume,
     Rematch,
     QueueAgain,
+    Standings,
+    Social,
     Settings,
     ExitCrosswinds,
     CancelLeave,
@@ -121,8 +126,10 @@ impl Action {
         match self {
             Self::Heroes | Self::ArenaHeroes => Screen::Heroes,
             Self::JoinPrivate => Screen::OnlineRoom,
-            Self::Online => Screen::CampaignQueue,
+            Self::Online | Self::ArenaOnline => Screen::CampaignQueue,
             Self::QueueAgain => Screen::CampaignQueue,
+            Self::Standings => Screen::Leaderboard(screen == Screen::Results),
+            Self::Social => Screen::Social,
             Self::Title => Screen::Title,
             Self::Play(_) | Self::Try(_) | Self::Resume | Self::Rematch => Screen::Playing,
             Self::OpenEscMenu => Screen::EscMenu,
@@ -223,7 +230,7 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Exiting))
                     .run_if(crate::view_transition::accepts_input),
             )
-            .add_systems(Update, menu_input);
+            .add_systems(Update, menu_input.run_if(crate::too_small::fits));
         for screen in [
             Screen::Loading,
             Screen::LoadFailed,
@@ -247,6 +254,7 @@ fn show_menu(
     assets: Option<Res<AssetServer>>,
     leave: Res<LeaveRequest>,
     arena: Res<ArenaSelection>,
+    social: Option<Res<crate::social::Social>>,
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
@@ -256,14 +264,19 @@ fn show_menu(
             "A game map could not load. Restart to try again.",
         ),
         Screen::Title => {
-            actions.push((Action::Heroes, "Enter", "Bot Match".to_owned()));
-            actions.push((Action::Online, "C", "Campaign".into()));
             actions.push((Action::ArenaHeroes, "A", "Arena".into()));
+            actions.push((Action::Online, "C", "Campaign".into()));
+            actions.push((Action::Heroes, "Enter", "Bot Match".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
+            actions.push((Action::Social, "", "Friends & Party".into()));
+            actions.push((Action::Standings, "", "Leaderboard".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
+            if arena.0 {
+                actions.push((Action::ArenaOnline, "", "Find Arena match".into()));
+            }
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
                 let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
                 actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
@@ -315,7 +328,25 @@ fn show_menu(
                 .is_some_and(|session| session.round.is_some())
             {
                 if online.as_ref().is_some_and(|session| session.managed) {
-                    actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                    if social
+                        .as_deref()
+                        .is_some_and(crate::social::Social::in_party)
+                    {
+                        actions.push((Action::Social, "R", "Return to party".into()));
+                    } else if online
+                        .as_deref()
+                        .and_then(crate::net::Online::managed_match_id)
+                        .is_some()
+                    {
+                        actions.push((Action::QueueAgain, "R", "Queue again".into()));
+                    }
+                    if online
+                        .as_deref()
+                        .and_then(crate::net::Online::managed_match_id)
+                        .is_some()
+                    {
+                        actions.push((Action::Standings, "", "View match".into()));
+                    }
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
@@ -333,6 +364,8 @@ fn show_menu(
             }
         }
         Screen::Playing
+        | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::OnlineRoom
         | Screen::OnlineLoading
@@ -347,13 +380,14 @@ fn show_menu(
                 online.as_ref().and_then(|online| online.round.as_ref()),
             )
         });
-        draw_menu(panel, heading, detail, actions, assets.as_deref(), result)
+        draw_menu(panel, heading, detail, actions, assets.as_deref(), result);
     };
     if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
         return;
     }
-    let veil = if matches!(screen.get(), Screen::Title | Screen::Heroes) {
+    let home = *screen.get() == Screen::Title;
+    let veil = if home || *screen.get() == Screen::Heroes {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
         1.0
@@ -370,16 +404,21 @@ fn show_menu(
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
                 align_items: AlignItems::Center,
-                justify_content: JustifyContent::Start,
+                justify_content: if home {
+                    JustifyContent::SpaceBetween
+                } else {
+                    JustifyContent::Start
+                },
                 padding: UiRect::all(Val::Px(22.0)),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
-            root.spawn((
+            style::scroll_panel(
+                root,
                 Node {
-                    width: Val::Percent(100.0),
+                    width: Val::Percent(if home { 56.0 } else { 100.0 }),
                     max_width: Val::Px(
                         if matches!(screen.get(), Screen::Heroes | Screen::Results) {
                             920.0
@@ -396,9 +435,11 @@ fn show_menu(
                     ..default()
                 },
                 BackgroundColor(style::PANEL),
-                hero_picker::ScrollPanel,
-            ))
-            .with_children(contents);
+                contents,
+            );
+            if home {
+                crate::social::home_friends(root);
+            }
         });
 }
 
@@ -438,6 +479,17 @@ fn draw_menu(
             ));
         }
         crate::debrief::draw(panel, game, round);
+        if actions
+            .iter()
+            .any(|(action, _, _)| matches!(action, Action::Standings))
+        {
+            panel.spawn((
+                crate::ladder::ResultLabel,
+                Text::new("Publishing match result…"),
+                style::text(15.0),
+                TextColor(style::MINT),
+            ));
+        }
     }
     if actions
         .iter()
@@ -482,7 +534,7 @@ fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, labe
     panel
         .spawn((
             Button,
-            Hovered::default(),
+            style::HoverMotion::button(primary),
             action,
             Node {
                 min_height: Val::Px(35.0),
@@ -547,7 +599,6 @@ type MenuButtons<'w, 's> = Query<
         &'static Hovered,
         Option<Ref<'static, Pressed>>,
         &'static Action,
-        &'static mut BackgroundColor,
         Option<&'static mut BorderColor>,
     ),
 >;
@@ -571,7 +622,7 @@ fn menu_input(
         return;
     }
     let mut click = None;
-    for (hovered, pressed, &action, mut color, border) in &mut buttons {
+    for (hovered, pressed, &action, border) in &mut buttons {
         let active = hovered.get() || pressed.is_some();
         if let Some(mut border) = border {
             border.set_if_neq(BorderColor::all(if active {
@@ -580,17 +631,6 @@ fn menu_input(
                 style::RULE
             }));
         }
-        color.set_if_neq(BackgroundColor(style::control_color(
-            matches!(
-                action,
-                Action::Heroes
-                    | Action::Resume
-                    | Action::QueueAgain
-                    | Action::Rematch
-                    | Action::CancelLeave
-            ),
-            active,
-        )));
         if pressed.is_some_and(|state| state.is_added()) {
             click = Some(action);
         }
@@ -604,7 +644,15 @@ fn menu_input(
             .as_ref()
             .is_some_and(|session| session.managed && session.round.is_some());
     if managed_result && matches!(action, Action::Rematch) {
-        action = Action::QueueAgain;
+        action = if online
+            .as_deref()
+            .and_then(crate::net::Online::managed_match_id)
+            .is_none()
+        {
+            Action::Social
+        } else {
+            Action::QueueAgain
+        };
     }
     if needs_leave_confirmation(
         *screen.get(),
@@ -641,8 +689,25 @@ fn menu_input(
             mode_selected("practice", "menu");
             local_match.0 = Some(LocalMatch::Practice(hero));
         }
-        Action::Online => mode_selected("campaign", "menu"),
-        Action::Title | Action::QueueAgain => {
+        Action::Online | Action::ArenaOnline => {
+            let mode = if matches!(action, Action::ArenaOnline) {
+                crosswinds_protocol::RoomMode::Arena
+            } else {
+                crosswinds_protocol::RoomMode::Campaign
+            };
+            if let Some(queue) = &mut queue {
+                queue.select_mode(mode);
+            }
+            mode_selected(
+                if matches!(action, Action::ArenaOnline) {
+                    "arena"
+                } else {
+                    "campaign"
+                },
+                "menu",
+            );
+        }
+        Action::Title | Action::QueueAgain | Action::Social => {
             if matches!(action, Action::QueueAgain) {
                 mode_selected("campaign", "menu");
             }
@@ -776,6 +841,8 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
         | Screen::LoadFailed
         | Screen::TitleSettings(_)
         | Screen::MatchSettings(_)
+        | Screen::Leaderboard(_)
+        | Screen::Social
         | Screen::CampaignQueue
         | Screen::Debug(..)
         | Screen::OnlineRoom

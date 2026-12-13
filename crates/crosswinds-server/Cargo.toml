@@ -7,6 +7,7 @@ edition.workspace = true
 uuid = { version = "1.29.3", features = ["v4"] }
 gotel = { workspace = true, features = ["tracing"] }
 crosswinds-sim.workspace = true
+glam.workspace = true
 crosswinds-protocol = { workspace = true, features = ["server", "simulation"] }
 bevy_app.workspace = true
 bevy_ecs.workspace = true
@@ -19,5 +20,4 @@ subtle = "2.6.1"
 
 [dev-dependencies]
 crosswinds-protocol = { workspace = true, features = ["client", "server"] }
-glam.workspace = true
 lightyear = { workspace = true, features = ["client", "server"] }

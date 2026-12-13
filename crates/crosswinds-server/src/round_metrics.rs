@@ -237,6 +237,7 @@ impl RoundMetrics {
             mode: match mode {
                 RoomMode::Arena => "arena",
                 RoomMode::Campaign => "campaign",
+                RoomMode::Coop => "coop",
             },
             completed: false,
             stats: RoundStats::default(),

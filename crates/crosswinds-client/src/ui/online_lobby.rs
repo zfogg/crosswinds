@@ -1,9 +1,6 @@
 use std::path::PathBuf;
 
-use bevy::{
-    picking::hover::Hovered, prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button,
-    window::FileDragAndDrop,
-};
+use bevy::{prelude::*, text::FontSize, ui::Pressed, ui_widgets::Button, window::FileDragAndDrop};
 use crosswinds_protocol::{ClientRoomMessage, HeroPick, RoomMode, RoomPhase, Team};
 use crosswinds_sim::{HeroDefinition, TeamRole};
 
@@ -56,9 +53,8 @@ type RoomButtons<'w, 's> = Query<
     's,
     (
         &'static Control,
-        &'static Hovered,
         Option<Ref<'static, Pressed>>,
-        &'static mut BackgroundColor,
+        &'static mut style::HoverMotion,
         &'static mut Node,
         Option<&'static mut BorderColor>,
     ),
@@ -131,6 +127,7 @@ pub(super) fn update(
                 online.managed,
                 online.roster.as_ref().map(|room| room.rules.mode),
             ) {
+                (_, Some(RoomMode::Coop)) => "Co-op Bot Match · Choose a hero",
                 (true, _) => "Choose a hero",
                 (false, Some(RoomMode::Arena)) => "Arena at The Bellring",
                 (false, Some(RoomMode::Campaign)) => "Private Campaign",
@@ -160,7 +157,7 @@ pub(super) fn update(
         .into_iter()
         .zip(HeroDefinition::roster())
         .find_map(|(key, hero)| keys.just_pressed(key).then_some(HeroPick::from(hero.id)));
-    for (&control, hovered, pressed, mut background, mut node, border) in &mut controls {
+    for (&control, pressed, mut motion, mut node, border) in &mut controls {
         let shown = match control {
             Control::Paste => can_join,
             Control::Pick(_) => ready_up && local.is_some(),
@@ -169,10 +166,7 @@ pub(super) fn update(
         };
         node.display = if shown { Display::Flex } else { Display::None };
         let selected = matches!(control, Control::Pick(pick) if local.is_some_and(|seat| seat.hero == Some(pick)));
-        background.set_if_neq(BackgroundColor(style::control_color(
-            matches!(control, Control::Ready),
-            selected || hovered.get(),
-        )));
+        motion.select(selected);
         if let Some(mut border) = border {
             border.set_if_neq(BorderColor::all(if selected {
                 style::PINK
@@ -291,9 +285,8 @@ fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
             BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.55)),
         ))
         .with_children(|root| {
-            root.spawn((
-                RoomContents,
-                PanelMotion::staged(0.25),
+            style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(960.0),
@@ -305,116 +298,132 @@ fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
                     border_radius: BorderRadius::all(Val::Px(20.0)),
                     ..default()
                 },
-                BackgroundColor(style::PANEL),
-                crate::hero_picker::ScrollPanel,
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    RoomLabel::Heading,
-                    Text::default(),
-                    style::heading(32.0),
-                    TextColor(style::CREAM),
-                ));
-                panel.spawn((
-                    Text::default(),
-                    RoomLabel::Status,
-                    font(15.0),
-                    TextColor(style::MUTED),
-                ));
-                panel
-                    .spawn(Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(24.0),
-                        row_gap: Val::Px(12.0),
-                        ..default()
-                    })
-                    .with_children(|teams| {
-                        for (team, title, color) in [
-                            (Team::Tide, "Tide", style::MINT),
-                            (Team::Gale, "Gale", style::PEACH),
-                        ] {
-                            teams
-                                .spawn(Node {
-                                    flex_grow: 1.0,
-                                    flex_basis: Val::Px(255.0),
-                                    min_width: Val::Px(0.0),
-                                    flex_direction: FlexDirection::Column,
-                                    row_gap: Val::Px(5.0),
-                                    ..default()
-                                })
-                                .with_children(|column| {
-                                    column.spawn((Text::new(title), font(19.0), TextColor(color)));
-                                    column
-                                        .spawn(Node {
-                                            display: Display::Grid,
-                                            grid_template_columns: vec![
-                                                GridTrack::px(120.0),
-                                                GridTrack::flex(1.0),
-                                                GridTrack::px(64.0),
-                                            ],
-                                            column_gap: Val::Px(4.0),
-                                            row_gap: Val::Px(3.0),
-                                            ..default()
-                                        })
-                                        .with_children(|grid| {
-                                            for slot in 0..TeamRole::ALL.len() {
-                                                for field in [
-                                                    RosterField::Seat,
-                                                    RosterField::Hero,
-                                                    RosterField::Readiness,
-                                                ] {
-                                                    grid.spawn((
-                                                        Text::default(),
-                                                        font(15.0),
-                                                        TextColor(style::CREAM),
-                                                        RoomLabel::Roster(team, slot, field),
-                                                    ));
+                (
+                    RoomContents,
+                    PanelMotion::staged(0.25),
+                    BackgroundColor(style::PANEL),
+                ),
+                |panel| {
+                    panel.spawn((
+                        RoomLabel::Heading,
+                        Text::default(),
+                        style::heading(32.0),
+                        TextColor(style::CREAM),
+                    ));
+                    panel.spawn((
+                        Text::default(),
+                        RoomLabel::Status,
+                        font(15.0),
+                        TextColor(style::MUTED),
+                    ));
+                    panel
+                        .spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(24.0),
+                            row_gap: Val::Px(12.0),
+                            ..default()
+                        })
+                        .with_children(|teams| {
+                            for (team, title, color) in [
+                                (Team::Tide, "Tide", style::MINT),
+                                (Team::Gale, "Gale", style::PEACH),
+                            ] {
+                                teams
+                                    .spawn(Node {
+                                        flex_grow: 1.0,
+                                        flex_basis: Val::Px(255.0),
+                                        min_width: Val::Px(0.0),
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(5.0),
+                                        ..default()
+                                    })
+                                    .with_children(|column| {
+                                        column.spawn((
+                                            Text::new(title),
+                                            font(19.0),
+                                            TextColor(color),
+                                        ));
+                                        column
+                                            .spawn(Node {
+                                                display: Display::Grid,
+                                                grid_template_columns: vec![
+                                                    GridTrack::px(120.0),
+                                                    GridTrack::flex(1.0),
+                                                    GridTrack::px(64.0),
+                                                ],
+                                                column_gap: Val::Px(4.0),
+                                                row_gap: Val::Px(3.0),
+                                                ..default()
+                                            })
+                                            .with_children(|grid| {
+                                                for slot in 0..TeamRole::ALL.len() {
+                                                    for field in [
+                                                        RosterField::Seat,
+                                                        RosterField::Hero,
+                                                        RosterField::Readiness,
+                                                    ] {
+                                                        grid.spawn((
+                                                            Text::default(),
+                                                            font(15.0),
+                                                            TextColor(style::CREAM),
+                                                            RoomLabel::Roster(team, slot, field),
+                                                        ));
+                                                    }
                                                 }
-                                            }
-                                        });
+                                            });
+                                    });
+                            }
+                        });
+                    panel
+                        .spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: Val::Px(7.0),
+                            row_gap: Val::Px(7.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            for (control, label) in [(Control::Paste, "Paste invite path")]
+                                .into_iter()
+                                .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
+                            {
+                                row.spawn((
+                                    control,
+                                    Button,
+                                    style::HoverMotion::button(matches!(control, Control::Ready)),
+                                    BackgroundColor(style::control_color(
+                                        matches!(control, Control::Ready),
+                                        false,
+                                    )),
+                                    Node {
+                                        min_height: Val::Px(34.0),
+                                        padding: UiRect::horizontal(Val::Px(10.0)),
+                                        align_items: AlignItems::Center,
+                                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|button| {
+                                    let mut text =
+                                        button.spawn((Text::new(label), style::heading(16.0)));
+                                    if matches!(control, Control::Ready) {
+                                        text.insert(RoomLabel::Ready);
+                                    }
                                 });
+                            }
+                        });
+                    panel.spawn(hero_picker::list()).with_children(|cards| {
+                        for (hero, key) in HeroDefinition::roster().iter().zip(["1", "2", "3"]) {
+                            hero_picker::card(
+                                cards,
+                                hero,
+                                assets,
+                                Control::Pick(hero.id.into()),
+                                key,
+                            );
                         }
                     });
-                panel
-                    .spawn(Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        column_gap: Val::Px(7.0),
-                        row_gap: Val::Px(7.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        for (control, label) in [(Control::Paste, "Paste invite path")]
-                            .into_iter()
-                            .chain([(Control::Ready, "Ready"), (Control::Leave, "Leave")])
-                        {
-                            row.spawn((
-                                control,
-                                Button,
-                                Hovered::default(),
-                                BackgroundColor(style::SURFACE),
-                                Node {
-                                    min_height: Val::Px(34.0),
-                                    padding: UiRect::horizontal(Val::Px(10.0)),
-                                    align_items: AlignItems::Center,
-                                    border_radius: BorderRadius::all(Val::Px(8.0)),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|button| {
-                                let mut text =
-                                    button.spawn((Text::new(label), style::heading(16.0)));
-                                if matches!(control, Control::Ready) {
-                                    text.insert(RoomLabel::Ready);
-                                }
-                            });
-                        }
-                    });
-                panel.spawn(hero_picker::list()).with_children(|cards| {
-                    for (hero, key) in HeroDefinition::roster().iter().zip(["1", "2", "3"]) {
-                        hero_picker::card(cards, hero, assets, Control::Pick(hero.id.into()), key);
-                    }
-                });
-            });
+                },
+            );
         });
 }
 

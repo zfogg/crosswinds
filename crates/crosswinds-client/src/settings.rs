@@ -5,6 +5,7 @@ use std::{
 };
 
 use bevy::{
+    math::I64Vec2,
     prelude::*,
     window::{
         Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
@@ -14,6 +15,10 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::{Bindings, Control, KeyBinding};
+
+pub(crate) const MAX_VIDEO_SIZE: UVec2 = UVec2::new(7680, 4320);
+pub(crate) const MAX_DPI: f32 = 4.0;
+pub(crate) const MIN_DPI: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) enum DisplayMode {
@@ -68,6 +73,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) voice_muted: bool,
     pub(crate) window_width: u32,
     pub(crate) window_height: u32,
+    pub(crate) dpi_scale: Option<f32>,
     pub(crate) window_mode: DisplayMode,
     pub(crate) vsync: bool,
     #[serde(
@@ -109,6 +115,7 @@ impl Default for PlayerSettings {
             voice_muted: false,
             window_width: 1280,
             window_height: 720,
+            dpi_scale: None,
             window_mode: DisplayMode::Windowed,
             vsync: false,
             max_fps: None,
@@ -208,28 +215,30 @@ impl ClientSettings {
         }
     }
 
-    pub(crate) fn load() -> Self {
+    pub(crate) fn load() -> Result<Self, String> {
         let path = settings_path();
-        let local = path.as_deref().and_then(read_settings);
-        let needs_save = path.as_ref().is_some_and(|path| !path.exists());
+        let local = path.as_deref().map(read_settings).transpose()?.flatten();
+        let needs_save = path.is_some() && local.is_none();
         // Preserve preferences written before the directory name was standardized.
         let previous = needs_save
             .then(|| path.as_ref()?.parent()?.parent())
             .flatten()
             .filter(|_| std::env::var_os("CROSSWINDS_SETTINGS").is_none())
-            .and_then(|base| read_settings(&base.join("Crosswinds/settings.ron")));
-        let values = local
-            .or(previous)
-            .or_else(|| read_settings(Path::new("assets/settings.ron")))
-            .unwrap_or_default();
+            .map(|base| read_settings(&base.join("Crosswinds/settings.ron")))
+            .transpose()?
+            .flatten();
+        let values = match local.or(previous) {
+            Some(values) => values,
+            None => read_settings(Path::new("assets/settings.ron"))?.unwrap_or_default(),
+        };
         let bindings = Bindings::parse(&values).expect("read_settings validates bindings");
-        Self {
+        Ok(Self {
             values,
             bindings,
             path,
             dirty: needs_save,
             last_save_failure: None,
-        }
+        })
     }
 
     pub(crate) fn save_failed(&self) -> bool {
@@ -237,11 +246,21 @@ impl ClientSettings {
     }
 
     pub(crate) fn window(&self) -> Window {
+        let mut resolution =
+            WindowResolution::new(self.values.window_width, self.values.window_height);
+        // With a physical size, give Winit an explicit scale until the OS
+        // monitor scale is available in the display system.
+        resolution.set_scale_factor_override(Some(self.values.dpi_scale.unwrap_or(1.0)));
         Window {
             title: "Crosswinds".into(),
             visible: false,
             position: WindowPosition::Centered(MonitorSelection::Primary),
-            resolution: WindowResolution::new(self.values.window_width, self.values.window_height),
+            resolution,
+            resize_constraints: bevy::window::WindowResizeConstraints {
+                max_width: MAX_VIDEO_SIZE.x as f32,
+                max_height: MAX_VIDEO_SIZE.y as f32,
+                ..default()
+            },
             present_mode: if self.values.vsync {
                 PresentMode::AutoVsync
             } else {
@@ -264,32 +283,47 @@ fn settings_path() -> Option<PathBuf> {
     base.map(|base| base.join("crosswinds").join("settings.ron"))
 }
 
-fn read_settings(path: &Path) -> Option<PlayerSettings> {
+fn read_settings(path: &Path) -> Result<Option<PlayerSettings>, String> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
-        Err(error) => {
-            if error.kind() != io::ErrorKind::NotFound {
-                warn!("Could not read {}: {error}", path.display());
-            }
-            return None;
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     };
-    match ron::from_str::<PlayerSettings>(&source) {
-        Ok(settings) if valid(&settings) => Some(settings),
-        Ok(_) => {
-            warn!("Ignoring invalid settings in {}", path.display());
-            None
-        }
-        Err(error) => {
-            warn!("Could not parse {}: {error}", path.display());
-            None
-        }
+    let settings = ron::from_str::<PlayerSettings>(&source)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    if let Some(error) = display_error(&settings) {
+        return Err(format!(
+            "Invalid display settings in {}: {error}",
+            path.display()
+        ));
     }
+    if !valid(&settings) {
+        return Err(format!("Invalid settings in {}", path.display()));
+    }
+    Ok(Some(settings))
+}
+
+pub(crate) fn video_size_allowed(size: UVec2) -> bool {
+    size.cmpgt(UVec2::ZERO).all() && size.cmple(MAX_VIDEO_SIZE).all()
+}
+
+fn display_error(settings: &PlayerSettings) -> Option<String> {
+    let (width, height) = (settings.window_width, settings.window_height);
+    if !video_size_allowed(UVec2::new(width, height)) {
+        return Some(format!(
+            "{width} × {height} is outside the supported range of 1 × 1 through 7680 × 4320 pixels."
+        ));
+    }
+    settings
+        .dpi_scale
+        .filter(|scale| !(MIN_DPI..=MAX_DPI).contains(scale))
+        .map(|scale| {
+            format!("DPI scale {scale}× is outside the supported range of 0.5× through 4×.")
+        })
 }
 
 fn valid(settings: &PlayerSettings) -> bool {
-    settings.window_width > 0
-        && settings.window_height > 0
+    display_error(settings).is_none()
         && settings.mouse_sensitivity.is_finite()
         && (0.05..=10.0).contains(&settings.mouse_sensitivity)
         && settings.master_volume.is_finite()
@@ -353,9 +387,117 @@ fn exact_mode(modes: &[VideoMode], size: UVec2) -> Option<VideoMode> {
         .max_by_key(|mode| (mode.refresh_rate_millihertz, mode.bit_depth))
 }
 
+pub(crate) type Monitors<'w, 's> = Query<'w, 's, (Entity, &'static Monitor, Has<PrimaryMonitor>)>;
+
+pub(crate) fn current_monitor<'a>(
+    window: &Window,
+    monitors: &'a Monitors,
+) -> Option<(Entity, &'a Monitor)> {
+    let position = match window.position {
+        WindowPosition::At(position) => Some(position.as_i64vec2()),
+        _ => None,
+    };
+    let size = window.physical_size().as_i64vec2();
+    monitors
+        .iter()
+        .max_by_key(|(_, monitor, primary)| {
+            let area = position.map_or(0, |start| {
+                let monitor_start = monitor.physical_position.as_i64vec2();
+                let monitor_end = monitor_start
+                    + I64Vec2::new(
+                        i64::from(monitor.physical_width),
+                        i64::from(monitor.physical_height),
+                    );
+                let overlap =
+                    (monitor_end.min(start + size) - monitor_start.max(start)).max(I64Vec2::ZERO);
+                overlap.x * overlap.y
+            });
+            (area, *primary)
+        })
+        .map(|(entity, monitor, _)| (entity, monitor))
+}
+
+pub(crate) fn monitor_size(monitor: &Monitor) -> UVec2 {
+    UVec2::new(monitor.physical_width, monitor.physical_height)
+}
+
+pub(crate) fn resolution_presets(monitor: Option<&Monitor>, mode: DisplayMode) -> Vec<UVec2> {
+    const HEIGHTS: [u32; 10] = [540, 720, 900, 1080, 1440, 1800, 2160, 2880, 3600, 4320];
+    let mut presets = Vec::new();
+    if mode != DisplayMode::Fullscreen {
+        let desktop = monitor.map_or(UVec2::new(1920, 1080), monitor_size);
+        presets.extend(
+            HEIGHTS
+                .map(|height| UVec2::new(height * 16 / 9, height))
+                .into_iter()
+                .filter(|size| size.cmple(desktop).all()),
+        );
+    }
+    if let Some(monitor) = monitor {
+        presets.extend(
+            monitor
+                .video_modes
+                .iter()
+                .map(|mode| mode.physical_size)
+                .filter(|size| {
+                    size.y >= 540
+                        && video_size_allowed(*size)
+                        && size.x * 9 == size.y * 16
+                        && (mode == DisplayMode::Fullscreen
+                            || size.cmple(monitor_size(monitor)).all())
+                }),
+        );
+    }
+    presets.sort_unstable_by_key(|size| (size.x, size.y));
+    presets.dedup();
+    presets
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct DisplayNotice(pub(crate) Option<&'static str>);
+
+pub(crate) fn mode_available(mode: DisplayMode, monitor: Option<&Monitor>) -> bool {
+    match mode {
+        DisplayMode::Windowed => true,
+        DisplayMode::FullscreenWindowed => {
+            monitor.is_some_and(|monitor| video_size_allowed(monitor_size(monitor)))
+        }
+        DisplayMode::Fullscreen => !resolution_presets(monitor, mode).is_empty(),
+    }
+}
+
+pub(crate) fn select_mode(
+    settings: &mut ClientSettings,
+    mode: DisplayMode,
+    monitor: Option<&Monitor>,
+) {
+    if !mode_available(mode, monitor) {
+        return;
+    }
+    if mode == DisplayMode::Fullscreen {
+        let current = UVec2::new(settings.values.window_width, settings.values.window_height);
+        if let Some(size) = resolution_presets(monitor, mode)
+            .into_iter()
+            .min_by_key(|size| {
+                u64::from(size.x.abs_diff(current.x)) + u64::from(size.y.abs_diff(current.y))
+            })
+        {
+            settings.change(|values| {
+                values.window_mode = mode;
+                values.window_width = size.x;
+                values.window_height = size.y;
+            });
+        }
+    } else {
+        settings.set_display_mode(mode);
+    }
+}
+
 pub(crate) fn select_display_mode(
     keys: Res<ButtonInput<KeyCode>>,
     mut settings: ResMut<ClientSettings>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Monitors,
 ) {
     for (key, mode) in [
         (KeyCode::F9, DisplayMode::Windowed),
@@ -363,7 +505,11 @@ pub(crate) fn select_display_mode(
         (KeyCode::F11, DisplayMode::Fullscreen),
     ] {
         if keys.just_pressed(key) {
-            settings.set_display_mode(mode);
+            let monitor = windows
+                .single()
+                .ok()
+                .and_then(|window| current_monitor(window, &monitors));
+            select_mode(&mut settings, mode, monitor.map(|(_, monitor)| monitor));
         }
     }
 }
@@ -373,14 +519,15 @@ pub(crate) enum DisplayChange {
     #[default]
     Pending,
     RestoringWindow,
-    Handled(DisplayMode, UVec2),
+    Handled(DisplayMode, UVec2, Option<Entity>),
 }
 
 pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
-    monitors: Query<&Monitor, With<PrimaryMonitor>>,
+    monitors: Monitors,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut change: Local<DisplayChange>,
+    mut notice: Option<ResMut<DisplayNotice>>,
 ) {
     let requested = settings.values.window_mode;
     let size = UVec2::new(settings.values.window_width, settings.values.window_height);
@@ -395,22 +542,69 @@ pub(crate) fn apply_display_mode(
     if window.present_mode != present_mode {
         window.present_mode = present_mode;
     }
-    let handled = DisplayChange::Handled(requested, size);
+    let monitor = current_monitor(&window, &monitors);
+    let monitor_entity = monitor.map(|(entity, _)| entity);
+    let native_scale = window.resolution.base_scale_factor();
+    let clamped_dpi = settings
+        .values
+        .dpi_scale
+        .or_else(|| (native_scale > MAX_DPI).then_some(MAX_DPI));
+    if window.resolution.scale_factor_override() != clamped_dpi {
+        window.resolution.set_scale_factor_override(clamped_dpi);
+    }
+    let mode_error = match (requested, monitor) {
+        (DisplayMode::FullscreenWindowed, Some((_, monitor)))
+            if !video_size_allowed(monitor_size(monitor)) =>
+        {
+            Some("Fullscreen windowed is unavailable above 7680 × 4320.")
+        }
+        (DisplayMode::Fullscreen, Some((_, monitor)))
+            if exact_mode(&monitor.video_modes, size).is_none() =>
+        {
+            Some("This monitor does not support the selected fullscreen resolution.")
+        }
+        _ => None,
+    };
+    if let Some(notice) = notice.as_deref_mut() {
+        let message = mode_error.or_else(|| {
+            (native_scale > MAX_DPI && settings.values.dpi_scale.is_none())
+                .then_some("Automatic DPI is limited to 4× on this monitor.")
+        });
+        if notice.0 != message {
+            notice.0 = message;
+            if let Some(message) = message {
+                warn!("{message}");
+            }
+        }
+    }
+    if requested != DisplayMode::Windowed && monitor.is_none() {
+        return;
+    }
+    let applied = if mode_error.is_some() {
+        DisplayMode::Windowed
+    } else {
+        requested
+    };
+    let handled = DisplayChange::Handled(
+        applied,
+        size,
+        (applied != DisplayMode::Windowed)
+            .then_some(monitor_entity)
+            .flatten(),
+    );
     if *change == handled {
         return;
     }
-    match requested {
+    match applied {
         DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
-            set_windowed_mode(&mut window, requested == DisplayMode::FullscreenWindowed);
-            if requested == DisplayMode::Windowed {
-                // Keep the configured window size in logical units. On a dense
-                // display the surface gets more pixels for the same window size.
-                window.resolution.set(size.x as f32, size.y as f32);
+            set_windowed_mode(&mut window, applied == DisplayMode::FullscreenWindowed);
+            if applied == DisplayMode::Windowed {
+                window.resolution.set_physical_resolution(size.x, size.y);
             }
         }
         DisplayMode::Fullscreen => {
             // Winit publishes monitor video modes after it starts.
-            let Ok(monitor) = monitors.single() else {
+            let Some((entity, monitor)) = monitor else {
                 return;
             };
             if let Some(mode) = exact_mode(&monitor.video_modes, size) {
@@ -426,18 +620,38 @@ pub(crate) fn apply_display_mode(
                 }
                 window.decorations = false;
                 window.mode = WindowMode::Fullscreen(
-                    MonitorSelection::Primary,
+                    MonitorSelection::Entity(entity),
                     VideoModeSelection::Specific(mode),
-                );
-            } else {
-                warn!(
-                    "Primary monitor has no exclusive mode at {}x{}. Keeping the current display mode.",
-                    size.x, size.y
                 );
             }
         }
     }
     *change = handled;
+}
+
+/// Bound the extracted render surface even during an OS resize or a monitor hotplug.
+pub(crate) fn enforce_display_limits(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    let native_scale = window.resolution.base_scale_factor().max(MIN_DPI);
+    if window.resolution.scale_factor() > MAX_DPI {
+        window.resolution.set_scale_factor_override(Some(MAX_DPI));
+    }
+    let max = MAX_VIDEO_SIZE.as_vec2() / native_scale;
+    if window.resize_constraints.max_width != max.x || window.resize_constraints.max_height != max.y
+    {
+        window.resize_constraints.max_width = max.x;
+        window.resize_constraints.max_height = max.y;
+    }
+    let size = window.physical_size();
+    let bounded = size.min(MAX_VIDEO_SIZE);
+    if size != bounded {
+        window.set_maximized(false);
+        window
+            .resolution
+            .set_physical_resolution(bounded.x, bounded.y);
+    }
 }
 
 fn set_windowed_mode(window: &mut Window, maximized: bool) {
@@ -451,7 +665,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windowed_size_uses_the_backend_display_scale() {
+    fn windowed_size_keeps_physical_pixels_on_a_dense_display() {
         let settings = ClientSettings::default();
         let (width, height) = (settings.values.window_width, settings.values.window_height);
         let mut window = settings.window();
@@ -464,8 +678,88 @@ mod tests {
         app.update();
 
         let window = app.world().get::<Window>(id).unwrap();
-        assert_eq!(window.physical_size(), UVec2::new(width * 2, height * 2));
-        assert_eq!(window.size(), Vec2::new(width as f32, height as f32));
+        assert_eq!(window.physical_size(), UVec2::new(width, height));
+        assert_eq!(
+            window.size(),
+            Vec2::new(width as f32 / 2.0, height as f32 / 2.0)
+        );
+    }
+
+    #[test]
+    fn display_validation_accepts_8k_and_rejects_invalid_resolution_and_dpi() {
+        let settings = PlayerSettings {
+            window_width: 7680,
+            window_height: 4320,
+            dpi_scale: Some(4.0),
+            ..default()
+        };
+        assert!(valid(&settings));
+        assert!(!valid(&PlayerSettings {
+            window_width: 7681,
+            ..settings.clone()
+        }));
+        assert!(!valid(&PlayerSettings {
+            window_height: 4321,
+            ..settings.clone()
+        }));
+        assert!(!valid(&PlayerSettings {
+            window_height: 0,
+            ..settings.clone()
+        }));
+        assert!(!valid(&PlayerSettings {
+            dpi_scale: Some(4.01),
+            ..settings.clone()
+        }));
+        assert!(!valid(&PlayerSettings {
+            dpi_scale: Some(f32::NAN),
+            ..settings
+        }));
+    }
+
+    #[test]
+    fn presets_fit_the_desktop_and_filter_exclusive_video_modes() {
+        let mode = |x, y| VideoMode {
+            physical_size: UVec2::new(x, y),
+            refresh_rate_millihertz: 60_000,
+            bit_depth: 24,
+        };
+        let monitor = Monitor {
+            name: None,
+            physical_width: 2560,
+            physical_height: 1440,
+            physical_position: IVec2::ZERO,
+            refresh_rate_millihertz: None,
+            scale_factor: 2.0,
+            video_modes: vec![
+                mode(640, 360),
+                mode(1600, 900),
+                mode(2560, 1440),
+                mode(3440, 1440),
+                mode(15360, 8640),
+            ],
+        };
+        let windowed = resolution_presets(Some(&monitor), DisplayMode::Windowed);
+        assert_eq!(windowed.first(), Some(&UVec2::new(960, 540)));
+        assert_eq!(windowed.last(), Some(&UVec2::new(2560, 1440)));
+        assert!(windowed.contains(&UVec2::new(1280, 720)));
+        assert_eq!(
+            resolution_presets(Some(&monitor), DisplayMode::Fullscreen),
+            vec![UVec2::new(1600, 900), UVec2::new(2560, 1440)]
+        );
+    }
+
+    #[test]
+    fn an_oversize_os_surface_is_reduced_before_render() {
+        let mut app = App::new();
+        app.add_systems(Last, enforce_display_limits);
+        let mut window = Window::default();
+        window.resolution.set_scale_factor(5.0);
+        window.resolution.set_physical_resolution(9000, 5000);
+        let entity = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.update();
+        let window = app.world().get::<Window>(entity).unwrap();
+        assert_eq!(window.physical_size(), MAX_VIDEO_SIZE);
+        assert_eq!(window.scale_factor(), MAX_DPI);
     }
 
     #[test]
@@ -505,12 +799,13 @@ mod tests {
             values.mouse_sensitivity = 1.3;
             values.vsync = true;
             values.window_mode = DisplayMode::FullscreenWindowed;
+            values.dpi_scale = Some(2.25);
         });
         save_settings(&path, settings.values()).unwrap();
-        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        assert_eq!(&read_settings(&path).unwrap().unwrap(), settings.values());
         settings.set_display_mode(DisplayMode::Windowed);
         save_settings(&path, settings.values()).unwrap();
-        assert_eq!(&read_settings(&path).unwrap(), settings.values());
+        assert_eq!(&read_settings(&path).unwrap().unwrap(), settings.values());
         fs::remove_file(path).unwrap();
     }
 
@@ -606,18 +901,21 @@ mod tests {
             .world_mut()
             .spawn((Window::default(), PrimaryWindow))
             .id();
-        app.world_mut().spawn((
-            Monitor {
-                name: None,
-                physical_width: size.x,
-                physical_height: size.y,
-                physical_position: IVec2::ZERO,
-                refresh_rate_millihertz: Some(mode.refresh_rate_millihertz),
-                scale_factor: 1.0,
-                video_modes: vec![mode],
-            },
-            PrimaryMonitor,
-        ));
+        let monitor = app
+            .world_mut()
+            .spawn((
+                Monitor {
+                    name: None,
+                    physical_width: size.x,
+                    physical_height: size.y,
+                    physical_position: IVec2::ZERO,
+                    refresh_rate_millihertz: Some(mode.refresh_rate_millihertz),
+                    scale_factor: 1.0,
+                    video_modes: vec![mode],
+                },
+                PrimaryMonitor,
+            ))
+            .id();
         app.update();
         let maximize_request = |app: &mut App| {
             app.world_mut()
@@ -643,7 +941,7 @@ mod tests {
         assert_eq!(
             window.mode,
             WindowMode::Fullscreen(
-                MonitorSelection::Primary,
+                MonitorSelection::Entity(monitor),
                 VideoModeSelection::Specific(mode)
             )
         );

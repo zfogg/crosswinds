@@ -36,6 +36,7 @@ pub enum RoomMode {
     #[default]
     Campaign,
     Arena,
+    Coop,
 }
 
 impl RoomMode {
@@ -43,6 +44,7 @@ impl RoomMode {
         match self {
             Self::Campaign => "Campaign",
             Self::Arena => "Arena",
+            Self::Coop => "Co-op Bot Match",
         }
     }
 }
@@ -62,7 +64,7 @@ impl Default for RoomRules {
 impl RoomRules {
     pub const fn for_mode(mode: RoomMode) -> Self {
         match mode {
-            RoomMode::Campaign => Self {
+            RoomMode::Campaign | RoomMode::Coop => Self {
                 mode,
                 map: RoomMap::GaleReach,
             },
@@ -76,7 +78,8 @@ impl RoomRules {
     pub const fn is_valid(self) -> bool {
         matches!(
             (self.mode, self.map),
-            (RoomMode::Campaign, RoomMap::GaleReach) | (RoomMode::Arena, RoomMap::TheBellring)
+            (RoomMode::Campaign | RoomMode::Coop, RoomMap::GaleReach)
+                | (RoomMode::Arena, RoomMap::TheBellring)
         )
     }
 }
@@ -121,6 +124,7 @@ pub struct RoomRoster {
 
 pub type RoomProfiles = [Option<RoomProfile>; TEAM_SIZE * 2];
 pub const ROOM_PROFILES_FILE: &str = "profiles.json";
+pub const ROOM_CANCEL_FILE: &str = "canceled";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RoomProfile {

@@ -14,6 +14,7 @@ mod test_database;
 
 fn entry(primary: Option<u8>, party: Option<String>) -> QueueEntry {
     QueueEntry {
+        mode: crosswinds_protocol::RoomMode::Campaign,
         primary,
         secondary: None,
         max_ping_ms: 90,
@@ -30,9 +31,35 @@ fn player(number: u128, primary: u8, ping: u16) -> pairing::Player {
         rating: 25.0,
         uncertainty: 25.0 / 3.0,
         entry,
+        locked_role: None,
         role_ratings: [None; 5],
         autofill_protected: false,
     }
+}
+
+#[test]
+fn arena_and_campaign_players_do_not_share_a_match() {
+    let mut tickets: Vec<_> = (0..10)
+        .map(|i| {
+            let mut player = player(i + 1, (i % 5 + 1) as u8, 25);
+            if i < 5 {
+                player.entry.mode = crosswinds_protocol::RoomMode::Arena;
+            }
+            pairing::Ticket {
+                id: player.id,
+                queued_at: 0,
+                players: vec![player],
+            }
+        })
+        .collect();
+    assert!(pairing::find(&tickets, 20).is_none());
+    for ticket in &mut tickets {
+        ticket.players[0].entry.mode = crosswinds_protocol::RoomMode::Arena;
+    }
+    assert_eq!(
+        pairing::find(&tickets, 20).unwrap().mode,
+        crosswinds_protocol::RoomMode::Arena
+    );
 }
 
 #[test]
@@ -650,7 +677,7 @@ async fn postgres_leaving_queue_preserves_party_invite_and_wait() {
         ));
         assert!(matches!(
             storage::status(&pool, second).await?,
-            QueueStatus::Party { joined: 1 }
+            QueueStatus::Party { joined: 1, .. }
         ));
         assert!(storage::waiting(&pool).await?.is_empty());
 
@@ -830,6 +857,29 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         QueueStatus::Assigned { .. }
     ));
 
+    // The active room keeps its assigned season after the season ends.
+    let season: i32 = sqlx::query_scalar("SELECT season_id FROM reservations WHERE id=$1")
+        .bind(ready)
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query(
+        "UPDATE campaign_seasons SET starts_at=now()-interval '4 months',
+            ends_at=now()-interval '1 month' WHERE id=$1",
+    )
+    .bind(season)
+    .execute(&pool)
+    .await?;
+    storage::expire(&pool).await?;
+    let finalized: bool =
+        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
+            .bind(season)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        !finalized,
+        "the assigned room still has a result to publish"
+    );
+
     // Force a write failure after the result INSERT to verify complete rollback.
     sqlx::raw_sql(
         "CREATE FUNCTION reject_rating() RETURNS trigger LANGUAGE plpgsql AS
@@ -844,6 +894,13 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(count, 0);
+    for table in ["campaign_standings", "campaign_score_changes"] {
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(count, 0);
+    }
     let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating=25")
         .fetch_one(&pool)
         .await?;
@@ -868,6 +925,27 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(changed, 10);
+    let matches: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), sum(wins), sum(losses) FROM campaign_standings WHERE season_id=$1",
+    )
+    .bind(season)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(matches, (10, 5, 5));
+    let history: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM campaign_score_changes WHERE match_id=$1 AND score_before=0",
+    )
+    .bind(ready)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(history, 10);
+    storage::expire(&pool).await?;
+    let finalized: bool =
+        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
+            .bind(season)
+            .fetch_one(&pool)
+            .await?;
+    assert!(finalized);
     for player in players {
         assert!(matches!(
             storage::status(&pool, player).await?,

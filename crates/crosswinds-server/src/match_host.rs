@@ -22,6 +22,7 @@ const EVENT_HISTORY: ServerTick = 12;
 pub(crate) struct LiveRound {
     pub id: MatchId,
     pub sim: MatchState,
+    pub bridge_story: Option<crate::bridge_story::BridgeStory>,
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<MatchEvent>,
     script: Option<(PlayerId, ScriptBatch)>,
@@ -45,7 +46,7 @@ impl LiveRound {
         };
         let [tide, gale] = [picks(0), picks(TEAM_SIZE)];
         let sim = match roster.rules.mode {
-            RoomMode::Campaign => MatchState::campaign(tide, gale),
+            RoomMode::Campaign | RoomMode::Coop => MatchState::campaign(tide, gale),
             RoomMode::Arena => {
                 let map = Terrain::the_bellring();
                 let mut tuning = map
@@ -61,6 +62,7 @@ impl LiveRound {
         Self {
             id,
             sim,
+            bridge_story: (roster.rules.mode == RoomMode::Campaign).then(Default::default),
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             pending_casts: [None; SEAT_COUNT],
@@ -248,6 +250,9 @@ impl LiveRound {
             }
         }
         let outcomes = self.sim.step_campaign(commands);
+        if let Some(story) = &mut self.bridge_story {
+            story.capture(tick, &self.sim);
+        }
         if let Some(metrics) = &mut self.metrics {
             metrics.observe(&self.sim.events, self.sim.outcome);
             if self.sim.outcome != MatchOutcome::InProgress {

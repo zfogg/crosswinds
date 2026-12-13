@@ -255,3 +255,29 @@ panels:
       w: 6
       h: 1
     position: 5
+  - title: Campaign ladder requests
+    display_type: table
+    query: |
+      SELECT
+        service_name,
+        json_extract_string(attributes, '$."ladder.view"') AS view,
+        json_extract_string(attributes, '$."outcome"') AS outcome,
+        count(*) AS requests,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND name IN ('ladder.read', 'ladder.request')
+        AND end_ns > (
+          SELECT max(end_ns)
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+        ) - 1800000000000
+      GROUP BY 1, 2, 3
+      ORDER BY 1, 2, 3
+    settings: {}
+    layout:
+      x: 1
+      y: 4
+      w: 12
+      h: 1
+    position: 6

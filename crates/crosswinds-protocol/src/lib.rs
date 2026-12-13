@@ -1,14 +1,17 @@
 //! Shared Campaign wire types. IDs describe the match and survive reconnection.
 
 pub mod accounts;
+pub mod campaign_result;
 mod handshake;
 mod ids;
 mod input;
 pub mod matchmaking;
+pub mod player_icon;
 mod replication;
 mod room;
 #[cfg(feature = "simulation")]
 pub mod sim;
+pub mod social;
 #[cfg(any(feature = "client", feature = "server"))]
 mod transport;
 
@@ -21,9 +24,9 @@ pub use replication::{
     TowerFrame, ZoneFrame,
 };
 pub use room::{
-    ClientRoomMessage, HeroPick, PingKind, ROOM_PROFILES_FILE, RoomMap, RoomMode, RoomPhase,
-    RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat, ServerRoomMessage,
-    TEAM_SIZE, Team, TeamPing,
+    ClientRoomMessage, HeroPick, PingKind, ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomMap, RoomMode,
+    RoomPhase, RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat,
+    ServerRoomMessage, TEAM_SIZE, Team, TeamPing,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{
