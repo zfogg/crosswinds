@@ -81,7 +81,7 @@ impl Plugin for InterfaceStyle {
     fn build(&self, app: &mut App) {
         if let Some(mut fonts) = app.world_mut().get_resource_mut::<Assets<Font>>() {
             let font = Font::from_bytes(
-                include_bytes!("../../../assets/fonts/bricolage-grotesque.ttf").to_vec(),
+                include_bytes!("../../../../assets/fonts/bricolage-grotesque.ttf").to_vec(),
             );
             let font = fonts.add(font);
             app.insert_resource(InterfaceFont(font))
@@ -91,15 +91,15 @@ impl Plugin for InterfaceStyle {
             for (path, bytes) in [
                 (
                     "heroes/brann-portrait.png",
-                    include_bytes!("../../../assets/heroes/brann-portrait.png").as_slice(),
+                    include_bytes!("../../../../assets/heroes/brann-portrait.png").as_slice(),
                 ),
                 (
                     "heroes/sable-portrait.png",
-                    include_bytes!("../../../assets/heroes/sable-portrait.png").as_slice(),
+                    include_bytes!("../../../../assets/heroes/sable-portrait.png").as_slice(),
                 ),
                 (
                     "heroes/ione-portrait.png",
-                    include_bytes!("../../../assets/heroes/ione-portrait.png").as_slice(),
+                    include_bytes!("../../../../assets/heroes/ione-portrait.png").as_slice(),
                 ),
             ] {
                 registry.insert_asset(PathBuf::new(), Path::new(path), bytes);

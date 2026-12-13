@@ -429,6 +429,7 @@ fn present_minions(
         };
         commands
             .spawn((
+                crate::cel_shading::CelShadeRoot,
                 MinionModel {
                     id: unit.id(),
                     kind: unit.kind,

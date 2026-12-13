@@ -45,7 +45,7 @@ impl Navigator {
         bridge_open: bool,
     ) -> Vec3 {
         let point = Vec3::new(destination.x, from.y, destination.y);
-        if !bridge_open && map.on_bridge(from) {
+        if map.arena_site().is_none() && !bridge_open && map.on_bridge(from) {
             return self.heading_with_tolerance(map, from, point, bridge_open, 0.38, true);
         }
         if let Some(path) = &self.plan
@@ -110,7 +110,7 @@ impl Navigator {
         tolerance: f32,
         direct_path: bool,
     ) -> Vec3 {
-        if !bridge_open && map.on_bridge(from) {
+        if map.arena_site().is_none() && !bridge_open && map.on_bridge(from) {
             self.plan = None;
             let [a, b] = map.shortcut_endpoints().map(|point| point + Vec3::Y);
             let exit = |point: Vec3| from.distance(point) + point.distance(goal);
@@ -239,13 +239,32 @@ const NEIGHBORS: [IVec2; 8] = [
 ];
 
 fn clear(map: &Terrain, from: Vec3, to: Vec3, bridge: bool) -> bool {
-    map.move_capsule(from, to - from, false, bridge)
-        .distance_squared(to)
-        <= 0.001 * 0.001
+    let tower_blocked = map.arena_site().is_some()
+        && map.towers.iter().any(|site| {
+            let tower = crate::CollisionFootprint::tower(
+                Vec3::from_array(site.position) + Vec3::Y * crate::TOWER_RADIUS,
+            );
+            crate::CollisionFootprint::terrain_probe(from)
+                .sweep(to - from, tower)
+                .is_some()
+        });
+    !tower_blocked
+        && map
+            .move_capsule(from, to - from, false, bridge)
+            .distance_squared(to)
+            <= 0.001 * 0.001
 }
 
 fn route(map: &Terrain, start: Vec3, goal: Vec3, bridge: bool) -> VecDeque<Vec3> {
-    if start.distance_squared(goal) > 23.0 * 23.0 || (start.y - goal.y).abs() > 0.5 {
+    // Arena has no lane graph to bridge long distances, so search its whole floor.
+    let search_radius = if map.arena_site().is_some() {
+        120.0_f32
+    } else {
+        25.0_f32
+    };
+    if start.distance_squared(goal) > (search_radius - 2.0).powi(2)
+        || (start.y - goal.y).abs() > 0.5
+    {
         return VecDeque::new();
     }
     let cell_at = |p: Vec3| IVec2::new(p.x.round() as i32, p.z.round() as i32);
@@ -267,8 +286,9 @@ fn route(map: &Terrain, start: Vec3, goal: Vec3, bridge: bool) -> VecDeque<Vec3>
                 .chain((from.distance_squared(goal) <= 2.25).then_some(Node::Goal))
                 .filter_map(move |neighbor| {
                     let to = point(neighbor);
-                    (to.distance_squared(start) < 25.0 * 25.0 && clear(map, from, to, bridge))
-                        .then_some((neighbor, (from.distance(to) * 100.0).ceil() as u32))
+                    (to.distance_squared(start) < search_radius.powi(2)
+                        && clear(map, from, to, bridge))
+                    .then_some((neighbor, (from.distance(to) * 100.0).ceil() as u32))
                 })
         },
         |&node| (point(node).distance(goal) * 100.0).floor() as u32,
@@ -282,6 +302,23 @@ fn route(map: &Terrain, start: Vec3, goal: Vec3, bridge: bool) -> VecDeque<Vec3>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arena_spawn_can_plan_a_long_route() {
+        let mut game = crate::MatchState::arena_practice_with_seed(crate::HeroId::Sable, 1);
+        let start = game.hero.position;
+        let mut navigator = Navigator::default();
+        let heading =
+            navigator.walking_heading(game.terrain(), start, Vec2::new(-12.0, 35.0), false);
+        assert!(heading.length_squared() > 0.01, "no route from {start:?}");
+        game.step([crate::MatchCommand::Move {
+            direction: heading.to_array(),
+        }]);
+        assert!(
+            game.hero.position.distance(start) > 0.01,
+            "spawn blocked at {start:?}"
+        );
+    }
 
     #[test]
     fn local_steering_routes_around_cover() {

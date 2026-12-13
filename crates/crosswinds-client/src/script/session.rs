@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use crosswinds_sim::HeroId;
+use crosswinds_sim::{HeroDefinition, HeroId};
 
 use crate::menu::{Screen, keyboard_destination};
 
@@ -7,35 +7,100 @@ use super::{Button, Gesture, Instruction};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum MatchMode {
-    BotMatch,
+    BotMatch(HeroId),
     Campaign,
-    Arena(Option<u64>),
+    Arena(Option<u64>, HeroId),
 }
 
 impl MatchMode {
     pub(super) fn parse(value: &str) -> Result<Self, String> {
         let mut words = value.split_whitespace();
-        match (
-            words.next().map(str::to_ascii_lowercase).as_deref(),
-            words.next(),
-            words.next(),
-        ) {
-            (Some("bot-match"), None, None) => Ok(Self::BotMatch),
-            (Some("campaign"), None, None) => Ok(Self::Campaign),
-            (Some("arena"), None, None) => Ok(Self::Arena(None)),
-            (Some("arena"), Some(option), None) => option
-                .strip_prefix("seed=")
-                .and_then(|seed| seed.parse().ok())
-                .map(|seed| Self::Arena(Some(seed)))
-                .ok_or_else(|| "Arena seed must be an unsigned integer".into()),
-            _ => Err("expected bot-match, campaign, or arena with an optional seed".into()),
+        let mode = words.next().unwrap_or_default().to_ascii_lowercase();
+        let mut hero = None;
+        let mut seed = None;
+        for option in words {
+            if let Some(name) = option.strip_prefix("hero=") {
+                if hero.is_some() {
+                    return Err("hero can only be specified once".into());
+                }
+                hero = Some(
+                    HeroDefinition::roster()
+                        .iter()
+                        .find(|hero| format!("{:?}", hero.id).eq_ignore_ascii_case(name))
+                        .ok_or_else(|| format!("unknown hero {name:?}"))?
+                        .id,
+                );
+            } else if let Some(value) = option.strip_prefix("seed=") {
+                if seed.is_some() {
+                    return Err("seed can only be specified once".into());
+                }
+                seed = Some(
+                    value
+                        .parse()
+                        .map_err(|_| "Arena seed must be an unsigned integer")?,
+                );
+            } else {
+                return Err("expected hero=NAME or seed=NUMBER".into());
+            }
+        }
+        let selected = hero.unwrap_or(HeroId::Sable);
+        match mode.as_str() {
+            "bot-match" if seed.is_none() => Ok(Self::BotMatch(selected)),
+            "arena" => Ok(Self::Arena(seed, selected)),
+            "campaign" if seed.is_none() && hero.is_none() => Ok(Self::Campaign),
+            _ => Err(
+                "expected bot-match or arena with optional hero, and an optional arena seed".into(),
+            ),
         }
     }
 
     pub(super) fn starting_hero(self) -> Result<HeroId, &'static str> {
         match self {
-            Self::BotMatch | Self::Arena(_) => Ok(HeroId::Sable),
+            Self::BotMatch(hero) | Self::Arena(_, hero) => Ok(hero),
             Self::Campaign => Err("campaign is not available yet"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn local_match_hero_and_arena_seed_are_explicit_and_validated() {
+        for hero in HeroDefinition::roster() {
+            let source = format!("bot-match hero={:?}", hero.id);
+            assert_eq!(
+                MatchMode::parse(&source).unwrap().starting_hero(),
+                Ok(hero.id)
+            );
+        }
+        assert_eq!(
+            MatchMode::parse("bot-match").unwrap().starting_hero(),
+            Ok(HeroId::Sable)
+        );
+        assert_eq!(
+            MatchMode::parse("bot-match hero=brann")
+                .unwrap()
+                .starting_hero(),
+            Ok(HeroId::Brann)
+        );
+        assert_eq!(
+            MatchMode::parse("arena hero=Ione seed=42").unwrap(),
+            MatchMode::Arena(Some(42), HeroId::Ione)
+        );
+        assert_eq!(
+            MatchMode::parse("arena seed=42 hero=ione").unwrap(),
+            MatchMode::Arena(Some(42), HeroId::Ione)
+        );
+        for invalid in [
+            "arena hero=bad",
+            "arena hero=brann hero=ione",
+            "arena seed=1 seed=2",
+            "bot-match seed=1",
+            "campaign hero=ione",
+        ] {
+            assert!(MatchMode::parse(invalid).is_err(), "{invalid}");
         }
     }
 }
@@ -185,7 +250,8 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
             Screen::Title,
             Screen::TITLE_SETTINGS,
             Screen::TitleSettings(crate::menu::SettingsTab::Controls),
-            Screen::TitleSettings(crate::menu::SettingsTab::AimAudio),
+            Screen::TitleSettings(crate::menu::SettingsTab::Aim),
+            Screen::TitleSettings(crate::menu::SettingsTab::Audio),
         ],
         Screen::Heroes => vec![Screen::Heroes, Screen::Title, Screen::Playing],
         Screen::EscMenu => vec![
@@ -199,7 +265,8 @@ fn mouse_destinations(screen: Screen) -> Vec<Screen> {
             Screen::EscMenu,
             Screen::MATCH_SETTINGS,
             Screen::MatchSettings(crate::menu::SettingsTab::Controls),
-            Screen::MatchSettings(crate::menu::SettingsTab::AimAudio),
+            Screen::MatchSettings(crate::menu::SettingsTab::Aim),
+            Screen::MatchSettings(crate::menu::SettingsTab::Audio),
         ],
         Screen::LeaveConfirm => vec![
             Screen::LeaveConfirm,

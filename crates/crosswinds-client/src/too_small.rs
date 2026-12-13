@@ -52,7 +52,7 @@ fn minimum_layout(screen: Screen, arena: bool) -> Vec2 {
         Screen::EscMenu | Screen::LeaveConfirm => (360, 260),
         Screen::TitleSettings(tab) | Screen::MatchSettings(tab) => match tab {
             SettingsTab::Display => (520, 340),
-            SettingsTab::Controls | SettingsTab::AimAudio => (448, 320),
+            SettingsTab::Controls | SettingsTab::Aim | SettingsTab::Audio => (448, 320),
         },
         Screen::Heroes => (496, 360),
         Screen::CampaignQueue => (480, 320),

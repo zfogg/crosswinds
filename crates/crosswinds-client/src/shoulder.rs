@@ -136,6 +136,11 @@ impl ShoulderLook {
         self.view.face(direction);
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_orbit(&mut self, active: bool) {
+        self.orbit = active.then_some(self.view);
+    }
+
     pub(crate) fn orbiting(&self) -> bool {
         self.orbit.is_some()
     }

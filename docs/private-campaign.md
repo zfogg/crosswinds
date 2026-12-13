@@ -45,6 +45,18 @@ cargo test --locked -p crosswinds-server ten_udp_clients -- --nocapture
 
 The loopback test drives join, load, storm bridge opening and closing, a midmatch reconnect, core defeat, and a rematch. Set `CROSSWINDS_PLAYTEST_NETWORK=1` for a real-time run with 50 ms of added latency in each direction, jitter, and 2% packet loss. A real-time run takes several minutes.
 
+To check cast timing against a separately running room without opening game windows, start a fresh room and run the smoke peers with all ten seats:
+
+```sh
+CROSSWINDS_SMOKE_INVITES=./campaign-invites \
+	CROSSWINDS_SMOKE_ADDRESS=127.0.0.1:5000 \
+	CROSSWINDS_SMOKE_SEATS=1,2,3,4,5,6,7,8,9,10 \
+	CROSSWINDS_SMOKE_CASTS=1 CROSSWINDS_SMOKE_DURATION=12 \
+	cargo test --locked -p crosswinds-server --lib desktop_smoke_peers -- --ignored --nocapture
+```
+
+The check sends one ability from seat 1 and verifies that every allied peer receives the same start and release ticks. Use a fresh invitation directory for each run.
+
 In the ten-seat Linux container run with scoreboard and assist tracking enabled, the server handled up to 124 active minions in the reporting windows. The highest logged p95 was 0.43 ms and the maximum was 0.55 ms. None of the 5,721 measured gameplay ticks exceeded the 16.67 ms processing budget. Near the end of the round, encrypted UDP payload averaged 4.5–4.7 kB/s into the server and about 119 kB/s out per seat. The tick timer measures server gameplay and snapshot preparation, and the bandwidth sample measures UDP payload.
 
 For a desktop feel check under the same network conditions, check strafe and dash response, whether the bridge closes on the same tick across clients, and whether reconnecting restores tower, core, and hero state.

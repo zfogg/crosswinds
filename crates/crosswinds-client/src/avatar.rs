@@ -89,6 +89,7 @@ pub(crate) fn sync_match_avatars(
         commands
             .spawn((
                 Avatar(id),
+                crate::cel_shading::CelShadeRoot,
                 actor,
                 MatchAvatar(hero.instance, hero.team),
                 WorldAssetRoot(scene),
@@ -143,6 +144,7 @@ fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Gam
         commands
             .spawn((
                 Avatar(hero.id),
+                crate::cel_shading::CelShadeRoot,
                 Actor::Player,
                 WorldAssetRoot(scene.clone()),
                 InitialScene::default(),
@@ -155,6 +157,7 @@ fn spawn_avatars(mut commands: Commands, assets: Res<AssetServer>, game: Res<Gam
             commands
                 .spawn((
                     Avatar(hero.id),
+                    crate::cel_shading::CelShadeRoot,
                     Actor::Enemy,
                     WorldAssetRoot(scene),
                     InitialScene::default(),
@@ -275,36 +278,122 @@ pub(crate) fn animate_joints(
         let attack = state.attack_pose(seconds_before_tick);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let turn = match joint.kind {
-            Motion::Leg => Quat::from_rotation_x(stride * 0.60),
+            Motion::Leg => {
+                let brace = cast.map_or(attack * 0.10, |cast| cast.pose * 0.18);
+                Quat::from_rotation_z(brace * joint.side)
+                    * Quat::from_rotation_x(stride * (0.60 - brace))
+            }
             Motion::Arm => {
                 if let Some(cast) = cast {
-                    let (pitch, yaw) = match cast.ability {
-                        AbilityId::BrannGuardStance | AbilityId::IoneShield => {
-                            (1.15, -0.45 * joint.side)
+                    let (pitch, yaw, roll) = match cast.ability {
+                        AbilityId::BrannShoulderCharge => {
+                            (0.75, 0.42 * joint.side, 0.25 * joint.side)
                         }
-                        _ => match state.definition.id {
-                            HeroId::Brann => (0.6 * joint.side, 0.75),
-                            HeroId::Sable => (1.25 + joint.side * 0.30, -0.25 * joint.side),
-                            HeroId::Ione => (0.95, 0.53 * joint.side),
-                        },
+                        AbilityId::BrannGuardStance => (1.15, -0.45 * joint.side, 0.5 * joint.side),
+                        AbilityId::BrannAnchorSweep => (0.7 * joint.side, 1.15, 0.8 * joint.side),
+                        AbilityId::BrannShockwave => (1.7, 0.55 * joint.side, -0.55 * joint.side),
+                        AbilityId::SablePiercingShot => {
+                            (1.4 + 0.25 * joint.side, -0.3 * joint.side, 0.1)
+                        }
+                        AbilityId::SableSidestep => (0.65, 0.65 * joint.side, -0.5 * joint.side),
+                        AbilityId::SableSnaringLine => (1.2, 0.75 * joint.side, 0.4 * joint.side),
+                        AbilityId::SableVolley => (1.85, -0.4 * joint.side, 0.25 * joint.side),
+                        AbilityId::IoneArcingOrb => (1.1, 0.6 * joint.side, -0.4 * joint.side),
+                        AbilityId::IoneGroundSlow => (1.5, 0.25 * joint.side, 0.65 * joint.side),
+                        AbilityId::IoneShield => (1.15, -0.45 * joint.side, 0.5 * joint.side),
+                        AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
                     };
-                    Quat::from_rotation_y(yaw * cast.pose)
-                        * Quat::from_rotation_x(-pitch * cast.pose)
+                    let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+                    let emphasis = if matches!(
+                        cast.ability,
+                        AbilityId::BrannShockwave
+                            | AbilityId::SableVolley
+                            | AbilityId::IoneStormZone
+                    ) {
+                        1.28
+                    } else {
+                        1.12
+                    };
+                    // A recovery-only arc gives the release a follow-through while
+                    // remaining continuous at both the release and the resting pose.
+                    let follow_through = recovery_arc(cast.windup, cast.pose) * joint.side;
+                    Quat::from_rotation_y(yaw * pose * emphasis + follow_through * 0.34)
+                        * Quat::from_rotation_z(roll * pose * emphasis - follow_through * 0.26)
+                        * Quat::from_rotation_x(-pitch * pose * emphasis)
                 } else {
-                    Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+                    Quat::from_rotation_y(attack * 0.22 * joint.side)
+                        * Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
                 }
             }
             Motion::Mantle => {
-                Quat::from_rotation_x(stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11)
+                let exertion = cast.map_or(attack, |cast| cast.pose);
+                Quat::from_rotation_x(
+                    stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16,
+                )
             }
         };
         transform.rotation = joint.rest * turn;
     }
 }
 
+fn recovery_arc(windup: bool, pose: f32) -> f32 {
+    if windup {
+        0.0
+    } else {
+        (std::f32::consts::PI * pose).sin()
+    }
+}
+
+/// A whole-body anticipation and release, layered over the facing supplied by
+/// the simulation. It never changes the collision body or authoritative aim.
+pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Quat {
+    let pose = pose.clamp(0.0, 1.0);
+    let ease = pose * pose * (3.0 - 2.0 * pose);
+    let release = recovery_arc(windup, pose);
+    let (pitch, twist, roll) = match ability {
+        AbilityId::BrannShoulderCharge => (0.35, 0.10, -0.20),
+        AbilityId::BrannGuardStance => (-0.12, 0.12, 0.22),
+        AbilityId::BrannAnchorSweep => (0.12, 0.52, 0.18),
+        AbilityId::BrannShockwave => (-0.38, 0.12, -0.16),
+        AbilityId::SablePiercingShot => (-0.16, -0.25, 0.13),
+        AbilityId::SableSidestep => (0.22, 0.16, -0.30),
+        AbilityId::SableSnaringLine => (-0.08, 0.38, 0.20),
+        AbilityId::SableVolley => (-0.30, -0.20, 0.10),
+        AbilityId::IoneArcingOrb => (-0.12, 0.25, -0.18),
+        AbilityId::IoneGroundSlow => (0.26, -0.18, 0.18),
+        AbilityId::IoneShield => (-0.12, 0.15, -0.20),
+        AbilityId::IoneStormZone => (-0.40, 0.34, -0.12),
+    };
+    Quat::from_rotation_y(twist * ease - twist * release * 0.45)
+        * Quat::from_rotation_z(roll * ease - roll * release * 0.35)
+        * Quat::from_rotation_x(pitch * ease - pitch * release * 0.5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follow_through_is_continuous_at_release_and_rest() {
+        assert_eq!(recovery_arc(true, 1.0), 0.0);
+        assert!(recovery_arc(false, 1.0).abs() < 0.00001);
+        assert_eq!(recovery_arc(false, 0.0), 0.0);
+        assert!((recovery_arc(false, 0.5) - 1.0).abs() < 0.00001);
+    }
+
+    #[test]
+    fn body_cast_poses_return_smoothly_to_the_resting_facing() {
+        for hero in HeroDefinition::roster() {
+            for ability in &hero.abilities {
+                let rest = cast_body_pose(ability.id, 0.0, false);
+                assert!(rest.abs_diff_eq(Quat::IDENTITY, 0.00001));
+                let crescendo = cast_body_pose(ability.id, 1.0, true);
+                let release = cast_body_pose(ability.id, 1.0, false);
+                assert!(crescendo.is_finite() && crescendo.abs_diff_eq(release, 0.00001));
+                assert!(!crescendo.abs_diff_eq(Quat::IDENTITY, 0.001));
+            }
+        }
+    }
 
     #[test]
     fn gale_tint_does_not_change_the_tide_model_material() {

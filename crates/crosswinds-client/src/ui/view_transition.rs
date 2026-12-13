@@ -70,38 +70,56 @@ pub(crate) enum ViewAnimation {
     FadeAndSlide(SlideXyAligned),
 }
 
+fn match_menu(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::Playing
+            | Screen::EscMenu
+            | Screen::LeaveConfirm
+            | Screen::MatchSettings(_)
+            | Screen::Debug(crate::menu::DebugOrigin::Match, _)
+    )
+}
+
 fn route(from: Screen, to: Screen) -> (ViewAnimation, Timing) {
     use Screen::*;
     let slide = |turns| ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(turns));
     let combo = |turns| ViewAnimation::FadeAndSlide(SlideXyAligned::from_turns(turns));
     let fade = ViewAnimation::FadeOutIn;
     match (from, to) {
-        (Title, Heroes | CampaignQueue) => (combo(0.5), Timing::SCREEN),
-        (Heroes | CampaignQueue, Title) => (slide(0.), Timing::SCREEN),
-        (CampaignQueue, OnlineRoom) => (combo(0.55), Timing::SCREEN),
-        (OnlineRoom, CampaignQueue | Title) => (combo(0.05), Timing::SCREEN),
+        // Each destination reached directly from the title has its own entrance.
+        (Title, Heroes) => (combo(0.5), Timing::SCREEN),
+        (Title, CampaignQueue) => (combo(0.38), Timing::SCREEN),
+        (Title, OnlineRoom) => (combo(0.62), Timing::SCREEN),
+        (Title, Leaderboard(_)) => (combo(0.12), Timing::SCREEN),
+        (Title, Social) => (combo(0.88), Timing::SCREEN),
+        (Title, TitleSettings(_)) => (combo(0.25), Timing::SCREEN),
+        (Title, Debug(crate::menu::DebugOrigin::Title, _)) => (combo(0.75), Timing::SCREEN),
+        // Back goes right; deeper navigation goes left.
+        (
+            Heroes
+            | CampaignQueue
+            | OnlineRoom
+            | Leaderboard(_)
+            | Social
+            | TitleSettings(_)
+            | Debug(crate::menu::DebugOrigin::Title, _),
+            Title,
+        ) => (slide(0.0), Timing::SCREEN),
+        (CampaignQueue, OnlineRoom) => (slide(0.5), Timing::SCREEN),
+        (OnlineRoom, CampaignQueue) => (slide(0.0), Timing::SCREEN),
         (Results, CampaignQueue | Heroes) => (combo(0.5), Timing::SCREEN),
-        (TitleSettings(a), TitleSettings(b)) | (MatchSettings(a), MatchSettings(b)) => {
-            (slide(if b > a { 0.5 } else { 0. }), Timing::MENU)
+        (TitleSettings(a), TitleSettings(b)) => {
+            (slide(if b > a { 0.5 } else { 0.0 }), Timing::MENU)
         }
         (Debug(origin, a), Debug(other, b)) if origin == other => (
             slide(if b == DebugPage::Home || a == DebugPage::Scripts {
-                0.
+                0.0
             } else {
                 0.5
             }),
             Timing::MENU,
         ),
-        (Playing, EscMenu) | (Title | EscMenu, TitleSettings(_) | MatchSettings(_)) => {
-            (combo(0.25), Timing::MENU)
-        }
-        (EscMenu, Playing) | (TitleSettings(_) | MatchSettings(_), Title | EscMenu) => {
-            (combo(0.75), Timing::MENU)
-        }
-        (_, LeaveConfirm) | (LeaveConfirm, EscMenu) | (_, Debug(..)) | (Debug(..), _) => {
-            (fade, Timing::MENU)
-        }
-        // New screens inherit a fade, including startup, loading failures, match entry and results.
         _ => (fade, Timing::SCREEN),
     }
 }
@@ -334,13 +352,14 @@ fn animate_panels(
     time: Res<Time<Real>>,
     transition: Res<ViewTransition>,
     settings: Option<Res<crate::settings::ClientSettings>>,
+    screen: Res<State<Screen>>,
     mut panels: Query<(&mut PanelMotion, &mut UiTransform, &mut Visibility)>,
 ) {
     let reduced = settings.is_some_and(|settings| settings.values().reduced_motion);
     for (mut panel, mut transform, mut visibility) in &mut panels {
         let amount = panel.advance(
             time.delta_secs().min(0.05),
-            reduced || transition.blocks_input(),
+            reduced || transition.blocks_input() || match_menu(*screen.get()),
         );
         let offset = -panel.slide.0 * amount;
         let next = if panel.persistent {
@@ -397,11 +416,23 @@ impl Plugin for ViewTransitions {
                 .insert_asset(
                     PathBuf::new(),
                     Path::new("shaders/view_transition.wgsl"),
-                    include_bytes!("../../../assets/shaders/view_transition.wgsl").as_slice(),
+                    include_bytes!("../../../../assets/shaders/view_transition.wgsl").as_slice(),
                 );
             app.add_plugins(FullscreenMaterialPlugin::<ViewFrame>::default());
         }
     }
+}
+
+fn record_transition(mode: &'static str) {
+    use gotel::opentelemetry::{Context, trace::SpanKind};
+    let span = gotel::process::Span::at(
+        "screen.transition",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    span.attribute("transition.mode", mode);
+    span.finish("requested", None);
 }
 
 /// All normal `NextState<Screen>` writes pass here before Bevy runs its state schedules.
@@ -441,6 +472,21 @@ fn animate(
         NextState::Unchanged => None,
     };
     if let Some(destination) = requested {
+        if match_menu(current) && !(destination.reenter && destination.screen == current) {
+            record_transition("immediate");
+            transition.active = None;
+            transition.queued = None;
+            if destination.reenter {
+                next.set(destination.screen);
+            } else {
+                next.set_if_different(destination.screen);
+            }
+            for mut view in &mut views {
+                view.set_if_neq(ViewFrame::default());
+            }
+            return;
+        }
+        record_transition("animated");
         transition.request(current, destination, reduced);
     }
     if !was_active
@@ -507,7 +553,8 @@ mod tests {
             Title,
             Screen::TITLE_SETTINGS,
             TitleSettings(SettingsTab::Controls),
-            TitleSettings(SettingsTab::AimAudio),
+            TitleSettings(SettingsTab::Aim),
+            TitleSettings(SettingsTab::Audio),
             Title,
             Debug(DebugOrigin::Title, DebugPage::Home),
             Debug(DebugOrigin::Title, DebugPage::History),
@@ -540,6 +587,18 @@ mod tests {
             let from = screen(&app);
             request(&mut app, target);
             app.update();
+            if match_menu(from) {
+                for _ in 0..3 {
+                    app.update();
+                }
+                assert_eq!(screen(&app), target, "{from:?} -> {target:?}");
+                assert!(!app.world().resource::<ViewTransition>().blocks_input());
+                assert_eq!(
+                    *app.world().get::<ViewFrame>(camera).unwrap(),
+                    ViewFrame::default()
+                );
+                continue;
+            }
             assert_eq!(screen(&app), from);
             assert!(app.world().resource::<ViewTransition>().blocks_input());
             let mut switched = false;
@@ -560,6 +619,38 @@ mod tests {
                 ViewFrame::default()
             );
         }
+    }
+
+    #[test]
+    fn menu_routes_use_distinct_title_entrances_and_directional_depth() {
+        let title = Screen::Title;
+        let routes = [
+            Screen::Heroes,
+            Screen::CampaignQueue,
+            Screen::OnlineRoom,
+            Screen::Leaderboard(false),
+            Screen::Social,
+            Screen::TITLE_SETTINGS,
+        ];
+        let animations: Vec<_> = routes
+            .into_iter()
+            .map(|target| route(title, target).0)
+            .collect();
+        for (index, animation) in animations.iter().enumerate() {
+            assert!(!animations[..index].contains(animation));
+        }
+        assert_eq!(
+            route(Screen::CampaignQueue, Screen::OnlineRoom).0,
+            ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.5))
+        );
+        assert_eq!(
+            route(Screen::OnlineRoom, Screen::CampaignQueue).0,
+            ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0))
+        );
+        assert_eq!(
+            route(Screen::Heroes, Screen::Title).0,
+            ViewAnimation::SlideXyAligned(SlideXyAligned::from_turns(0.0))
+        );
     }
 
     #[test]

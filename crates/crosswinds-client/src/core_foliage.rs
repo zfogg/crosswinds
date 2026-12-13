@@ -164,6 +164,7 @@ pub(crate) fn build(
             let root = commands
                 .spawn((
                     ChildOf(parent),
+                    crate::cel_shading::CelShadeRoot,
                     Name::new(if tree {
                         "Headland tree"
                     } else {

@@ -35,8 +35,10 @@ use crosswinds_sim::script::{
 pub(crate) const FILE_EXTENSION: &str = "crosswinds-script";
 
 pub(crate) mod batch;
+#[path = "ui/script_console.rs"]
 pub(crate) mod console;
 #[cfg(debug_assertions)]
+#[path = "ui/script_dashboard.rs"]
 pub(crate) mod dashboard;
 mod scenario;
 mod seats;
@@ -96,6 +98,10 @@ pub(crate) struct Script(
     Vec<Source>,
 );
 
+/// Marks a local observer script whose input drives the selected camera only.
+#[derive(Resource)]
+pub(crate) struct DirectorMode;
+
 mod builtins;
 mod headless;
 pub(crate) use headless::{run as run_headless, run_batch as run_headless_batch};
@@ -145,6 +151,57 @@ pub(crate) fn primary_source(args: &clap::ArgMatches) -> Result<Option<String>, 
 impl Script {
     pub(crate) fn empty() -> Self {
         Self(Vec::new(), None, Vec::new())
+    }
+
+    /// A local-only observer may control the camera and capture media while the
+    /// authoritative batch drives the match. It cannot issue gameplay inputs.
+    pub(crate) fn director(source: &str) -> Result<Self, String> {
+        let script = Self::parse_at(source, true, Screen::Playing)?;
+        let (mut control, mut shift) = (false, false);
+        for command in &script.0 {
+            if let Instruction::Button(Button::Key(key), gesture) = command {
+                let held = match key {
+                    KeyCode::ControlLeft => Some(&mut control),
+                    KeyCode::ShiftLeft => Some(&mut shift),
+                    _ => None,
+                };
+                if let Some(held) = held {
+                    match gesture {
+                        Gesture::Down => *held = true,
+                        Gesture::Up => *held = false,
+                        Gesture::Tap => return Err("director modifiers must use down or up".into()),
+                    }
+                }
+            }
+            if matches!(
+                command,
+                Instruction::MouseMove(_) | Instruction::MouseDelta(_)
+            ) && !(control && shift)
+            {
+                return Err(
+                    "director mouse movement requires Left Ctrl and Left Shift held for orbit"
+                        .into(),
+                );
+            }
+            let allowed = matches!(
+                command,
+                Instruction::Button(Button::Key(KeyCode::ControlLeft | KeyCode::ShiftLeft), _)
+                    | Instruction::MouseMove(_)
+                    | Instruction::MouseDelta(_)
+                    | Instruction::Scroll(_)
+                    | Instruction::Sleep(_)
+                    | Instruction::Screenshot
+                    | Instruction::RecordStart(_)
+                    | Instruction::RecordStop
+                    | Instruction::SelectCamera(_)
+                    | Instruction::ResetCameraPlayer
+                    | Instruction::ResetCameraView
+            );
+            if !allowed {
+                return Err("director scripts only support camera and capture commands".into());
+            }
+        }
+        Ok(script)
     }
 
     pub(crate) fn from_args(args: &clap::ArgMatches) -> Result<Self, clap::Error> {
@@ -254,7 +311,10 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         {
             return parse_sleep(value);
         }
-        if line.eq_ignore_ascii_case("record stop") {
+        if ["record stop", "gif stop", "mp4 stop"]
+            .iter()
+            .any(|command| line.eq_ignore_ascii_case(command))
+        {
             return Ok(Instruction::RecordStop);
         }
         return if line.eq_ignore_ascii_case("screenshot")
@@ -282,6 +342,10 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "scroll" => parse_point(value, ["x", "y"]).map(Instruction::Scroll),
         "record start" => {
             crate::recording::RecordingSpec::parse_script(value).map(Instruction::RecordStart)
+        }
+        kind @ ("gif start" | "mp4 start") => {
+            crate::recording::RecordingSpec::parse_script_format(value, &kind[..3])
+                .map(Instruction::RecordStart)
         }
         "new game" => MatchMode::parse(value).map(Instruction::NewGame),
         "quit" => match value.trim().to_ascii_lowercase().as_str() {
@@ -771,7 +835,12 @@ fn play_script<const INTERACTIVE: bool>(
             console.as_mut().map(|console| &mut console.runner),
         )
     };
-    if !script.active || *screen.get() == Screen::Loading {
+    if !script.active
+        || *screen.get() == Screen::Loading
+        || (!INTERACTIVE
+            && session.batch.as_ref().is_some_and(|batch| batch.pending())
+            && !screen.get().match_is_live())
+    {
         return;
     }
     let Ok((entity, window)) = window.single() else {
@@ -1080,7 +1149,7 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::RecordStop) => {
             if let Some(recorder) = &mut session.recorder {
-                recorder.stop();
+                recorder.stop_script();
             }
             script.end_batch(&mut fixed, on_tick);
         }
@@ -1184,8 +1253,8 @@ fn play_script<const INTERACTIVE: bool>(
             let _script_context = script.run.as_ref().map(|run| run.context().attach());
             crate::menu::mode_selected("bots", "script");
             release_inputs(&mut script, &mut input, entity);
-            let arena = matches!(mode, MatchMode::Arena(_));
-            if let MatchMode::Arena(seed) = mode {
+            let arena = matches!(mode, MatchMode::Arena(..));
+            if let MatchMode::Arena(seed, _) = mode {
                 reset_arena_match(
                     hero,
                     seed,
@@ -1471,6 +1540,24 @@ fn remember_checks<const INTERACTIVE: bool>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn director_accepts_camera_controls_but_not_gameplay() {
+        assert!(Script::director("camera select: 2|key: ControlLeft down|key: LeftShift down|mouse move: x=100 y=50|sleep: 1|screenshot|key: LeftShift up|key: ControlLeft up").is_ok());
+        for command in [
+            "player select: 2",
+            "key: 1",
+            "mouse click: left",
+            "mouse move: x=100 y=50",
+            "key: ControlRight down|key: ShiftLeft down|mouse move: x=100 y=50",
+            "key: ControlLeft down|key: ShiftLeft down|key: ControlLeft up|mouse move: x=100 y=50",
+            "new game: bot-match",
+            "quit: game",
+            "speed: 8x",
+        ] {
+            assert!(Script::director(command).is_err(), "{command}");
+        }
+    }
 
     #[test]
     fn print_screen_uses_the_same_script_capture_as_screenshot() {

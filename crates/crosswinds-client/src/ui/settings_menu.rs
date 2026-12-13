@@ -3,17 +3,21 @@ use crate::{
     frame_pacing::NativeRefresh,
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
-    settings::{self, ClientSettings, DisplayMode, DisplayNotice, Monitors, PlayerSettings},
+    settings::{
+        self, CastMode, ClientSettings, DisplayMode, DisplayNotice, Monitors, PlayerSettings,
+        ReticleStyle,
+    },
     ui_style as style,
 };
 use bevy::{
     a11y::AccessibilityNode,
+    feathers::controls::{ColorInputValue, FeathersColorInput},
     picking::Pickable,
     prelude::*,
-    ui::{InteractionDisabled, Pressed},
+    ui::{Checked, InteractionDisabled, Pressed},
     ui_widgets::{
-        Button, Slider, SliderPrecision, SliderStep, SliderThumb, SliderValue, TrackClick,
-        ValueChange,
+        Button, Checkbox, Slider, SliderPrecision, SliderStep, SliderThumb, SliderValue,
+        TrackClick, ValueChange,
     },
     window::PrimaryWindow,
 };
@@ -71,7 +75,7 @@ enum Label {
     Dpi,
     DisplayNotice,
     Preference(Preference),
-    MinimapOpacity,
+    Slider(SliderKind),
     SaveStatus,
 }
 
@@ -79,8 +83,10 @@ enum Label {
 enum Preference {
     Vsync,
     FrameRate,
-    Volume,
     Sensitivity,
+    CastMode,
+    ReticleStyle,
+    ReticleOpacity,
     Invert,
     Shake,
     UiScale,
@@ -99,12 +105,9 @@ impl Preference {
                 Action::Change(self, -5.0),
                 Action::Change(self, 5.0),
             ),
-            Self::Volume | Self::Sensitivity | Self::UiScale => adjustment(
-                parent,
-                label,
-                Action::Change(self, -0.1),
-                Action::Change(self, 0.1),
-            ),
+            Self::Sensitivity => setting_slider(parent, SliderKind::Sensitivity, 1.0, false),
+            Self::UiScale => setting_slider(parent, SliderKind::UiScale, 1.0, false),
+            Self::ReticleOpacity => setting_slider(parent, SliderKind::ReticleOpacity, 0.9, false),
             _ => button(
                 parent,
                 "",
@@ -122,9 +125,24 @@ impl Preference {
                 let current = values.max_fps.unwrap_or(default_fps);
                 values.max_fps = Some(current.saturating_add_signed(step as i32));
             }
-            Self::Volume => values.master_volume = (values.master_volume + step).clamp(0.0, 1.0),
             Self::Sensitivity => {
                 values.mouse_sensitivity = (values.mouse_sensitivity + step).clamp(0.05, 10.0);
+            }
+            Self::CastMode => {
+                values.cast_mode = match values.cast_mode {
+                    CastMode::Regular => CastMode::Quick,
+                    CastMode::Quick => CastMode::Instant,
+                    CastMode::Instant => CastMode::Regular,
+                };
+            }
+            Self::ReticleStyle => {
+                values.reticle_style = match values.reticle_style {
+                    ReticleStyle::ThreeDimensional => ReticleStyle::FloorLine,
+                    ReticleStyle::FloorLine => ReticleStyle::ThreeDimensional,
+                };
+            }
+            Self::ReticleOpacity => {
+                values.reticle_opacity = (values.reticle_opacity + step).clamp(0.0, 1.0)
             }
             Self::Invert => values.invert_y = !values.invert_y,
             Self::Shake => values.camera_shake = !values.camera_shake,
@@ -145,8 +163,18 @@ impl Preference {
                 Some(0) => "Frame limit   Unlimited".into(),
                 Some(fps) => format!("Frame limit   {fps} FPS"),
             },
-            Self::Volume => format!("Master volume   {:.0}%", values.master_volume * 100.0),
             Self::Sensitivity => format!("Mouse sensitivity   {:.2}", values.mouse_sensitivity),
+            Self::CastMode => format!("Casting mode   {:?}", values.cast_mode),
+            Self::ReticleStyle => format!(
+                "Reticle style   {}",
+                match values.reticle_style {
+                    ReticleStyle::ThreeDimensional => "3D",
+                    ReticleStyle::FloorLine => "2D floor line",
+                }
+            ),
+            Self::ReticleOpacity => {
+                format!("Reticle opacity   {:.0}%", values.reticle_opacity * 100.0)
+            }
             Self::Invert => format!("Invert Y   {}", enabled(values.invert_y)),
             Self::Shake => format!("Camera shake   {}", enabled(values.camera_shake)),
             Self::UiScale => format!("Interface size   {:.0}%", values.ui_scale * 100.0),
@@ -224,31 +252,121 @@ fn adjustment(parent: &mut ChildSpawnerCommands, label: Label, down: Action, up:
         });
 }
 
-fn opacity_slider(parent: &mut ChildSpawnerCommands, value: f32) {
+#[derive(Clone, Copy, Component, Debug, Eq, PartialEq)]
+enum SliderKind {
+    Minimap,
+    Sensitivity,
+    UiScale,
+    ReticleOpacity,
+    Master,
+    Music,
+    Effects,
+    Voice,
+}
+impl SliderKind {
+    fn limits(self) -> (f32, f32) {
+        match self {
+            Self::Sensitivity => (0.05, 10.0),
+            Self::UiScale => (0.75, 1.5),
+            _ => (0.0, 1.0),
+        }
+    }
+    fn value(self, v: &PlayerSettings) -> f32 {
+        match self {
+            Self::Minimap => v.minimap_opacity,
+            Self::Sensitivity => v.mouse_sensitivity,
+            Self::UiScale => v.ui_scale,
+            Self::ReticleOpacity => v.reticle_opacity,
+            Self::Master => v.master_volume,
+            Self::Music => v.music_volume,
+            Self::Effects => v.effects_volume,
+            Self::Voice => v.voice_volume,
+        }
+    }
+    fn set(self, v: &mut PlayerSettings, value: f32) {
+        match self {
+            Self::Minimap => v.minimap_opacity = value,
+            Self::Sensitivity => v.mouse_sensitivity = value,
+            Self::UiScale => v.ui_scale = value,
+            Self::ReticleOpacity => v.reticle_opacity = value,
+            Self::Master => v.master_volume = value,
+            Self::Music => v.music_volume = value,
+            Self::Effects => v.effects_volume = value,
+            Self::Voice => v.voice_volume = value,
+        }
+    }
+    fn muted(self, v: &PlayerSettings) -> bool {
+        match self {
+            Self::Master => v.master_muted,
+            Self::Music => v.music_muted,
+            Self::Effects => v.effects_muted,
+            Self::Voice => v.voice_muted,
+            _ => false,
+        }
+    }
+    fn toggle(self, v: &mut PlayerSettings) {
+        match self {
+            Self::Master => v.master_muted = !v.master_muted,
+            Self::Music => v.music_muted = !v.music_muted,
+            Self::Effects => v.effects_muted = !v.effects_muted,
+            Self::Voice => v.voice_muted = !v.voice_muted,
+            _ => {}
+        }
+    }
+    fn text(self, v: &PlayerSettings) -> String {
+        let name = match self {
+            Self::Minimap => "Minimap opacity",
+            Self::Sensitivity => "Mouse sensitivity",
+            Self::UiScale => "Interface size",
+            Self::ReticleOpacity => "Reticle opacity",
+            Self::Master => "Master volume",
+            Self::Music => "Music",
+            Self::Effects => "Effects",
+            Self::Voice => "Voice chat",
+        };
+        if self == Self::Sensitivity {
+            format!("{name}   {:.2}", self.value(v))
+        } else {
+            format!("{name}   {:.0}%", self.value(v) * 100.0)
+        }
+    }
+    fn fraction(self, value: f32) -> f32 {
+        let (min, max) = self.limits();
+        ((value - min) / (max - min)).clamp(0.0, 1.0)
+    }
+}
+#[derive(Component)]
+struct SettingThumb(SliderKind);
+
+#[derive(Component)]
+struct MuteMark(SliderKind);
+fn setting_slider(parent: &mut ChildSpawnerCommands, kind: SliderKind, value: f32, mute: bool) {
     const THUMB: f32 = 14.0;
+    let fraction = kind.fraction(value);
     parent
         .spawn(Node {
             align_items: AlignItems::Center,
-            column_gap: Val::Px(12.0),
+            column_gap: Val::Px(8.0),
             ..default()
         })
         .with_children(|row| {
             row.spawn((
-                Label::MinimapOpacity,
+                Label::Slider(kind),
                 Text::default(),
                 font(14.0),
                 Node {
-                    width: Val::Px(158.0),
+                    width: Val::Px(170.0),
                     ..default()
                 },
             ));
             let mut slider = row.spawn((
+                kind,
                 Slider {
                     track_click: TrackClick::Snap,
                     ..default()
                 },
-                SliderValue(value),
-                SliderStep(0.05),
+                SliderValue(fraction),
+                SliderStep(0.01),
                 SliderPrecision(2),
                 Node {
                     height: Val::Px(30.0),
@@ -257,62 +375,179 @@ fn opacity_slider(parent: &mut ChildSpawnerCommands, value: f32) {
                     ..default()
                 },
             ));
-            slider.observe(update_opacity).with_children(|slider| {
-                slider.spawn((
-                    Pickable::IGNORE,
-                    BackgroundColor(style::RULE),
-                    Node {
-                        width: Val::Percent(100.0),
-                        height: Val::Px(4.0),
-                        border_radius: BorderRadius::MAX,
-                        ..default()
-                    },
-                ));
-                slider
-                    .spawn((
+            slider
+                .observe(update_setting_slider)
+                .with_children(|slider| {
+                    slider.spawn((
                         Pickable::IGNORE,
+                        BackgroundColor(style::RULE),
                         Node {
-                            position_type: PositionType::Absolute,
-                            right: Val::Px(THUMB),
-                            left: Val::ZERO,
-                            height: Val::Px(THUMB),
-                            ..default()
-                        },
-                    ))
-                    .with_child((
-                        SliderThumb,
-                        BackgroundColor(style::PINK),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Percent(value * 100.0),
-                            width: Val::Px(THUMB),
-                            height: Val::Px(THUMB),
+                            width: Val::Percent(100.0),
+                            height: Val::Px(4.0),
                             border_radius: BorderRadius::MAX,
                             ..default()
                         },
                     ));
-            });
-            slider.queue(|mut entity: EntityWorldMut| {
+                    slider
+                        .spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(THUMB),
+                                left: Val::ZERO,
+                                height: Val::Px(THUMB),
+                                ..default()
+                            },
+                        ))
+                        .with_child((
+                            SliderThumb,
+                            SettingThumb(kind),
+                            BackgroundColor(style::PINK),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(fraction * 100.0),
+                                width: Val::Px(THUMB),
+                                height: Val::Px(THUMB),
+                                border_radius: BorderRadius::MAX,
+                                ..default()
+                            },
+                        ));
+                });
+            slider.queue(move |mut entity: EntityWorldMut| {
                 if let Some(mut node) = entity.get_mut::<AccessibilityNode>() {
-                    node.set_label("Minimap opacity");
+                    node.set_label(format!("{kind:?}"));
                 }
             });
+            if mute {
+                row.spawn((
+                    Checkbox,
+                    kind,
+                    Node {
+                        width: Val::Px(82.0),
+                        height: Val::Px(36.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::End,
+                        column_gap: Val::Px(5.0),
+                        ..default()
+                    },
+                ))
+                .observe(update_mute)
+                .with_children(|check| {
+                    check.spawn((Text::new("Mute"), font(12.0), Pickable::IGNORE));
+                    check
+                        .spawn((
+                            Pickable::IGNORE,
+                            BackgroundColor(Color::WHITE),
+                            Node {
+                                width: Val::Px(26.0),
+                                height: Val::Px(26.0),
+                                border_radius: BorderRadius::all(Val::Px(4.0)),
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|square| {
+                            square
+                                .spawn((
+                                    MuteMark(kind),
+                                    Pickable::IGNORE,
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        height: Val::Percent(100.0),
+                                        display: Display::None,
+                                        position_type: PositionType::Absolute,
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|mark| {
+                                    for (left, top, width, angle) in
+                                        [(5.0, 14.0, 8.0, 0.78), (10.0, 11.0, 14.0, -0.78)]
+                                    {
+                                        mark.spawn((
+                                            Pickable::IGNORE,
+                                            BackgroundColor(Color::BLACK),
+                                            UiTransform::from_rotation(Rot2::radians(angle)),
+                                            Node {
+                                                position_type: PositionType::Absolute,
+                                                left: Val::Px(left),
+                                                top: Val::Px(top),
+                                                width: Val::Px(width),
+                                                height: Val::Px(3.5),
+                                                border_radius: BorderRadius::MAX,
+                                                ..default()
+                                            },
+                                        ));
+                                    }
+                                });
+                        });
+                });
+            }
         });
 }
+fn record_settings_change(kind: SliderKind, control: &'static str) {
+    use gotel::opentelemetry::{Context, trace::SpanKind};
+    let operation = gotel::process::Span::at(
+        "settings.changed",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    let name = match kind {
+        SliderKind::Minimap => "minimap_opacity",
+        SliderKind::Sensitivity => "sensitivity",
+        SliderKind::UiScale => "ui_scale",
+        SliderKind::ReticleOpacity => "reticle_opacity",
+        SliderKind::Master => "master",
+        SliderKind::Music => "music",
+        SliderKind::Effects => "effects",
+        SliderKind::Voice => "voice",
+    };
+    operation.attribute("settings.name", name);
+    operation.attribute("settings.control", control);
+    operation.finish("updated", None);
+}
 
-fn update_opacity(
-    event: On<ValueChange<f32>>,
+fn update_mute(
+    event: On<ValueChange<bool>>,
+    kinds: Query<&SliderKind, With<Checkbox>>,
     mut settings: ResMut<ClientSettings>,
     mut commands: Commands,
-    mut thumb: Single<&mut Node, With<SliderThumb>>,
+) {
+    let Ok(&kind) = kinds.get(event.source) else {
+        return;
+    };
+    if kind.muted(settings.values()) != event.value {
+        settings.change(|values| kind.toggle(values));
+        record_settings_change(kind, "mute");
+    }
+    if event.value {
+        commands.entity(event.source).insert(Checked);
+    } else {
+        commands.entity(event.source).remove::<Checked>();
+    }
+}
+
+fn update_setting_slider(
+    event: On<ValueChange<f32>>,
+    kinds: Query<&SliderKind>,
+    mut settings: ResMut<ClientSettings>,
+    mut commands: Commands,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
-    if crate::view_transition::accepts_input(transition) {
-        settings.change(|values| values.minimap_opacity = event.value);
-        let opacity = settings.values().minimap_opacity;
-        commands.entity(event.source).insert(SliderValue(opacity));
-        thumb.left = Val::Percent(opacity * 100.0);
+    if !crate::view_transition::accepts_input(transition) {
+        return;
     }
+    let Ok(&kind) = kinds.get(event.source) else {
+        return;
+    };
+    let (min, max) = kind.limits();
+    let fraction = event.value.clamp(0.0, 1.0);
+    settings.change(|values| kind.set(values, min + fraction * (max - min)));
+    if event.is_final {
+        record_settings_change(kind, "slider");
+    }
+    commands.entity(event.source).insert(SliderValue(fraction));
 }
 
 fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<ClientSettings>) {
@@ -328,9 +563,10 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 for (text, page) in [
                     ("Display", Page::Display),
                     ("Controls", Page::Controls),
-                    ("Aim and audio", Page::AimAudio),
+                    ("Aim", Page::Aim),
+                    ("Audio", Page::Audio),
                 ] {
-                    button(tabs, text, Action::Page(page), Val::Percent(32.0), None);
+                    button(tabs, text, Action::Page(page), Val::Percent(24.0), None);
                 }
             });
         panel
@@ -379,7 +615,12 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                     None,
                 );
                 Preference::UiScale.show(form);
-                opacity_slider(form, settings.values().minimap_opacity);
+                setting_slider(
+                    form,
+                    SliderKind::Minimap,
+                    settings.values().minimap_opacity,
+                    false,
+                );
                 Preference::ReducedMotion.show(form);
             });
         panel
@@ -406,7 +647,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
             });
         panel
             .spawn((
-                Page::AimAudio,
+                Page::Aim,
                 Node {
                     display: Display::None,
                     flex_direction: FlexDirection::Column,
@@ -415,15 +656,50 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 },
             ))
             .with_children(|form| {
+                form.spawn((
+                    Text::new("Reticle color"),
+                    font(14.0),
+                    TextColor(style::CREAM),
+                ));
+                let [r, g, b] = settings.values().reticle_color;
+                let parent = form.target_entity();
+                form.commands().spawn_scene(bsn! {
+                    @FeathersColorInput
+                    ColorInputValue(Color::srgba(r, g, b, settings.values().reticle_opacity))
+                    ChildOf(parent)
+                    on(update_reticle_color)
+                });
                 for setting in [
                     Preference::Sensitivity,
+                    Preference::CastMode,
+                    Preference::ReticleStyle,
+                    Preference::ReticleOpacity,
                     Preference::Invert,
                     Preference::Shake,
                     #[cfg(debug_assertions)]
                     Preference::ScriptOverlay,
-                    Preference::Volume,
                 ] {
                     setting.show(form);
+                }
+            });
+        panel
+            .spawn((
+                Page::Audio,
+                Node {
+                    display: Display::None,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                },
+            ))
+            .with_children(|form| {
+                for (kind, mute) in [
+                    (SliderKind::Master, true),
+                    (SliderKind::Music, true),
+                    (SliderKind::Effects, true),
+                    (SliderKind::Voice, true),
+                ] {
+                    setting_slider(form, kind, kind.value(settings.values()), mute);
                 }
             });
         panel.spawn((
@@ -438,6 +714,21 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
         ));
         button(panel, "Back  Esc", Action::Back, Val::Percent(100.0), None);
     });
+}
+
+fn update_reticle_color(
+    event: On<ValueChange<Color>>,
+    mut settings: ResMut<ClientSettings>,
+    mut commands: Commands,
+) {
+    let color = event.value.to_srgba();
+    settings.change(|values| {
+        values.reticle_color = [color.red, color.green, color.blue];
+        values.reticle_opacity = color.alpha;
+    });
+    commands
+        .entity(event.source)
+        .insert(ColorInputValue(event.value));
 }
 
 fn interact(
@@ -555,6 +846,17 @@ fn refresh(
         Query<&Window, With<PrimaryWindow>>,
         Option<Res<DisplayNotice>>,
     ),
+    pickers: Query<(Entity, &ColorInputValue)>,
+    mut thumbs: Query<
+        (&SettingThumb, &mut Node),
+        (Without<Page>, Without<Label>, Without<MuteMark>),
+    >,
+    mut marks: Query<
+        (&MuteMark, &mut Node),
+        (Without<Page>, Without<Label>, Without<SettingThumb>),
+    >,
+    sliders: Query<(Entity, &SliderKind, &SliderValue), With<Slider>>,
+    checks: Query<(Entity, &SliderKind, Has<Checked>), With<Checkbox>>,
 ) {
     let (Screen::TitleSettings(active) | Screen::MatchSettings(active)) = *screen.get() else {
         return;
@@ -576,6 +878,38 @@ fn refresh(
         .map(|(_, monitor)| monitor);
     let presets = settings::resolution_presets(monitor, values.window_mode);
     let size = (values.window_width, values.window_height);
+    let [r, g, b] = values.reticle_color;
+    let selected = Color::srgba(r, g, b, values.reticle_opacity);
+    for (entity, picker) in &pickers {
+        if picker.0 != selected {
+            commands.entity(entity).insert(ColorInputValue(selected));
+        }
+    }
+    for (entity, kind, checked) in &checks {
+        if kind.muted(values) != checked {
+            if checked {
+                commands.entity(entity).remove::<Checked>();
+            } else {
+                commands.entity(entity).insert(Checked);
+            }
+        }
+    }
+    for (entity, kind, current) in &sliders {
+        let value = kind.fraction(kind.value(values));
+        if (current.0 - value).abs() > 0.0001 {
+            commands.entity(entity).insert(SliderValue(value));
+        }
+    }
+    for (mark, mut node) in &mut marks {
+        node.display = if mark.0.muted(values) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    for (thumb, mut node) in &mut thumbs {
+        node.left = Val::Percent(thumb.0.fraction(thumb.0.value(values)) * 100.0);
+    }
     for (label, mut text, node) in &mut labels {
         let value = match *label {
             Label::Binding(control) => {
@@ -617,9 +951,7 @@ fn refresh(
                 message.into()
             }
             Label::Preference(preference) => preference.text(values),
-            Label::MinimapOpacity => {
-                format!("Minimap opacity   {:.0}%", values.minimap_opacity * 100.0)
-            }
+            Label::Slider(kind) => kind.text(values),
             Label::SaveStatus => {
                 let display = if settings.save_failed() {
                     Display::Flex
@@ -674,5 +1006,53 @@ fn refresh(
 fn despawn(mut commands: Commands, overlays: Query<Entity, With<SettingsOverlay>>) {
     for entity in &overlays {
         commands.entity(entity).despawn();
+    }
+}
+
+#[cfg(test)]
+mod slider_tests {
+    use super::*;
+
+    #[test]
+    fn audio_channels_keep_independent_volumes_and_mutes_when_serialized() {
+        let mut values = PlayerSettings::default();
+        for (kind, level) in [
+            (SliderKind::Music, 0.2),
+            (SliderKind::Effects, 0.65),
+            (SliderKind::Voice, 0.4),
+        ] {
+            kind.set(&mut values, level);
+            kind.toggle(&mut values);
+        }
+        let encoded = ron::to_string(&values).unwrap();
+        let decoded: PlayerSettings = ron::from_str(&encoded).unwrap();
+        assert_eq!(decoded, values);
+        assert!(SliderKind::Music.muted(&decoded));
+        assert!(SliderKind::Effects.muted(&decoded));
+        assert!(SliderKind::Voice.muted(&decoded));
+        assert_eq!(
+            SliderKind::Master.value(&decoded),
+            PlayerSettings::default().master_volume
+        );
+    }
+
+    #[test]
+    fn slider_ranges_map_their_endpoints_and_default_values() {
+        let defaults = PlayerSettings::default();
+        for kind in [
+            SliderKind::Minimap,
+            SliderKind::Sensitivity,
+            SliderKind::UiScale,
+            SliderKind::ReticleOpacity,
+            SliderKind::Master,
+            SliderKind::Music,
+            SliderKind::Effects,
+            SliderKind::Voice,
+        ] {
+            let (min, max) = kind.limits();
+            assert_eq!(kind.fraction(min), 0.0);
+            assert_eq!(kind.fraction(max), 1.0);
+            assert!((0.0..=1.0).contains(&kind.fraction(kind.value(&defaults))));
+        }
     }
 }

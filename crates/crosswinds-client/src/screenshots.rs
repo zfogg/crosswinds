@@ -60,7 +60,7 @@ impl Screenshots {
 pub(crate) fn cli() -> Command {
     let command = Command::new("crosswinds-client")
         .about("Play Crosswinds")
-        .arg(crate::recording::arg())
+        .args([crate::recording::arg("record"), crate::recording::arg("gif"), crate::recording::arg("mp4")])
         .arg(
             Arg::new("invite")
                 .long("invite")
@@ -112,6 +112,27 @@ pub(crate) fn cli() -> Command {
             .help("Run a script without a window or renderer."));
     if cfg!(debug_assertions) {
         command
+            .arg(
+                Arg::new("batch-arena")
+                    .long("batch-arena")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                    .help("Run scripted local player batches on the Arena map."),
+            )
+            .arg(
+                Arg::new("director-script")
+                    .long("director-script")
+                    .value_name("COMMANDS")
+                    .conflicts_with_all([
+                        "script",
+                        "script-file",
+                        "script-builtin",
+                        "script-list-builtins",
+                        "headless",
+                        "invite",
+                    ])
+                    .help("Run a local camera and capture script alongside scripted players."),
+            )
             .arg(
                 Arg::new("script-for-player")
                     .long("script-for-player")
@@ -387,7 +408,7 @@ fn save_and_copy(path: &Path, capture: &Image, clipboard: &mut ScreenshotClipboa
             warn!(name: "screenshot.clipboard_failed", "Screenshot could not be copied to the clipboard");
             copy.finish("failed", None);
             warn!("Could not copy screenshot to the clipboard: {error}");
-            format!("Screenshot saved · Clipboard unavailable\n{directory}")
+            format!("Screenshot saved Â· Clipboard unavailable\n{directory}")
         }
     }
 }

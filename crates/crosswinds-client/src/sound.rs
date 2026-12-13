@@ -2,11 +2,11 @@ use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
 };
-use crosswinds_sim::{AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
+use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 13;
+const CUE_COUNT: usize = 25;
 const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
@@ -64,6 +64,18 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/cast-charge.ogg")),
         cue(include_bytes!("../../../assets/audio/cast-fizzle.ogg")),
         cue(include_bytes!("../../../assets/audio/bellring-chime.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-charge.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-guard.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-sweep.ogg")),
+        cue(include_bytes!("../../../assets/audio/brann-shockwave.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-shot.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-step.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-snare.ogg")),
+        cue(include_bytes!("../../../assets/audio/sable-volley.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-orb.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-slow.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-shield.ogg")),
+        cue(include_bytes!("../../../assets/audio/ione-storm.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -137,8 +149,34 @@ pub(crate) fn play(
                 (0, gain)
             }
             SimEvent::AttackResolved(attack) => attack_cue(*attack, player, position),
-            SimEvent::AbilityReleased(_) => (4, 0.60),
-            SimEvent::AbilityStarted(_) => (10, 0.40),
+            SimEvent::CastStarted { caster, .. } => {
+                let Some(caster) = game.0.hero_instance(*caster) else {
+                    continue;
+                };
+                (
+                    10,
+                    0.40 * ability_distance_gain(
+                        caster.instance == game.0.hero.instance,
+                        caster.position.distance(game.0.hero.position),
+                    ),
+                )
+            }
+            SimEvent::CastEnded {
+                caster,
+                ability,
+                released: true,
+            } => {
+                let Some(caster) = game.0.hero_instance(*caster) else {
+                    continue;
+                };
+                (
+                    ability_cue(*ability),
+                    0.60 * ability_distance_gain(
+                        caster.instance == game.0.hero.instance,
+                        caster.position.distance(game.0.hero.position),
+                    ),
+                )
+            }
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
@@ -174,8 +212,29 @@ pub(crate) fn play(
     }
 }
 
+fn ability_cue(ability: AbilityId) -> usize {
+    13 + match ability {
+        AbilityId::BrannShoulderCharge => 0,
+        AbilityId::BrannGuardStance => 1,
+        AbilityId::BrannAnchorSweep => 2,
+        AbilityId::BrannShockwave => 3,
+        AbilityId::SablePiercingShot => 4,
+        AbilityId::SableSidestep => 5,
+        AbilityId::SableSnaringLine => 6,
+        AbilityId::SableVolley => 7,
+        AbilityId::IoneArcingOrb => 8,
+        AbilityId::IoneGroundSlow => 9,
+        AbilityId::IoneShield => 10,
+        AbilityId::IoneStormZone => 11,
+    }
+}
+
 fn nearby_attack(distance: f32) -> f32 {
     (1.0 - distance / 16.0).max(0.0)
+}
+
+fn ability_distance_gain(local: bool, distance: f32) -> f32 {
+    if local { 1.0 } else { nearby_attack(distance) }
 }
 
 fn attack_cue(attack: AttackResolution, player: Combatant, position: Vec3) -> (usize, f32) {
@@ -223,6 +282,72 @@ mod tests {
         assert_eq!(cue, 1);
         assert!((0.0..0.58).contains(&gain));
         assert!(gain > 0.0);
+    }
+
+    #[test]
+    fn ability_cues_fade_with_distance_but_local_cues_keep_their_volume() {
+        assert_eq!(ability_distance_gain(true, 100.0), 1.0);
+        assert_eq!(ability_distance_gain(false, 0.0), 1.0);
+        assert_eq!(ability_distance_gain(false, 8.0), 0.5);
+        assert_eq!(ability_distance_gain(false, 16.0), 0.0);
+    }
+
+    #[test]
+    fn cast_events_spawn_the_expected_audio_only_for_nearby_casters() {
+        let mut game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        game.enemy.position = game.hero.position + Vec3::X * 8.0;
+        let caster = game.enemy.instance;
+        let ability = crosswinds_sim::AbilityId::SablePiercingShot;
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<ClientSettings>()
+            .insert_resource(Game(game))
+            .add_systems(Startup, load)
+            .add_systems(Update, play);
+        app.update();
+        app.world_mut().resource_mut::<Game>().0.events = vec![
+            SimEvent::CastStarted { caster, ability },
+            SimEvent::CastEnded {
+                caster,
+                ability,
+                released: true,
+            },
+        ];
+        app.update();
+        let expected = {
+            let sounds = app.world().resource::<CombatSounds>();
+            [sounds.0[10].id(), sounds.0[ability_cue(ability)].id()]
+        };
+        let mut cues = app
+            .world_mut()
+            .query_filtered::<(&AudioPlayer, &PlaybackSettings), Without<CoastAmbience>>();
+        let played: Vec<_> = cues
+            .iter(app.world())
+            .map(|(player, settings)| (player.0.id(), settings.volume.to_linear()))
+            .collect();
+        assert_eq!(played.len(), 2);
+        assert!(
+            played
+                .iter()
+                .any(|(id, gain)| *id == expected[0] && *gain > 0.0)
+        );
+        assert!(
+            played
+                .iter()
+                .any(|(id, gain)| *id == expected[1] && *gain > 0.0)
+        );
+        let mut entities = app
+            .world_mut()
+            .query_filtered::<Entity, (With<AudioPlayer>, Without<CoastAmbience>)>();
+        let entities: Vec<_> = entities.iter(app.world()).collect();
+        for entity in entities {
+            app.world_mut().despawn(entity);
+        }
+        let mut game = app.world_mut().resource_mut::<Game>();
+        game.0.enemy.position = game.0.hero.position + Vec3::X * 20.0;
+        drop(game);
+        app.update();
+        assert_eq!(cues.iter(app.world()).count(), 0);
     }
 
     #[test]

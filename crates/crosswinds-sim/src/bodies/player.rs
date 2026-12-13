@@ -127,6 +127,7 @@ pub struct HeroState {
     pub(crate) pending_attack: Option<AttackWindup>,
     pub(crate) ability_action: Option<AbilityAction>,
     pub(crate) replica_cast: Option<CastView>,
+    pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
 }
 
@@ -182,7 +183,14 @@ pub trait Player: CombatBody + Friend {
             })
     }
 
+    fn replica_attack_pose(&self) -> Option<f32> {
+        None
+    }
+
     fn attack_pose(&self, seconds_before_tick: f32) -> f32 {
+        if let Some(pose) = self.replica_attack_pose() {
+            return pose;
+        }
         if !self.is_alive() || self.attack_cooldown() <= 0.0 {
             return 0.0;
         }
@@ -228,6 +236,10 @@ pub trait Player: CombatBody + Friend {
 }
 
 impl Player for HeroState {
+    fn replica_attack_pose(&self) -> Option<f32> {
+        self.replica_attack_pose
+    }
+
     fn instance_id(&self) -> HeroInstanceId {
         self.instance
     }
@@ -287,10 +299,23 @@ impl Player for HeroState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct AttackWindup {
-    pub(crate) duration: f32,
-    pub(crate) remaining: f32,
+    pub(crate) clock: crate::commands::WindupClock,
     pub(crate) direction: Vec3,
     pub(crate) point: Option<Vec3>,
+}
+
+impl crate::commands::ActionWindup for AttackWindup {
+    fn update_aim(&mut self, direction: Vec3, point: Option<Vec3>) {
+        self.direction = direction;
+        self.point = point;
+    }
+
+    fn clock(&self) -> &crate::commands::WindupClock {
+        &self.clock
+    }
+    fn clock_mut(&mut self) -> &mut crate::commands::WindupClock {
+        &mut self.clock
+    }
 }
 
 impl AttackWindup {
@@ -304,8 +329,7 @@ impl AttackWindup {
         }
         let duration = actor.definition.attack_windup;
         actor.pending_attack = Some(Self {
-            duration,
-            remaining: duration,
+            clock: crate::commands::WindupClock::new(duration),
             direction: actor.aim_direction,
             point: actor.aim_position,
         });
@@ -315,8 +339,7 @@ impl AttackWindup {
 
     pub(crate) fn advance(pending: &mut Option<Self>, dt: f32) -> Option<Self> {
         let attack = pending.as_mut()?;
-        attack.remaining -= dt;
-        if attack.remaining > 0.0 {
+        if !crate::commands::ActionWindup::advance(attack, dt) {
             return None;
         }
         pending.take()
@@ -374,6 +397,7 @@ impl HeroState {
             pending_attack: None,
             ability_action: None,
             replica_cast: None,
+            replica_attack_pose: None,
             cover_ride: None,
         }
     }

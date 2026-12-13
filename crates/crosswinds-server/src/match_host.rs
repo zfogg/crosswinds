@@ -269,9 +269,30 @@ impl LiveRound {
                 SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
                     self.bridge_effective_tick = tick
                 }
+                SimEvent::CastStarted { caster, ability } => {
+                    if let Some(hero) = self.sim.hero_instance(caster)
+                        && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
+                    {
+                        effects.push(GameplayEvent::AbilityStarted {
+                            player: caster.into(),
+                            slot,
+                        });
+                    }
+                }
                 SimEvent::CastEnded {
-                    caster, released, ..
+                    caster,
+                    ability,
+                    released,
                 } => {
+                    if released
+                        && let Some(hero) = self.sim.hero_instance(caster)
+                        && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
+                    {
+                        effects.push(GameplayEvent::AbilityReleased {
+                            player: caster.into(),
+                            slot,
+                        });
+                    }
                     if let Some(sequence) = self.pending_casts[usize::from(caster.0)].take() {
                         effects.push(GameplayEvent::CastEnded {
                             player: caster.into(),
@@ -330,6 +351,53 @@ mod tests {
     use super::*;
     use crate::lobby::Lobby;
     use crosswinds_protocol::{AbilitySlot, HeroPick};
+
+    #[test]
+    fn live_input_changes_ability_and_basic_attack_aim_during_windup() {
+        for basic in [false, true] {
+            let id = MatchId(1);
+            let mut lobby = Lobby::new(60);
+            for i in 0..SEAT_COUNT {
+                let player = PlayerId(i as u8);
+                assert!(lobby.connect(player));
+                assert!(lobby.pick(player, HeroPick::Sable));
+            }
+            let mut round = LiveRound::new(id, lobby.roster(), None);
+            let mut frame = InputFrame {
+                match_id: id,
+                sequence: 1,
+                tick: 1,
+                movement: [0.0; 2],
+                facing: [1.0, 0.0],
+                aim: Aim::Direction([1.0, 0.0, 0.0]),
+                attack_held: basic,
+                action: (!basic).then_some(Action::Cast(AbilitySlot::First)),
+            };
+            let mut inputs = [None; SEAT_COUNT];
+            inputs[0] = Some(frame);
+            round.step(1, inputs);
+            assert!(round.sim.projectile_frames().next().is_none());
+
+            frame.attack_held = false;
+            frame.action = None;
+            frame.facing = [0.0, 1.0];
+            frame.aim = Aim::Direction([0.0, 0.0, 1.0]);
+            for tick in 2..=60 {
+                frame.tick = tick;
+                frame.sequence += 1;
+                inputs[0] = Some(frame);
+                round.step(tick, inputs);
+                if let Some(shot) = round.sim.projectile_frames().next() {
+                    assert_eq!(shot.direction, [0.0, 0.0, 1.0]);
+                    break;
+                }
+            }
+            assert!(
+                round.sim.projectile_frames().next().is_some(),
+                "no shot released"
+            );
+        }
+    }
 
     #[test]
     fn reports_denied_casts_and_does_not_attack_with_stale_aim() {
@@ -392,5 +460,20 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SimEvent::AttackStarted { .. }))
         );
+        for tick in 2..=30 {
+            round.step(tick, [None; SEAT_COUNT]);
+            if round.events.iter().any(|event| {
+                matches!(
+                    event.effect,
+                    GameplayEvent::AbilityReleased {
+                        player: PlayerId(2),
+                        slot: AbilitySlot::First
+                    }
+                )
+            }) {
+                return;
+            }
+        }
+        panic!("accepted cast did not publish its release event");
     }
 }

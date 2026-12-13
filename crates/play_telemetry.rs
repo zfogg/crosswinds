@@ -1,9 +1,10 @@
-use std::time::SystemTime;
+use std::{sync::OnceLock, time::SystemTime};
 
-use crosswinds_sim::{Combatant, MatchOutcome, SimEvent, Team};
+use crosswinds_sim::{AbilityId, AbilityRejection, Combatant, MatchOutcome, SimEvent, Team};
 use gotel::{
     opentelemetry::{
-        Context,
+        Context, KeyValue,
+        metrics::{Counter, Histogram},
         trace::{SpanKind, Status, TraceContextExt},
     },
     process::Span,
@@ -14,6 +15,43 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    let cast = match *event {
+        SimEvent::CastStarted { ability, .. } => Some((ability, "started", None, None)),
+        SimEvent::AbilityCost {
+            ability, windup_s, ..
+        } => Some((ability, "released", Some(windup_s), None)),
+        SimEvent::AbilityCanceled(ability) => Some((ability, "cancelled", None, None)),
+        SimEvent::AbilityLocked(ability) => {
+            Some((ability, "rejected", None, Some("ability.locked")))
+        }
+        SimEvent::InvalidPlacement(ability) => {
+            Some((ability, "rejected", None, Some("ability.placement")))
+        }
+        SimEvent::AbilityRejected { ability, reason } => Some((
+            ability,
+            "rejected",
+            None,
+            Some(match reason {
+                AbilityRejection::Cooldown => "ability.cooldown",
+                AbilityRejection::Mana => "ability.mana",
+            }),
+        )),
+        _ => None,
+    };
+    if let Some((ability, outcome, windup, reason)) = cast {
+        let operation = span("game.ability", &parent());
+        operation.attribute("ability.name", ability_name(ability));
+        operation.attribute("game.time_seconds", f64::from(time));
+        if let Some(reason) = reason {
+            operation.attribute("ability.reason", reason);
+        }
+        if let Some(windup) = windup {
+            operation.attribute("ability.windup_seconds", f64::from(windup));
+        }
+        record_ability(ability, outcome, windup);
+        operation.finish(outcome, None);
+        return;
+    }
     let tower_attack = match *event {
         SimEvent::AttackCanceled {
             source: Combatant::Tower { team, .. },
@@ -49,6 +87,49 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         operation.attribute("game.team", team_name(team));
     }
     operation.finish(stage, None);
+}
+
+fn record_ability(ability: AbilityId, outcome: &'static str, windup: Option<f32>) {
+    static EVENTS: OnceLock<Counter<u64>> = OnceLock::new();
+    static WINDUP: OnceLock<Histogram<f64>> = OnceLock::new();
+    let Some(meter) = gotel::process::meter("crosswinds") else {
+        return;
+    };
+    let attributes = [
+        KeyValue::new("ability.name", ability_name(ability)),
+        KeyValue::new("outcome", outcome),
+    ];
+    EVENTS
+        .get_or_init(|| meter.u64_counter("ability.events").build())
+        .add(1, &attributes);
+    if let Some(windup) = windup {
+        WINDUP
+            .get_or_init(|| {
+                meter
+                    .f64_histogram("ability.windup")
+                    .with_boundaries(vec![0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0])
+                    .with_unit("s")
+                    .build()
+            })
+            .record(f64::from(windup), &attributes);
+    }
+}
+
+fn ability_name(ability: AbilityId) -> &'static str {
+    match ability {
+        AbilityId::BrannShoulderCharge => "brann_charge",
+        AbilityId::BrannGuardStance => "brann_guard",
+        AbilityId::BrannAnchorSweep => "brann_sweep",
+        AbilityId::BrannShockwave => "brann_shockwave",
+        AbilityId::SablePiercingShot => "sable_shot",
+        AbilityId::SableSidestep => "sable_step",
+        AbilityId::SableSnaringLine => "sable_snare",
+        AbilityId::SableVolley => "sable_volley",
+        AbilityId::IoneArcingOrb => "ione_orb",
+        AbilityId::IoneGroundSlow => "ione_slow",
+        AbilityId::IoneShield => "ione_shield",
+        AbilityId::IoneStormZone => "ione_storm",
+    }
 }
 
 pub(crate) fn result(outcome: MatchOutcome, time: f32, parent: &Context) {

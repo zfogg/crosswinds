@@ -39,11 +39,15 @@ navigate: x=-230.0 y=-100.21
 assert: player=self: position: x=-229.6 y=-100.21 within=0.25
 key: ControlLeft down
 key: LeftShift down
-mouse delta: x=415 y=175
+mouse delta: x=570 y=210
+scroll: x=0 y=1
 sleep: 0.65
 speed: 1
 wait: minion=ally/2: position: x=-230.24 y=-100.11 within=0.15 timeout=12
-assert: player=self: position: x=-229.6 y=-100.21 within=0.25
+# Let the minion close the last gap, then capture before it slides past.
+sleep: 0.042
+assert: minion=ally/2: position: x=-230.220 y=-100.124 within=0.02
+assert: player=self: position: x=-229.528 y=-100.202 within=0.02
 screenshot
 key: LeftShift up
 key: ControlLeft up

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -27,6 +27,34 @@ mod encode;
 enum Format {
     Gif,
     Mp4,
+}
+
+impl Format {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gif => "gif",
+            Self::Mp4 => "mp4",
+        }
+    }
+}
+
+fn record_outcome(format: Format, outcome: &'static str) {
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        meter.u64_counter("recording.clips").build().add(
+            1,
+            &[
+                gotel::opentelemetry::KeyValue::new("format", format.label()),
+                gotel::opentelemetry::KeyValue::new("outcome", outcome),
+            ],
+        );
+    }
+}
+
+fn reject_start(operation: gotel::process::Span, format: Format, reason: &'static str) {
+    let _context = operation.context().attach();
+    error!(name: "recording.start_rejected", { reason }, "recording.start_rejected");
+    record_outcome(format, "rejected");
+    operation.finish("rejected", Some(reason));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,11 +109,22 @@ impl RecordingSpec {
         };
         Self::new(PathBuf::from(path), fps)
     }
+
+    pub(crate) fn parse_script_format(value: &str, extension: &str) -> Result<Self, String> {
+        let spec = Self::parse_script(value)?;
+        if (extension == "gif" && spec.format != Format::Gif)
+            || (extension == "mp4" && spec.format != Format::Mp4)
+        {
+            return Err(format!("expected a .{extension} filename"));
+        }
+        Ok(spec)
+    }
 }
 
-pub(crate) fn arg() -> Arg {
-    Arg::new("record")
-        .long("record")
+pub(crate) fn arg(name: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .action(clap::ArgAction::Append)
         .value_names(["FILE", "START", "STOP"])
         .num_args(1..=3)
         .allow_negative_numbers(true)
@@ -101,35 +140,64 @@ struct Scheduled {
     stop: Option<u64>,
 }
 
-pub(crate) struct Recordings(Option<Scheduled>);
+pub(crate) struct Recordings(VecDeque<Scheduled>);
 
 impl Recordings {
     pub(crate) fn from_args(args: &ArgMatches) -> Result<Self, clap::Error> {
-        let Some(values) = args.get_many::<OsString>("record") else {
-            return Ok(Self(None));
-        };
-        let mut values = values.cloned();
         let invalid =
             |message: String| crate::screenshots::cli().error(ErrorKind::InvalidValue, message);
-        let spec =
-            RecordingSpec::new(PathBuf::from(values.next().unwrap()), None).map_err(invalid)?;
-        let start = values
-            .next()
-            .map(seconds_to_tick)
-            .transpose()
-            .map_err(invalid)?
-            .unwrap_or(0);
-        let stop = values
-            .next()
-            .map(seconds_to_tick)
-            .transpose()
-            .map_err(invalid)?;
-        if stop.is_some_and(|stop| stop <= start) {
-            return Err(invalid(
-                "--record STOP must be at least one tick after START".into(),
-            ));
+        let mut plans = Vec::new();
+        for name in ["record", "gif", "mp4"] {
+            for values in args.get_occurrences::<OsString>(name).into_iter().flatten() {
+                let mut values = values.cloned();
+                let spec = RecordingSpec::new(PathBuf::from(values.next().unwrap()), None)
+                    .map_err(invalid)?;
+                let start = values
+                    .next()
+                    .map(seconds_to_tick)
+                    .transpose()
+                    .map_err(invalid)?
+                    .unwrap_or(0);
+                let stop = values
+                    .next()
+                    .map(seconds_to_tick)
+                    .transpose()
+                    .map_err(invalid)?;
+                if stop.is_some_and(|stop| stop <= start) {
+                    return Err(invalid(
+                        "--record STOP must be at least one tick after START".into(),
+                    ));
+                }
+                if (name == "gif" && spec.format != Format::Gif)
+                    || (name == "mp4" && spec.format != Format::Mp4)
+                {
+                    return Err(invalid(format!("--{name} requires a .{name} filename")));
+                }
+                plans.push(Scheduled { spec, start, stop });
+            }
         }
-        Ok(Self(Some(Scheduled { spec, start, stop })))
+        plans.sort_by_key(|plan| plan.start);
+        for (index, plan) in plans.iter().enumerate() {
+            if plans[..index]
+                .iter()
+                .any(|previous| previous.spec.path == plan.spec.path)
+            {
+                return Err(invalid("recording filenames must be unique".into()));
+            }
+            if plans
+                .iter()
+                .filter(|other| {
+                    other.start <= plan.start && other.stop.is_none_or(|stop| stop > plan.start)
+                })
+                .count()
+                > MAX_CLIPS
+            {
+                return Err(invalid(format!(
+                    "at most {MAX_CLIPS} recordings can overlap"
+                )));
+            }
+        }
+        Ok(Self(plans.into()))
     }
 }
 
@@ -216,8 +284,6 @@ struct Clip {
     stop: Option<u64>,
     next_frame: u64,
     frame_ticks: u64,
-    planned_frames: Option<u64>,
-    byte_limit: Option<u64>,
     due: bool,
     submitted: u64,
     handed_off: u64,
@@ -264,6 +330,7 @@ impl Clip {
         if let Some(operation) = self.operation.take() {
             let _context = operation.context().attach();
             info!(name: "recording.cancelled", "Recording clip cancelled");
+            record_outcome(self.spec.format, "cancelled");
             operation.finish("cancelled", None);
         }
         self.cancelled = true;
@@ -282,10 +349,12 @@ impl Clip {
             if result.is_ok() {
                 let _context = operation.context().attach();
                 info!(name: "recording.saved", "Recording clip saved");
+                record_outcome(self.spec.format, "saved");
                 operation.finish("saved", None);
             } else {
                 let _context = operation.context().attach();
                 warn!(name: "recording.failed", "Recording clip could not be completed");
+                record_outcome(self.spec.format, "failed");
                 operation.finish("failed", None);
             }
         }
@@ -334,9 +403,10 @@ impl Clip {
 pub(crate) struct Recorder {
     tick: u64,
     match_started: bool,
-    scheduled: Option<Scheduled>,
+    scheduled: VecDeque<Scheduled>,
     scripted_match: bool,
-    active: Option<Clip>,
+    active: Vec<Clip>,
+    script_clip: Option<u64>,
     draining: Vec<Clip>,
     next_clip: u64,
     budget: buffer::Budget,
@@ -348,7 +418,7 @@ impl Recorder {
     // The fixed loop only yields until the current sample is submitted to Bevy.
     // GPU readbacks and the encoder can remain in flight across subsequent updates.
     pub(crate) fn frame_due(&self) -> bool {
-        self.active.as_ref().is_some_and(|clip| clip.due)
+        self.active.iter().any(|clip| clip.due)
     }
 
     pub(crate) fn start_script(
@@ -357,45 +427,55 @@ impl Recorder {
         directory: &Path,
     ) -> Result<(), String> {
         spec.path = directory.join(spec.path);
-        self.start(spec, None)?;
+        if self.script_clip.is_some() {
+            return Err("a scripted recording is already running".into());
+        }
+        self.script_clip = Some(self.start(spec, None)?);
         self.scripted_match = true;
         Ok(())
     }
 
-    fn start(&mut self, spec: RecordingSpec, stop: Option<u64>) -> Result<(), String> {
-        if self.active.is_some() {
-            return Err("a recording is already running".into());
-        }
-        if self.draining.len() >= MAX_CLIPS {
+    fn start(&mut self, spec: RecordingSpec, stop: Option<u64>) -> Result<u64, String> {
+        let operation = gotel::process::Span::start("recording.clip");
+        operation.attribute("recording.format", spec.format.label());
+        operation.attribute("recording.fps", i64::from(spec.fps));
+        if self.active.len() + self.draining.len() >= MAX_CLIPS {
+            reject_start(operation, spec.format, "capacity");
             return Err("too many recordings are still encoding".into());
         }
         let path = &spec.path;
-        if self.draining.iter().any(|clip| clip.spec.path == *path)
-            || path
-                .try_exists()
-                .map_err(|error| format!("{}: {error}", path.display()))?
-        {
+        let in_use = self
+            .active
+            .iter()
+            .chain(&self.draining)
+            .any(|clip| clip.spec.path == *path);
+        let exists = match path.try_exists() {
+            Ok(exists) => exists,
+            Err(error) => {
+                reject_start(operation, spec.format, "output_unavailable");
+                return Err(format!("{}: {error}", path.display()));
+            }
+        };
+        if in_use || exists {
+            reject_start(operation, spec.format, "output_exists");
             return Err(format!(
                 "recording output already exists or is being written: {}",
                 path.display()
             ));
         }
         let frame_ticks = u64::from(MATCH_TICK_HZ / spec.fps);
-        let planned_frames = stop.map(|stop| stop.saturating_sub(self.tick).div_ceil(frame_ticks));
-        let operation = gotel::process::Span::start("recording.clip");
         {
             let _context = operation.context().attach();
             info!(name: "recording.started", { fps = spec.fps }, "Recording clip started");
         }
-        self.active = Some(Clip {
+        let id = self.next_clip;
+        self.active.push(Clip {
             operation: Some(operation),
             id: self.next_clip,
             spec,
             stop,
             next_frame: self.tick.saturating_add(frame_ticks),
             frame_ticks,
-            planned_frames,
-            byte_limit: None,
             due: true,
             submitted: 0,
             handed_off: 0,
@@ -405,17 +485,34 @@ impl Recorder {
             cancelled: false,
         });
         self.next_clip += 1;
-        Ok(())
+        Ok(id)
     }
 
-    pub(crate) fn stop(&mut self) {
-        if let Some(clip) = self.active.take() {
-            let _context = clip
-                .operation
-                .as_ref()
-                .map(|operation| operation.context().attach());
-            info!(name: "recording.draining", "Recording stopped capturing and is draining");
-            self.draining.push(clip);
+    fn stop_at(&mut self, index: usize) {
+        let clip = self.active.remove(index);
+        if self.script_clip == Some(clip.id) {
+            self.script_clip = None;
+        }
+        let _context = clip
+            .operation
+            .as_ref()
+            .map(|operation| operation.context().attach());
+        info!(name: "recording.draining", "Recording stopped capturing and is draining");
+        self.draining.push(clip);
+    }
+
+    pub(crate) fn stop_script(&mut self) {
+        if let Some(index) = self
+            .script_clip
+            .and_then(|id| self.active.iter().position(|clip| clip.id == id))
+        {
+            self.stop_at(index);
+        }
+    }
+
+    fn stop_all(&mut self) {
+        while !self.active.is_empty() {
+            self.stop_at(self.active.len() - 1);
         }
     }
 
@@ -428,21 +525,23 @@ impl Recorder {
         } else {
             self.tick += 1;
         }
-        if self
-            .scheduled
-            .as_ref()
-            .is_some_and(|plan| self.tick == plan.start)
-            && let Some(plan) = self.scheduled.take()
-            && let Err(error) = self.start(plan.spec, plan.stop)
-        {
-            self.failure = Some(error);
-            return true;
-        }
-        if let Some(clip) = &mut self.active {
-            if clip.stop == Some(self.tick) {
-                self.stop();
-                return false;
+        for index in (0..self.active.len()).rev() {
+            if self.active[index].stop == Some(self.tick) {
+                self.stop_at(index);
             }
+        }
+        while self
+            .scheduled
+            .front()
+            .is_some_and(|plan| self.tick == plan.start)
+        {
+            let plan = self.scheduled.pop_front().unwrap();
+            if let Err(error) = self.start(plan.spec, plan.stop) {
+                self.failure = Some(error);
+                return true;
+            }
+        }
+        for clip in &mut self.active {
             if self.tick == clip.next_frame {
                 clip.due = true;
                 clip.next_frame = self.tick.saturating_add(clip.frame_ticks);
@@ -452,18 +551,66 @@ impl Recorder {
     }
 
     pub(crate) fn submit(&mut self, commands: &mut Commands, window: Option<&Window>) -> bool {
-        let Some(clip) = &mut self.active else {
-            return false;
-        };
-        if !std::mem::take(&mut clip.due) {
+        let mut frames = Vec::new();
+        for index in (0..self.active.len()).rev() {
+            if let Some(frame) = self.prepare_frame(index, window, frames.len()) {
+                frames.push(frame);
+            }
+            if self.failure.is_some() {
+                break;
+            }
+        }
+        if frames.is_empty() {
             return false;
         }
-        let in_flight = clip.pending.len()
+        // Bevy accepts one capture per render target per frame. Fan that image
+        // out to every clip due on this tick, preserving each clip's frame index.
+        let ids: Vec<_> = frames.iter().map(|(id, _)| *id).collect();
+        let entity = commands
+            .spawn(Screenshot::primary_window())
+            .observe(
+                move |mut image: On<ScreenshotCaptured>, mut recorder: ResMut<Recorder>| {
+                    let entity = image.entity;
+                    let image = std::mem::take(&mut image.event_mut().image);
+                    for id in &ids {
+                        recorder.receive_frame(*id, entity, image.clone());
+                    }
+                },
+            )
+            .id();
+        for (id, reservation) in frames {
+            if let Some(clip) = self.active.iter_mut().find(|clip| clip.id == id) {
+                clip.pending.insert(
+                    entity,
+                    Readback {
+                        index: clip.submitted,
+                        deadline: Instant::now() + Duration::from_secs(5),
+                        reservation,
+                    },
+                );
+                clip.submitted += 1;
+            }
+        }
+        true
+    }
+
+    fn prepare_frame(
+        &mut self,
+        index: usize,
+        window: Option<&Window>,
+        prepared: usize,
+    ) -> Option<(u64, buffer::Reservation)> {
+        let in_flight = prepared
             + self
-                .draining
+                .active
                 .iter()
+                .chain(&self.draining)
                 .map(|clip| clip.pending.len())
                 .sum::<usize>();
+        let clip = &mut self.active[index];
+        if !std::mem::take(&mut clip.due) {
+            return None;
+        }
         if in_flight >= MAX_READBACKS {
             let _context = clip
                 .operation
@@ -471,11 +618,11 @@ impl Recorder {
                 .map(|operation| operation.context().attach());
             warn!(name: "recording.readback_saturated", "Recording exceeded the pending GPU readback limit");
             self.failure = Some("the GPU could not keep up with recording readbacks".into());
-            return false;
+            return None;
         }
         let Some(window) = window else {
             self.failure = Some("recording requires a primary window".into());
-            return false;
+            return None;
         };
 
         // Bevy reads back an 8-bit, four-channel image. Include the GPU row padding.
@@ -483,60 +630,37 @@ impl Recorder {
         let bytes = row_bytes * u64::from(window.physical_height());
         if bytes == 0 {
             self.failure = Some("recording window has zero dimensions".into());
-            return false;
+            return None;
         }
-        let limit = *clip.byte_limit.get_or_insert_with(|| {
-            self.budget.limit_for(
-                clip.planned_frames
-                    .map(|frames| frames.saturating_mul(bytes)),
-            )
-        });
-        let reservation = match self.budget.reserve(bytes, limit) {
+        let reservation = match self.budget.reserve(bytes) {
             Ok(reservation) => reservation,
             Err(error) => {
-                let _context = clip
-                    .operation
-                    .as_ref()
-                    .map(|operation| operation.context().attach());
-                warn!(name: "recording.buffer_limited", { partial = clip.submitted > 0 }, "Recording reached its buffer limit");
-                let path = clip.spec.path.display();
-                if clip.submitted == 0 {
+                let partial = clip.submitted > 0;
+                let path = clip.spec.path.display().to_string();
+                {
+                    let _context = clip
+                        .operation
+                        .as_ref()
+                        .map(|operation| operation.context().attach());
+                    warn!(name: "recording.buffer_limited", { partial }, "Recording reached its buffer limit");
+                }
+                if !partial {
                     self.failure = Some(format!("{path}: {error}"));
                 } else {
                     warn!("{path}: {error}; saving the captured portion");
-                    self.stop();
+                    self.stop_at(index);
                 }
-                return false;
+                return None;
             }
         };
-        let id = clip.id;
-        let entity = commands
-            .spawn(Screenshot::primary_window())
-            .observe(
-                move |mut image: On<ScreenshotCaptured>, mut recorder: ResMut<Recorder>| {
-                    let entity = image.entity;
-                    let image = std::mem::take(&mut image.event_mut().image);
-                    recorder.receive_frame(id, entity, image);
-                },
-            )
-            .id();
-        clip.pending.insert(
-            entity,
-            Readback {
-                index: clip.submitted,
-                deadline: Instant::now() + Duration::from_secs(5),
-                reservation,
-            },
-        );
-        clip.submitted += 1;
-        true
+        Some((clip.id, reservation))
     }
 
     fn receive_frame(&mut self, id: u64, entity: Entity, image: Image) {
         let clip = self
             .active
-            .as_mut()
-            .filter(|clip| clip.id == id)
+            .iter_mut()
+            .find(|clip| clip.id == id)
             .or_else(|| self.draining.iter_mut().find(|clip| clip.id == id));
         if let Some(clip) = clip
             && let Err(error) = clip.receive(entity, image)
@@ -546,8 +670,8 @@ impl Recorder {
     }
 
     fn update_workers(&mut self, commands: &mut Commands) {
-        if let Some(result) = self.active.as_mut().and_then(|clip| clip.poll(false)) {
-            if let Err(error) = result {
+        for clip in &mut self.active {
+            if let Some(Err(error)) = clip.poll(false) {
                 self.failure = Some(error);
             }
         }
@@ -582,8 +706,8 @@ pub(crate) fn finish(
         }
     }
     let online = online.is_some_and(|online| online.round.is_some());
-    if online && (recorder.scheduled.is_some() || recorder.active.is_some()) {
-        recorder.scheduled.take();
+    if online && (!recorder.scheduled.is_empty() || !recorder.active.is_empty()) {
+        recorder.scheduled.clear();
         recorder.failure = Some("recording requires a local match".into());
     }
     let scripted = script.is_some_and(|script| script.active)
@@ -593,11 +717,13 @@ pub(crate) fn finish(
         && (!screen.get().match_is_live() || (recorder.scripted_match && !scripted));
 
     recorder.update_workers(&mut commands);
-    if ended && recorder.scheduled.take().is_some() {
+    if ended && !recorder.scheduled.is_empty() {
+        recorder.scheduled.clear();
         recorder.failure =
             Some("the match or script ended before the scheduled recording start".into());
     }
     if let Some(error) = recorder.failure.take() {
+        error!(name: "recording.capture_failed", "recording.capture_failed");
         error!("Recording failed: {error}");
         recorder.exit_requested = Some(AppExit::error());
     }
@@ -606,7 +732,7 @@ pub(crate) fn finish(
         .as_ref()
         .is_some_and(AppExit::is_error)
     {
-        if let Some(clip) = &mut recorder.active {
+        for clip in &mut recorder.active {
             clip.cancel(&mut commands);
         }
         for clip in &mut recorder.draining {
@@ -614,7 +740,7 @@ pub(crate) fn finish(
         }
     }
     if ended || recorder.exit_requested.is_some() {
-        recorder.stop();
+        recorder.stop_all();
         recorder.match_started = screen.get().match_is_live();
         recorder.scripted_match = false;
     }
@@ -635,7 +761,7 @@ mod tests {
                 .into_iter()
                 .chain(values.iter().copied()),
         )?;
-        Recordings::from_args(&args).map(|recordings| recordings.0)
+        Recordings::from_args(&args).map(|mut recordings| recordings.0.pop_front())
     }
 
     #[test]
@@ -666,6 +792,76 @@ mod tests {
     }
 
     #[test]
+    fn repeated_record_flags_schedule_in_tick_order() {
+        let args = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--record",
+                "second.mp4",
+                "3",
+                "5",
+                "--record",
+                "first.gif",
+                "0",
+                "3",
+            ])
+            .unwrap();
+        let plans = Recordings::from_args(&args).unwrap().0;
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].spec.path, PathBuf::from("first.gif"));
+        assert_eq!(plans[1].spec.path, PathBuf::from("second.mp4"));
+        assert_eq!(plans[0].stop, Some(plans[1].start));
+        let overlap = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--record",
+                "a.gif",
+                "0",
+                "4",
+                "--record",
+                "b.mp4",
+                "3",
+                "5",
+            ])
+            .unwrap();
+        assert_eq!(Recordings::from_args(&overlap).unwrap().0.len(), 2);
+        let mixed = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--gif",
+                "a.gif",
+                "0",
+                "1",
+                "--mp4",
+                "b.mp4",
+                "1",
+                "2",
+            ])
+            .unwrap();
+        assert_eq!(Recordings::from_args(&mixed).unwrap().0.len(), 2);
+        let wrong = crate::screenshots::cli()
+            .try_get_matches_from(["crosswinds", "--gif", "wrong.mp4"])
+            .unwrap();
+        assert!(Recordings::from_args(&wrong).is_err());
+        let too_many = crate::screenshots::cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--gif",
+                "a.gif",
+                "--gif",
+                "b.gif",
+                "--gif",
+                "c.gif",
+                "--gif",
+                "d.gif",
+                "--gif",
+                "e.gif",
+            ])
+            .unwrap();
+        assert!(Recordings::from_args(&too_many).is_err());
+    }
+
+    #[test]
     fn record_script_options_and_command_order() {
         let spec = RecordingSpec::parse_script(r#""fight clip.gif" fps=15"#).unwrap();
         assert_eq!(spec.path, PathBuf::from("fight clip.gif"));
@@ -682,6 +878,79 @@ mod tests {
         assert!(parse("new game: bot-match|record start: duel.mp4|sleep: 1|record stop").is_ok());
         assert!(parse("new game: bot-match|record stop").is_err());
         assert!(parse("new game: bot-match|record start: a.gif|record start: b.mp4").is_err());
+        assert!(parse("new game: bot-match|gif start: a.gif|sleep: 1|gif stop|mp4 start: b.mp4|sleep: 1|mp4 stop").is_ok());
+        assert!(parse("new game: bot-match|gif start: wrong.mp4").is_err());
+    }
+
+    #[test]
+    fn overlapping_schedules_and_script_stop_are_independent() {
+        let directory = tempfile::tempdir().unwrap();
+        let spec = |name| RecordingSpec::new(directory.path().join(name), None).unwrap();
+        let mut recorder = Recorder {
+            scheduled: VecDeque::from([
+                Scheduled {
+                    spec: spec("first.gif"),
+                    start: 0,
+                    stop: Some(2),
+                },
+                Scheduled {
+                    spec: spec("second.mp4"),
+                    start: 0,
+                    stop: Some(4),
+                },
+            ]),
+            ..default()
+        };
+        assert!(recorder.after_tick(true, true));
+        assert_eq!(recorder.active.len(), 2);
+        recorder
+            .start_script(spec("script.gif"), directory.path())
+            .unwrap();
+        assert_eq!(recorder.active.len(), 3);
+        recorder.stop_script();
+        assert_eq!(recorder.active.len(), 2);
+        recorder.after_tick(false, true);
+        recorder.after_tick(false, true);
+        assert_eq!(recorder.active.len(), 1);
+        assert_eq!(
+            recorder.active[0].spec.path,
+            directory.path().join("second.mp4")
+        );
+        recorder.after_tick(false, true);
+        recorder.after_tick(false, true);
+        assert!(recorder.active.is_empty());
+        assert_eq!(recorder.draining.len(), 3);
+    }
+
+    #[test]
+    fn simultaneous_clips_share_one_window_readback() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut recorder = Recorder::default();
+        for name in ["a.gif", "b.mp4"] {
+            recorder
+                .start(
+                    RecordingSpec::new(directory.path().join(name), None).unwrap(),
+                    Some(60),
+                )
+                .unwrap();
+        }
+        let mut app = App::new();
+        app.insert_resource(recorder).add_systems(
+            Update,
+            |mut commands: Commands, mut recorder: ResMut<Recorder>| {
+                assert!(recorder.submit(&mut commands, Some(&Window::default())));
+            },
+        );
+        app.update();
+        let recorder = app.world().resource::<Recorder>();
+        let first = recorder.active[0].pending.keys().next().unwrap();
+        let second = recorder.active[1].pending.keys().next().unwrap();
+        assert_eq!(
+            first, second,
+            "both encoders must receive the same rendered frame"
+        );
+        let mut screenshots = app.world_mut().query::<&Screenshot>();
+        assert_eq!(screenshots.iter(app.world()).count(), 1);
     }
 
     #[test]
@@ -690,7 +959,7 @@ mod tests {
         let mut recorder = Recorder::default();
         let spec = RecordingSpec::new(directory.path().join("slow.gif"), None).unwrap();
         recorder.start(spec, None).unwrap();
-        let clip = recorder.active.as_mut().unwrap();
+        let clip = recorder.active.first_mut().unwrap();
         assert!(
             clip.worker.is_none(),
             "worker should start on the first frame"
@@ -707,8 +976,8 @@ mod tests {
                 Ok(())
             }),
         });
-        recorder.stop();
-        assert!(recorder.active.is_none());
+        recorder.stop_all();
+        assert!(recorder.active.is_empty());
         assert_eq!(recorder.draining.len(), 1);
 
         let mut app = App::new();
