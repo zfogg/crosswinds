@@ -124,7 +124,7 @@ fn present(
             let lit = model.glow > 0.0;
             if lit != model.lit {
                 model.lit = lit;
-                if let Some(material) = materials.get_mut(&model.accent) {
+                if let Some(mut material) = materials.get_mut(&model.accent) {
                     let intensity = if lit { 1.5 } else { 0.45 };
                     material.emissive =
                         LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055);
@@ -165,5 +165,46 @@ fn reconcile(
 fn despawn(mut commands: Commands, models: Query<Entity, With<WallModel>>) {
     for entity in &models {
         commands.entity(entity).despawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crosswinds_sim::{HeroId, MatchState};
+
+    #[test]
+    fn baseline_map_changes_rebuild_the_wall_model_and_movement_lights_it() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(Game(MatchState::new(HeroId::Sable)))
+            .add_systems(Update, (reconcile, present).chain());
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        let campaign_size = query.single(world).unwrap().size;
+        world.resource_mut::<Game>().0 = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        let model = query.single(world).unwrap();
+        assert_ne!(model.size, campaign_size);
+        assert_eq!(model.size, [3.0, 3.0, 3.0]);
+        let mut moved = world.resource::<Game>().0.pushable_walls()[0]
+            .bounds()
+            .center;
+        moved[0] += 0.2;
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_pushable_walls(&[moved])
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        assert!(query.single(world).unwrap().lit);
     }
 }

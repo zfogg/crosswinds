@@ -705,6 +705,30 @@ mod tests {
             game.hero.position.x > -170.0,
             "opened gate still blocks its original crossing"
         );
+        // The gate finishes in the wider lane, leaving room to go around its end.
+        game.hero.position = Vec3::new(-175.0, -1.0, 19.0);
+        game.hero.facing = Vec3::Z;
+        for _ in 0..140 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::Z.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.z > 25.8,
+            "could not reach the end of the opened gate: {:?}",
+            game.hero.position
+        );
+        game.hero.facing = -Vec3::X;
+        for _ in 0..100 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x < -179.0,
+            "could not pass the opened gate: {:?}",
+            game.hero.position
+        );
         assert_eq!(
             game.events
                 .iter()
