@@ -10,4 +10,6 @@ The movement rules are shared by offline and server matches. Clients render the 
 
 ## Ideas to explore
 
-A future terrain specialist could place a temporary movable screen or push an existing block with an ability. A limited-time map could test more pieces and different resistance values before changing the regular maps. Either needs playtesting: a wall that traps players or blocks the only route can make a fight frustrating.
+A future terrain specialist could place a temporary movable screen or push an existing block with an ability. That needs playtesting: a wall that traps players or blocks the only route can make a fight frustrating.
+
+For a private playtest, the `bellring-push-event` map adds three more movable blocks. Start a private Arena server with `--mode arena --map bellring-push-event --invites <directory>` and distribute its seat invitations as described in [Private rooms](private-campaign.md). This is an event prototype; selecting its public availability and dates is separate from hosting a private match.

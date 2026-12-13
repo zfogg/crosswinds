@@ -1,8 +1,8 @@
 use std::{collections::VecDeque, num::NonZeroU16};
 
 use crosswinds_protocol::{
-    Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomMode, RoomRoster,
-    ServerTick, TEAM_SIZE, Team,
+    Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomMap, RoomMode,
+    RoomRoster, ServerTick, TEAM_SIZE, Team,
 };
 use crosswinds_sim::{
     HeroId, MatchCommand, MatchOutcome, MatchState, Player, SimEvent, Terrain,
@@ -48,7 +48,11 @@ impl LiveRound {
         let sim = match roster.rules.mode {
             RoomMode::Campaign | RoomMode::Coop => MatchState::campaign(tide, gale),
             RoomMode::Arena => {
-                let map = Terrain::the_bellring();
+                let map = if roster.rules.map == RoomMap::BellringPushEvent {
+                    Terrain::bellring_push_event()
+                } else {
+                    Terrain::the_bellring()
+                };
                 let mut tuning = map
                     .arena_site()
                     .expect("the Bellring defines Arena rules")

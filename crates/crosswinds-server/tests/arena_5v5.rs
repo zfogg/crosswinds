@@ -11,7 +11,7 @@ use std::{
 
 use crosswinds_protocol::{
     AnchorFrame, ClientRoomMessage, Compatibility, HeroPick, MatchId, PlayerId, RoomChannel,
-    RoomMode, RoomPhase, RoomRoster, RoomRules, ServerRoomMessage, Snapshot, Team,
+    RoomMap, RoomMode, RoomPhase, RoomRoster, RoomRules, ServerRoomMessage, Snapshot, Team,
 };
 use crosswinds_sim::modes::arena::{ArenaTickets, BargeStatus};
 use lightyear::prelude::{Connected, Disconnect, MessageSender};
@@ -224,6 +224,10 @@ impl Peer {
 }
 
 fn enter_match(server: &Server, mode: RoomMode) -> Vec<Peer> {
+    enter_match_with_rules(server, RoomRules::for_mode(mode))
+}
+
+fn enter_match_with_rules(server: &Server, rules: RoomRules) -> Vec<Peer> {
     let mut peers: Vec<_> = (0..10).map(|index| server.connect(index)).collect();
     until(Duration::from_secs(12), || {
         peers.iter_mut().for_each(Peer::cycle);
@@ -246,12 +250,29 @@ fn enter_match(server: &Server, mode: RoomMode) -> Vec<Peer> {
         })
     });
     for peer in &peers {
-        assert_eq!(peer.rules, Some(RoomRules::for_mode(mode)));
+        assert_eq!(peer.rules, Some(rules));
         let frame = peer.snapshot().unwrap();
         assert_eq!(frame.heroes.len(), 10);
-        assert_eq!(frame.arena.is_some(), mode == RoomMode::Arena);
+        assert_eq!(frame.arena.is_some(), rules.mode == RoomMode::Arena);
     }
     peers
+}
+
+#[test]
+fn event_map_reaches_all_ten_udp_clients() {
+    let server = Server::start("arena", &["--map", "bellring-push-event"]);
+    let peers = enter_match_with_rules(
+        &server,
+        RoomRules {
+            mode: RoomMode::Arena,
+            map: RoomMap::BellringPushEvent,
+        },
+    );
+    for peer in peers {
+        let frame = peer.snapshot().unwrap();
+        assert!(frame.arena.unwrap().push_event);
+        assert_eq!(frame.pushable_walls.len(), 4);
+    }
 }
 
 #[test]

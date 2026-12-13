@@ -981,6 +981,7 @@ pub(in crate::net) mod tests {
         };
         baseline.arena = Some(ArenaFrame {
             cover_seed: 17,
+            push_event: false,
             tickets,
             barge: Some(barge),
             winner: None,
@@ -996,6 +997,7 @@ pub(in crate::net) mod tests {
         baseline.tick += 3;
         baseline.arena = Some(ArenaFrame {
             cover_seed: 17,
+            push_event: false,
             tickets: ArenaTickets { gale: 0, ..tickets },
             barge: Some(BargeStatus::Waiting { remaining: 35.0 }),
             winner: Some(Team::Tide),

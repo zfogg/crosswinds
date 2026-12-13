@@ -84,6 +84,8 @@ pub struct Terrain {
     #[serde(default)]
     pub(crate) pushables: Vec<PushableSite>,
     #[serde(skip)]
+    push_event: bool,
+    #[serde(skip)]
     moving_cover: Option<MovingCover>,
     #[serde(default)]
     pub(crate) outcrops: RockOutcrops,
@@ -204,6 +206,7 @@ impl Terrain {
             queries: OnceLock::new(),
             cover: self.cover.clone(),
             pushables: self.pushables.clone(),
+            push_event: self.push_event,
             moving_cover: Some(MovingCover {
                 center_clearance: self
                     .cover
@@ -393,6 +396,25 @@ impl Terrain {
                 .expect("The Bellring must define valid Arena terrain")
         });
         &MAP
+    }
+
+    /// Prototype event layout, based on the normal Arena with extra movable cover.
+    pub fn bellring_push_event() -> &'static Self {
+        static MAP: LazyLock<Terrain> = LazyLock::new(|| {
+            let mut map = Terrain::from_ron(include_str!("../../../assets/maps/the_bellring.ron"))
+                .expect("The Bellring must be valid");
+            let extra: Vec<PushableSite> =
+                ron::from_str(include_str!("../../../assets/maps/bellring_push_event.ron"))
+                    .expect("The event cover must be valid");
+            map.pushables.extend(extra);
+            map.push_event = true;
+            map
+        });
+        &MAP
+    }
+
+    pub fn is_push_event(&self) -> bool {
+        self.push_event
     }
 
     pub fn from_ron(source: &str) -> Result<Self, ron::error::SpannedError> {

@@ -46,6 +46,7 @@ impl Visibility {
                 .collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
                 cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
+                push_event: sim.terrain().is_push_event(),
                 tickets,
                 barge: sim.arena_barge(),
                 winner: match sim.outcome {
@@ -287,6 +288,24 @@ mod tests {
         assert!(round.sim.set_replica_pushable_walls(&moved));
         let update = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
         assert_eq!(update.pushable_walls, moved);
+    }
+
+    #[test]
+    fn private_event_round_publishes_its_map_and_all_four_blocks() {
+        use crosswinds_protocol::{RoomMap, RoomMode, RoomRules};
+        let mut lobby = Lobby::new(60).with_rules(RoomRules {
+            mode: RoomMode::Arena,
+            map: RoomMap::BellringPushEvent,
+        });
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert!(snapshot.arena.unwrap().push_event);
+        assert_eq!(snapshot.pushable_walls.len(), 4);
     }
 
     #[test]

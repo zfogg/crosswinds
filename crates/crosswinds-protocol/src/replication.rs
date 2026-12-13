@@ -31,6 +31,7 @@ pub struct Snapshot {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ArenaFrame {
     pub cover_seed: u64,
+    pub push_event: bool,
     pub tickets: crosswinds_sim::modes::arena::ArenaTickets,
     pub barge: Option<crosswinds_sim::modes::arena::BargeStatus>,
     pub winner: Option<Team>,

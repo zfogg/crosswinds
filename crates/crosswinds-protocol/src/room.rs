@@ -20,6 +20,7 @@ pub enum HeroPick {
 pub enum RoomMap {
     GaleReach,
     TheBellring,
+    BellringPushEvent,
 }
 
 impl RoomMap {
@@ -27,6 +28,7 @@ impl RoomMap {
         match self {
             Self::GaleReach => "Gale Reach",
             Self::TheBellring => "The Bellring",
+            Self::BellringPushEvent => "The Bellring: Moving Grounds",
         }
     }
 }
@@ -79,7 +81,10 @@ impl RoomRules {
         matches!(
             (self.mode, self.map),
             (RoomMode::Campaign | RoomMode::Coop, RoomMap::GaleReach)
-                | (RoomMode::Arena, RoomMap::TheBellring)
+                | (
+                    RoomMode::Arena,
+                    RoomMap::TheBellring | RoomMap::BellringPushEvent
+                )
         )
     }
 }
