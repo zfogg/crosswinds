@@ -30,10 +30,12 @@ fn spawn(
     game: Res<Game>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    textures: Option<Res<crate::art_textures::PropTextures>>,
 ) {
     let cube = meshes.add(Cuboid::from_size(Vec3::ONE));
     let stone = materials.add(StandardMaterial {
         base_color: Color::srgb(0.30, 0.40, 0.47),
+        base_color_texture: textures.as_ref().map(|textures| textures.stone.clone()),
         perceptual_roughness: 0.8,
         ..default()
     });
@@ -42,6 +44,7 @@ fn spawn(
         let size = Vec3::from_array(bounds.size);
         let trim = materials.add(StandardMaterial {
             base_color: Color::srgb(0.95, 0.67, 0.24),
+            base_color_texture: textures.as_ref().map(|textures| textures.brass.clone()),
             emissive: LinearRgba::rgb(0.45, 0.18, 0.025),
             metallic: 0.45,
             ..default()
@@ -81,11 +84,12 @@ fn spawn(
                 if let Some(direction) = wall.opening_direction() {
                     let direction = Vec3::from_array(direction);
                     parent
-                        .spawn(
+                        .spawn((
                             Transform::from_xyz(0.0, size.y * 0.5 + 0.08, 0.0).with_rotation(
                                 Quat::from_rotation_y(-direction.z.atan2(direction.x)),
                             ),
-                        )
+                            Visibility::Inherited,
+                        ))
                         .with_children(|arrow| {
                             for (x, z, angle, length) in [
                                 (-0.10, 0.0, 0.0, 1.35),
@@ -144,6 +148,7 @@ fn reconcile(
     game: Res<Game>,
     meshes: ResMut<Assets<Mesh>>,
     materials: ResMut<Assets<StandardMaterial>>,
+    textures: Option<Res<crate::art_textures::PropTextures>>,
     models: Query<(Entity, &WallModel)>,
 ) {
     let walls = game.0.pushable_walls();
@@ -159,7 +164,7 @@ fn reconcile(
     for (entity, _) in &models {
         commands.entity(entity).despawn();
     }
-    spawn(commands, game, meshes, materials);
+    spawn(commands, game, meshes, materials, textures);
 }
 
 fn despawn(mut commands: Commands, models: Query<Entity, With<WallModel>>) {

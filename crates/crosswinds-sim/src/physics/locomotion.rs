@@ -645,6 +645,16 @@ mod tests {
         let arena = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         assert_eq!(arena.pushable_walls().len(), 1);
         assert!(arena.pushable_walls()[0].rail.is_none());
+        let map = Terrain::bellring_push_event();
+        let event = MatchState::arena_on_map_with_seed(
+            [HeroId::Sable; 5],
+            [HeroId::Sable; 5],
+            map,
+            map.arena_site().unwrap().tickets,
+            0,
+        );
+        assert!(event.terrain().is_push_event());
+        assert_eq!(event.pushable_walls().len(), 4);
     }
 
     #[test]
@@ -739,6 +749,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn jungle_ramp_can_be_walked_toward_the_gate() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-136.5, 1.0, -3.2);
+        let target = Vec3::new(-154.5, -1.0, 17.6);
+        for _ in 0..600 {
+            let direction = (target - game.hero.position)
+                .with_y(0.0)
+                .normalize_or_zero();
+            game.hero.facing = direction;
+            game.apply_command(MatchCommand::Move {
+                direction: direction.to_array(),
+            });
+            if (game.hero.position - target).with_y(0.0).length() < 0.3 {
+                return;
+            }
+        }
+        panic!("ramp stopped at {:?}", game.hero.position);
     }
 
     #[test]
