@@ -261,18 +261,31 @@ fn enter_match_with_rules(server: &Server, rules: RoomRules) -> Vec<Peer> {
 #[test]
 fn event_map_reaches_all_ten_udp_clients() {
     let server = Server::start("arena", &["--map", "bellring-push-event"]);
-    let peers = enter_match_with_rules(
+    let mut peers = enter_match_with_rules(
         &server,
         RoomRules {
             mode: RoomMode::Arena,
             map: RoomMap::BellringPushEvent,
         },
     );
-    for peer in peers {
+    for peer in &peers {
         let frame = peer.snapshot().unwrap();
         assert!(frame.arena.unwrap().push_event);
         assert_eq!(frame.pushable_walls.len(), 4);
     }
+    let initial = peers[0].snapshot().unwrap().pushable_walls[1][0];
+    peers[0].send(ClientRoomMessage::RunScript {
+        match_id: MatchId(1),
+        scripts: vec![(0, "speed: 8x|navigate: x=-13 y=-19|navigate: x=-10.2 y=-19|key: w down|sleep: 3|key: w up|sleep: 2".into())],
+        viewport: [1280, 720],
+    });
+    until(Duration::from_secs(30), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers.iter().all(|peer| {
+            peer.snapshot()
+                .is_some_and(|frame| frame.pushable_walls[1][0] > initial + 0.2)
+        })
+    });
 }
 
 #[test]

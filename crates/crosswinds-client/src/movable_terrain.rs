@@ -34,7 +34,7 @@ fn spawn(
 ) {
     let cube = meshes.add(Cuboid::from_size(Vec3::ONE));
     let stone = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.30, 0.40, 0.47),
+        base_color: Color::srgb(0.66, 0.80, 0.94),
         base_color_texture: textures.as_ref().map(|textures| textures.stone.clone()),
         perceptual_roughness: 0.8,
         ..default()

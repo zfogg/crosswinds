@@ -10,6 +10,6 @@ The movement rules are shared by offline and server matches. Clients render the 
 
 ## Ideas to explore
 
-A future terrain specialist could place a temporary movable screen or push an existing block with an ability. That needs playtesting: a wall that traps players or blocks the only route can make a fight frustrating.
+One kit to prototype is **Pip, the Waymaker**, a small courier who carries a folding stone screen. The screen would stand for a few seconds, give away its placement with a wind-up, and have enough resistance for an enemy to shove it aside. A second ability could send a short gust that pushes an existing movable piece; it would not move fixed walls, towers, or cores. Her ultimate could briefly reduce resistance on nearby movable pieces for both teams, creating a scramble over the shape of the fight rather than a guaranteed lockdown. Placement would need to reject occupied space and preserve a route out for every player. These are design candidates, not a playable hero yet.
 
 For a private playtest, the `bellring-push-event` map adds three more movable blocks. Start a private Arena server with `--mode arena --map bellring-push-event --invites <directory>` and distribute its seat invitations as described in [Private rooms](private-campaign.md). This is an event prototype; selecting its public availability and dates is separate from hosting a private match.

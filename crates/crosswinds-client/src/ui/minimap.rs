@@ -503,6 +503,21 @@ fn refresh(
             }
         }
     }
+    for wall in game.0.pushable_walls() {
+        let bounds = wall.bounds();
+        let center = Vec3::from_array(bounds.center);
+        let along = if bounds.size[0] > bounds.size[2] {
+            Vec3::X * (bounds.size[0] * 0.5)
+        } else {
+            Vec3::Z * (bounds.size[2] * 0.5)
+        };
+        canvas.line(
+            projection.point((center - along).to_array()),
+            projection.point((center + along).to_array()),
+            1.2,
+            [245, 179, 78, 255],
+        );
+    }
     let landings = arena.is_none().then(|| {
         map.shortcut_endpoints()
             .map(|point| projection.point(point.to_array()))
