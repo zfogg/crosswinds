@@ -577,7 +577,7 @@ def build():
     cover_pattern = r"center: (\([^)]+\)), size: (\([^)]+\))"
     solids = [
         (Vector(ast.literal_eval(a)), ast.literal_eval(b))
-        for a, b in re.findall(cover_pattern, section("cover", "outcrops"))
+        for a, b in re.findall(cover_pattern, section("cover", "pushables"))
     ]
     assert len(solids) == 44, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
