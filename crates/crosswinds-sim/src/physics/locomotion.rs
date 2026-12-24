@@ -1115,6 +1115,45 @@ mod tests {
     }
 
     #[test]
+    fn dash_phases_only_the_owners_screen_and_requires_a_clear_landing() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        let through = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 9.0)
+            .unwrap();
+        assert!(through.z > 7.0, "owner should pass through: {through:?}");
+        let landing = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 6.0)
+            .unwrap();
+        assert!(landing.z < 6.0, "owner may not land in screen: {landing:?}");
+        game.enemy.position = Vec3::new(0.0, 1.0, 9.0);
+        let enemy = game
+            .plan_dash_through_owned_screen(game.enemy.instance, -Vec3::Z * 9.0)
+            .unwrap();
+        assert!(enemy.z > 6.0, "enemy must be blocked: {enemy:?}");
+        game.enemy.position = Vec3::new(12.0, 1.0, 12.0);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 8.0],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        let stopped = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 10.0)
+            .unwrap();
+        assert!(
+            stopped.z < 8.0,
+            "other scenery must still block: {stopped:?}"
+        );
+    }
+
+    #[test]
     fn both_teams_projectiles_damage_an_open_screen() {
         for opposing in [false, true] {
             let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
@@ -2422,6 +2461,48 @@ impl MatchState {
             interaction,
             self.blockers_except(hero.combatant()),
         )
+    }
+
+    /// Find a safe final destination for a dash through the caster's screen.
+    /// This plans the whole dash; the caller must animate and recheck it across
+    /// ticks. Other obstacles block it and the landing cannot overlap a screen.
+    pub fn plan_dash_through_owned_screen(&self, id: HeroInstanceId, step: Vec3) -> Option<Vec3> {
+        let hero = self.hero_instance(id)?;
+        if !hero.is_alive() || !step.is_finite() {
+            return None;
+        }
+        let mover = CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing);
+        let owned = |index: usize| {
+            self.pushable_walls[index]
+                .folding_screen()
+                .is_some_and(|screen| screen.owner == id.0 && screen.is_solid())
+        };
+        let blockers = self
+            .blockers()
+            .filter_map(|(target, footprint)| match target {
+                PushTarget::Combatant(actor) if actor == hero.combatant() => None,
+                PushTarget::Wall(index) if owned(index) => None,
+                _ => Some(footprint),
+            });
+        let end = self.map.move_with_bodies(
+            mover,
+            step,
+            false,
+            self.anchor.is_open(),
+            GroundedBody::Hero,
+            BodyInteraction::Block,
+            blockers,
+        );
+        if self.pushable_walls.iter().enumerate().any(|(index, wall)| {
+            owned(index)
+                && wall
+                    .collision_footprint()
+                    .is_some_and(|screen| mover.at(end).overlaps(screen))
+        }) {
+            Some(self.hero_motion(hero, step, false, BodyInteraction::Block))
+        } else {
+            Some(end)
+        }
     }
 
     /// Advance gate springs once per authoritative simulation tick. A closing gate
