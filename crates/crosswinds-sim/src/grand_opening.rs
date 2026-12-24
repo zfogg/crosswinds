@@ -11,6 +11,7 @@ use crate::{
 const RADIUS: f32 = 7.0;
 const DURATION: f32 = 8.0;
 const HEALTH: f32 = 220.0;
+pub const DELIVERY_BANNER_RADIUS: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveryZoneTransition {
@@ -55,6 +56,9 @@ impl From<&DeliveryZone> for DeliveryZoneFrame {
 }
 
 impl DeliveryZone {
+    pub fn banner_center(&self) -> Vec3 {
+        self.center + Vec3::Y
+    }
     fn new(owner: HeroInstanceId, team: Team, center: Vec3) -> Self {
         Self {
             owner,
@@ -330,6 +334,10 @@ mod tests {
         game.hero.ability_states[3].rank = 1;
         game.hero.ability_states[3].cooldown = 40.0;
         game.hero.mana = 0.0;
+        assert!(
+            game.preview_placement(AbilityId::PipGrandOpening, Vec3::new(0.0, 0.0, 5.0))
+                .is_none()
+        );
         let wall = game
             .add_pushable_wall(
                 crate::TerrainBox {
@@ -358,6 +366,31 @@ mod tests {
         assert!(!game.delivery_zones()[0].gust_available());
         game.advance_terrain_impulses(0.32);
         assert!(game.pushable_walls()[wall].bounds().center[0] > start);
+    }
+
+    #[test]
+    fn destroying_banner_during_gust_windup_cancels_the_gust() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        let owner = game.hero.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        game.hero.definition.abilities[3].id = AbilityId::PipGrandOpening;
+        game.hero.ability_states[3].rank = 1;
+        assert!(game.apply_command(MatchCommand::Aim {
+            direction: Vec3::Z.to_array()
+        }));
+        assert!(game.cast(AbilityId::PipGrandOpening));
+        assert!(game.delivery_zones[0].damage(Team::Gale, HEALTH));
+        game.advance_delivery_zones(0.01);
+        let health = game.enemy.health;
+        game.time = 0.21;
+        game.advance_cast_for(owner, 0.21);
+        assert_eq!(game.enemy.health, health);
+        assert!(
+            game.events
+                .contains(&SimEvent::AbilityCanceled(AbilityId::PipGrandOpening))
+        );
     }
 
     #[test]

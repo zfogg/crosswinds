@@ -152,11 +152,11 @@ impl Shockwave {
             }
         }
         banners.retain_mut(|banner| {
-            let position = banner.center + Vec3::Y;
+            let position = banner.banner_center();
             if !self.hit_banners.contains(&banner.owner)
                 && can_reach(Hurtbox {
                     position,
-                    radius: 0.42,
+                    radius: crate::DELIVERY_BANNER_RADIUS,
                     team: banner.team,
                 })
                 && banner.damage(self.caster.team(), 90.0 * self.power)

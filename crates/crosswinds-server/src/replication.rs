@@ -632,6 +632,20 @@ mod tests {
 
     #[test]
     fn delivery_zone_snapshots_follow_team_sight() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        fn record(round: &LiveRound) {
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+            }
+        }
         let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
             crosswinds_protocol::RoomMode::Arena,
         ));
@@ -667,8 +681,10 @@ mod tests {
                 .iter()
                 .all(|(_, _, accepted)| *accepted)
         );
+        record(&round);
         for _ in 0..10 {
             round.sim.step_campaign([]);
+            record(&round);
         }
         let own = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         let hidden = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
@@ -679,6 +695,7 @@ mod tests {
         assert_eq!(seen.delivery_zones.len(), 1);
         for _ in 0..60 {
             round.sim.step_campaign([]);
+            record(&round);
         }
         let health = round.sim.enemy.health;
         let recast = [
@@ -702,8 +719,10 @@ mod tests {
                 .iter()
                 .all(|(_, _, accepted)| *accepted)
         );
+        record(&round);
         for _ in 0..15 {
             round.sim.step_campaign([]);
+            record(&round);
         }
         assert!(round.sim.enemy.health < health);
         let after = Visibility::default().snapshot(&round, PlayerId(5), 3, None);
@@ -726,11 +745,43 @@ mod tests {
                 .iter()
                 .all(|(_, _, accepted)| *accepted)
         );
+        record(&round);
         for _ in 0..30 {
             round.sim.step_campaign([]);
+            record(&round);
         }
         let damaged = Visibility::default().snapshot(&round, PlayerId(5), 4, None);
         assert!(damaged.delivery_zones[0].health < banner_health);
+        let mut destroyed = false;
+        for _ in 0..8 {
+            round.sim.step_campaign(attack);
+            record(&round);
+            for _ in 0..40 {
+                round.sim.step_campaign([]);
+                record(&round);
+                destroyed |= round.sim.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        crosswinds_sim::SimEvent::DeliveryZone(
+                            crosswinds_sim::DeliveryZoneTransition::Destroyed
+                        )
+                    )
+                });
+                if destroyed {
+                    break;
+                }
+            }
+            if destroyed {
+                break;
+            }
+        }
+        assert!(destroyed);
+        assert!(
+            Visibility::default()
+                .snapshot(&round, PlayerId(5), 5, None)
+                .delivery_zones
+                .is_empty()
+        );
     }
 
     #[test]

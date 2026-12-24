@@ -18,7 +18,9 @@ mod commands;
 mod folding_screen;
 pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
 mod grand_opening;
-pub use grand_opening::{DeliveryZone, DeliveryZoneFrame, DeliveryZoneTransition};
+pub use grand_opening::{
+    DELIVERY_BANNER_RADIUS, DeliveryZone, DeliveryZoneFrame, DeliveryZoneTransition,
+};
 mod objectives;
 pub mod physics;
 mod practice;
@@ -914,7 +916,7 @@ impl MatchState {
             .iter()
             .enumerate()
             .filter(|(_, zone)| zone.team != team && zone.health > 0.0)
-            .map(|(index, zone)| (BasicTarget::Banner(index), zone.center + Vec3::Y));
+            .map(|(index, zone)| (BasicTarget::Banner(index), zone.banner_center()));
         let target = heroes
             .chain(minions)
             .chain(towers)
@@ -1120,11 +1122,11 @@ impl MatchState {
             ));
         }
         self.delivery_zones.retain_mut(|zone| {
-            let position = zone.center + Vec3::Y;
+            let position = zone.banner_center();
             if zone.team != killer.team()
                 && reaches(Hurtbox {
                     position,
-                    radius: 0.42,
+                    radius: DELIVERY_BANNER_RADIUS,
                     team: zone.team,
                 })
                 && zone.damage(killer.team(), damage)
@@ -1528,8 +1530,8 @@ impl MatchState {
             let banners = self.delivery_zones.iter().enumerate()
                 .filter(|(_, zone)| zone.team != bolt.team && zone.health > 0.0)
                 .filter_map(|(index, zone)| {
-                    let center = zone.center + Vec3::Y;
-                    unit_hit_fraction(bolt.position, end, center, center, 0.42)
+                    let center = zone.banner_center();
+                    unit_hit_fraction(bolt.position, end, center, center, DELIVERY_BANNER_RADIUS)
                         .map(|hit| (hit, BasicTarget::Banner(index)))
                 });
             let target = hero_hits

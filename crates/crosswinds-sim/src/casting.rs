@@ -474,6 +474,15 @@ impl MatchState {
         if !ability.uses_ground_target() {
             return None;
         }
+        if ability == AbilityId::PipGrandOpening
+            && self
+                .delivery_zones()
+                .iter()
+                .any(|zone| zone.owner == id && zone.gust_available())
+        {
+            // The recast is directional; do not draw a misleading placement marker.
+            return None;
+        }
         let hero = self.hero_instance(id)?;
         let (definition, state) = hero
             .abilities()
