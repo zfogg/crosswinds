@@ -44,6 +44,11 @@ impl Visibility {
                 .iter()
                 .map(|wall| wall.bounds().center)
                 .collect(),
+            pushable_latched: sim
+                .pushable_walls()
+                .iter()
+                .map(|wall| wall.is_latched())
+                .collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
                 cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
                 push_event: sim.terrain().is_push_event(),
@@ -283,11 +288,27 @@ mod tests {
         let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         let baseline = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         assert_eq!(baseline.pushable_walls.len(), 1);
-        let mut moved = baseline.pushable_walls.clone();
-        moved[0][0] -= 1.0;
-        assert!(round.sim.set_replica_pushable_walls(&moved));
+        assert_eq!(baseline.pushable_latched, [false]);
+        round.sim.hero.position = glam::Vec3::new(-158.5, -1.0, 19.0);
+        round.sim.hero.facing = -glam::Vec3::X;
+        for _ in 0..2400 {
+            round.sim.apply_command(crosswinds_sim::MatchCommand::Move {
+                direction: (-glam::Vec3::X).to_array(),
+            });
+            round.sim.tick(crosswinds_sim::MATCH_TICK_SECONDS);
+            if round.sim.pushable_walls()[0].is_latched() {
+                break;
+            }
+        }
         let update = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
-        assert_eq!(update.pushable_walls, moved);
+        assert!(update.pushable_walls[0][0] < baseline.pushable_walls[0][0] - 7.9);
+        assert_eq!(update.pushable_latched, [true]);
+        let other_player = Visibility::default().snapshot(&round, PlayerId(1), 2, None);
+        assert_eq!(other_player.pushable_latched, [true]);
+        round.sim.hero.position = glam::Vec3::new(-155.0, -1.0, 19.0);
+        round.sim.tick(90.1);
+        let released = Visibility::default().snapshot(&round, PlayerId(1), 3, None);
+        assert_eq!(released.pushable_latched, [false]);
     }
 
     #[test]

@@ -794,6 +794,78 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn jungle_gate_closes_the_shortcut_without_blocking_the_lane() {
+        use std::collections::{HashSet, VecDeque};
+
+        fn can_walk(map: &Terrain, start: (i32, i32), goal: (i32, i32)) -> bool {
+            let mut seen = HashSet::from([start]);
+            let mut queue = VecDeque::from([start]);
+            while let Some((x, z)) = queue.pop_front() {
+                if (x, z) == goal {
+                    return true;
+                }
+                let from = Vec3::new(x as f32, -1.0, z as f32);
+                for (dx, dz) in [
+                    (1, 0),
+                    (-1, 0),
+                    (0, 1),
+                    (0, -1),
+                    (1, 1),
+                    (1, -1),
+                    (-1, 1),
+                    (-1, -1),
+                ] {
+                    let next = (x + dx, z + dz);
+                    if !(-180..=-145).contains(&next.0)
+                        || !(2..=36).contains(&next.1)
+                        || seen.contains(&next)
+                    {
+                        continue;
+                    }
+                    let target = Vec3::new(next.0 as f32, -1.0, next.1 as f32);
+                    if map
+                        .move_capsule(from, target - from, false, false)
+                        .distance_squared(target)
+                        < 0.0001
+                    {
+                        seen.insert(next);
+                        queue.push_back(next);
+                    }
+                }
+            }
+            false
+        }
+
+        let with_gate = |open: bool| {
+            let mut map =
+                Terrain::from_ron(include_str!("../../../assets/maps/gale_reach.ron")).unwrap();
+            let mut gate = map.pushables[0].bounds.clone();
+            if open {
+                gate.center[0] -= 8.0;
+            }
+            map.cover.push(gate);
+            map
+        };
+        let closed = with_gate(false);
+        assert!(
+            !can_walk(&closed, (-156, 19), (-164, 19)),
+            "walked around the closed gate"
+        );
+        assert!(
+            !can_walk(&closed, (-164, 19), (-156, 19)),
+            "walked around the closed gate from the lane"
+        );
+        assert!(
+            can_walk(&closed, (-180, 15), (-180, 30)),
+            "the gate blocks the main lane"
+        );
+        let open = with_gate(true);
+        assert!(
+            can_walk(&open, (-156, 19), (-164, 19)),
+            "the opened shortcut is impassable"
+        );
+    }
+    #[test]
     fn pushable_surface_defaults_to_stone_and_accepts_wood_and_dirt() {
         for (field, expected) in [
             ("", super::PushSurface::Stone),

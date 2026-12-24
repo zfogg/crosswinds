@@ -471,6 +471,7 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        self.advance_gates(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
             let after = self.map.cover_heights().expect("moving Arena cover");

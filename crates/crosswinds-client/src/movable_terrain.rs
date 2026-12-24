@@ -25,6 +25,8 @@ struct WallModel {
     actual: Vec3,
     glow: f32,
     lit: bool,
+    latched: bool,
+    latch_sound: Handle<AudioSource>,
     accent: Handle<StandardMaterial>,
 }
 
@@ -78,6 +80,26 @@ fn record_slide(surface: PushSurface, moving: bool) {
     operation.finish(outcome, None);
 }
 
+fn record_latch(latched: bool) {
+    static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+    let state = if latched { "latched" } else { "released" };
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        CHANGES
+            .get_or_init(|| meter.u64_counter("terrain.gate_latches").build())
+            .add(1, &[KeyValue::new("state", state)]);
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.gate_latch",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("state", state);
+    let _guard = operation.context().attach();
+    info!(name: "terrain.gate_latch", state, "terrain.gate_latch");
+    operation.finish(state, None);
+}
+
 fn spawn(
     mut commands: Commands,
     game: Res<Game>,
@@ -100,13 +122,26 @@ fn spawn(
         perceptual_roughness: 0.8,
         ..default()
     });
+    let latch_sound = sounds.add(AudioSource {
+        bytes: include_bytes!("../../../assets/audio/gate-latch.ogg")
+            .as_slice()
+            .into(),
+    });
     for (index, wall) in game.0.pushable_walls().iter().enumerate() {
         let bounds = wall.bounds();
         let size = Vec3::from_array(bounds.size);
         let trim = materials.add(StandardMaterial {
-            base_color: Color::srgb(0.95, 0.67, 0.24),
+            base_color: if wall.is_latched() {
+                Color::srgb(0.25, 0.95, 0.68)
+            } else {
+                Color::srgb(0.95, 0.67, 0.24)
+            },
             base_color_texture: textures.as_ref().map(|textures| textures.brass.clone()),
-            emissive: LinearRgba::rgb(0.45, 0.18, 0.025),
+            emissive: if wall.is_latched() {
+                LinearRgba::rgb(0.036, 0.45, 0.198)
+            } else {
+                LinearRgba::rgb(0.45, 0.18, 0.025)
+            },
             metallic: 0.45,
             ..default()
         });
@@ -148,6 +183,8 @@ fn spawn(
                     actual: bounds.center.into(),
                     glow: 0.0,
                     lit: false,
+                    latched: wall.is_latched(),
+                    latch_sound: latch_sound.clone(),
                     accent: trim.clone(),
                 },
                 crate::cel_shading::CelShadeRoot,
@@ -217,6 +254,7 @@ fn spawn(
 }
 
 fn present(
+    mut commands: Commands,
     game: Res<Game>,
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -233,13 +271,47 @@ fn present(
                 model.glow = (model.glow - time.delta_secs()).max(0.0);
             }
             let lit = model.glow > 0.0;
-            if lit != model.lit {
+            let latched = wall.is_latched();
+            let latch_changed = latched != model.latched;
+            if latch_changed {
+                record_latch(latched);
+            }
+            if latch_changed && latched {
+                let gain = settings.as_ref().map_or(0.0, |settings| {
+                    let values = settings.values();
+                    if values.effects_muted {
+                        0.0
+                    } else {
+                        settings.master_volume() * values.effects_volume.clamp(0.0, 1.0)
+                    }
+                });
+                let distance = target.distance(game.0.hero.position);
+                let volume = gain * 0.65 * (1.0 - distance / 30.0).clamp(0.0, 1.0);
+                if volume > 0.0 {
+                    commands.spawn((
+                        AudioPlayer::new(model.latch_sound.clone()),
+                        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
+                    ));
+                }
+            }
+            if lit != model.lit || latch_changed {
+                if lit != model.lit {
+                    record_slide(wall.surface(), lit);
+                }
                 model.lit = lit;
-                record_slide(wall.surface(), lit);
+                model.latched = latched;
                 if let Some(mut material) = materials.get_mut(&model.accent) {
+                    material.base_color = if latched {
+                        Color::srgb(0.25, 0.95, 0.68)
+                    } else {
+                        Color::srgb(0.95, 0.67, 0.24)
+                    };
                     let intensity = if lit { 1.5 } else { 0.45 };
-                    material.emissive =
-                        LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055);
+                    material.emissive = if latched {
+                        LinearRgba::rgb(intensity * 0.08, intensity, intensity * 0.44)
+                    } else {
+                        LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055)
+                    };
                 }
             }
             if let Some(mut sink) = sink {
@@ -344,6 +416,120 @@ mod tests {
             };
             assert!(sound.decoder().any(|sample| sample != 0.0));
         }
+        let latch = AudioSource {
+            bytes: include_bytes!("../../../assets/audio/gate-latch.ogg")
+                .as_slice()
+                .into(),
+        };
+        assert!(latch.decoder().any(|sample| sample != 0.0));
+    }
+
+    #[test]
+    fn authoritative_latch_changes_color_and_plays_one_nearby_click() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.0, -1.0, 19.0);
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<AudioSource>>()
+            .init_resource::<crate::settings::ClientSettings>()
+            .insert_resource(Game(game))
+            .add_systems(Update, (reconcile, present, animate_dust).chain());
+        app.update();
+        assert!(
+            app.world_mut()
+                .resource_mut::<Game>()
+                .0
+                .set_replica_gate_latches(&[true])
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut walls = world.query::<&WallModel>();
+        let model = walls.single(world).unwrap();
+        assert!(model.latched);
+        let accent = model.accent.clone();
+        assert_eq!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&accent)
+                .unwrap()
+                .base_color,
+            Color::srgb(0.25, 0.95, 0.68)
+        );
+        let mut players = world.query::<&AudioPlayer>();
+        assert_eq!(players.iter(world).count(), 2, "loop and one latch click");
+        app.update();
+        let world = app.world_mut();
+        let mut players = world.query::<&AudioPlayer>();
+        assert_eq!(
+            players.iter(world).count(),
+            2,
+            "a repeated snapshot must not replay the click"
+        );
+    }
+
+    #[test]
+    fn latch_click_respects_distance_and_effects_mute() {
+        for (position, muted) in [
+            (Vec3::new(-100.0, -1.0, 19.0), false),
+            (Vec3::new(-158.0, -1.0, 19.0), true),
+        ] {
+            let mut game = MatchState::new(HeroId::Sable);
+            game.hero.position = position;
+            let mut settings = crate::settings::ClientSettings::default();
+            settings.change(|values| values.effects_muted = muted);
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<StandardMaterial>>()
+                .init_resource::<Assets<AudioSource>>()
+                .insert_resource(settings)
+                .insert_resource(Game(game))
+                .add_systems(Update, (reconcile, present, animate_dust).chain());
+            app.update();
+            assert!(
+                app.world_mut()
+                    .resource_mut::<Game>()
+                    .0
+                    .set_replica_gate_latches(&[true])
+            );
+            app.update();
+            let world = app.world_mut();
+            let mut players = world.query::<&AudioPlayer>();
+            assert_eq!(
+                players.iter(world).count(),
+                1,
+                "only the silent slide loop should exist"
+            );
+        }
+    }
+
+    #[test]
+    fn initially_latched_wall_is_green_without_playing_a_click() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.0, -1.0, 19.0);
+        assert!(game.set_replica_gate_latches(&[true]));
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<AudioSource>>()
+            .init_resource::<crate::settings::ClientSettings>()
+            .insert_resource(Game(game))
+            .add_systems(Update, (reconcile, present, animate_dust).chain());
+        app.update();
+        let world = app.world_mut();
+        let mut walls = world.query::<&WallModel>();
+        let accent = walls.single(world).unwrap().accent.clone();
+        let material = world
+            .resource::<Assets<StandardMaterial>>()
+            .get(&accent)
+            .unwrap();
+        assert_eq!(material.base_color, Color::srgb(0.25, 0.95, 0.68));
+        assert!(material.emissive.green > material.emissive.red);
+        let mut players = world.query::<&AudioPlayer>();
+        assert_eq!(players.iter(world).count(), 1);
     }
 
     #[test]
@@ -362,15 +548,15 @@ mod tests {
         let mut tracks = world.query::<&TrackModel>();
         assert_eq!(tracks.iter(world).count(), 1);
         let mut audio = world.query::<&AudioPlayer>();
-        let wood = audio.single(world).unwrap().0.clone();
+        let gate_audio = audio.single(world).unwrap().0.clone();
         assert_eq!(
             world
                 .resource::<Assets<AudioSource>>()
-                .get(&wood)
+                .get(&gate_audio)
                 .unwrap()
                 .bytes
                 .as_ref(),
-            surface_audio(PushSurface::Wood)
+            surface_audio(PushSurface::Stone)
         );
         world.resource_mut::<Game>().0 = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         app.update();

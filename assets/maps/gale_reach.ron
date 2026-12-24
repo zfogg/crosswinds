@@ -240,13 +240,13 @@
         (center: (-11.625, 2.100, 31.760), size: (2.250, 4.200, 6.400)),
         (center: (11.625, 2.100, -31.760), size: (2.250, 4.200, 6.400)),
         // Fixed shoulders frame the narrower moving door without leaving a bypass.
-        (center: (-170.0, -0.5, 14.725), size: (1.2, 3.0, 3.45)),
-        (center: (-170.0, -0.5, 23.275), size: (1.2, 3.0, 3.45)),
+        (center: (-160.0, -0.5, 15.575), size: (1.2, 3.0, 1.75)),
+        (center: (-160.0, -0.5, 23.275), size: (1.2, 3.0, 3.45)),
     ],
     // A heavy door lets a jungle team force its way toward Low Docks.
     pushables: [
-        (bounds: (center: (-170.0, -0.5, 19.0), size: (1.2, 3.0, 5.0)),
-         transfer: 0.12, surface: Wood, direction: Some((-1.0, 0.0, 0.0)), distance: Some(8.0)),
+        (bounds: (center: (-160.0, -0.5, 19.0), size: (1.2, 3.0, 5.0)),
+         transfer: 0.12, surface: Stone, direction: Some((-1.0, 0.0, 0.0)), distance: Some(8.0)),
     ],
     outcrops: (
         profile: [

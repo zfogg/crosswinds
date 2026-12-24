@@ -272,6 +272,7 @@ fn event_map_reaches_all_ten_udp_clients() {
         let frame = peer.snapshot().unwrap();
         assert!(frame.arena.unwrap().push_event);
         assert_eq!(frame.pushable_walls.len(), 4);
+        assert_eq!(frame.pushable_latched, vec![false; 4]);
     }
     let initial = peers[0].snapshot().unwrap().pushable_walls[1][0];
     peers[0].send(ClientRoomMessage::RunScript {
@@ -284,6 +285,34 @@ fn event_map_reaches_all_ten_udp_clients() {
         peers.iter().all(|peer| {
             peer.snapshot()
                 .is_some_and(|frame| frame.pushable_walls[1][0] > initial + 0.2)
+        })
+    });
+}
+
+#[test]
+fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
+    let server = Server::start("campaign", &[]);
+    let mut peers = enter_match(&server, RoomMode::Campaign);
+    peers[0].send(ClientRoomMessage::RunScript {
+        match_id: MatchId(1),
+        scripts: vec![(0, "speed: 8x|navigate: x=-161 y=-58|navigate: x=-136.5 y=-3.2|navigate: x=-154.5 y=17.6|navigate: x=-158.2 y=19|navigate: x=-171 y=19 async|sleep: 13.5|navigate: x=-164 y=19 async|sleep: 105".into())],
+        viewport: [1280, 720],
+    });
+    until(Duration::from_secs(60), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers.iter().all(|peer| {
+            peer.snapshot()
+                .is_some_and(|frame| frame.pushable_latched == [true])
+        })
+    });
+    let open = peers[0].snapshot().unwrap().pushable_walls[0][0];
+    assert!(open < -167.9);
+    until(Duration::from_secs(30), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers.iter().all(|peer| {
+            peer.snapshot().is_some_and(|frame| {
+                frame.pushable_latched == [false] && frame.pushable_walls[0][0] > open + 0.2
+            })
         })
     });
 }

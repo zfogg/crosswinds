@@ -57,7 +57,20 @@ pub struct PushableWall {
     rail: Option<PushRail>,
     last_push: Option<f32>,
     surface: crate::PushSurface,
+    gate_phase: GatePhase,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GatePhase {
+    Sliding,
+    Latched { remaining: f32 },
+    Closing,
+}
+
+const GATE_LATCH_SECONDS: f32 = 90.0;
+const GATE_SPRING_SPEED: f32 = 0.25;
+const GATE_RETURN_SPEED: f32 = 3.0;
+const GATE_PUSH_GRACE: f32 = 0.25;
 
 /// A one-way rail limits a wall to a fixed distance along its opening direction.
 #[derive(Clone, Copy, Debug)]
@@ -78,6 +91,10 @@ impl PushableWall {
 
     pub(crate) fn set_surface(&mut self, surface: crate::PushSurface) {
         self.surface = surface;
+    }
+
+    pub fn is_latched(&self) -> bool {
+        matches!(self.gate_phase, GatePhase::Latched { .. })
     }
 
     pub fn surface(&self) -> crate::PushSurface {
@@ -702,8 +719,11 @@ mod tests {
     #[test]
     fn jungle_gate_moves_toward_the_lane_under_sustained_pressure() {
         let mut game = MatchState::new(HeroId::Sable);
-        assert_eq!(game.pushable_walls()[0].surface(), crate::PushSurface::Wood);
-        game.hero.position = Vec3::new(-172.0, -1.0, 19.0);
+        assert_eq!(
+            game.pushable_walls()[0].surface(),
+            crate::PushSurface::Stone
+        );
+        game.hero.position = Vec3::new(-162.0, -1.0, 19.0);
         game.hero.facing = Vec3::X;
         for _ in 0..60 {
             game.apply_command(MatchCommand::Move {
@@ -711,11 +731,11 @@ mod tests {
             });
         }
         assert!(
-            game.hero.position.x < -170.0,
+            game.hero.position.x < -160.0,
             "closed gate let a lane-side player through"
         );
-        assert_eq!(game.pushable_walls()[0].bounds.center[0], -170.0);
-        game.hero.position = Vec3::new(-168.5, -1.0, 19.0);
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
         game.hero.facing = -Vec3::X;
         for _ in 0..1200 {
             game.apply_command(MatchCommand::Move {
@@ -723,8 +743,8 @@ mod tests {
             });
         }
         let center = game.pushable_walls()[0].bounds.center[0];
-        assert!(center < -175.0, "gate only reached x={center}");
-        game.hero.position = Vec3::new(-172.0, -1.0, 19.0);
+        assert!(center < -165.0, "gate only reached x={center}");
+        game.hero.position = Vec3::new(-162.0, -1.0, 19.0);
         game.hero.facing = Vec3::X;
         for _ in 0..60 {
             game.apply_command(MatchCommand::Move {
@@ -732,11 +752,11 @@ mod tests {
             });
         }
         assert!(
-            game.hero.position.x > -170.0,
+            game.hero.position.x > -160.0,
             "opened gate still blocks its original crossing"
         );
         // The gate finishes in the wider lane, leaving room to go around its end.
-        game.hero.position = Vec3::new(-175.0, -1.0, 19.0);
+        game.hero.position = Vec3::new(-165.0, -1.0, 19.0);
         game.hero.facing = Vec3::Z;
         for _ in 0..140 {
             game.apply_command(MatchCommand::Move {
@@ -755,7 +775,7 @@ mod tests {
             });
         }
         assert!(
-            game.hero.position.x < -179.0,
+            game.hero.position.x < -169.0,
             "could not pass the opened gate: {:?}",
             game.hero.position
         );
@@ -773,9 +793,9 @@ mod tests {
 
     #[test]
     fn jungle_gate_shoulders_cannot_be_bypassed_when_closed() {
-        for z in [14.75, 15.9, 22.1, 23.25] {
+        for z in [15.4, 15.9, 22.1, 23.25] {
             let mut game = MatchState::new(HeroId::Sable);
-            game.hero.position = Vec3::new(-168.0, -1.0, z);
+            game.hero.position = Vec3::new(-158.0, -1.0, z);
             game.hero.facing = -Vec3::X;
             for _ in 0..180 {
                 game.apply_command(MatchCommand::Move {
@@ -783,11 +803,68 @@ mod tests {
                 });
             }
             assert!(
-                game.hero.position.x > -170.0,
+                game.hero.position.x > -160.0,
                 "bypassed the closed gate at z={z}"
             );
-            assert_eq!(game.pushable_walls()[0].bounds.center[0], -170.0);
+            assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
         }
+    }
+
+    #[test]
+    fn partially_pushed_gate_springs_shut_and_nudges_the_player() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..300 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+            game.tick(MATCH_TICK_SECONDS);
+        }
+        let pushed = game.pushable_walls()[0].bounds.center[0];
+        let player = game.hero.position.x;
+        assert!(pushed < -160.5 && !game.pushable_walls()[0].is_latched());
+        for _ in 0..180 {
+            game.tick(MATCH_TICK_SECONDS);
+        }
+        assert!(game.pushable_walls()[0].bounds.center[0] > pushed + 0.1);
+        assert!(
+            game.hero.position.x > player + 0.1,
+            "closing gate should gently move the nearby player"
+        );
+    }
+
+    #[test]
+    fn fully_open_gate_latches_for_ninety_seconds_then_closes_quickly() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..2400 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+            game.tick(MATCH_TICK_SECONDS);
+            if game.pushable_walls()[0].is_latched() {
+                break;
+            }
+        }
+        let opened = game.pushable_walls()[0].bounds.center[0];
+        assert!(
+            game.pushable_walls()[0].is_latched(),
+            "gate stopped short at {opened}"
+        );
+        assert!((opened + 168.0).abs() < 0.01);
+        game.hero.position = Vec3::new(-155.0, -1.0, 19.0);
+        game.advance_gates(89.9);
+        assert!(game.pushable_walls()[0].is_latched());
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], opened);
+        game.advance_gates(0.11);
+        assert!(!game.pushable_walls()[0].is_latched());
+        game.advance_gates(1.0);
+        assert!(game.pushable_walls()[0].bounds.center[0] > opened + 2.5);
+        game.advance_gates(3.0);
+        assert!((game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01);
+        assert_eq!(game.pushable_walls()[0].gate_phase, GatePhase::Sliding);
     }
 
     #[test]
@@ -882,6 +959,9 @@ impl<K: Copy> WalkCollider<K> {
     fn wall(key: K, wall: &PushableWall) -> Option<Self> {
         let mut collider = Self::pushable(key, GroundedBody::Wall, wall)?;
         collider.rail = wall.rail;
+        if !matches!(wall.gate_phase, GatePhase::Sliding) {
+            collider.pushable = None;
+        }
         Some(collider)
     }
 }
@@ -1083,6 +1163,7 @@ impl MatchState {
             rail: None,
             last_push: None,
             surface: crate::PushSurface::Stone,
+            gate_phase: GatePhase::Sliding,
         };
         let footprint = wall.collision_footprint()?;
         let floor = self.map.wall_floor(footprint)?;
@@ -1141,6 +1222,23 @@ impl MatchState {
         true
     }
 
+    /// Apply authoritative gate latches from the same snapshot as wall positions.
+    pub fn set_replica_gate_latches(&mut self, latches: &[bool]) -> bool {
+        if latches.len() != self.pushable_walls.len() {
+            return false;
+        }
+        for (wall, &latched) in self.pushable_walls.iter_mut().zip(latches) {
+            wall.gate_phase = if latched && wall.rail.is_some() {
+                GatePhase::Latched {
+                    remaining: GATE_LATCH_SECONDS,
+                }
+            } else {
+                GatePhase::Sliding
+            };
+        }
+        true
+    }
+
     fn blockers(&self) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
         self.heroes()
             .map(|hero| hero as &dyn CombatBody)
@@ -1192,6 +1290,99 @@ impl MatchState {
             interaction,
             self.blockers_except(hero.combatant()),
         )
+    }
+
+    /// Advance gate springs once per authoritative simulation tick. A closing gate
+    /// pushes bodies where possible and stops when a body cannot move safely.
+    pub(crate) fn advance_gates(&mut self, dt: f32) {
+        for index in 0..self.pushable_walls.len() {
+            let wall = &self.pushable_walls[index];
+            let Some(rail) = wall.rail else { continue };
+            let position = Vec3::from_array(wall.bounds.center);
+            let travelled = (position - rail.origin)
+                .dot(rail.direction)
+                .clamp(0.0, rail.distance);
+            let mut motion_dt = dt;
+            let phase = match wall.gate_phase {
+                GatePhase::Latched { remaining } if remaining > dt => {
+                    self.pushable_walls[index].gate_phase = GatePhase::Latched {
+                        remaining: remaining - dt,
+                    };
+                    continue;
+                }
+                GatePhase::Latched { remaining } => {
+                    motion_dt = (dt - remaining).max(0.0);
+                    GatePhase::Closing
+                }
+                phase => phase,
+            };
+            self.pushable_walls[index].gate_phase = phase;
+            let wall = &self.pushable_walls[index];
+            let recently_pushed = wall
+                .last_push
+                .is_some_and(|last| self.time - last <= GATE_PUSH_GRACE);
+            let speed = match phase {
+                GatePhase::Closing => GATE_RETURN_SPEED,
+                GatePhase::Sliding if !recently_pushed => GATE_SPRING_SPEED,
+                _ => continue,
+            };
+            if travelled <= 0.0001 {
+                self.pushable_walls[index].gate_phase = GatePhase::Sliding;
+                continue;
+            }
+            let step = -rail.direction * (speed * motion_dt).min(travelled);
+            let footprint = self.pushable_walls[index]
+                .collision_footprint()
+                .expect("wall footprint");
+            let colliders = self
+                .heroes()
+                .filter_map(|hero| {
+                    WalkCollider::pushable(
+                        PushTarget::Combatant(hero.combatant()),
+                        GroundedBody::Hero,
+                        hero,
+                    )
+                })
+                .chain(self.waves.units.iter().filter_map(|unit| {
+                    WalkCollider::pushable(
+                        PushTarget::Combatant(unit.combatant()),
+                        GroundedBody::Minion,
+                        unit,
+                    )
+                }))
+                .chain(
+                    self.towers
+                        .iter()
+                        .filter_map(fixed_footprint)
+                        .map(WalkCollider::fixed),
+                )
+                .chain(
+                    self.pushable_walls
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(other, wall)| {
+                            (other != index)
+                                .then(|| WalkCollider::wall(PushTarget::Wall(other), wall))
+                                .flatten()
+                        }),
+                );
+            let motion = self.map.walk_with_push(
+                footprint,
+                step,
+                GroundedBody::Wall,
+                self.anchor.is_open(),
+                colliders,
+            );
+            if let Some((target, position)) = motion.displaced {
+                self.set_pushed_position(target, position);
+            }
+            let end = motion.position;
+            self.pushable_walls[index].bounds.center = end.to_array();
+            if (end - rail.origin).dot(rail.direction) <= 0.0001 {
+                self.pushable_walls[index].bounds.center = rail.origin.to_array();
+                self.pushable_walls[index].gate_phase = GatePhase::Sliding;
+            }
+        }
     }
 
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
@@ -1285,6 +1476,15 @@ impl MatchState {
                 }
                 wall.last_push = Some(self.time);
                 wall.bounds.center = end.to_array();
+                if let Some(rail) = wall.rail
+                    && (end - rail.origin).dot(rail.direction) >= rail.distance - 0.001
+                    && matches!(wall.gate_phase, GatePhase::Sliding)
+                {
+                    wall.bounds.center = (rail.origin + rail.direction * rail.distance).to_array();
+                    wall.gate_phase = GatePhase::Latched {
+                        remaining: GATE_LATCH_SECONDS,
+                    };
+                }
             }
         }
     }

@@ -17,6 +17,7 @@ pub struct Snapshot {
     pub minions: Vec<MinionFrame>,
     pub towers: Vec<TowerFrame>,
     pub pushable_walls: Vec<[f32; 3]>,
+    pub pushable_latched: Vec<bool>,
     pub cores: [CoreFrame; 2],
     pub arena: Option<ArenaFrame>,
     pub anchor: AnchorFrame,
