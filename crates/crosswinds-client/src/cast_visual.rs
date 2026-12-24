@@ -111,6 +111,10 @@ pub(crate) fn present_ultimate_lights(
             *visibility = Visibility::Hidden;
             continue;
         };
+        if game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let Some(cast) = game
             .0
             .cast_view_for(hero.instance, before_tick)
@@ -161,6 +165,10 @@ pub(crate) fn present_glows(
             *visibility = Visibility::Hidden;
             continue;
         };
+        if game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let Some(cast) = game
             .0
             .cast_view_for(hero.instance, before_tick)

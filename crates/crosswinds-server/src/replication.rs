@@ -32,6 +32,16 @@ impl Visibility {
         let sim = &round.sim;
         let viewer_team = sim.hero_instance(player.into()).map(Friend::team);
         let visible = |entity| (self.visible)(player, entity);
+        let event_visible = |entity| {
+            visible(entity)
+                && match entity {
+                    NetEntityId::Hero(id) => viewer_team.is_none_or(|team| {
+                        sim.hero_instance(id.into())
+                            .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero))
+                    }),
+                    _ => true,
+                }
+        };
         let walls: Vec<_> = sim
             .pushable_walls()
             .iter()
@@ -91,6 +101,7 @@ impl Visibility {
                 .heroes()
                 .filter(|hero| visible(NetEntityId::Hero(hero.instance_id().into())))
                 .map(|hero| {
+                    let hidden_in_bush = viewer_team.is_some_and(|team| sim.hero_hidden_in_bush(team, hero));
                     let mut abilities = [AbilityFrame::default(); 4];
                     for ((_, state), output) in hero.abilities().zip(&mut abilities) {
                         *output = AbilityFrame {
@@ -113,9 +124,12 @@ impl Visibility {
                         player: hero.instance_id().into(),
                         pick: hero.definition().id.into(),
                         team: hero.team().into(),
-                        position: hero.position().to_array(),
-                        facing: hero.facing().to_array(),
+                        position: if hidden_in_bush { [0.0; 3] } else { hero.position().to_array() },
+                        facing: if hidden_in_bush { [0.0, 0.0, -1.0] } else { hero.facing().to_array() },
                         alive: hero.is_alive(),
+                        priority_parcel_ready: hero.priority_parcel_ready(),
+                        revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
+                        hidden_in_bush,
                         vitals: viewer_team
                             .filter(|&team| sim.can_scout_hero(team, hero))
                             .map(|_| HeroVitals {
@@ -134,7 +148,7 @@ impl Visibility {
                         speed_multiplier: hero.speed_multiplier(),
                         dashing: sim.is_express_dashing(hero.instance_id()),
                         abilities,
-                        cast,
+                        cast: if hidden_in_bush { None } else { cast },
                     }
                 })
                 .collect(),
@@ -223,19 +237,20 @@ impl Visibility {
                 .iter()
                 .filter(|event| match event.effect {
                     GameplayEvent::Attack { source, .. } | GameplayEvent::Impact { source, .. } => {
-                        visible(source)
+                        event_visible(source)
                     }
                     GameplayEvent::Death { source, victim, .. } => {
                         visible(source) && visible(victim)
                     }
                     GameplayEvent::Damage { source, target, .. } => {
-                        visible(source) && visible(target)
+                        visible(source) && event_visible(target)
                     }
                     GameplayEvent::CastRequest { player: caster, .. }
                     | GameplayEvent::CastEnded { player: caster, .. } => caster == player,
                     GameplayEvent::AbilityStarted { player: caster, .. }
-                    | GameplayEvent::AbilityReleased { player: caster, .. } => {
-                        visible(NetEntityId::Hero(caster))
+                    | GameplayEvent::AbilityReleased { player: caster, .. }
+                    | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
+                        event_visible(NetEntityId::Hero(caster))
                     }
                     GameplayEvent::Bridge { .. } => true,
                     GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(id)),
@@ -248,6 +263,14 @@ impl Visibility {
 
 pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
     match event {
+        SimEvent::PriorityParcel {
+            owner,
+            position,
+            transition: crosswinds_sim::DeliveryTransition::Ready,
+        } => Some(GameplayEvent::PriorityParcelReady {
+            player: owner.into(),
+            position: position.to_array(),
+        }),
         SimEvent::AttackStarted { source, position } => Some(GameplayEvent::Attack {
             source: source.into(),
             team: source.team().into(),
@@ -301,6 +324,111 @@ mod tests {
     use super::*;
     use crate::lobby::{Lobby, SEAT_COUNT};
     use crosswinds_protocol::{AbilitySlot, HeroPick, MatchEvent, MatchId};
+
+    #[test]
+    fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .unwrap();
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = round.sim.enemy.position + glam::Vec3::X * (bush.radius + 2.0);
+        let actual = round.sim.enemy.position.to_array();
+        round.events.push_back(MatchEvent {
+            tick: 1,
+            ordinal: 0,
+            effect: GameplayEvent::PriorityParcelReady {
+                player: PlayerId(5),
+                position: actual,
+            },
+        });
+        let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        let enemy = snapshot
+            .heroes
+            .iter()
+            .find(|hero| hero.player == PlayerId(5))
+            .unwrap();
+        assert!(enemy.hidden_in_bush);
+        assert_eq!(enemy.position, [0.0; 3]);
+        assert_eq!(enemy.vitals, None);
+        assert!(
+            snapshot.events.is_empty(),
+            "the ready event must not disclose the hidden position"
+        );
+        assert!(
+            snapshot
+                .heroes
+                .iter()
+                .any(|hero| hero.player == PlayerId(5)),
+            "the roster remains visible"
+        );
+        round
+            .sim
+            .enemy
+            .statuses
+            .push(crosswinds_sim::StatusEffect::Revealed {
+                to: round.sim.hero.team,
+                remaining: 1.0,
+            });
+        let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
+        let enemy = snapshot
+            .heroes
+            .iter()
+            .find(|hero| hero.player == PlayerId(5))
+            .unwrap();
+        assert!(!enemy.hidden_in_bush);
+        assert_eq!(enemy.position, actual);
+        assert!(enemy.vitals.is_some());
+        assert_eq!(snapshot.events.len(), 1);
+    }
+
+    #[test]
+    fn bush_visibility_transitions_are_instrumented_from_real_ticks() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Pip);
+        let bush = crosswinds_sim::concealment_bushes(game.terrain())
+            .next()
+            .unwrap();
+        game.enemy.position = bush.center + glam::Vec3::Y;
+        game.hero.position = game.enemy.position + glam::Vec3::X * (bush.radius + 2.0);
+        game.tick(crosswinds_sim::MATCH_TICK_SECONDS);
+        game.hero.position = game.enemy.position;
+        game.tick(crosswinds_sim::MATCH_TICK_SECONDS);
+        assert!(
+            game.events
+                .contains(&SimEvent::BushVisibility { hidden: false })
+        );
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        game.hero.position = game.enemy.position + glam::Vec3::X * (bush.radius + 2.0);
+        game.tick(crosswinds_sim::MATCH_TICK_SECONDS);
+        assert!(
+            game.events
+                .contains(&SimEvent::BushVisibility { hidden: true })
+        );
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+    }
 
     #[test]
     fn snapshots_publish_the_authoritative_movable_wall_position() {

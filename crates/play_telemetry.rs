@@ -19,6 +19,42 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::PriorityParcel { transition, .. } = event {
+        let state = match transition {
+            crosswinds_sim::DeliveryTransition::Ready => "ready",
+            crosswinds_sim::DeliveryTransition::Fired => "fired",
+            crosswinds_sim::DeliveryTransition::Hit => "hit",
+            crosswinds_sim::DeliveryTransition::Ricochet => "ricochet",
+            crosswinds_sim::DeliveryTransition::Reset => "reset",
+        };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.priority_parcel_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.priority_parcel", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.priority_parcel", state, "game.priority_parcel");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::BushVisibility { hidden } = event {
+        let state = if *hidden { "hidden" } else { "visible" };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.bush_visibility_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.bush_visibility", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.bush_visibility", state, "game.bush_visibility");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::MinionMovableMode { enabled } = event {
         let state = if *enabled { "enabled" } else { "disabled" };
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();

@@ -80,6 +80,7 @@ pub(crate) fn present_actors(
             }
         };
         let hide_avatar = avatar.0 != state.definition.id
+            || game.0.hero_hidden_in_bush(game.0.hero.team, state)
             || (close_to_hero && viewed.instance_id() == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden

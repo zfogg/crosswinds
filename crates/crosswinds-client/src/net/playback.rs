@@ -483,6 +483,8 @@ impl Playback {
                 if let Some(next) = after.heroes.iter().find(|hero| hero.player == frame.player)
                     && frame.alive
                     && next.alive
+                    && !frame.hidden_in_bush
+                    && !next.hidden_in_bush
                     && (Vec3::from_array(frame.position) - Vec3::from_array(next.position))
                         .length_squared()
                         < 9.0
@@ -697,6 +699,9 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         respawn_seconds: frame.respawn_seconds,
         attack_cooldown: frame.attack_cooldown,
         attack_pose: frame.attack_pose,
+        priority_parcel_ready: frame.priority_parcel_ready,
+        revealed_to_viewer: frame.revealed_to_viewer,
+        hidden_in_bush: frame.hidden_in_bush,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -745,6 +750,11 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
         _ => None,
     };
     match *event {
+        GameplayEvent::PriorityParcelReady { player, position } => Some(SimEvent::PriorityParcel {
+            owner: player.into(),
+            position: position.into(),
+            transition: crosswinds_sim::DeliveryTransition::Ready,
+        }),
         GameplayEvent::Attack {
             source,
             team,
@@ -1000,6 +1010,34 @@ pub(in crate::net) mod tests {
         assert!(playback.push(baseline, 0.0));
         playback.present(&mut replica, 0.0);
         assert_eq!(replica.pushable_walls().len(), index);
+    }
+
+    #[test]
+    fn concealed_replica_keeps_its_last_position_and_does_not_interpolate_on_reveal() {
+        use crosswinds_sim::Player;
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut snapshot = world(120);
+        let last_known = game.enemy.position;
+        snapshot.heroes[1].position = [0.0; 3];
+        snapshot.heroes[1].hidden_in_bush = true;
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(game.enemy.hidden_from_viewer);
+        assert_eq!(game.enemy.position, last_known);
+        snapshot.heroes[1].hidden_in_bush = false;
+        snapshot.heroes[1].position = [3.0, 1.0, 4.0];
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(!game.enemy.hidden_from_viewer);
+        assert_eq!(
+            game.enemy.position,
+            crosswinds_sim::presentation::Position::new(3.0, 1.0, 4.0)
+        );
+        assert_eq!(game.enemy.previous_position(), game.enemy.position);
     }
 
     #[test]
@@ -1324,6 +1362,9 @@ pub(in crate::net) mod tests {
             position: map.hero_spawn(team).to_array(),
             facing: [1.0, 0.0, 0.0],
             alive: true,
+            priority_parcel_ready: false,
+            revealed_to_viewer: false,
+            hidden_in_bush: false,
             vitals: Some(HeroVitals {
                 health: 480.0,
                 mana: 340.0,

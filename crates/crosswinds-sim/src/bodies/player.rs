@@ -66,6 +66,7 @@ pub enum StatusEffect {
     Slowed { multiplier: f32, remaining: f32 },
     Haste { multiplier: f32, remaining: f32 },
     Shield { amount: f32, remaining: f32 },
+    Revealed { to: Team, remaining: f32 },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -139,6 +140,9 @@ pub struct HeroState {
     pub(crate) replica_cast: Option<CastView>,
     pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
+    pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
+    /// Set only on a client replica when the server conceals this hero.
+    pub hidden_from_viewer: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -390,6 +394,10 @@ impl HeroDefinition {
 }
 
 impl HeroState {
+    pub fn priority_parcel_ready(&self) -> bool {
+        self.definition.id == HeroId::Pip && self.delivery_streak.ready()
+    }
+
     pub(crate) fn at_spawn(
         instance: HeroInstanceId,
         id: HeroId,
@@ -424,6 +432,8 @@ impl HeroState {
             replica_cast: None,
             replica_attack_pose: None,
             cover_ride: None,
+            delivery_streak: Default::default(),
+            hidden_from_viewer: false,
         }
     }
 }
@@ -474,6 +484,9 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
+        if previous > 0.0 && self.health <= 0.0 {
+            self.delivery_streak.reset();
+        }
         previous - self.health
     }
 }
@@ -564,7 +577,8 @@ impl HeroState {
         self.statuses.retain_mut(|status| match status {
             StatusEffect::Slowed { remaining, .. }
             | StatusEffect::Haste { remaining, .. }
-            | StatusEffect::Shield { remaining, .. } => {
+            | StatusEffect::Shield { remaining, .. }
+            | StatusEffect::Revealed { remaining, .. } => {
                 *remaining -= dt;
                 *remaining > 0.0
             }

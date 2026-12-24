@@ -6,7 +6,7 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 27;
+const CUE_COUNT: usize = 28;
 const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
@@ -78,6 +78,9 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/ione-storm.ogg")),
         cue(include_bytes!("../../../assets/audio/pip-dash.ogg")),
         cue(include_bytes!("../../../assets/audio/pip-parcel.ogg")),
+        cue(include_bytes!(
+            "../../../assets/audio/pip-priority-ready.ogg"
+        )),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -132,6 +135,17 @@ pub(crate) fn play(
     let position = Vec3::from_array(game.0.hero.position.to_array());
     for event in &game.0.events {
         let (index, gain) = match event {
+            SimEvent::PriorityParcel {
+                owner,
+                position: origin,
+                transition: crosswinds_sim::DeliveryTransition::Ready,
+            } => (
+                27,
+                0.55 * ability_distance_gain(
+                    *owner == game.0.hero.instance,
+                    origin.distance(game.0.hero.position),
+                ),
+            ),
             SimEvent::AttackStarted {
                 source,
                 position: origin,

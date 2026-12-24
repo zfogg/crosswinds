@@ -24,6 +24,9 @@ pub struct HeroView {
     pub respawn_seconds: f32,
     pub attack_cooldown: f32,
     pub attack_pose: f32,
+    pub priority_parcel_ready: bool,
+    pub revealed_to_viewer: bool,
+    pub hidden_in_bush: bool,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
 }
@@ -76,9 +79,16 @@ impl MatchState {
             {
                 *hero = HeroState::at_spawn(frame.id, frame.kit, frame.team, &self.map);
             }
-            hero.previous_position = hero.position;
-            hero.position = frame.position;
-            hero.facing = frame.facing;
+            if !frame.hidden_in_bush {
+                hero.previous_position = if hero.hidden_from_viewer {
+                    frame.position
+                } else {
+                    hero.position
+                };
+                hero.position = frame.position;
+                hero.facing = frame.facing;
+            }
+            hero.hidden_from_viewer = frame.hidden_in_bush;
             hero.health = frame.health;
             hero.mana = frame.mana;
             hero.level = frame.level;
@@ -86,12 +96,20 @@ impl MatchState {
             hero.skill_points = frame.skill_points;
             hero.respawn_at = (frame.health <= 0.0).then_some(self.time + frame.respawn_seconds);
             hero.attack_cooldown = frame.attack_cooldown;
+            hero.delivery_streak
+                .set_replica_ready(frame.priority_parcel_ready);
             hero.replica_attack_pose = Some(frame.attack_pose);
             for (state, view) in hero.ability_states.iter_mut().zip(frame.abilities) {
                 *state = view;
             }
             hero.replica_cast = frame.cast;
             hero.statuses.clear();
+            if frame.revealed_to_viewer {
+                hero.statuses.push(StatusEffect::Revealed {
+                    to: frame.team.opponent(),
+                    remaining: 1.0,
+                });
+            }
             if frame.shield > 0.0 {
                 hero.statuses.push(StatusEffect::Shield {
                     amount: frame.shield,

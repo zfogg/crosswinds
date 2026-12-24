@@ -15,6 +15,11 @@ mod campaign;
 mod casting;
 pub use casting::CastView;
 mod commands;
+mod delivery_ricochet;
+mod delivery_streak;
+pub use delivery_streak::DeliveryTransition;
+mod foliage;
+pub use foliage::{CORE_GROVE, ConcealmentBush, HEADLAND_GROVES, concealment_bushes};
 mod folding_screen;
 pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
 mod grand_opening;
@@ -56,7 +61,7 @@ pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use physics::locomotion::{
     ExpressDashTransition, TerrainImpulseSource, TerrainImpulseTransition,
 };
-use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
+use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, DeliveryShot, unit_hit_fraction};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
     Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
@@ -169,6 +174,14 @@ pub enum SimEvent {
     MinionMovableMode {
         enabled: bool,
     },
+    BushVisibility {
+        hidden: bool,
+    },
+    PriorityParcel {
+        owner: HeroInstanceId,
+        position: Vec3,
+        transition: DeliveryTransition,
+    },
     FoldingScreen(ScreenTransition),
     DeliveryZone(DeliveryZoneTransition),
     WindRibbon(WindRibbonTransition),
@@ -228,6 +241,7 @@ pub struct MatchState {
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     delivery_zones: Vec<DeliveryZone>,
+    bush_visibility: [Option<bool>; CAMPAIGN_TEAM_SIZE * 2],
     wind_ribbons: Vec<WindRibbon>,
     express_dashes: Vec<physics::locomotion::ExpressDash>,
     terrain_impulses: Vec<physics::locomotion::TerrainImpulse>,
@@ -297,6 +311,7 @@ impl MatchState {
             replica_arena: None,
             zones: Vec::new(),
             delivery_zones: Vec::new(),
+            bush_visibility: [None; CAMPAIGN_TEAM_SIZE * 2],
             wind_ribbons: Vec::new(),
             express_dashes: Vec::new(),
             terrain_impulses: Vec::new(),
@@ -664,6 +679,7 @@ impl MatchState {
             *id = self.next_effect_id;
             self.next_effect_id += 1;
         }
+        self.record_bush_visibility();
         let barge_score = self
             .barge
             .as_mut()
@@ -783,13 +799,44 @@ impl MatchState {
 
     pub fn can_scout_hero(&self, team: Team, subject: &(impl Player + ?Sized)) -> bool {
         const SCOUT_RANGE: f32 = 24.0;
-        subject.is_friend_of(team)
-            || self.heroes().any(|ally| {
-                ally.is_friend_of(team)
-                    && ally.is_alive()
-                    && ally.position().distance_squared(subject.position())
-                        <= SCOUT_RANGE * SCOUT_RANGE
-            })
+        if subject.is_friend_of(team)
+            || subject.statuses().iter().any(|status| matches!(status, StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))
+        {
+            return true;
+        }
+        let bush = concealment_bushes(&self.map).find(|bush| bush.contains(subject.position()));
+        self.heroes().any(|ally| {
+            ally.is_friend_of(team)
+                && ally.is_alive()
+                && ally.position().distance_squared(subject.position()) <= SCOUT_RANGE * SCOUT_RANGE
+                && bush.is_none_or(|bush| bush.contains(ally.position()))
+        })
+    }
+
+    /// A concealed enemy is hidden unless a teammate shares the bush or a reveal applies.
+    pub fn hero_hidden_in_bush(&self, team: Team, hero: &HeroState) -> bool {
+        hero.hidden_from_viewer
+            || (!hero.is_friend_of(team)
+                && concealment_bushes(&self.map).any(|bush| bush.contains(hero.position))
+                && !self.can_scout_hero(team, hero))
+    }
+
+    fn record_bush_visibility(&mut self) {
+        let mut observed = [None; CAMPAIGN_TEAM_SIZE * 2];
+        for hero in self.heroes() {
+            if let Some(slot) = observed.get_mut(usize::from(hero.instance.0)) {
+                *slot =
+                    Some(hero.is_alive() && self.hero_hidden_in_bush(hero.team.opponent(), hero));
+            }
+        }
+        for (previous, current) in self.bush_visibility.iter_mut().zip(observed) {
+            if let Some(hidden) = current {
+                if previous.is_some_and(|old| old != hidden) {
+                    self.events.push(SimEvent::BushVisibility { hidden });
+                }
+                *previous = Some(hidden);
+            }
+        }
     }
 
     /// A screen is visible only while at least one living teammate has nearby sight.
@@ -872,13 +919,34 @@ impl MatchState {
         let killer = attacker.combatant();
         let range = attacker.definition.attack_range;
         let damage = attacker.definition.attack_damage;
+        let is_pip = attacker.definition.id == HeroId::Pip;
         let bolt =
             (attacker.definition.id != HeroId::Brann).then(|| Bolt::basic(attacker, direction));
         self.events.push(SimEvent::AttackReleased {
             source: killer,
             position: origin,
         });
-        if let Some(bolt) = bolt {
+        if let Some(mut bolt) = bolt {
+            if is_pip {
+                let priority = self
+                    .hero_instance_mut(id)
+                    .expect("active hero")
+                    .delivery_streak
+                    .take_priority();
+                bolt.delivery = Some(if priority {
+                    DeliveryShot::Priority
+                } else {
+                    DeliveryShot::Basic
+                });
+                if priority {
+                    bolt.damage *= 1.5;
+                    self.events.push(SimEvent::PriorityParcel {
+                        owner: id,
+                        position: origin,
+                        transition: DeliveryTransition::Fired,
+                    });
+                }
+            }
             self.bolts.push(bolt);
             return;
         }
@@ -1467,6 +1535,7 @@ impl MatchState {
             .chain(&mut self.other_heroes)
             .collect::<Vec<_>>();
         let mut impulses = Vec::new();
+        let mut delivery_outcomes = Vec::new();
         self.bolts.retain_mut(|bolt| {
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
@@ -1555,6 +1624,51 @@ impl MatchState {
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
+                if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
+                    delivery_outcomes.push((id, false));
+                }
+                if bolt.delivery == Some(DeliveryShot::Priority)
+                    && let Some((index, normal)) = hit_wall
+                    && let Combatant::Hero { id: owner, .. } = bolt.source
+                    && self.pushable_walls[index].folding_screen().is_some_and(|screen| screen.owner == owner.0)
+                {
+                    if let Some((exit, through)) = delivery_ricochet::screen_exit(bolt.position.lerp(end, contact), normal, self.pushable_walls[index].bounds()) {
+                    let aim = heroes.iter().find(|hero| hero.instance == owner).map_or(bolt.direction, |hero| hero.aim_direction);
+                    let candidates = heroes.iter().filter(|hero| hero.team != bolt.team && hero.is_alive())
+                        .map(|hero| delivery_ricochet::Candidate { key: u32::from(hero.instance.0), hero: true, position: hero.position })
+                        .chain(self.waves.units.iter().filter(|unit| unit.team != bolt.team && unit.is_alive())
+                            .map(|unit| delivery_ricochet::Candidate { key: unit.id(), hero: false, position: unit.hurtbox().position }));
+                    let chosen = delivery_ricochet::target(
+                        exit,
+                        Vec3::from_array(self.pushable_walls[index].bounds().center),
+                        through,
+                        aim,
+                        candidates,
+                        |candidate| {
+                            let target = candidate.hero.then(|| heroes.iter().find(|hero| u32::from(hero.instance.0) == candidate.key)).flatten();
+                            if target.is_some_and(|hero| hero.statuses.iter().any(|status| matches!(status, StatusEffect::Revealed { to, remaining } if *to == bolt.team && *remaining > 0.0))) { return true; }
+                            let bush = target.and_then(|_| concealment_bushes(map).find(|bush| bush.contains(candidate.position)));
+                            heroes.iter().any(|ally| ally.team == bolt.team && ally.is_alive() && ally.position.distance_squared(candidate.position) <= 24.0 * 24.0 && bush.is_none_or(|bush| bush.contains(ally.position)))
+                        },
+                        |from, to| map.sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut_active).is_none()
+                            && self.pushable_walls.iter().enumerate().all(|(other, wall)| other == index || wall.sphere_cast(from, to, BOLT_RADIUS).is_none()),
+                    );
+                    if let Some(target) = chosen && let Some(direction) = (target.position - exit).try_normalize() {
+                        bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Hit, false);
+                        bolt.previous = exit;
+                        bolt.position = exit;
+                        bolt.direction = direction;
+                        bolt.remaining = exit.distance(target.position) + 0.5;
+                        bolt.damage *= 0.65;
+                        bolt.delivery = Some(DeliveryShot::Ricochet);
+                        self.events.push(SimEvent::PriorityParcel { owner, position: exit, transition: DeliveryTransition::Ricochet });
+                        return true;
+                    }
+                    }
+                    // A charged parcel that finds no visible target is spent on the screen.
+                    bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true);
+                    return false;
+                }
                 let parcel = matches!(bolt.effect, BoltEffect::Parcel(_));
                 if let Some((index, normal)) = hit_wall {
                     let wall = &self.pushable_walls[index];
@@ -1572,6 +1686,9 @@ impl MatchState {
                 return false;
             }
             let Some((contact, target)) = target else { break; };
+            if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
+                delivery_outcomes.push((id, matches!(target, BasicTarget::Hero(_))));
+            }
             let tick_fraction = contact * fraction;
             let mut continues = false;
                 match target {
@@ -1580,6 +1697,13 @@ impl MatchState {
                         let friendly_parcel = matches!(bolt.effect, BoltEffect::Parcel(_)) && opponent.team == bolt.team;
                         if !friendly_parcel {
                             opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        }
+                        if matches!(bolt.delivery, Some(DeliveryShot::Priority | DeliveryShot::Ricochet)) {
+                            let remaining = (2.0 - (1.0 - tick_fraction) * dt).max(0.0);
+                            opponent.statuses.push(StatusEffect::Revealed { to: bolt.team, remaining });
+                            if let Combatant::Hero { id, .. } = bolt.source {
+                                self.events.push(SimEvent::PriorityParcel { owner: id, position: opponent.position, transition: DeliveryTransition::Hit });
+                            }
                         }
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_heroes, .. } => {
@@ -1659,6 +1783,9 @@ impl MatchState {
                 *remaining -= flight_dt;
             }
             if bolt.remaining <= 0.0 || bolt.flight_remaining.is_some_and(|remaining| remaining <= 0.0) {
+                if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
+                    delivery_outcomes.push((id, false));
+                }
                 if !matches!(&bolt.effect, BoltEffect::Pierce { hit_heroes, hit_minions } if !hit_heroes.is_empty() || !hit_minions.is_empty()) {
                     bolt.resolve(&mut self.events, end, 1.0, fraction, AttackOutcome::Missed, true);
                 }
@@ -1674,6 +1801,28 @@ impl MatchState {
             true
         });
         drop(heroes);
+        for (id, hit_hero) in delivery_outcomes {
+            let Some(hero) = self.hero_instance_mut(id).filter(|hero| hero.is_alive()) else {
+                continue;
+            };
+            let transition = if hit_hero {
+                hero.delivery_streak
+                    .hit_enemy_hero()
+                    .then_some(DeliveryTransition::Ready)
+            } else {
+                hero.delivery_streak
+                    .reset()
+                    .then_some(DeliveryTransition::Reset)
+            };
+            let position = hero.position;
+            if let Some(transition) = transition {
+                self.events.push(SimEvent::PriorityParcel {
+                    owner: id,
+                    position,
+                    transition,
+                });
+            }
+        }
         for (wall, direction, team, response) in impulses {
             self.request_movable_response(wall, -direction, Some(team), response);
         }

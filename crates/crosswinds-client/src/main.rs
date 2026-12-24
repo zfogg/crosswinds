@@ -81,6 +81,7 @@ pub(crate) use ui::team_hud;
 pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
 mod delivery_banner_visual;
+mod priority_stamp_visual;
 mod water;
 mod wind_ribbon_visual;
 mod zone_visual;
@@ -271,6 +272,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_plugins((
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
+        priority_stamp_visual::PriorityStampVisual,
     ))
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(

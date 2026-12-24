@@ -592,11 +592,11 @@ fn refresh(
         ),
         _ => {}
     }
-    for hero in game
-        .0
-        .heroes()
-        .filter(|hero| hero.instance != game.0.hero.instance && hero.health > 0.0)
-    {
+    for hero in game.0.heroes().filter(|hero| {
+        hero.instance != game.0.hero.instance
+            && hero.health > 0.0
+            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+    }) {
         let marker = projection.hero(hero.position, 4.0, view.zoom);
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
         canvas.dot(marker, 3.0, team_ink(hero.team));

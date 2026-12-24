@@ -65,6 +65,9 @@ pub struct HeroFrame {
     pub position: [f32; 3],
     pub facing: [f32; 3],
     pub alive: bool,
+    pub priority_parcel_ready: bool,
+    pub revealed_to_viewer: bool,
+    pub hidden_in_bush: bool,
     pub vitals: Option<HeroVitals>,
     pub stats: crosswinds_sim::HeroStats,
     pub level: u32,
@@ -159,6 +162,10 @@ pub struct MatchEvent {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum GameplayEvent {
+    PriorityParcelReady {
+        player: PlayerId,
+        position: [f32; 3],
+    },
     Attack {
         source: NetEntityId,
         team: Team,

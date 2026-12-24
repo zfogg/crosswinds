@@ -55,12 +55,16 @@ struct FireballPool(Vec<Entity>);
 #[derive(Default, Resource)]
 struct ParcelPool(Vec<Entity>);
 
+#[derive(Default, Resource)]
+struct PriorityParcelPool(Vec<Entity>);
+
 pub(crate) struct Fireballs;
 
 impl Plugin for Fireballs {
     fn build(&self, app: &mut App) {
         app.init_resource::<FireballPool>()
             .init_resource::<ParcelPool>()
+            .init_resource::<PriorityParcelPool>()
             .init_resource::<Impacts>()
             .add_systems(Startup, load_fireballs)
             .add_systems(OnEnter(LiveMatch), reset_impacts)
@@ -242,7 +246,12 @@ fn present_fireballs(
     }
 }
 
-fn spawn_parcel(commands: &mut Commands, assets: &FireballAssets, transform: Transform) -> Entity {
+fn spawn_parcel(
+    commands: &mut Commands,
+    assets: &FireballAssets,
+    transform: Transform,
+    priority: bool,
+) -> Entity {
     commands
         .spawn((
             ParcelRoot,
@@ -251,6 +260,18 @@ fn spawn_parcel(commands: &mut Commands, assets: &FireballAssets, transform: Tra
             Visibility::Inherited,
         ))
         .with_children(|root| {
+            if priority {
+                root.spawn((
+                    PointLight {
+                        color: Color::srgb(1.0, 0.75, 0.28),
+                        intensity: 160.0,
+                        range: 2.5,
+                        shadow_maps_enabled: false,
+                        ..default()
+                    },
+                    Transform::default(),
+                ));
+            }
             root.spawn((ParcelBody, Transform::default(), Visibility::Inherited))
                 .with_children(|body| {
                     body.spawn((
@@ -280,55 +301,66 @@ fn present_parcels(
     assets: Res<FireballAssets>,
     impacts: Res<Impacts>,
     mut pool: ResMut<ParcelPool>,
+    mut priority_pool: ResMut<PriorityParcelPool>,
     mut roots: Query<(&mut Transform, &mut Visibility), With<ParcelRoot>>,
 ) {
     let now = presentation_time(game.0.time, &fixed);
-    let active = game
-        .0
-        .projectile_frames()
-        .filter(|flight| flight.kind == ProjectileKind::Parcel)
-        .map(|flight| {
-            (
-                Vec3::from_array(flight.previous)
-                    .lerp(Vec3::from_array(flight.position), fixed.overstep_fraction()),
-                Vec3::from_array(flight.direction),
-            )
-        });
-    let final_steps = impacts.0.iter().filter_map(|impact| {
-        if impact.hit.kind != ProjectileKind::Parcel
-            || !impact.hit.stopped
-            || now >= impact.time
-            || impact.time <= impact.start
-        {
-            return None;
-        }
-        let t = ((now - impact.start) / (impact.time - impact.start)).clamp(0.0, 1.0);
-        Some((
-            impact.hit.from.lerp(impact.hit.center, t),
-            impact.hit.direction,
-        ))
-    });
-    let mut count = 0;
-    for (index, (position, direction)) in active.chain(final_steps).enumerate() {
-        count = index + 1;
-        let up = if direction.y.abs() < 0.95 {
-            Vec3::Y
-        } else {
-            Vec3::Z
-        };
-        let pose = Transform::from_translation(position).looking_to(direction, up);
-        if let Some(entity) = pool.0.get(index) {
-            if let Ok((mut transform, mut visibility)) = roots.get_mut(*entity) {
-                *transform = pose;
-                visibility.set_if_neq(Visibility::Inherited);
+    for (kind, pool) in [
+        (ProjectileKind::Parcel, &mut pool.0),
+        (ProjectileKind::PriorityParcel, &mut priority_pool.0),
+    ] {
+        let active = game
+            .0
+            .projectile_frames()
+            .filter(|flight| flight.kind == kind)
+            .map(|flight| {
+                (
+                    Vec3::from_array(flight.previous)
+                        .lerp(Vec3::from_array(flight.position), fixed.overstep_fraction()),
+                    Vec3::from_array(flight.direction),
+                )
+            });
+        let final_steps = impacts.0.iter().filter_map(|impact| {
+            if impact.hit.kind != kind
+                || !impact.hit.stopped
+                || now >= impact.time
+                || impact.time <= impact.start
+            {
+                return None;
             }
-        } else {
-            pool.0.push(spawn_parcel(&mut commands, &assets, pose));
+            let t = ((now - impact.start) / (impact.time - impact.start)).clamp(0.0, 1.0);
+            Some((
+                impact.hit.from.lerp(impact.hit.center, t),
+                impact.hit.direction,
+            ))
+        });
+        let mut count = 0;
+        for (index, (position, direction)) in active.chain(final_steps).enumerate() {
+            count = index + 1;
+            let up = if direction.y.abs() < 0.95 {
+                Vec3::Y
+            } else {
+                Vec3::Z
+            };
+            let pose = Transform::from_translation(position).looking_to(direction, up);
+            if let Some(entity) = pool.get(index) {
+                if let Ok((mut transform, mut visibility)) = roots.get_mut(*entity) {
+                    *transform = pose;
+                    visibility.set_if_neq(Visibility::Inherited);
+                }
+            } else {
+                pool.push(spawn_parcel(
+                    &mut commands,
+                    &assets,
+                    pose,
+                    kind == ProjectileKind::PriorityParcel,
+                ));
+            }
         }
-    }
-    for &entity in &pool.0[count..] {
-        if let Ok((_, mut visibility)) = roots.get_mut(entity) {
-            visibility.set_if_neq(Visibility::Hidden);
+        for &entity in &pool[count..] {
+            if let Ok((_, mut visibility)) = roots.get_mut(entity) {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
         }
     }
 }
@@ -456,7 +488,10 @@ fn present_impacts(
                 mantle,
             ),
         };
-        let material = if impact.hit.kind == ProjectileKind::Parcel {
+        let material = if matches!(
+            impact.hit.kind,
+            ProjectileKind::Parcel | ProjectileKind::PriorityParcel
+        ) {
             &assets.parcel_flash
         } else {
             material

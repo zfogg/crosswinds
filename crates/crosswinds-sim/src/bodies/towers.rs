@@ -169,6 +169,7 @@ impl Tower {
                 flight_remaining: None,
                 damage: DAMAGE,
                 effect: Default::default(),
+                delivery: None,
             });
         }
         if self.cooldown > 0.0 {

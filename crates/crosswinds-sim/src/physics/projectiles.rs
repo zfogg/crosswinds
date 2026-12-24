@@ -57,6 +57,14 @@ pub(crate) struct Bolt {
     pub damage: f32,
     pub ability: Option<AbilityId>,
     pub effect: BoltEffect,
+    pub delivery: Option<DeliveryShot>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeliveryShot {
+    Basic,
+    Priority,
+    Ricochet,
 }
 
 #[derive(Default, Debug)]
@@ -85,6 +93,7 @@ impl BoltEffect {
 pub enum ProjectileKind {
     Fireball,
     Parcel,
+    PriorityParcel,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,7 +121,12 @@ pub struct ProjectileImpact {
 
 impl Bolt {
     pub(crate) fn kind(&self) -> ProjectileKind {
-        if matches!(self.effect, BoltEffect::Parcel(_)) {
+        if matches!(
+            self.delivery,
+            Some(DeliveryShot::Priority | DeliveryShot::Ricochet)
+        ) {
+            ProjectileKind::PriorityParcel
+        } else if self.delivery.is_some() || matches!(self.effect, BoltEffect::Parcel(_)) {
             ProjectileKind::Parcel
         } else {
             ProjectileKind::Fireball
@@ -163,6 +177,7 @@ impl Bolt {
             damage: hero.definition().attack_damage,
             ability: None,
             effect: BoltEffect::Stop,
+            delivery: None,
         }
     }
 
