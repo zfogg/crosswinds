@@ -214,6 +214,7 @@ fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
         AbilityId::SableVolley => return format!("{} m fan", hero.attack_range),
         AbilityId::IoneArcingOrb => "16.5 m lob",
         AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
+        AbilityId::PipFoldaway => "12 m placement",
     }
     .into()
 }

@@ -12,6 +12,214 @@ use crate::{
 pub(crate) struct QueuedCast {
     pub index: usize,
     pub rank: AbilityRank,
+    recall_screen: Option<u32>,
+}
+
+#[cfg(test)]
+mod folding_screen_tests {
+    use super::*;
+    use crate::{HeroId, MatchCommand, ScreenPhase};
+
+    fn game() -> MatchState {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let ability = &mut game.hero.definition.abilities[0];
+        ability.id = AbilityId::PipFoldaway;
+        ability.mana = 40.0;
+        ability.windup = 0.5;
+        ability.recovery = 0.2;
+        ability.ranks[0].cooldown = 8.0;
+        game.hero.ability_states[0].rank = 1;
+        game
+    }
+
+    fn aim(game: &mut MatchState, point: [f32; 3]) {
+        assert!(game.apply_command(MatchCommand::AimAt { point }));
+    }
+
+    #[test]
+    fn foldaway_tracks_aim_then_recalls_after_a_separate_windup() {
+        let mut game = game();
+        let hero = game.hero.instance;
+        let mana = game.hero.mana;
+        aim(&mut game, [0.0, 0.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.advance_cast_for(hero, 0.49);
+        assert!(game.dynamic_pushables().all(|wall| wall.screen.is_none()));
+        aim(&mut game, [3.0, 0.0, 6.0]);
+        game.time = 0.51;
+        game.advance_cast_for(hero, 0.02);
+        assert_eq!(game.hero.mana, mana - 40.0);
+        let screen = game
+            .dynamic_pushables()
+            .find(|wall| wall.screen.is_some())
+            .unwrap();
+        assert!((screen.bounds.center[0] - 3.0).abs() < 0.01);
+        game.advance_folding_screens(0.4);
+        game.time = 1.0;
+        game.advance_cast_for(hero, 0.0);
+        aim(&mut game, [3.0, 1.0, 6.0]);
+        game.hero.mana = 0.0;
+        assert!(
+            game.preview_placement(AbilityId::PipFoldaway, Vec3::new(3.0, 1.0, 6.0))
+                .unwrap()
+                .ready
+        );
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.advance_cast_for(hero, 0.19);
+        assert_eq!(
+            game.dynamic_pushables()
+                .find_map(|wall| wall.screen)
+                .unwrap()
+                .phase,
+            ScreenPhase::Open
+        );
+        game.time = 1.21;
+        game.advance_cast_for(hero, 0.02);
+        assert_eq!(
+            game.dynamic_pushables()
+                .find_map(|wall| wall.screen)
+                .unwrap()
+                .phase,
+            ScreenPhase::Folding
+        );
+        assert_eq!(game.hero.mana, 0.0);
+        assert!((game.hero.ability_states[0].cooldown - 5.6).abs() < 0.001);
+    }
+
+    #[test]
+    fn invalid_release_does_not_spend_mana_or_start_cooldown() {
+        let mut game = game();
+        let hero = game.hero.instance;
+        let mana = game.hero.mana;
+        aim(&mut game, [0.0, 0.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.enemy.position = Vec3::new(0.0, 1.0, 6.0);
+        game.time = 0.5;
+        game.advance_cast_for(hero, 0.5);
+        assert_eq!(game.hero.mana, mana);
+        assert_eq!(game.hero.ability_states[0].cooldown, 0.0);
+        assert!(game.dynamic_pushables().all(|wall| wall.screen.is_none()));
+    }
+
+    #[test]
+    fn recall_fails_if_the_aim_moves_away_during_the_windup() {
+        let mut game = game();
+        let hero = game.hero.instance;
+        aim(&mut game, [0.0, 0.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.time = 0.5;
+        game.advance_cast_for(hero, 0.5);
+        game.advance_folding_screens(0.4);
+        game.time = 1.0;
+        game.advance_cast_for(hero, 0.0);
+        aim(&mut game, [0.0, 1.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        aim(&mut game, [8.0, 1.0, 6.0]);
+        game.time = 1.21;
+        game.advance_cast_for(hero, 0.21);
+        assert_eq!(
+            game.dynamic_pushables()
+                .find_map(|wall| wall.screen)
+                .unwrap()
+                .phase,
+            ScreenPhase::Open
+        );
+        assert_eq!(game.hero.ability_states[0].cooldown, 8.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            SimEvent::CastEnded {
+                ability: AbilityId::PipFoldaway,
+                released: false,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn recall_is_cancelled_when_an_enemy_pushes_during_the_windup() {
+        let mut game = game();
+        let hero = game.hero.instance;
+        aim(&mut game, [0.0, 0.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.time = 0.5;
+        game.advance_cast_for(hero, 0.5);
+        game.advance_folding_screens(0.4);
+        game.time = 1.0;
+        game.advance_cast_for(hero, 0.0);
+        aim(&mut game, [0.0, 1.0, 6.0]);
+        assert!(game.cast(AbilityId::PipFoldaway));
+        game.enemy.position = Vec3::new(0.0, 1.0, 7.0);
+        assert!(game.apply_hero_command(
+            game.enemy.instance,
+            MatchCommand::Move {
+                direction: [0.0, 0.0, -1.0]
+            },
+            0.5,
+            false
+        ));
+        game.time = 1.21;
+        game.advance_cast_for(hero, 0.21);
+        assert_eq!(
+            game.dynamic_pushables()
+                .find_map(|wall| wall.screen)
+                .unwrap()
+                .phase,
+            ScreenPhase::Open
+        );
+        assert_eq!(game.hero.ability_states[0].cooldown, 8.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            SimEvent::FoldingScreen(crate::ScreenTransition::RecallContested)
+        )));
+    }
+
+    #[test]
+    fn server_tick_path_releases_foldaway_at_the_latest_aim() {
+        let mut game = game();
+        game.campaign_bots.clear();
+        let hero = game.hero.instance;
+        let commands = [
+            (
+                hero,
+                MatchCommand::AimAt {
+                    point: [0.0, 0.0, 6.0],
+                },
+            ),
+            (
+                hero,
+                MatchCommand::Cast {
+                    ability: AbilityId::PipFoldaway,
+                },
+            ),
+        ];
+        assert!(
+            game.step_campaign(commands)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        for tick in 0..29 {
+            if tick == 10 {
+                game.step_campaign([(
+                    hero,
+                    MatchCommand::AimAt {
+                        point: [3.0, 0.0, 6.0],
+                    },
+                )]);
+            } else {
+                game.step_campaign([]);
+            }
+        }
+        assert!(game.dynamic_pushables().all(|wall| wall.screen.is_none()));
+        for _ in 0..3 {
+            game.step_campaign([]);
+        }
+        let screen = game
+            .dynamic_pushables()
+            .find(|wall| wall.screen.is_some())
+            .unwrap();
+        assert!((screen.bounds.center[0] - 3.0).abs() < 0.01);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -81,19 +289,23 @@ impl MatchState {
             .rank
             .checked_sub(1)
             .and_then(|index| definition.ranks.get(index));
+        let recall =
+            ability == AbilityId::PipFoldaway && self.aimed_folding_screen(id, aim).is_some();
         let (center, reachable) = self.placement_contact(hero.position, ability, aim)?;
         let power = rank.map_or(1.0, |rank| rank.power);
         let radius = Self::placement_radius(ability, power);
         Some(PlacementPreview {
             center,
             radius,
-            ready: reachable
+            ready: (recall
+                || reachable
+                    && (ability != AbilityId::PipFoldaway
+                        || self.can_deploy_folding_screen(id, center)))
                 && rank.is_some()
                 && hero.is_alive()
                 && hero.ability_action.is_none()
                 && hero.pending_attack.is_none()
-                && hero.mana >= definition.mana
-                && state.cooldown <= 0.0,
+                && (recall || (hero.mana >= definition.mana && state.cooldown <= 0.0)),
         })
     }
 
@@ -180,6 +392,12 @@ impl MatchState {
         let hero = self.hero_instance(id).expect("active caster");
         let definition = &hero.definition.abilities[index];
         let state = &hero.ability_states[index];
+        let aim = hero
+            .aim_position
+            .unwrap_or(hero.position + hero.aim_direction * 12.0);
+        let recall_screen = (ability == AbilityId::PipFoldaway)
+            .then(|| self.aimed_folding_screen(id, aim))
+            .flatten();
         let Some(&rank) = state
             .rank
             .checked_sub(1)
@@ -188,14 +406,14 @@ impl MatchState {
             self.events.push(SimEvent::AbilityLocked(ability));
             return false;
         };
-        if state.cooldown > 0.0 {
+        if state.cooldown > 0.0 && recall_screen.is_none() {
             self.events.push(SimEvent::AbilityRejected {
                 ability,
                 reason: AbilityRejection::Cooldown,
             });
             return false;
         }
-        if hero.mana < definition.mana {
+        if hero.mana < definition.mana && recall_screen.is_none() {
             self.events.push(SimEvent::NotEnoughMana);
             self.events.push(SimEvent::AbilityRejected {
                 ability,
@@ -203,10 +421,7 @@ impl MatchState {
             });
             return false;
         }
-        let ground = if ability.uses_ground_target() {
-            let aim = hero
-                .aim_position
-                .unwrap_or(hero.position + hero.aim_direction * 12.0);
+        let ground = if ability.uses_ground_target() && recall_screen.is_none() {
             let Some((point, true)) = self.placement_contact(hero.position, ability, aim) else {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 return false;
@@ -214,22 +429,32 @@ impl MatchState {
             Some(PlacementPreview {
                 center: point,
                 radius: Self::placement_radius(ability, rank.power),
-                ready: true,
+                ready: ability != AbilityId::PipFoldaway
+                    || self.can_deploy_folding_screen(id, point),
             })
         } else {
             None
         };
         let direction = hero.aim_direction;
-        let release_at = self.time + definition.windup;
+        let windup = if recall_screen.is_some() {
+            0.2
+        } else {
+            definition.windup
+        };
+        let release_at = self.time + windup;
         let action = AbilityAction {
             id: ability,
             direction,
             point: hero.aim_position,
             ground,
-            clock: crate::commands::WindupClock::new(definition.windup),
+            clock: crate::commands::WindupClock::new(windup),
             started_at: self.time,
             ready_at: release_at + definition.recovery,
-            queued: Some(QueuedCast { index, rank }),
+            queued: Some(QueuedCast {
+                index,
+                rank,
+                recall_screen,
+            }),
         };
         self.hero_instance_mut(id)
             .expect("active caster")
@@ -266,7 +491,9 @@ impl MatchState {
             let target = action.point.unwrap_or(position + action.direction * 12.0);
             if let Some((center, clear)) = self.placement_contact(position, ability, target) {
                 placement.center = center;
-                placement.ready = clear;
+                placement.ready = clear
+                    && (ability != AbilityId::PipFoldaway
+                        || self.can_deploy_folding_screen(id, center));
             } else {
                 placement.ready = false;
             }
@@ -278,6 +505,36 @@ impl MatchState {
             return;
         }
         if let Some(cast) = action.queued.take() {
+            if let Some(screen) = cast.recall_screen {
+                let aim = action.point.unwrap_or(position + action.direction * 12.0);
+                let success = self.aimed_folding_screen(id, aim) == Some(screen)
+                    && self.recall_folding_screen(id) == crate::ScreenRecall::Folded;
+                if success {
+                    let now = self.time;
+                    let hero = self.hero_instance_mut(id).expect("active caster");
+                    hero.ability_states[cast.index].cooldown *= 0.7;
+                    action.ready_at = now + hero.definition.abilities[cast.index].recovery;
+                    self.events.push(SimEvent::AbilityReleased(ability));
+                    self.events.push(SimEvent::AbilityCost {
+                        ability,
+                        mana: 0.0,
+                        windup_s: self.time - action.started_at,
+                    });
+                } else {
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                }
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: success,
+                });
+                if self.time < action.ready_at {
+                    self.hero_instance_mut(id)
+                        .expect("active caster")
+                        .ability_action = Some(action);
+                }
+                return;
+            }
             let hero = self.hero_instance(id).expect("active caster");
             let definition = &hero.definition.abilities[cast.index];
             if hero.mana < definition.mana {
@@ -338,6 +595,11 @@ impl MatchState {
             released: true,
         });
         match ability {
+            AbilityId::PipFoldaway => {
+                let point = action.ground.expect("screen has a ground target").center;
+                self.deploy_folding_screen(id, point)
+                    .expect("screen placement was checked at release");
+            }
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
                 let direction = if ability == AbilityId::SableSidestep {

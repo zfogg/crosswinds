@@ -168,6 +168,7 @@ fn ability_name(ability: AbilityId) -> &'static str {
         AbilityId::IoneGroundSlow => "ione_slow",
         AbilityId::IoneShield => "ione_shield",
         AbilityId::IoneStormZone => "ione_storm",
+        AbilityId::PipFoldaway => "pip_foldaway",
     }
 }
 

@@ -302,6 +302,7 @@ pub(crate) fn animate_joints(
                         AbilityId::IoneGroundSlow => (1.5, 0.25 * joint.side, 0.65 * joint.side),
                         AbilityId::IoneShield => (1.15, -0.45 * joint.side, 0.5 * joint.side),
                         AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
+                        AbilityId::PipFoldaway => (1.35, 0.45 * joint.side, -0.55 * joint.side),
                     };
                     let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
                     let emphasis = if matches!(
@@ -363,6 +364,7 @@ pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Qua
         AbilityId::IoneGroundSlow => (0.26, -0.18, 0.18),
         AbilityId::IoneShield => (-0.12, 0.15, -0.20),
         AbilityId::IoneStormZone => (-0.40, 0.34, -0.12),
+        AbilityId::PipFoldaway => (-0.20, 0.22, -0.16),
     };
     Quat::from_rotation_y(twist * ease - twist * release * 0.45)
         * Quat::from_rotation_z(roll * ease - roll * release * 0.35)

@@ -29,6 +29,17 @@ impl SustainedSkill for AbilityId {
             Self::BrannGuardStance | Self::IoneShield => {
                 return Some(hero.is_alive() && hero.shield_amount() > 0.0);
             }
+            Self::PipFoldaway => {
+                return Some(
+                    hero.is_alive()
+                        && game.pushable_walls().iter().any(|wall| {
+                            wall.folding_screen().is_some_and(|screen| {
+                                screen.owner == hero.instance_id().0
+                                    && screen.phase != crosswinds_sim::ScreenPhase::Folding
+                            })
+                        }),
+                );
+            }
             Self::IoneGroundSlow => ZoneKind::GroundSlow,
             Self::IoneStormZone => ZoneKind::Storm,
             Self::BrannShoulderCharge

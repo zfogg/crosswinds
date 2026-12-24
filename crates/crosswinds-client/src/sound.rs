@@ -226,6 +226,7 @@ fn ability_cue(ability: AbilityId) -> usize {
         AbilityId::IoneGroundSlow => 9,
         AbilityId::IoneShield => 10,
         AbilityId::IoneStormZone => 11,
+        AbilityId::PipFoldaway => 1,
     }
 }
 

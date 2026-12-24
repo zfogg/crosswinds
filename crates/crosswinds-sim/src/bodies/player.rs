@@ -41,13 +41,14 @@ pub enum AbilityId {
     IoneGroundSlow,
     IoneShield,
     IoneStormZone,
+    PipFoldaway,
 }
 
 impl AbilityId {
     pub fn uses_ground_target(self) -> bool {
         matches!(
             self,
-            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone
+            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone | Self::PipFoldaway
         )
     }
 }
