@@ -1,8 +1,9 @@
 use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, Combatant, ExpressDashTransition, MatchOutcome, ScreenTransition,
-    SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
+    AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
+    MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition,
+    WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -18,6 +19,26 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::DeliveryZone(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            DeliveryZoneTransition::Created => "created",
+            DeliveryZoneTransition::Replaced => "replaced",
+            DeliveryZoneTransition::Expired => "expired",
+            DeliveryZoneTransition::Destroyed => "destroyed",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.delivery_zone_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.delivery_zone", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.delivery_zone", state, "game.delivery_zone");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::TerrainImpulse(transition, source) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {

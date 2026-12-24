@@ -17,6 +17,8 @@ pub use casting::CastView;
 mod commands;
 mod folding_screen;
 pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
+mod grand_opening;
+pub use grand_opening::{DeliveryZone, DeliveryZoneTransition};
 mod objectives;
 pub mod physics;
 mod practice;
@@ -161,6 +163,7 @@ pub enum SimEvent {
         one_way: bool,
     },
     FoldingScreen(ScreenTransition),
+    DeliveryZone(DeliveryZoneTransition),
     WindRibbon(WindRibbonTransition),
     ExpressDash(ExpressDashTransition),
     TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
@@ -217,6 +220,7 @@ pub struct MatchState {
     replica_arena: Option<(ArenaTickets, Option<BargeStatus>)>,
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
+    delivery_zones: Vec<DeliveryZone>,
     wind_ribbons: Vec<WindRibbon>,
     express_dashes: Vec<physics::locomotion::ExpressDash>,
     terrain_impulses: Vec<physics::locomotion::TerrainImpulse>,
@@ -276,6 +280,7 @@ impl MatchState {
             barge: None,
             replica_arena: None,
             zones: Vec::new(),
+            delivery_zones: Vec::new(),
             wind_ribbons: Vec::new(),
             express_dashes: Vec::new(),
             terrain_impulses: Vec::new(),
@@ -557,6 +562,7 @@ impl MatchState {
         self.advance_wind_ribbons(dt);
         self.advance_bolts(dt);
         self.advance_zones(dt);
+        self.advance_delivery_zones(dt);
         self.advance_shockwaves(dt);
         self.advance_basic_attack(self.hero.instance, dt);
         self.advance_cast_for(self.hero.instance, dt);

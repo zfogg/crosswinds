@@ -1409,6 +1409,43 @@ mod tests {
     }
 
     #[test]
+    fn delivery_zone_boosts_allied_pushes_but_not_enemy_pushes() {
+        fn pushed_distance(zone_team: Option<crate::Team>) -> f32 {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            let hero = game.hero.instance;
+            let index = game
+                .add_pushable_wall(
+                    TerrainBox {
+                        center: [0.0, 1.0, 1.0],
+                        size: [2.0, 2.0, 0.28],
+                    },
+                    0.32,
+                )
+                .unwrap();
+            if let Some(team) = zone_team {
+                let owner = if team == game.hero.team {
+                    hero
+                } else {
+                    game.enemy.instance
+                };
+                assert!(game.plant_delivery_zone(owner, game.hero.position));
+            }
+            game.hero.position = Vec3::new(0.0, 1.0, 0.5);
+            game.hero.facing = Vec3::Z;
+            let start = game.pushable_walls[index].bounds.center[2];
+            game.walk_hero(hero, Vec3::Z * 0.4);
+            game.pushable_walls[index].bounds.center[2] - start
+        }
+        let base = pushed_distance(None);
+        let allied = pushed_distance(Some(crate::Team::Tide));
+        let enemy = pushed_distance(Some(crate::Team::Gale));
+        assert!(base > 0.0);
+        assert!(allied > base * 1.4, "allied {allied}, base {base}");
+        assert!((enemy - base).abs() < 0.0001);
+    }
+
+    #[test]
     fn screen_owner_pushes_faster_without_changing_other_cover() {
         fn pushed_distance(owner_pushes: bool, ordinary_cover: bool) -> f32 {
             let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
@@ -2973,6 +3010,10 @@ impl MatchState {
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
         let hero = self.hero_instance(id).expect("active seat");
         let team = hero.team;
+        let in_delivery_zone = self
+            .delivery_zones()
+            .iter()
+            .any(|zone| zone.team == team && zone.contains(hero.position));
         let mover = hero.collision_footprint().expect("living mover");
         let colliders = self
             .heroes()
@@ -3009,6 +3050,9 @@ impl MatchState {
                             .is_some_and(|screen| screen.owner == id.0)
                             && let Some((_, _, transfer)) = &mut collider.pushable
                         {
+                            *transfer *= 1.5;
+                        }
+                        if in_delivery_zone && let Some((_, _, transfer)) = &mut collider.pushable {
                             *transfer *= 1.5;
                         }
                         Some(collider)

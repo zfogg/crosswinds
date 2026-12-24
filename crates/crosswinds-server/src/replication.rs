@@ -1267,4 +1267,21 @@ mod tests {
         let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         assert!(snapshot.pushable_walls[wall][2] > 5.5);
     }
+
+    #[test]
+    fn delivery_zone_telemetry_accepts_all_lifecycle_states() {
+        use crosswinds_sim::{DeliveryZoneTransition, SimEvent};
+        for state in [
+            DeliveryZoneTransition::Created,
+            DeliveryZoneTransition::Replaced,
+            DeliveryZoneTransition::Expired,
+            DeliveryZoneTransition::Destroyed,
+        ] {
+            crate::play_telemetry::match_event(
+                &SimEvent::DeliveryZone(state),
+                0.0,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+    }
 }
