@@ -6,6 +6,8 @@ The Bellring has a movable stone block. Players can push it in any horizontal di
 
 Map authors define movable pieces in the map's `pushables` list. `bounds` gives the initial box; `transfer` is the fraction of a push transferred to it, from greater than zero through one. For a one-way gate, specify both a horizontal `direction` and a positive `distance`. Omitting both makes the piece movable in any direction. Each match owns its own positions; the server sends those positions with its snapshots.
 
+The optional `surface` field selects the movement sound: `Stone` (the default), `Dirt`, or `Wood`. The client fades the matching sound in while the object moves and out when it stops; effects and master volume settings apply.
+
 The movement rules are shared by offline and server matches. Clients render the server's latest positions, smoothing the visible motion. The `terrain.pushes` counter and `game.terrain_push` span distinguish free-moving pieces from one-way gates without recording player identities.
 
 ## Ideas to explore

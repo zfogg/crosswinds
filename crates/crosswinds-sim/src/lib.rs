@@ -55,7 +55,9 @@ pub use physics::{
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
-pub use terrain::{BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, Terrain, TerrainBox};
+pub use terrain::{
+    BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, Terrain, TerrainBox,
+};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const CORE_MAX_HEALTH: f32 = 1000.0;
@@ -280,10 +282,9 @@ impl MatchState {
                 (None, None) => state.add_pushable_wall(site.bounds.clone(), site.transfer),
                 _ => None,
             };
-            assert!(
-                placed.is_some(),
-                "invalid or obstructed pushable terrain: {site:?}"
-            );
+            let index = placed
+                .unwrap_or_else(|| panic!("invalid or obstructed pushable terrain: {site:?}"));
+            state.pushable_walls[index].set_surface(site.surface);
         }
         state
     }

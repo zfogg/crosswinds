@@ -579,7 +579,7 @@ def build():
         (Vector(ast.literal_eval(a)), ast.literal_eval(b))
         for a, b in re.findall(cover_pattern, section("cover", "pushables"))
     ]
-    assert len(solids) == 44, "Review the landmarks when changing Gale Reach's cover layout"
+    assert len(solids) == 46, "Review the landmarks when changing Gale Reach's cover layout"
     for index, (center, size) in enumerate(solids):
         if index < 4:
             aqueduct_pier(center, size, rng)

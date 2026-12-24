@@ -43,11 +43,22 @@ pub struct TerrainBox {
     pub size: [f32; 3],
 }
 
+/// Ground beneath movable terrain determines its friction sound.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub enum PushSurface {
+    #[default]
+    Stone,
+    Dirt,
+    Wood,
+}
+
 /// Movable map geometry. A direction and distance constrain a one-way door.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct PushableSite {
     pub bounds: TerrainBox,
     pub transfer: f32,
+    #[serde(default)]
+    pub surface: PushSurface,
     #[serde(default)]
     pub direction: Option<[f32; 3]>,
     #[serde(default)]
@@ -782,6 +793,20 @@ impl Terrain {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pushable_surface_defaults_to_stone_and_accepts_wood_and_dirt() {
+        for (field, expected) in [
+            ("", super::PushSurface::Stone),
+            (", surface: Dirt", super::PushSurface::Dirt),
+            (", surface: Wood", super::PushSurface::Wood),
+        ] {
+            let input = format!(
+                "(bounds: (center: (0.0, 0.0, 0.0), size: (1.0, 1.0, 1.0)), transfer: 0.2{field})"
+            );
+            let site: super::PushableSite = ron::from_str(&input).unwrap();
+            assert_eq!(site.surface, expected);
+        }
+    }
     use super::*;
 
     #[test]

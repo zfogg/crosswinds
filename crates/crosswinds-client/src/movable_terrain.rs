@@ -1,8 +1,22 @@
-use bevy::prelude::*;
+use bevy::{
+    audio::{AudioSink, AudioSinkPlayback, Volume},
+    prelude::*,
+};
+use crosswinds_sim::PushSurface;
+use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+use std::{sync::OnceLock, time::SystemTime};
 
 use crate::{Game, menu::LiveMatch};
 
 pub(crate) struct MovableTerrain;
+
+#[derive(Component)]
+struct TrackModel;
+
+#[derive(Component)]
+struct SlideDust {
+    phase: f32,
+}
 
 #[derive(Component)]
 struct WallModel {
@@ -19,10 +33,49 @@ impl Plugin for MovableTerrain {
         app.add_systems(OnEnter(LiveMatch), spawn)
             .add_systems(
                 Update,
-                (reconcile, present).chain().run_if(in_state(LiveMatch)),
+                (reconcile, present, animate_dust)
+                    .chain()
+                    .run_if(in_state(LiveMatch)),
             )
             .add_systems(OnExit(LiveMatch), despawn);
     }
+}
+
+fn surface_audio(surface: PushSurface) -> &'static [u8] {
+    match surface {
+        PushSurface::Stone => include_bytes!("../../../assets/audio/terrain-slide-stone.ogg"),
+        PushSurface::Dirt => include_bytes!("../../../assets/audio/terrain-slide-dirt.ogg"),
+        PushSurface::Wood => include_bytes!("../../../assets/audio/terrain-slide-wood.ogg"),
+    }
+}
+
+fn record_slide(surface: PushSurface, moving: bool) {
+    static TRANSITIONS: OnceLock<Counter<u64>> = OnceLock::new();
+    let surface = match surface {
+        PushSurface::Stone => "stone",
+        PushSurface::Dirt => "dirt",
+        PushSurface::Wood => "wood",
+    };
+    let outcome = if moving { "started" } else { "stopped" };
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        TRANSITIONS
+            .get_or_init(|| meter.u64_counter("terrain.slide_transitions").build())
+            .add(
+                1,
+                &[
+                    KeyValue::new("terrain.surface", surface),
+                    KeyValue::new("outcome", outcome),
+                ],
+            );
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.slide_presentation",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("terrain.surface", surface);
+    operation.finish(outcome, None);
 }
 
 fn spawn(
@@ -30,9 +83,17 @@ fn spawn(
     game: Res<Game>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut sounds: ResMut<Assets<AudioSource>>,
     textures: Option<Res<crate::art_textures::PropTextures>>,
 ) {
     let cube = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let dust_mesh = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
+    let dust_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.76, 0.68, 0.53, 0.45),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
     let stone = materials.add(StandardMaterial {
         base_color: Color::srgb(0.66, 0.80, 0.94),
         base_color_texture: textures.as_ref().map(|textures| textures.stone.clone()),
@@ -49,9 +110,38 @@ fn spawn(
             metallic: 0.45,
             ..default()
         });
+        let sound = sounds.add(AudioSource {
+            bytes: surface_audio(wall.surface()).into(),
+        });
+        if let Some((origin, direction, distance)) = wall.opening_rail() {
+            let direction = Vec3::from_array(direction);
+            let origin = Vec3::from_array(origin);
+            commands
+                .spawn((
+                    Name::new("Gate guide rails"),
+                    TrackModel,
+                    Transform::from_translation(
+                        origin + direction * (distance * 0.5) - Vec3::Y * (size.y * 0.5 - 0.05),
+                    )
+                    .with_rotation(Quat::from_rotation_y(-direction.z.atan2(direction.x))),
+                    Visibility::Inherited,
+                ))
+                .with_children(|rail| {
+                    for side in [-1.0, 1.0] {
+                        rail.spawn((
+                            Mesh3d(cube.clone()),
+                            MeshMaterial3d(trim.clone()),
+                            Transform::from_xyz(0.0, 0.0, side * (size.z * 0.5 + 0.16))
+                                .with_scale(Vec3::new(distance + size.x, 0.10, 0.16)),
+                        ));
+                    }
+                });
+        }
         commands
             .spawn((
                 Name::new("Movable stone gate"),
+                AudioPlayer::new(sound),
+                PlaybackSettings::LOOP.with_volume(Volume::SILENT),
                 WallModel {
                     index,
                     size: bounds.size,
@@ -79,6 +169,22 @@ fn spawn(
                             0.08,
                             size.z + 0.04,
                         )),
+                    ));
+                }
+                for index in 0..4 {
+                    parent.spawn((
+                        SlideDust {
+                            phase: index as f32 * 1.57,
+                        },
+                        Mesh3d(dust_mesh.clone()),
+                        MeshMaterial3d(dust_material.clone()),
+                        Transform::from_xyz(
+                            0.0,
+                            -size.y * 0.45,
+                            (index as f32 - 1.5) * size.z * 0.22,
+                        )
+                        .with_scale(Vec3::splat(0.1)),
+                        Visibility::Hidden,
                     ));
                 }
                 if let Some(direction) = wall.opening_direction() {
@@ -114,9 +220,10 @@ fn present(
     game: Res<Game>,
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut models: Query<(&mut WallModel, &mut Transform)>,
+    settings: Option<Res<crate::settings::ClientSettings>>,
+    mut models: Query<(&mut WallModel, &mut Transform, Option<&mut AudioSink>)>,
 ) {
-    for (mut model, mut transform) in &mut models {
+    for (mut model, mut transform, sink) in &mut models {
         if let Some(wall) = game.0.pushable_walls().get(model.index) {
             let target = Vec3::from_array(wall.bounds().center);
             if target.distance_squared(model.actual) > 0.000001 {
@@ -128,15 +235,54 @@ fn present(
             let lit = model.glow > 0.0;
             if lit != model.lit {
                 model.lit = lit;
+                record_slide(wall.surface(), lit);
                 if let Some(mut material) = materials.get_mut(&model.accent) {
                     let intensity = if lit { 1.5 } else { 0.45 };
                     material.emissive =
                         LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055);
                 }
             }
+            if let Some(mut sink) = sink {
+                let gain = settings.as_ref().map_or(0.0, |settings| {
+                    let values = settings.values();
+                    if values.effects_muted {
+                        0.0
+                    } else {
+                        settings.master_volume() * values.effects_volume.clamp(0.0, 1.0)
+                    }
+                });
+                let distance = target.distance(game.0.hero.position);
+                let target_volume = if lit {
+                    gain * 0.30 * (1.0 - distance / 30.0).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let blend = (time.delta_secs() * 5.0).min(1.0);
+                let current = sink.volume().to_linear();
+                sink.set_volume(Volume::Linear(current + (target_volume - current) * blend));
+            }
             transform.translation = transform
                 .translation
                 .lerp(target, (time.delta_secs() * 16.0).min(1.0));
+        }
+    }
+}
+
+fn animate_dust(
+    time: Res<Time>,
+    models: Query<&WallModel>,
+    mut dust: Query<(&SlideDust, &ChildOf, &mut Transform, &mut Visibility)>,
+) {
+    for (particle, parent, mut transform, mut visibility) in &mut dust {
+        if let Ok(model) = models.get(parent.parent()) {
+            *visibility = if model.lit {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let t = (time.elapsed_secs() * 1.7 + particle.phase).fract();
+            transform.translation.y = -model.size[1] * 0.45 + t * 0.5;
+            transform.scale = Vec3::splat(0.08 + (1.0 - t) * 0.12);
         }
     }
 }
@@ -148,8 +294,10 @@ fn reconcile(
     game: Res<Game>,
     meshes: ResMut<Assets<Mesh>>,
     materials: ResMut<Assets<StandardMaterial>>,
+    sounds: ResMut<Assets<AudioSource>>,
     textures: Option<Res<crate::art_textures::PropTextures>>,
     models: Query<(Entity, &WallModel)>,
+    tracks: Query<Entity, With<TrackModel>>,
 ) {
     let walls = game.0.pushable_walls();
     if models.iter().count() == walls.len()
@@ -164,10 +312,13 @@ fn reconcile(
     for (entity, _) in &models {
         commands.entity(entity).despawn();
     }
-    spawn(commands, game, meshes, materials, textures);
+    for entity in &tracks {
+        commands.entity(entity).despawn();
+    }
+    spawn(commands, game, meshes, materials, sounds, textures);
 }
 
-fn despawn(mut commands: Commands, models: Query<Entity, With<WallModel>>) {
+fn despawn(mut commands: Commands, models: Query<Entity, Or<(With<WallModel>, With<TrackModel>)>>) {
     for entity in &models {
         commands.entity(entity).despawn();
     }
@@ -179,17 +330,48 @@ mod tests {
     use crosswinds_sim::{HeroId, MatchState};
 
     #[test]
+    fn all_surface_sounds_are_distinct_and_decodable() {
+        use bevy::audio::Decodable;
+        let samples: Vec<_> = [PushSurface::Stone, PushSurface::Dirt, PushSurface::Wood]
+            .into_iter()
+            .map(|surface| surface_audio(surface))
+            .collect();
+        assert_ne!(samples[0], samples[1]);
+        assert_ne!(samples[1], samples[2]);
+        for bytes in samples {
+            let sound = AudioSource {
+                bytes: bytes.into(),
+            };
+            assert!(sound.decoder().any(|sample| sample != 0.0));
+        }
+    }
+
+    #[test]
     fn baseline_map_changes_rebuild_the_wall_model_and_movement_lights_it() {
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<AudioSource>>()
             .insert_resource(Game(MatchState::new(HeroId::Sable)))
-            .add_systems(Update, (reconcile, present).chain());
+            .add_systems(Update, (reconcile, present, animate_dust).chain());
         app.update();
         let world = app.world_mut();
         let mut query = world.query::<&WallModel>();
         let campaign_size = query.single(world).unwrap().size;
+        let mut tracks = world.query::<&TrackModel>();
+        assert_eq!(tracks.iter(world).count(), 1);
+        let mut audio = world.query::<&AudioPlayer>();
+        let wood = audio.single(world).unwrap().0.clone();
+        assert_eq!(
+            world
+                .resource::<Assets<AudioSource>>()
+                .get(&wood)
+                .unwrap()
+                .bytes
+                .as_ref(),
+            surface_audio(PushSurface::Wood)
+        );
         world.resource_mut::<Game>().0 = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         app.update();
         let world = app.world_mut();
@@ -197,6 +379,19 @@ mod tests {
         let model = query.single(world).unwrap();
         assert_ne!(model.size, campaign_size);
         assert_eq!(model.size, [3.0, 3.0, 3.0]);
+        let mut tracks = world.query::<&TrackModel>();
+        assert_eq!(tracks.iter(world).count(), 0);
+        let mut audio = world.query::<&AudioPlayer>();
+        let stone = audio.single(world).unwrap().0.clone();
+        assert_eq!(
+            world
+                .resource::<Assets<AudioSource>>()
+                .get(&stone)
+                .unwrap()
+                .bytes
+                .as_ref(),
+            surface_audio(PushSurface::Stone)
+        );
         let mut moved = world.resource::<Game>().0.pushable_walls()[0]
             .bounds()
             .center;

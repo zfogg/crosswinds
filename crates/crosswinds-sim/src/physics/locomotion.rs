@@ -56,6 +56,7 @@ pub struct PushableWall {
     transfer: f32,
     rail: Option<PushRail>,
     last_push: Option<f32>,
+    surface: crate::PushSurface,
 }
 
 /// A one-way rail limits a wall to a fixed distance along its opening direction.
@@ -73,6 +74,24 @@ impl PushableWall {
 
     pub fn opening_direction(&self) -> Option<[f32; 3]> {
         self.rail.map(|rail| rail.direction.to_array())
+    }
+
+    pub(crate) fn set_surface(&mut self, surface: crate::PushSurface) {
+        self.surface = surface;
+    }
+
+    pub fn surface(&self) -> crate::PushSurface {
+        self.surface
+    }
+
+    pub fn opening_rail(&self) -> Option<([f32; 3], [f32; 3], f32)> {
+        self.rail.map(|rail| {
+            (
+                rail.origin.to_array(),
+                rail.direction.to_array(),
+                rail.distance,
+            )
+        })
     }
 
     pub(crate) fn sphere_cast(&self, from: Vec3, to: Vec3, radius: f32) -> Option<f32> {
@@ -683,6 +702,7 @@ mod tests {
     #[test]
     fn jungle_gate_moves_toward_the_lane_under_sustained_pressure() {
         let mut game = MatchState::new(HeroId::Sable);
+        assert_eq!(game.pushable_walls()[0].surface(), crate::PushSurface::Wood);
         game.hero.position = Vec3::new(-172.0, -1.0, 19.0);
         game.hero.facing = Vec3::X;
         for _ in 0..60 {
@@ -749,6 +769,25 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn jungle_gate_shoulders_cannot_be_bypassed_when_closed() {
+        for z in [14.75, 15.9, 22.1, 23.25] {
+            let mut game = MatchState::new(HeroId::Sable);
+            game.hero.position = Vec3::new(-168.0, -1.0, z);
+            game.hero.facing = -Vec3::X;
+            for _ in 0..180 {
+                game.apply_command(MatchCommand::Move {
+                    direction: (-Vec3::X).to_array(),
+                });
+            }
+            assert!(
+                game.hero.position.x > -170.0,
+                "bypassed the closed gate at z={z}"
+            );
+            assert_eq!(game.pushable_walls()[0].bounds.center[0], -170.0);
+        }
     }
 
     #[test]
@@ -1043,6 +1082,7 @@ impl MatchState {
             transfer,
             rail: None,
             last_push: None,
+            surface: crate::PushSurface::Stone,
         };
         let footprint = wall.collision_footprint()?;
         let floor = self.map.wall_floor(footprint)?;
