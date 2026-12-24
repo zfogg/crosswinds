@@ -18,4 +18,6 @@ When a match creates cover at runtime, snapshots include its stable ID and shape
 
 The screen simulation unfolds over 0.4 seconds, becomes solid only after its clearance is checked again, stays open for seven seconds, and folds on expiry, recall, or destruction. Placement conservatively requires clear, supported ground around the screen so a player can walk around it. Either team's attacks can damage it; an opponent actively pushing it prevents recall. A team receives screen geometry only while a living teammate has nearby line of sight. Foldaway uses the shared tick-driven casting path, but Pip is not yet available to select while the rest of her kit is under construction.
 
+The shared simulation also supports Express Route's two-second wind ribbon: the first other allied hero to cross it gets a brief speed boost. Crossings are swept across the tick, and the server sends the ribbon only to teams with nearby sight. The dash itself does not create a ribbon yet.
+
 For a private playtest, the `bellring-push-event` map adds three more movable blocks. Start a private Arena server with `--mode arena --map bellring-push-event --invites <directory>` and distribute its seat invitations as described in [Private rooms](private-campaign.md). This is an event prototype; selecting its public availability and dates is separate from hosting a private match.

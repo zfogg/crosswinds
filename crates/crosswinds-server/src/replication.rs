@@ -53,6 +53,14 @@ impl Visibility {
             time: sim.time,
             pushable_walls: walls.iter().map(|wall| wall.bounds().center).collect(),
             dynamic_pushables,
+            wind_ribbons: sim
+                .wind_ribbons()
+                .iter()
+                .filter(|ribbon| {
+                    viewer_team.is_some_and(|team| sim.can_scout_wind_ribbon(team, ribbon))
+                })
+                .map(Into::into)
+                .collect(),
             pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
             pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
@@ -609,5 +617,126 @@ mod tests {
             .unwrap();
         assert!((frame.speed_multiplier - 0.7).abs() < 0.0001);
         assert!(frame.slowed);
+    }
+
+    #[test]
+    fn wind_ribbon_snapshots_follow_team_sight() {
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        assert!(round.sim.leave_wind_ribbon(
+            round.sim.hero.instance,
+            glam::Vec3::new(0.0, 1.0, 0.0),
+            glam::Vec3::new(6.0, 1.0, 0.0)
+        ));
+        let own = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        let hidden = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+        assert_eq!(own.wind_ribbons.len(), 1);
+        assert!(hidden.wind_ribbons.is_empty());
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 6.0);
+        let seen = Visibility::default().snapshot(&round, PlayerId(5), 2, None);
+        assert_eq!(seen.wind_ribbons.len(), 1);
+    }
+
+    #[test]
+    fn authoritative_ticks_activate_a_crossed_ribbon_and_export_its_lifecycle() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        round.sim.hero.position = glam::Vec3::new(-2.0, 1.0, 0.0);
+        let owner = crosswinds_sim::HeroInstanceId(1);
+        assert!(round.sim.leave_wind_ribbon(
+            owner,
+            glam::Vec3::new(0.0, 1.0, -3.0),
+            glam::Vec3::new(0.0, 1.0, 3.0)
+        ));
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        let mut activated = false;
+        for _ in 0..20 {
+            round.sim.step_campaign([(
+                round.sim.hero.instance,
+                crosswinds_sim::MatchCommand::Move {
+                    direction: [1.0, 0.0, 0.0],
+                },
+            )]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                activated |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::WindRibbon(
+                        crosswinds_sim::WindRibbonTransition::Activated
+                    )
+                );
+            }
+            if activated {
+                break;
+            }
+        }
+        assert!(activated);
+        assert!(round.sim.wind_ribbons().is_empty());
+        use crosswinds_sim::Player;
+        assert!(round.sim.hero.speed_multiplier() > 1.0);
+        round.sim.events.clear();
+        assert!(round.sim.leave_wind_ribbon(
+            owner,
+            glam::Vec3::new(10.0, 1.0, 0.0),
+            glam::Vec3::new(14.0, 1.0, 0.0)
+        ));
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        let mut expired = false;
+        for _ in 0..125 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                expired |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::WindRibbon(
+                        crosswinds_sim::WindRibbonTransition::Expired
+                    )
+                );
+            }
+            if expired {
+                break;
+            }
+        }
+        assert!(expired);
     }
 }

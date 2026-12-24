@@ -2,6 +2,7 @@ use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
     AbilityId, AbilityRejection, Combatant, MatchOutcome, ScreenTransition, SimEvent, Team,
+    WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -17,6 +18,25 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::WindRibbon(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            WindRibbonTransition::Created => "created",
+            WindRibbonTransition::Activated => "activated",
+            WindRibbonTransition::Expired => "expired",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.wind_ribbon_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.wind_ribbon", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.wind_ribbon", state, "game.wind_ribbon");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::FoldingScreen(transition) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {

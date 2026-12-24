@@ -1,0 +1,52 @@
+use bevy::prelude::*;
+
+use crate::{Game, menu::LiveMatch};
+
+pub struct WindRibbonVisual;
+
+impl Plugin for WindRibbonVisual {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, draw.run_if(in_state(LiveMatch)));
+    }
+}
+
+fn draw(game: Res<Game>, time: Res<Time>, mut gizmos: Gizmos) {
+    for ribbon in game.0.wind_ribbons() {
+        if !game.0.can_scout_wind_ribbon(game.0.hero.team, ribbon) {
+            continue;
+        }
+        let direction = (ribbon.end - ribbon.start).with_y(0.0).normalize_or_zero();
+        let side = direction.cross(Vec3::Y);
+        let alpha = (ribbon.remaining / 0.35).clamp(0.0, 1.0);
+        let phase = time.elapsed_secs() * 4.0;
+        for strand in [-1.0_f32, 1.0] {
+            let mut previous = None;
+            for index in 0..=24 {
+                let t = index as f32 / 24.0;
+                let pulse = (t * std::f32::consts::TAU * 2.0 - phase + strand).sin();
+                let at = ribbon.start.lerp(ribbon.end, t) - Vec3::Y * 0.83
+                    + side * strand * (0.22 + 0.09 * pulse)
+                    + Vec3::Y * (0.06 + 0.08 * pulse);
+                if let Some(from) = previous {
+                    gizmos.line(from, at, Color::srgba(0.42, 1.0, 0.84, alpha * 0.82));
+                }
+                previous = Some(at);
+            }
+        }
+        for offset in [0.15_f32, 0.55, 0.95] {
+            let t = (offset + time.elapsed_secs() * 0.28).fract();
+            let at = ribbon.start.lerp(ribbon.end, t) - Vec3::Y * 0.70;
+            let wing = side * 0.16;
+            gizmos.line(
+                at - direction * 0.16 - wing,
+                at + direction * 0.12,
+                Color::srgba(1.0, 0.89, 0.56, alpha),
+            );
+            gizmos.line(
+                at - direction * 0.16 + wing,
+                at + direction * 0.12,
+                Color::srgba(1.0, 0.89, 0.56, alpha),
+            );
+        }
+    }
+}

@@ -43,6 +43,31 @@ fn record_rejected_wall_snapshot() {
     operation.finish("rejected", None);
 }
 
+fn record_rejected_ribbon_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.wind_ribbon_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.wind_ribbon_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.wind_ribbon_snapshot_rejected", reason = "invalid_snapshot", "game.wind_ribbon_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -280,6 +305,9 @@ impl Playback {
                 &newest.pushable_cooldowns,
             ) {
                 record_rejected_wall_snapshot();
+            }
+            if !game.set_replica_wind_ribbons(&newest.wind_ribbons) {
+                record_rejected_ribbon_snapshot();
             }
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
@@ -939,6 +967,47 @@ pub(in crate::net) mod tests {
     }
 
     #[test]
+    fn wind_ribbons_follow_snapshots_and_reject_invalid_updates() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut baseline = world(120);
+        baseline.pushable_walls = game
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        baseline.pushable_latched = vec![false; baseline.pushable_walls.len()];
+        baseline.pushable_cooldowns = vec![false; baseline.pushable_walls.len()];
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update.wind_ribbons.push(crosswinds_sim::WindRibbonFrame {
+            id: 33,
+            owner: 0,
+            team: crosswinds_sim::Team::Tide,
+            start: [0.0, 1.0, 0.0],
+            end: [6.0, 1.0, 0.0],
+            remaining: 1.5,
+        });
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.wind_ribbons().len(), 1);
+        update.tick = 122;
+        update.wind_ribbons[0].end[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.wind_ribbons()[0].end.x, 6.0);
+        baseline.tick = 123;
+        assert!(playback.push(baseline, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.wind_ribbons().is_empty());
+    }
+
+    #[test]
     fn replicated_release_uses_the_casters_ability_slot() {
         let snapshot = world(120);
         let hero = &snapshot.heroes[0];
@@ -1187,6 +1256,7 @@ pub(in crate::net) mod tests {
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),
+            wind_ribbons: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {

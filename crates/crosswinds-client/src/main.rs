@@ -79,6 +79,7 @@ pub(crate) use ui::team_hud;
 pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
 mod water;
+mod wind_ribbon_visual;
 mod zone_visual;
 use bindings::Control;
 use menu::{LiveMatch, Screen};
@@ -250,6 +251,7 @@ fn run() -> Result<AppExit, clap::Error> {
     ))
     .add_plugins(cel_shading::CelShading)
     .add_plugins(movable_terrain::MovableTerrain)
+    .add_plugins(wind_ribbon_visual::WindRibbonVisual)
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(
         bevy::feathers::dark_theme::create_dark_theme(),

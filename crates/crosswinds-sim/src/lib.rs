@@ -32,6 +32,7 @@ pub mod presentation;
 mod progression;
 mod team_roles;
 mod terrain;
+mod wind_ribbon;
 mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
@@ -61,6 +62,7 @@ pub use terrain::{
     BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
     TerrainBox,
 };
+pub use wind_ribbon::{WindRibbon, WindRibbonFrame};
 pub use zones::{PlacedZone, ZoneKind};
 
 pub const CORE_MAX_HEALTH: f32 = 1000.0;
@@ -156,6 +158,14 @@ pub enum SimEvent {
         one_way: bool,
     },
     FoldingScreen(ScreenTransition),
+    WindRibbon(WindRibbonTransition),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WindRibbonTransition {
+    Created,
+    Activated,
+    Expired,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +212,7 @@ pub struct MatchState {
     replica_arena: Option<(ArenaTickets, Option<BargeStatus>)>,
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
+    wind_ribbons: Vec<WindRibbon>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
     replica_projectiles: Vec<ProjectileFrame>,
@@ -258,6 +269,7 @@ impl MatchState {
             barge: None,
             replica_arena: None,
             zones: Vec::new(),
+            wind_ribbons: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
             replica_projectiles: Vec::new(),
@@ -531,6 +543,7 @@ impl MatchState {
             self.gale_core = (self.gale_core - wave.gale_core).max(0.0);
         }
         self.run_bot_commands(dt);
+        self.advance_wind_ribbons(dt);
         self.advance_bolts(dt);
         self.advance_zones(dt);
         self.advance_shockwaves(dt);
@@ -751,7 +764,21 @@ impl MatchState {
         if wall.folding_screen().is_none() {
             return true;
         }
-        let target = Vec3::from_array(wall.bounds().center);
+        self.can_scout_point(
+            team,
+            Vec3::from_array(wall.bounds().center),
+            Some(wall.id()),
+        )
+    }
+
+    /// A route is visible when a teammate can see an end or its middle.
+    pub fn can_scout_wind_ribbon(&self, team: Team, ribbon: &WindRibbon) -> bool {
+        [ribbon.start, ribbon.start.lerp(ribbon.end, 0.5), ribbon.end]
+            .into_iter()
+            .any(|point| self.can_scout_point(team, point, None))
+    }
+
+    fn can_scout_point(&self, team: Team, target: Vec3, ignored_wall: Option<u32>) -> bool {
         self.heroes().any(|ally| {
             ally.team == team
                 && ally.is_alive()
@@ -768,7 +795,7 @@ impl MatchState {
                 && self
                     .pushable_walls
                     .iter()
-                    .filter(|other| other.id() != wall.id())
+                    .filter(|other| Some(other.id()) != ignored_wall)
                     .all(|other| other.sphere_cast(ally.position, target, 0.01).is_none())
         })
     }
