@@ -3,6 +3,142 @@ use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 use super::*;
 
 #[test]
+fn minions_push_movable_cover_only_when_the_mode_enables_it() {
+    fn push_distance(enabled: bool) -> f32 {
+        let map = test_arena();
+        let mut game = MatchState::on_map(HeroId::Sable, map);
+        game.set_minions_can_push_movables(enabled);
+        let wall = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let mut waves = Waves::default();
+        waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
+        let unit = &mut waves.units[0];
+        unit.position = Vec3::new(-6.0, MINION_RADIUS, -2.6);
+        unit.facing = Vec3::X;
+        let start = game.pushable_walls[wall].bounds().center[0];
+        let mut events = Vec::new();
+        WaveWalk {
+            before: &mut [],
+            after: &mut [],
+            heroes: &mut [],
+            towers: &[],
+            walls: &mut game.pushable_walls,
+            minions_can_push: game.waves.minions_can_push_movables,
+            time: 1.0,
+            bridge_open: false,
+        }
+        .steer(
+            unit,
+            map,
+            Vec3::new(-4.0, MINION_RADIUS, -2.6),
+            0.1,
+            false,
+            &mut events,
+        );
+        let moved = game.pushable_walls[wall].bounds().center[0] - start;
+        if enabled {
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, SimEvent::TerrainPushStarted { .. }))
+            );
+        }
+        moved
+    }
+    assert_eq!(push_distance(false), 0.0);
+    assert!(push_distance(true) > 0.01);
+}
+
+#[test]
+fn mode_setting_reaches_minion_ai_on_simulation_ticks() {
+    fn moved(enabled: bool) -> f32 {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.tick(2.0);
+        game.set_minions_can_push_movables(enabled);
+        game.hero.position = Vec3::new(-14.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(14.0, 1.0, 0.0);
+        game.waves
+            .units
+            .retain(|unit| unit.team == Team::Tide && unit.lane == 0);
+        game.waves.units.truncate(1);
+        let unit = &mut game.waves.units[0];
+        unit.position = Vec3::new(-6.0, MINION_RADIUS, -7.0);
+        unit.previous = unit.position;
+        unit.waypoint = 1;
+        let wall = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [-6.6, 0.5, -7.0],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let before = game.pushable_walls[wall].bounds().center[0];
+        game.tick(0.1);
+        before - game.pushable_walls[wall].bounds().center[0]
+    }
+    assert_eq!(moved(false), 0.0);
+    assert!(moved(true) > 0.01);
+}
+
+#[test]
+fn enabled_minion_push_cannot_drive_a_wall_through_fixed_cover() {
+    let map = test_arena();
+    let mut game = MatchState::on_map(HeroId::Sable, map);
+    let wall = game
+        .add_pushable_wall(
+            crate::TerrainBox {
+                center: [-5.4, 0.5, -2.6],
+                size: [0.25, 1.0, 1.0],
+            },
+            0.25,
+        )
+        .unwrap();
+    let mut waves = Waves::default();
+    waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
+    let unit = &mut waves.units[0];
+    unit.position = Vec3::new(-6.0, MINION_RADIUS, -2.6);
+    unit.facing = Vec3::X;
+    for tick in 0..100 {
+        WaveWalk {
+            before: &mut [],
+            after: &mut [],
+            heroes: &mut [],
+            towers: &[],
+            walls: &mut game.pushable_walls,
+            minions_can_push: true,
+            time: tick as f32 * 0.1,
+            bridge_open: false,
+        }
+        .steer(
+            unit,
+            map,
+            Vec3::new(2.0, MINION_RADIUS, -2.6),
+            0.1,
+            false,
+            &mut Vec::new(),
+        );
+    }
+    let moved = &game.pushable_walls[wall];
+    assert!(moved.bounds().center[0] > -5.3);
+    assert!(moved.bounds().center[0] <= -4.625);
+    assert!(
+        !moved
+            .collision_footprint()
+            .unwrap()
+            .overlaps(unit.collision_footprint().unwrap())
+    );
+}
+
+#[test]
 fn full_waves_alternate_three_warrior_and_two_ranged_layouts_per_lane() {
     let map = Terrain::gale_reach();
     let mut waves = Waves::default();
@@ -222,10 +358,19 @@ fn walking_minions_push_both_heroes_and_other_minions_without_overlap() {
             after: std::slice::from_mut(other),
             heroes: &mut [&mut game.hero],
             towers: &[],
-            walls: &[],
+            walls: &mut [],
+            minions_can_push: false,
+            time: 0.0,
             bridge_open: false,
         }
-        .steer(mover, map, Vec3::new(5.0, MINION_RADIUS, 4.0), 0.03, false);
+        .steer(
+            mover,
+            map,
+            Vec3::new(5.0, MINION_RADIUS, 4.0),
+            0.03,
+            false,
+            &mut Vec::new(),
+        );
         assert!(
             (other.position.x - expected_minion).abs() < 0.002,
             "{other:?}"

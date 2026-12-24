@@ -54,7 +54,7 @@ pub struct CollisionFootprint {
 }
 
 /// A wall with the same box geometry as map cover and a resistance to shoving.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PushableWall {
     id: u32,
     bounds: TerrainBox,
@@ -125,6 +125,35 @@ struct PushRail {
 }
 
 impl PushableWall {
+    pub(crate) fn record_push_attempt(&mut self, team: crate::Team, time: f32) {
+        if self.screen.is_some() {
+            let index = match team {
+                crate::Team::Tide => 0,
+                crate::Team::Gale => 1,
+            };
+            self.last_push_attempt[index] = Some(time);
+        }
+    }
+
+    pub(crate) fn apply_push(&mut self, end: Vec3, time: f32, events: &mut Vec<crate::SimEvent>) {
+        if self.last_push.is_none_or(|last| time - last > 0.3) {
+            events.push(crate::SimEvent::TerrainPushStarted {
+                one_way: self.rail.is_some(),
+            });
+        }
+        self.last_push = Some(time);
+        self.bounds.center = end.to_array();
+        if let Some(rail) = self.rail
+            && (end - rail.origin).dot(rail.direction) >= rail.distance - 0.001
+            && matches!(self.gate_phase, GatePhase::Sliding)
+        {
+            self.bounds.center = (rail.origin + rail.direction * rail.distance).to_array();
+            self.gate_phase = GatePhase::Latched {
+                remaining: GATE_LATCH_SECONDS,
+            };
+        }
+    }
+
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -237,7 +266,7 @@ impl PushableWall {
     }
 }
 
-fn box_footprint(bounds: &TerrainBox) -> CollisionFootprint {
+pub(crate) fn box_footprint(bounds: &TerrainBox) -> CollisionFootprint {
     let half = Vec3::from_array(bounds.size) * 0.5;
     CollisionFootprint {
         position: bounds.center.into(),
@@ -1971,6 +2000,25 @@ impl<K: Copy> WalkCollider<K> {
         }
         Some(collider)
     }
+
+    pub(crate) fn movable(
+        key: K,
+        wall: &PushableWall,
+        response: crate::MovableResponse,
+    ) -> Option<Self> {
+        let mut collider = Self::wall(key, wall)?;
+        match response {
+            crate::MovableResponse::Continuous { multiplier }
+                if multiplier.is_finite() && multiplier > 0.0 =>
+            {
+                if let Some((_, _, transfer)) = &mut collider.pushable {
+                    *transfer *= multiplier;
+                }
+            }
+            _ => collider.pushable = None,
+        }
+        Some(collider)
+    }
 }
 
 pub(crate) struct WalkMotion<K> {
@@ -3008,13 +3056,16 @@ impl MatchState {
     }
 
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
+        use crate::{MovableContext, MovableInteraction, PhysicalBody, PhysicalShape};
         let hero = self.hero_instance(id).expect("active seat");
         let team = hero.team;
         let in_delivery_zone = self
             .delivery_zones()
             .iter()
             .any(|zone| zone.team == team && zone.contains(hero.position));
-        let mover = hero.collision_footprint().expect("living mover");
+        let Some(PhysicalShape::Grounded(mover)) = hero.physical_shape() else {
+            return;
+        };
         let colliders = self
             .heroes()
             .filter(|other| other.instance != id)
@@ -3043,19 +3094,14 @@ impl MatchState {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, wall)| {
-                        let mut collider = WalkCollider::wall(PushTarget::Wall(index), wall)?;
-                        if wall
-                            .screen
-                            .as_ref()
-                            .is_some_and(|screen| screen.owner == id.0)
-                            && let Some((_, _, transfer)) = &mut collider.pushable
-                        {
-                            *transfer *= 1.5;
-                        }
-                        if in_delivery_zone && let Some((_, _, transfer)) = &mut collider.pushable {
-                            *transfer *= 1.5;
-                        }
-                        Some(collider)
+                        let response = hero.movable_response(
+                            wall,
+                            MovableContext {
+                                allied_delivery_zone: in_delivery_zone,
+                                ..Default::default()
+                            },
+                        );
+                        WalkCollider::movable(PushTarget::Wall(index), wall, response)
                     }),
             );
         let motion = self.map.walk_with_push(
@@ -3065,14 +3111,8 @@ impl MatchState {
             self.anchor.is_open(),
             colliders,
         );
-        if let Some(PushTarget::Wall(index)) = motion.attempted
-            && self.pushable_walls[index].screen.is_some()
-        {
-            let team_index = match team {
-                crate::Team::Tide => 0,
-                crate::Team::Gale => 1,
-            };
-            self.pushable_walls[index].last_push_attempt[team_index] = Some(self.time);
+        if let Some(PushTarget::Wall(index)) = motion.attempted {
+            self.pushable_walls[index].record_push_attempt(team, self.time);
         }
         if let Some((target, position)) = motion.displaced {
             self.set_pushed_position(target, position);
@@ -3118,23 +3158,7 @@ impl MatchState {
                 unreachable!("non-pushable body")
             }
             PushTarget::Wall(index) => {
-                let wall = &mut self.pushable_walls[index];
-                if wall.last_push.is_none_or(|last| self.time - last > 0.3) {
-                    self.events.push(crate::SimEvent::TerrainPushStarted {
-                        one_way: wall.rail.is_some(),
-                    });
-                }
-                wall.last_push = Some(self.time);
-                wall.bounds.center = end.to_array();
-                if let Some(rail) = wall.rail
-                    && (end - rail.origin).dot(rail.direction) >= rail.distance - 0.001
-                    && matches!(wall.gate_phase, GatePhase::Sliding)
-                {
-                    wall.bounds.center = (rail.origin + rail.direction * rail.distance).to_array();
-                    wall.gate_phase = GatePhase::Latched {
-                        remaining: GATE_LATCH_SECONDS,
-                    };
-                }
+                self.pushable_walls[index].apply_push(end, self.time, &mut self.events);
             }
         }
     }

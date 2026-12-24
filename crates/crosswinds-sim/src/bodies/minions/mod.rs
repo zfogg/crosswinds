@@ -5,7 +5,8 @@ use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use crate::{
     BodyPushable, CollisionFootprint, CombatBody, Combatant, Damage, Foe, Friend, HeroInstanceId,
     HeroState, HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary,
-    HorizontalLine, Hurtbox, SimEvent, Team, Terrain, Tower, TowerLine,
+    HorizontalLine, Hurtbox, MovableContext, MovableInteraction, PhysicalBody, PhysicalShape,
+    SimEvent, Team, Terrain, Tower, TowerLine,
     physics::{collision::GroundedBody, locomotion::WalkCollider},
 };
 
@@ -251,6 +252,7 @@ impl Minion {
 enum WaveContact {
     Hero(usize),
     Minion(u32),
+    Wall(usize),
 }
 
 struct WaveWalk<'a, 'hero> {
@@ -258,7 +260,9 @@ struct WaveWalk<'a, 'hero> {
     after: &'a mut [Minion],
     heroes: &'a mut [&'hero mut HeroState],
     towers: &'a [Tower],
-    walls: &'a [crate::PushableWall],
+    walls: &'a mut [crate::PushableWall],
+    minions_can_push: bool,
+    time: f32,
     bridge_open: bool,
 }
 
@@ -270,8 +274,12 @@ impl WaveWalk<'_, '_> {
         destination: Vec3,
         dt: f32,
         sidestep: bool,
+        events: &mut Vec<SimEvent>,
     ) {
         let start = unit.position;
+        let Some(PhysicalShape::Grounded(mover)) = unit.physical_shape() else {
+            return;
+        };
         let speed = MINION_SPEED * if unit.is_slowed() { 0.45 } else { 1.0 };
         let pursuing_hero = unit.focus.is_some();
         let team = unit.team;
@@ -304,15 +312,19 @@ impl WaveWalk<'_, '_> {
                     .filter_map(Tower::collision_footprint)
                     .map(WalkCollider::fixed),
             )
-            .chain(
-                self.walls
-                    .iter()
-                    .filter_map(HorizontalCollider::collision_footprint)
-                    .map(WalkCollider::fixed),
-            );
+            .chain(self.walls.iter().enumerate().filter_map(|(index, wall)| {
+                let response = unit.movable_response(
+                    wall,
+                    MovableContext {
+                        minions_can_push: self.minions_can_push,
+                        ..Default::default()
+                    },
+                );
+                WalkCollider::movable(WaveContact::Wall(index), wall, response)
+            }));
         let step = |point: Vec3| {
             map.walk_with_push(
-                CollisionFootprint::minion(start),
+                mover,
                 (point - start).clamp_length_max(speed * dt),
                 GroundedBody::Minion,
                 self.bridge_open,
@@ -355,6 +367,9 @@ impl WaveWalk<'_, '_> {
         } else {
             direct
         };
+        if let Some(WaveContact::Wall(index)) = motion.attempted {
+            self.walls[index].record_push_attempt(unit.team, self.time);
+        }
         if let Some((target, position)) = motion.displaced {
             match target {
                 WaveContact::Hero(index) => self.heroes[index].position = position,
@@ -365,6 +380,9 @@ impl WaveWalk<'_, '_> {
                         .find(|other| other.id == id)
                         .expect("pushed minion")
                         .position = position;
+                }
+                WaveContact::Wall(index) => {
+                    self.walls[index].apply_push(position, self.time, events)
                 }
             }
         }
@@ -438,6 +456,8 @@ struct HeroFocus {
 #[derive(Debug)]
 pub(crate) struct Waves {
     pub units: Vec<Minion>,
+    pub minions_can_push_movables: bool,
+    elapsed: f32,
     until_next: f32,
     spawned_in_wave: u8,
     attacks: Vec<WaveAttack>,
@@ -451,6 +471,8 @@ impl Default for Waves {
     fn default() -> Self {
         Self {
             units: Vec::new(),
+            minions_can_push_movables: false,
+            elapsed: 0.0,
             until_next: 2.0,
             spawned_in_wave: 0,
             attacks: Vec::new(),
@@ -626,7 +648,8 @@ impl Waves {
         walls: &[crate::PushableWall],
     ) -> WaveDamage {
         self.remember_positions();
-        self.advance(dt, map, heroes, events, towers, walls, false)
+        let mut walls = walls.to_vec();
+        self.advance(dt, map, heroes, events, towers, &mut walls, false)
     }
 
     pub fn advance(
@@ -636,9 +659,10 @@ impl Waves {
         heroes: &mut [&mut HeroState],
         events: &mut Vec<SimEvent>,
         towers: &mut [Tower],
-        walls: &[crate::PushableWall],
+        walls: &mut [crate::PushableWall],
         bridge_open: bool,
     ) -> WaveDamage {
+        self.elapsed += dt;
         queue_due_row(self, map, dt);
         spawn_pending_minions(self, map, heroes, towers, walls);
 
@@ -667,6 +691,8 @@ impl Waves {
                 heroes,
                 towers,
                 walls,
+                minions_can_push: self.minions_can_push_movables,
+                time: self.elapsed,
                 bridge_open,
             };
             advance_minion(
@@ -1247,6 +1273,7 @@ fn advance_minion(
             threat.with_y(start.y) + away * RANGED_STANDOFF,
             dt,
             false,
+            events,
         );
         if unit.position.distance_squared(start) > 0.001_f32.powi(2) {
             unit.turn(threat - unit.position);
@@ -1264,26 +1291,26 @@ fn advance_minion(
     }
     if let Some(pursuit) = focus {
         if let Some(position) = pursuit.destination {
-            movement.steer(unit, map, position, dt, true);
+            movement.steer(unit, map, position, dt, true, events);
         }
     } else if let Some(position) = wave_chase {
-        movement.steer(unit, map, position, dt, true);
+        movement.steer(unit, map, position, dt, true, events);
     } else if let Some(rally) = unit.rally {
         if unit.position.distance_squared(rally) <= 0.08 * 0.08 {
             unit.rally = None;
         } else {
-            movement.steer(unit, map, rally, dt, false);
+            movement.steer(unit, map, rally, dt, false, events);
         }
     } else if let Some(waypoint) = waypoint {
         if unit.position.distance_squared(waypoint) <= 0.06 * 0.06 {
             unit.waypoint += 1;
         } else if !queued {
-            movement.steer(unit, map, waypoint, dt, true);
+            movement.steer(unit, map, waypoint, dt, true, events);
         }
     } else if let Some(guard) = guard_position {
-        movement.steer(unit, map, guard, dt, false);
+        movement.steer(unit, map, guard, dt, false, events);
     } else {
-        movement.steer(unit, map, core + Vec3::Y * MINION_RADIUS, dt, false);
+        movement.steer(unit, map, core + Vec3::Y * MINION_RADIUS, dt, false, events);
     }
 }
 

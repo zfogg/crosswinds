@@ -631,6 +631,151 @@ mod tests {
     }
 
     #[test]
+    fn minion_movable_mode_reports_real_state_changes() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game = crosswinds_sim::MatchState::new(crosswinds_sim::HeroId::Sable);
+        for enabled in [true, false] {
+            game.set_minions_can_push_movables(enabled);
+            let event = game.events.last().expect("mode transition");
+            assert!(
+                matches!(event, crosswinds_sim::SimEvent::MinionMovableMode { enabled: actual } if *actual == enabled)
+            );
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        let count = game.events.len();
+        game.set_minions_can_push_movables(false);
+        assert_eq!(game.events.len(), count);
+    }
+
+    #[test]
+    fn unowned_body_impulse_runs_on_server_ticks() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game =
+            crosswinds_sim::MatchState::arena_practice_with_seed(crosswinds_sim::HeroId::Sable, 0);
+        let index = game
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 5.0],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.3,
+            )
+            .unwrap();
+        let id = game.pushable_walls()[index].id();
+        assert!(!game.request_movable_impulse(
+            id,
+            glam::Vec3::ZERO,
+            None,
+            crosswinds_sim::TerrainImpulseSource::BodyInteraction,
+            0.9
+        ));
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        game.events.clear();
+        assert!(game.request_movable_impulse(
+            id,
+            glam::Vec3::Z,
+            None,
+            crosswinds_sim::TerrainImpulseSource::BodyInteraction,
+            0.9
+        ));
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        let mut completed = false;
+        for _ in 0..30 {
+            game.step_campaign([]);
+            for event in &game.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    game.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                completed |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Completed,
+                        crosswinds_sim::TerrainImpulseSource::BodyInteraction
+                    )
+                );
+            }
+            if completed {
+                break;
+            }
+        }
+        assert!(completed);
+        assert!(game.pushable_walls()[index].bounds().center[2] > 5.5);
+    }
+
+    #[test]
+    fn removed_movable_cancels_pending_body_impulse() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game =
+            crosswinds_sim::MatchState::arena_practice_with_seed(crosswinds_sim::HeroId::Sable, 0);
+        game.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let id = game
+            .deploy_folding_screen(owner, glam::Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        for _ in 0..30 {
+            game.step_campaign([]);
+        }
+        assert!(game.request_movable_impulse(
+            id,
+            glam::Vec3::Z,
+            None,
+            crosswinds_sim::TerrainImpulseSource::BodyInteraction,
+            0.9
+        ));
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crosswinds_sim::ScreenRecall::Folded
+        );
+        game.step_campaign([]);
+        let mut cancelled = false;
+        for event in &game.events {
+            crate::play_telemetry::match_event(
+                event,
+                game.time,
+                gotel::opentelemetry::Context::current,
+            );
+            cancelled |= matches!(
+                event,
+                crosswinds_sim::SimEvent::TerrainImpulse(
+                    crosswinds_sim::TerrainImpulseTransition::Cancelled,
+                    crosswinds_sim::TerrainImpulseSource::BodyInteraction
+                )
+            );
+        }
+        assert!(cancelled);
+    }
+
+    #[test]
     fn delivery_zone_snapshots_follow_team_sight() {
         let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
             let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");

@@ -6,6 +6,7 @@ pub(crate) mod decks;
 pub(crate) mod hit_geometry;
 pub(crate) mod horizontal_boundary;
 pub(crate) mod locomotion;
+mod movable;
 pub(crate) mod projectiles;
 
 pub use combat_body::{
@@ -19,6 +20,10 @@ pub use horizontal_boundary::{HorizontalFoeBoundary, HorizontalFriendlyBoundary,
 pub use locomotion::{
     BodyPushable, BodyUnpushable, CollisionFootprint, DynamicPushableFrame, HorizontalCollider,
     PushableWall,
+};
+pub use movable::{
+    MovableContact, MovableContext, MovableInteraction, MovableResponse, PhysicalBody,
+    PhysicalShape,
 };
 pub use projectiles::{
     BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,

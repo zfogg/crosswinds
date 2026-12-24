@@ -7,7 +7,7 @@ pub(crate) struct TerrainImpulse {
     wall_id: u32,
     direction: Vec3,
     elapsed: f32,
-    team: crate::Team,
+    team: Option<crate::Team>,
     source: TerrainImpulseSource,
     distance: f32,
 }
@@ -25,14 +25,31 @@ pub enum TerrainImpulseSource {
     ExpressRoute,
     ParcelPost,
     GrandOpening,
+    BodyInteraction,
 }
 
 const DURATION: f32 = 0.32;
 const DISTANCE: f32 = 0.9;
 
 impl MatchState {
+    /// Apply an impulse policy after the caller has selected the first valid contact.
+    /// The normal points from the movable towards the interacting body.
+    pub fn request_movable_response(
+        &mut self,
+        wall_id: u32,
+        normal: Vec3,
+        team: Option<crate::Team>,
+        response: crate::MovableResponse,
+    ) -> bool {
+        let crate::MovableResponse::Impulse { distance, source } = response else {
+            return false;
+        };
+        self.request_movable_impulse(wall_id, -normal, team, source, distance)
+    }
+
     /// Queue an impulse only when the contacted movable is the first blocker.
     pub(super) fn queue_dash_shove(&mut self, owner: HeroInstanceId, direction: Vec3) -> bool {
+        use crate::PhysicalBody;
         let Some(hero) = self.hero_instance(owner).filter(|hero| hero.is_alive()) else {
             return false;
         };
@@ -40,7 +57,6 @@ impl MatchState {
             return false;
         };
         let team = hero.team;
-        let mover = CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing);
         let probe = direction * 0.30;
         let reachable = self
             .hero_motion(hero, probe, false, BodyInteraction::Block)
@@ -57,7 +73,7 @@ impl MatchState {
                     return None;
                 }
                 let footprint = wall.collision_footprint()?;
-                let hit = mover.sweep(probe, footprint)?;
+                let hit = hero.contact_movable(wall, probe)?;
                 if hit.fraction * probe.length() > reachable + 0.002
                     || probe.dot(hit.normal) >= -0.00001
                 {
@@ -77,39 +93,45 @@ impl MatchState {
         let Some((_, wall_id, direction)) = candidate else {
             return false;
         };
-        self.queue_terrain_impulse(
+        self.request_movable_response(
             wall_id,
-            direction,
-            team,
-            TerrainImpulseSource::ExpressRoute,
-            DISTANCE,
+            -direction,
+            Some(team),
+            crate::MovableResponse::Impulse {
+                source: TerrainImpulseSource::ExpressRoute,
+                distance: DISTANCE,
+            },
         )
     }
 
-    pub(crate) fn queue_terrain_impulse(
+    /// Request a short shove for an eligible target chosen by the caller. Contact
+    /// and targeting must be established first; gate rules, rails, and collision
+    /// constraints are enforced here and during every subsequent simulation tick.
+    /// `team` can be absent for unowned objects or environmental effects.
+    pub fn request_movable_impulse(
         &mut self,
         wall_id: u32,
         direction: Vec3,
-        team: crate::Team,
+        team: Option<crate::Team>,
         source: TerrainImpulseSource,
         distance: f32,
     ) -> bool {
         let Some(wall) = self.pushable_walls.iter().find(|wall| wall.id == wall_id) else {
-            return false;
+            return self.reject_movable_impulse(source);
         };
         let Some(mut direction) = direction.with_y(0.0).try_normalize() else {
-            return false;
+            return self.reject_movable_impulse(source);
         };
         if !distance.is_finite()
             || !(0.01..=3.0).contains(&distance)
             || !matches!(wall.gate_phase, GatePhase::Sliding)
             || wall.collision_footprint().is_none()
         {
-            return false;
+            return self.reject_movable_impulse(source);
         }
         if let Some(rail) = wall.rail {
             if direction.dot(rail.direction) <= 0.0 {
-                return false;
+                return self.reject_movable_impulse(source);
             }
             direction = rail.direction;
         }
@@ -128,6 +150,14 @@ impl MatchState {
         true
     }
 
+    fn reject_movable_impulse(&mut self, source: TerrainImpulseSource) -> bool {
+        self.events.push(crate::SimEvent::TerrainImpulse(
+            TerrainImpulseTransition::Blocked,
+            source,
+        ));
+        false
+    }
+
     pub(crate) fn advance_terrain_impulses(&mut self, dt: f32) {
         if !dt.is_finite() || dt <= 0.0 {
             return;
@@ -144,12 +174,8 @@ impl MatchState {
                 ));
                 continue;
             };
-            let team_index = match shove.team {
-                crate::Team::Tide => 0,
-                crate::Team::Gale => 1,
-            };
-            if self.pushable_walls[index].folding_screen().is_some() {
-                self.pushable_walls[index].last_push_attempt[team_index] = Some(self.time);
+            if let Some(team) = shove.team {
+                self.pushable_walls[index].record_push_attempt(team, self.time);
             }
             let wall = &self.pushable_walls[index];
             if !matches!(wall.gate_phase, GatePhase::Sliding) {
@@ -454,17 +480,17 @@ mod tests {
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let index = game.add_one_way_wall(wall(3.0), 0.2, Vec3::Z, 2.0).unwrap();
         let id = game.pushable_walls[index].id();
-        assert!(!game.queue_terrain_impulse(
+        assert!(!game.request_movable_impulse(
             id,
             -Vec3::Z,
-            crate::Team::Tide,
+            Some(crate::Team::Tide),
             TerrainImpulseSource::ParcelPost,
             1.2
         ));
-        assert!(game.queue_terrain_impulse(
+        assert!(game.request_movable_impulse(
             id,
             Vec3::Z,
-            crate::Team::Tide,
+            Some(crate::Team::Tide),
             TerrainImpulseSource::ParcelPost,
             1.2
         ));

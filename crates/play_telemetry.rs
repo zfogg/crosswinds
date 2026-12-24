@@ -19,6 +19,25 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::MinionMovableMode { enabled } = event {
+        let state = if *enabled { "enabled" } else { "disabled" };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| {
+                    meter
+                        .u64_counter("game.minion_movable_mode_changes")
+                        .build()
+                })
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.minion_movable_mode", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.minion_movable_mode", state, "game.minion_movable_mode");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::DeliveryZone(transition) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {
@@ -51,6 +70,7 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             TerrainImpulseSource::ExpressRoute => "express_route",
             TerrainImpulseSource::ParcelPost => "parcel_post",
             TerrainImpulseSource::GrandOpening => "grand_opening",
+            TerrainImpulseSource::BodyInteraction => "body_interaction",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             CHANGES

@@ -6,6 +6,14 @@ The Bellring has a movable stone block, a planter, a courier cart, and a hollow 
 
 Map authors define movable pieces in the map's `pushables` list. `bounds` gives the initial box; `transfer` is the fraction of a push transferred to it, from greater than zero through one. For a one-way gate, specify both a horizontal `direction` and a positive `distance`. Omitting both makes the piece movable in any direction. Each match owns its own positions; the server sends those positions with its snapshots.
 
+## Adding an interaction
+
+`PhysicalBody` describes the collision shape used to query contact with a movable. Grounded heroes, minions, towers and scenery use their movement footprints; projectiles use their airborne shape. Implement `MovableInteraction` to choose whether a body blocks, pushes continuously, or requests an impulse. Hero walking, minion walking and parcel impacts use these policies with the shared collision rules.
+
+For a body that shoves an object, use `contact_movable` and the body's `movable_response` after determining the first unobstructed contact, then pass the contact normal and response to `MatchState::request_movable_response`. Area effects that already know their target and direction can use `request_movable_impulse`. Both paths check whether the object is active and whether a one-way gate permits the direction. The simulation applies the impulse over subsequent ticks, checking terrain, bodies and other cover as it moves. Use `TerrainImpulseSource::BodyInteraction` for a new general-purpose body interaction; an unowned effect can pass `None` for the team.
+
+Minions normally treat movable scenery as solid. A match mode can call `set_minions_can_push_movables(true)` on the authoritative simulation to opt them into continuous pushes. The same solver then handles gate rails, other bodies, cover and push events. This is a mode hook; it does not turn on a seasonal mode or change existing matches by default.
+
 The optional `surface` field selects the movement sound: `Stone` (the default), `Dirt`, or `Wood`. The client fades the matching sound in while the object moves and out when it stops; effects and master volume settings apply.
 
 The movement rules are shared by offline and server matches. Clients render the server's latest positions, smoothing the visible motion. The `terrain.pushes` counter and `game.terrain_push` span distinguish free-moving pieces from one-way gates without recording player identities.

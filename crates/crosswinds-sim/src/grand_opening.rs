@@ -228,12 +228,14 @@ impl MatchState {
             .map(|wall| wall.id())
             .collect();
         for wall in walls {
-            self.queue_terrain_impulse(
+            self.request_movable_response(
                 wall,
-                direction,
-                zone.team,
-                TerrainImpulseSource::GrandOpening,
-                0.9,
+                -direction,
+                Some(zone.team),
+                crate::MovableResponse::Impulse {
+                    source: TerrainImpulseSource::GrandOpening,
+                    distance: 0.9,
+                },
             );
         }
         true

@@ -60,8 +60,9 @@ pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
     Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
     HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MINION_MODEL_LIFT, PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,
-    PushableWall, hit_shape_rotation, visit_hit_shapes,
+    MINION_MODEL_LIFT, MovableContact, MovableContext, MovableInteraction, MovableResponse,
+    PROJECTILE_RADIUS, PhysicalBody, PhysicalShape, ProjectileFrame, ProjectileImpact,
+    ProjectileKind, PushableWall, hit_shape_rotation, visit_hit_shapes,
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
@@ -164,6 +165,9 @@ pub enum SimEvent {
     TerrainPushStarted {
         one_way: bool,
     },
+    MinionMovableMode {
+        enabled: bool,
+    },
     FoldingScreen(ScreenTransition),
     DeliveryZone(DeliveryZoneTransition),
     WindRibbon(WindRibbonTransition),
@@ -249,6 +253,14 @@ enum BasicTarget {
 }
 
 impl MatchState {
+    /// Allow minions to push movable scenery in a mode that explicitly opts in.
+    pub fn set_minions_can_push_movables(&mut self, enabled: bool) {
+        if self.waves.minions_can_push_movables != enabled {
+            self.events.push(SimEvent::MinionMovableMode { enabled });
+        }
+        self.waves.minions_can_push_movables = enabled;
+    }
+
     pub fn new(hero: HeroId) -> Self {
         Self::on_map(hero, Terrain::gale_reach())
     }
@@ -552,7 +564,7 @@ impl MatchState {
                 .collect::<Vec<_>>(),
             &mut self.events,
             &mut self.towers,
-            &self.pushable_walls,
+            &mut self.pushable_walls,
             self.anchor.is_open(),
         );
         if !self.core_is_protected(Team::Tide) {
@@ -1472,7 +1484,7 @@ impl MatchState {
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active)
                 .into_iter()
                 .map(|fraction| (fraction, None))
-                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| wall.sphere_contact(bolt.position, end, BOLT_RADIUS).map(|(fraction, normal)| (fraction, Some((index, normal))))))
+                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| bolt.contact_movable(wall, end - bolt.position).map(|hit| (hit.fraction, Some((index, hit.normal))))))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             loop {
             let firing_tower = match bolt.source {
@@ -1543,11 +1555,12 @@ impl MatchState {
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
                 let parcel = matches!(bolt.effect, BoltEffect::Parcel(_));
-                if parcel && let Some((index, normal)) = hit_wall {
+                if let Some((index, normal)) = hit_wall {
                     let wall = &self.pushable_walls[index];
-                    let own_screen = wall.folding_screen().is_some_and(|screen| matches!(bolt.source, Combatant::Hero { id, .. } if id.0 == screen.owner));
-                    let direction = (-normal).with_y(0.0).try_normalize().unwrap_or(bolt.direction.with_y(0.0));
-                    impulses.push((wall.id(), direction, bolt.team, if own_screen { 1.4 } else { 0.9 }));
+                    if let MovableResponse::Impulse { distance, source } = bolt.movable_response(wall, MovableContext::default()) {
+                        let direction = (-normal).with_y(0.0).try_normalize().unwrap_or(bolt.direction.with_y(0.0));
+                        impulses.push((wall.id(), direction, bolt.team, MovableResponse::Impulse { source, distance }));
+                    }
                 }
                 let damaged = !parcel && hit_wall.is_some_and(|(index, _)| self.pushable_walls[index].damage_screen(bolt.damage));
                 if damaged && hit_wall.is_some_and(|(index, _)| self.pushable_walls[index].folding_screen().is_some_and(|screen| screen.health == 0.0)) {
@@ -1660,14 +1673,8 @@ impl MatchState {
             true
         });
         drop(heroes);
-        for (wall, direction, team, distance) in impulses {
-            self.queue_terrain_impulse(
-                wall,
-                direction,
-                team,
-                TerrainImpulseSource::ParcelPost,
-                distance,
-            );
+        for (wall, direction, team, response) in impulses {
+            self.request_movable_response(wall, -direction, Some(team), response);
         }
     }
 
