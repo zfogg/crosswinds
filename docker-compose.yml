@@ -42,8 +42,8 @@ services:
       - "127.0.0.1:28087:4318"
     volumes:
       - spaniel-data:/data
-      - ./dev/spaniel/dashboards:/etc/spaniel/dashboards:ro
-      - ./dev/spaniel/alerts:/etc/spaniel/alerts:ro
+      - ${CROSSWINDS_SPANIEL_CONFIG_DIR:-./dev/spaniel}/dashboards:/etc/spaniel/dashboards:ro
+      - ${CROSSWINDS_SPANIEL_CONFIG_DIR:-./dev/spaniel}/alerts:/etc/spaniel/alerts:ro
     tmpfs:
       - /run/crosswinds-spaniel:mode=1777
     healthcheck:
