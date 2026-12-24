@@ -989,4 +989,77 @@ mod tests {
             )
         )));
     }
+
+    #[test]
+    fn express_route_cast_uses_server_tick_aim_and_emits_a_ribbon() {
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let hero = round.sim.hero.instance;
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        let definition = &mut round.sim.hero.definition.abilities[1];
+        definition.id = crosswinds_sim::AbilityId::PipExpressRoute;
+        definition.windup = 0.15;
+        definition.mana = 45.0;
+        let commands = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Aim {
+                    direction: [0.0, 0.0, 1.0],
+                },
+            ),
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipExpressRoute,
+                },
+            ),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(commands)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        for _ in 0..5 {
+            round.sim.step_campaign([]);
+        }
+        round.sim.step_campaign([(
+            hero,
+            crosswinds_sim::MatchCommand::Aim {
+                direction: [1.0, 0.0, 0.0],
+            },
+        )]);
+        for _ in 0..20 {
+            round.sim.step_campaign([]);
+            if round.sim.is_express_dashing(hero) {
+                break;
+            }
+        }
+        assert!(round.sim.is_express_dashing(hero));
+        assert!(
+            Visibility::default()
+                .snapshot(&round, PlayerId(0), 1, None)
+                .heroes
+                .iter()
+                .find(|frame| frame.player == PlayerId(0))
+                .unwrap()
+                .dashing
+        );
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+            if !round.sim.is_express_dashing(hero) {
+                break;
+            }
+        }
+        assert!(round.sim.hero.position.x > 4.0);
+        assert_eq!(round.sim.wind_ribbons().len(), 1);
+    }
 }

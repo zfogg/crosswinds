@@ -42,6 +42,7 @@ pub enum AbilityId {
     IoneShield,
     IoneStormZone,
     PipFoldaway,
+    PipExpressRoute,
 }
 
 impl AbilityId {

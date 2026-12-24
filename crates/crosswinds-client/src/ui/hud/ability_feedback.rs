@@ -50,6 +50,7 @@ impl SustainedSkill for AbilityId {
             | Self::SableSnaringLine
             | Self::SableVolley
             | Self::IoneArcingOrb => return None,
+            Self::PipExpressRoute => return None,
         };
         Some(game.zones().iter().any(|zone| {
             zone.kind == kind

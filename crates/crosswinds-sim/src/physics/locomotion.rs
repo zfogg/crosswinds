@@ -2657,31 +2657,37 @@ impl MatchState {
         self.express_dashes.iter().any(|dash| dash.owner == owner)
     }
 
-    /// Begin a tick-driven dash. Each step checks current blockers, and a
-    /// blocked dash never ends inside a screen.
-    pub fn start_express_dash(&mut self, owner: HeroInstanceId, direction: Vec3) -> bool {
-        let Some(direction) = direction.with_y(0.0).try_normalize() else {
-            return false;
-        };
+    fn express_dash_plan(
+        &self,
+        owner: HeroInstanceId,
+        direction: Vec3,
+    ) -> Option<(Vec3, Vec3, Vec3)> {
+        let direction = direction.with_y(0.0).try_normalize()?;
         if self.is_express_dashing(owner) {
-            return false;
+            return None;
         }
-        let Some(hero) = self.hero_instance(owner) else {
-            return false;
-        };
+        let hero = self.hero_instance(owner)?;
         let start = hero.position;
-        let Some(planned) = self.plan_dash_through_owned_screen(owner, direction * 4.5) else {
-            return false;
-        };
+        let planned = self.plan_dash_through_owned_screen(owner, direction * 4.5)?;
         let desired = start + direction * 4.5;
         let target = if self.inside_owned_screen(owner, desired) {
             planned
         } else {
             desired
         };
-        if start.distance_squared(target) < 0.0001 {
+        (start.distance_squared(target) >= 0.0001).then_some((start, target, direction))
+    }
+
+    pub fn can_start_express_dash(&self, owner: HeroInstanceId, direction: Vec3) -> bool {
+        self.express_dash_plan(owner, direction).is_some()
+    }
+
+    /// Begin a tick-driven dash. Each step checks current blockers, and a
+    /// blocked dash never ends inside a screen.
+    pub fn start_express_dash(&mut self, owner: HeroInstanceId, direction: Vec3) -> bool {
+        let Some((start, target, direction)) = self.express_dash_plan(owner, direction) else {
             return false;
-        }
+        };
         self.express_dashes.push(ExpressDash {
             owner,
             start,
@@ -2784,6 +2790,10 @@ impl MatchState {
                     self.queue_dash_shove(dash.owner, dash.forward);
                 }
                 self.leave_wind_ribbon(dash.owner, dash.start, end);
+                self.events.push(crate::SimEvent::AbilityDash {
+                    ability: crate::AbilityId::PipExpressRoute,
+                    distance: dash.start.distance(end),
+                });
                 self.events.push(crate::SimEvent::ExpressDash(
                     if blocked || dash.retreating {
                         ExpressDashTransition::Blocked

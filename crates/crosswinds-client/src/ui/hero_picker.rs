@@ -215,6 +215,7 @@ fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
         AbilityId::IoneArcingOrb => "16.5 m lob",
         AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
         AbilityId::PipFoldaway => "12 m placement",
+        AbilityId::PipExpressRoute => "4.5 m dash",
     }
     .into()
 }

@@ -220,6 +220,44 @@ mod folding_screen_tests {
             .unwrap();
         assert!((screen.bounds.center[0] - 3.0).abs() < 0.01);
     }
+
+    #[test]
+    fn express_route_tracks_aim_then_moves_over_ticks_and_leaves_a_ribbon() {
+        let mut game = game();
+        game.campaign_bots.clear();
+        let definition = &mut game.hero.definition.abilities[1];
+        definition.id = AbilityId::PipExpressRoute;
+        definition.mana = 45.0;
+        definition.windup = 0.15;
+        definition.recovery = 0.2;
+        definition.ranks[0].cooldown = 7.0;
+        game.hero.ability_states[1].rank = 1;
+        let hero = game.hero.instance;
+        let mana = game.hero.mana;
+        assert!(game.apply_command(MatchCommand::Aim {
+            direction: Vec3::Z.to_array()
+        }));
+        assert!(game.cast(AbilityId::PipExpressRoute));
+        game.advance_cast_for(hero, 0.1);
+        assert!(!game.is_express_dashing(hero));
+        assert!(game.apply_command(MatchCommand::Aim {
+            direction: Vec3::X.to_array()
+        }));
+        game.time = 0.16;
+        game.advance_cast_for(hero, 0.06);
+        assert!(game.is_express_dashing(hero));
+        assert_eq!(game.hero.position, Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(game.hero.mana, mana - 45.0);
+        for _ in 0..10 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(hero) {
+                break;
+            }
+        }
+        assert!(game.hero.position.x > 4.0);
+        assert_eq!(game.wind_ribbons().len(), 1);
+        assert!(game.events.iter().any(|event| matches!(event, SimEvent::AbilityDash { ability: AbilityId::PipExpressRoute, distance } if *distance > 4.0)));
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -384,7 +422,8 @@ impl MatchState {
         let busy = self.outcome != MatchOutcome::InProgress
             || !hero.is_alive()
             || hero.ability_action.is_some()
-            || hero.pending_attack.is_some();
+            || hero.pending_attack.is_some()
+            || (ability == AbilityId::PipExpressRoute && self.is_express_dashing(id));
         self.events.push(SimEvent::AbilityAttempt(ability));
         if busy {
             return false;
@@ -561,6 +600,20 @@ impl MatchState {
                 });
                 return;
             }
+            let forward = action
+                .direction
+                .with_y(0.0)
+                .try_normalize()
+                .unwrap_or(hero.facing);
+            if ability == AbilityId::PipExpressRoute && !self.can_start_express_dash(id, forward) {
+                self.events.push(SimEvent::AbilityCanceled(ability));
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: false,
+                });
+                return;
+            }
             action.ready_at = self.time + definition.recovery;
             self.release_cast(id, &action, cast);
         }
@@ -599,6 +652,13 @@ impl MatchState {
                 let point = action.ground.expect("screen has a ground target").center;
                 self.deploy_folding_screen(id, point)
                     .expect("screen placement was checked at release");
+            }
+            AbilityId::PipExpressRoute => {
+                assert!(
+                    self.start_express_dash(id, planar()),
+                    "dash was checked at release"
+                );
+                self.events.push(SimEvent::Dash);
             }
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
