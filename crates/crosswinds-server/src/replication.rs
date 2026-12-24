@@ -708,6 +708,29 @@ mod tests {
         assert!(round.sim.enemy.health < health);
         let after = Visibility::default().snapshot(&round, PlayerId(5), 3, None);
         assert!(!after.delivery_zones[0].gust_available);
+        let banner_health = after.delivery_zones[0].health;
+        let enemy = round.sim.enemy.instance;
+        let attack = [
+            (
+                enemy,
+                crosswinds_sim::MatchCommand::AimAt {
+                    point: [0.0, 1.0, 5.0],
+                },
+            ),
+            (enemy, crosswinds_sim::MatchCommand::BasicAttack),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(attack)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+        }
+        let damaged = Visibility::default().snapshot(&round, PlayerId(5), 4, None);
+        assert!(damaged.delivery_zones[0].health < banner_health);
     }
 
     #[test]

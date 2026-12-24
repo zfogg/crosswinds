@@ -361,6 +361,98 @@ mod tests {
     }
 
     #[test]
+    fn enemy_projectiles_damage_banner_but_friendly_ones_pass_through() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(15.0, 1.0, 15.0);
+        let friendly = game.hero.instance;
+        let enemy = game.enemy.instance;
+        assert!(game.plant_delivery_zone(friendly, Vec3::new(0.0, 0.0, 3.0)));
+        assert!(game.plant_delivery_zone(enemy, Vec3::new(0.0, 0.0, 6.0)));
+        for _ in 0..10 {
+            game.release_attack(friendly, Vec3::Z);
+            game.advance_bolts(0.3);
+            if game.delivery_zones().len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(game.delivery_zones().len(), 1);
+        assert_eq!(game.delivery_zones()[0].owner, friendly);
+        assert_eq!(game.delivery_zones()[0].health, HEALTH);
+        assert!(
+            game.events
+                .contains(&SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed))
+        );
+    }
+
+    #[test]
+    fn enemy_melee_hits_the_banner() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Brann, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(15.0, 1.0, 15.0);
+        let attacker = game.hero.instance;
+        let owner = game.enemy.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 1.5)));
+        game.release_attack(attacker, Vec3::Z);
+        assert!(game.delivery_zones()[0].health < HEALTH);
+    }
+
+    #[test]
+    fn area_abilities_damage_only_enemy_banners() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Brann, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(15.0, 1.0, 15.0);
+        let friendly = game.hero.instance;
+        let enemy = game.enemy.instance;
+        assert!(game.plant_delivery_zone(friendly, Vec3::new(0.0, 0.0, 2.0)));
+        assert!(game.plant_delivery_zone(enemy, Vec3::new(0.0, 0.0, 3.0)));
+        let source = game.hero.combatant();
+        game.strike_hostile_units(source, AbilityId::BrannAnchorSweep, HEALTH, |_| true);
+        assert_eq!(game.delivery_zones().len(), 1);
+        assert_eq!(game.delivery_zones()[0].owner, friendly);
+        assert_eq!(game.delivery_zones()[0].health, HEALTH);
+        assert!(
+            game.events
+                .contains(&SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed))
+        );
+    }
+
+    #[test]
+    fn storm_pulses_damage_enemy_banners() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Ione, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(15.0, 1.0, 15.0);
+        let owner = game.enemy.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        game.zones.push(crate::PlacedZone::new(
+            crate::ZoneKind::Storm,
+            Vec3::new(0.0, 0.0, 3.0),
+            1.0,
+            game.hero.combatant(),
+        ));
+        game.advance_zones(0.1);
+        assert!(game.delivery_zones()[0].health < HEALTH);
+    }
+
+    #[test]
+    fn shockwave_hits_an_enemy_banner_only_once() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Brann, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(15.0, 1.0, 15.0);
+        let owner = game.enemy.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        game.shockwaves.push(crate::Shockwave::new(
+            game.hero.position,
+            1.0,
+            game.hero.combatant(),
+        ));
+        for _ in 0..10 {
+            game.advance_shockwaves(0.05);
+        }
+        assert_eq!(game.delivery_zones()[0].health, HEALTH - 90.0);
+    }
+
+    #[test]
     fn banner_rejects_friendly_damage_and_allows_one_gust() {
         let mut zone = DeliveryZone::new(HeroInstanceId(0), Team::Tide, Vec3::ZERO);
         assert!(!zone.damage(Team::Tide, 100.0));

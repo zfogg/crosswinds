@@ -243,6 +243,7 @@ enum BasicTarget {
     Barge,
     Core,
     Screen(usize),
+    Banner(usize),
 }
 
 impl MatchState {
@@ -908,11 +909,18 @@ impl MatchState {
                     Vec3::from_array(wall.bounds().center),
                 )
             });
+        let banners = self
+            .delivery_zones
+            .iter()
+            .enumerate()
+            .filter(|(_, zone)| zone.team != team && zone.health > 0.0)
+            .map(|(index, zone)| (BasicTarget::Banner(index), zone.center + Vec3::Y));
         let target = heroes
             .chain(minions)
             .chain(towers)
             .chain(barge)
             .chain(screens)
+            .chain(banners)
             .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
@@ -997,6 +1005,15 @@ impl MatchState {
                             .push(SimEvent::FoldingScreen(ScreenTransition::Destroyed));
                     }
                 }
+                BasicTarget::Banner(index) => {
+                    if self.delivery_zones[index].damage(team, damage)
+                        && self.delivery_zones[index].health <= 0.0
+                    {
+                        self.delivery_zones.remove(index);
+                        self.events
+                            .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                    }
+                }
             }
             self.events.push(AttackResolution::event(
                 killer,
@@ -1064,6 +1081,7 @@ impl MatchState {
                 &self.towers,
                 &self.pushable_walls,
                 self.barge.as_mut().and_then(|barge| barge.body.as_mut()),
+                &mut self.delivery_zones,
                 &mut self.events,
             );
             wave.radius < wave.max_radius
@@ -1101,6 +1119,29 @@ impl MatchState {
                 unit.position,
             ));
         }
+        self.delivery_zones.retain_mut(|zone| {
+            let position = zone.center + Vec3::Y;
+            if zone.team != killer.team()
+                && reaches(Hurtbox {
+                    position,
+                    radius: 0.42,
+                    team: zone.team,
+                })
+                && zone.damage(killer.team(), damage)
+            {
+                self.events.push(AttackResolution::event(
+                    killer,
+                    AttackOutcome::Hit,
+                    position,
+                ));
+                if zone.health <= 0.0 {
+                    self.events
+                        .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                    return false;
+                }
+            }
+            true
+        });
         if let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
             && body.team != killer.team()
             && body.is_alive()
@@ -1149,6 +1190,17 @@ impl MatchState {
                     } else {
                         unit.slow_remaining = unit.slow_remaining.max(0.6);
                     }
+                }
+                if zone.kind == ZoneKind::Storm {
+                    self.delivery_zones.retain_mut(|banner| {
+                        if banner.team != killer.team() && zone.reaches(map, banner.center, bridge)
+                            && banner.damage(killer.team(), zone.damage) && banner.health <= 0.0
+                        {
+                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                            return false;
+                        }
+                        true
+                    });
                 }
                 if zone.kind == ZoneKind::Storm
                     && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
@@ -1473,10 +1525,18 @@ impl MatchState {
             let barge = self.barge.as_ref().and_then(|barge| barge.body.as_ref())
                 .and_then(|body| body.swept_hit(bolt.team, bolt.position, end, body.position, fraction))
                 .map(|hit| (hit, BasicTarget::Barge));
+            let banners = self.delivery_zones.iter().enumerate()
+                .filter(|(_, zone)| zone.team != bolt.team && zone.health > 0.0)
+                .filter_map(|(index, zone)| {
+                    let center = zone.center + Vec3::Y;
+                    unit_hit_fraction(bolt.position, end, center, center, 0.42)
+                        .map(|hit| (hit, BasicTarget::Banner(index)))
+                });
             let target = hero_hits
                 .chain(minions)
                 .chain(towers)
                 .chain(barge)
+                .chain(banners)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
@@ -1564,6 +1624,14 @@ impl MatchState {
                         *health = (*health - bolt.damage).max(0.0);
                     }
                     BasicTarget::Screen(_) => unreachable!("screen contacts are resolved with terrain"),
+                    BasicTarget::Banner(index) => {
+                        if self.delivery_zones[index].damage(bolt.team, bolt.damage)
+                            && self.delivery_zones[index].health <= 0.0
+                        {
+                            self.delivery_zones.remove(index);
+                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                        }
+                    }
                 }
                 bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Hit, !continues);
                 if !continues {
