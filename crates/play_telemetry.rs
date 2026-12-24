@@ -1,8 +1,8 @@
 use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, Combatant, ExpressDashTransition, ExpressShoveTransition,
-    MatchOutcome, ScreenTransition, SimEvent, Team, WindRibbonTransition,
+    AbilityId, AbilityRejection, Combatant, ExpressDashTransition, MatchOutcome, ScreenTransition,
+    SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -18,23 +18,35 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
-    if let SimEvent::ExpressShove(transition) = event {
+    if let SimEvent::TerrainImpulse(transition, source) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {
-            ExpressShoveTransition::Started => "started",
-            ExpressShoveTransition::Completed => "completed",
-            ExpressShoveTransition::Blocked => "blocked",
-            ExpressShoveTransition::Cancelled => "cancelled",
+            TerrainImpulseTransition::Started => "started",
+            TerrainImpulseTransition::Completed => "completed",
+            TerrainImpulseTransition::Blocked => "blocked",
+            TerrainImpulseTransition::Cancelled => "cancelled",
+        };
+        let source = match source {
+            TerrainImpulseSource::ExpressRoute => "express_route",
+            TerrainImpulseSource::ParcelPost => "parcel_post",
+            TerrainImpulseSource::GrandOpening => "grand_opening",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             CHANGES
-                .get_or_init(|| meter.u64_counter("game.express_shove_changes").build())
-                .add(1, &[KeyValue::new("state", state)]);
+                .get_or_init(|| meter.u64_counter("game.terrain_impulse_changes").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("state", state),
+                        KeyValue::new("source", source),
+                    ],
+                );
         }
-        let operation = span("game.express_shove", &parent());
+        let operation = span("game.terrain_impulse", &parent());
         operation.attribute("state", state);
+        operation.attribute("source", source);
         let _guard = operation.context().attach();
-        bevy_log::info!(name: "game.express_shove", state, "game.express_shove");
+        bevy_log::info!(name: "game.terrain_impulse", state, source, "game.terrain_impulse");
         operation.finish(state, None);
         return;
     }

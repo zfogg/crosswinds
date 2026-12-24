@@ -1,21 +1,30 @@
-//! Short, collision-checked impulses produced by Express Route.
+//! Short, collision-checked impulses shared by Pip's scenery interactions.
 
 use super::*;
 
 #[derive(Debug)]
-pub(crate) struct DashShove {
+pub(crate) struct TerrainImpulse {
     wall_id: u32,
     direction: Vec3,
     elapsed: f32,
     team: crate::Team,
+    source: TerrainImpulseSource,
+    distance: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExpressShoveTransition {
+pub enum TerrainImpulseTransition {
     Started,
     Completed,
     Blocked,
     Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerrainImpulseSource {
+    ExpressRoute,
+    ParcelPost,
+    GrandOpening,
 }
 
 const DURATION: f32 = 0.32;
@@ -68,30 +77,70 @@ impl MatchState {
         let Some((_, wall_id, direction)) = candidate else {
             return false;
         };
-        self.dash_shoves.push(DashShove {
+        self.queue_terrain_impulse(
+            wall_id,
+            direction,
+            team,
+            TerrainImpulseSource::ExpressRoute,
+            DISTANCE,
+        )
+    }
+
+    pub(crate) fn queue_terrain_impulse(
+        &mut self,
+        wall_id: u32,
+        direction: Vec3,
+        team: crate::Team,
+        source: TerrainImpulseSource,
+        distance: f32,
+    ) -> bool {
+        let Some(wall) = self.pushable_walls.iter().find(|wall| wall.id == wall_id) else {
+            return false;
+        };
+        let Some(mut direction) = direction.with_y(0.0).try_normalize() else {
+            return false;
+        };
+        if !distance.is_finite()
+            || !(0.01..=3.0).contains(&distance)
+            || !matches!(wall.gate_phase, GatePhase::Sliding)
+            || wall.collision_footprint().is_none()
+        {
+            return false;
+        }
+        if let Some(rail) = wall.rail {
+            if direction.dot(rail.direction) <= 0.0 {
+                return false;
+            }
+            direction = rail.direction;
+        }
+        self.terrain_impulses.push(TerrainImpulse {
             wall_id,
             direction,
             elapsed: 0.0,
             team,
+            source,
+            distance,
         });
-        self.events.push(crate::SimEvent::ExpressShove(
-            ExpressShoveTransition::Started,
+        self.events.push(crate::SimEvent::TerrainImpulse(
+            TerrainImpulseTransition::Started,
+            source,
         ));
         true
     }
 
-    pub(crate) fn advance_dash_shoves(&mut self, dt: f32) {
+    pub(crate) fn advance_terrain_impulses(&mut self, dt: f32) {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
-        for mut shove in std::mem::take(&mut self.dash_shoves) {
+        for mut shove in std::mem::take(&mut self.terrain_impulses) {
             let Some(index) = self
                 .pushable_walls
                 .iter()
                 .position(|wall| wall.id == shove.wall_id)
             else {
-                self.events.push(crate::SimEvent::ExpressShove(
-                    ExpressShoveTransition::Cancelled,
+                self.events.push(crate::SimEvent::TerrainImpulse(
+                    TerrainImpulseTransition::Cancelled,
+                    shove.source,
                 ));
                 continue;
             };
@@ -104,14 +153,16 @@ impl MatchState {
             }
             let wall = &self.pushable_walls[index];
             if !matches!(wall.gate_phase, GatePhase::Sliding) {
-                self.events.push(crate::SimEvent::ExpressShove(
-                    ExpressShoveTransition::Cancelled,
+                self.events.push(crate::SimEvent::TerrainImpulse(
+                    TerrainImpulseTransition::Cancelled,
+                    shove.source,
                 ));
                 continue;
             }
             let Some(footprint) = wall.collision_footprint() else {
-                self.events.push(crate::SimEvent::ExpressShove(
-                    ExpressShoveTransition::Cancelled,
+                self.events.push(crate::SimEvent::TerrainImpulse(
+                    TerrainImpulseTransition::Cancelled,
+                    shove.source,
                 ));
                 continue;
             };
@@ -119,7 +170,7 @@ impl MatchState {
             shove.elapsed = (shove.elapsed + dt).min(DURATION);
             let next = shove.elapsed / DURATION;
             let ease = |t: f32| t * t * (3.0 - 2.0 * t);
-            let mut amount = DISTANCE * (ease(next) - ease(old));
+            let mut amount = shove.distance * (ease(next) - ease(old));
             if let Some(rail) = wall.rail {
                 let travelled = (footprint.position - rail.origin).dot(rail.direction);
                 amount = amount.min((rail.distance - travelled).max(0.0));
@@ -152,18 +203,21 @@ impl MatchState {
                 self.pushable_walls[index].gate_phase,
                 GatePhase::Latched { .. }
             ) {
-                self.events.push(crate::SimEvent::ExpressShove(
-                    ExpressShoveTransition::Completed,
+                self.events.push(crate::SimEvent::TerrainImpulse(
+                    TerrainImpulseTransition::Completed,
+                    shove.source,
                 ));
             } else if shove.elapsed < DURATION && moved + 0.002 >= amount {
-                self.dash_shoves.push(shove);
+                self.terrain_impulses.push(shove);
             } else {
-                self.events
-                    .push(crate::SimEvent::ExpressShove(if moved + 0.002 < amount {
-                        ExpressShoveTransition::Blocked
+                self.events.push(crate::SimEvent::TerrainImpulse(
+                    if moved + 0.002 < amount {
+                        TerrainImpulseTransition::Blocked
                     } else {
-                        ExpressShoveTransition::Completed
-                    }));
+                        TerrainImpulseTransition::Completed
+                    },
+                    shove.source,
+                ));
             }
         }
     }
@@ -181,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn dash_shoves_contacted_scenery_gradually() {
+    fn terrain_impulses_contacted_scenery_gradually() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let owner = game.hero.instance;
@@ -195,17 +249,17 @@ mod tests {
         }
         assert!(game.hero.position.z < 3.0);
         assert_eq!(game.pushable_walls[index].bounds.center[2], 3.0);
-        game.advance_dash_shoves(0.05);
+        game.advance_terrain_impulses(0.05);
         let first = game.pushable_walls[index].bounds.center[2];
         assert!(first > 3.0 && first < 3.3);
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         let end = game.pushable_walls[index].bounds.center[2];
         assert!(end > first && end <= 3.91);
         assert!(game.events.iter().any(|event| matches!(
             event,
-            crate::SimEvent::ExpressShove(ExpressShoveTransition::Completed)
+            crate::SimEvent::TerrainImpulse(TerrainImpulseTransition::Completed, _)
         )));
         assert!(
             game.events
@@ -229,7 +283,7 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         let left = game.pushable_walls[moving].collision_footprint().unwrap();
         let right = game.pushable_walls[fixed].collision_footprint().unwrap();
@@ -238,7 +292,7 @@ mod tests {
         assert_eq!(right.position.z, 3.9);
         assert!(game.events.iter().any(|event| matches!(
             event,
-            crate::SimEvent::ExpressShove(ExpressShoveTransition::Blocked)
+            crate::SimEvent::TerrainImpulse(TerrainImpulseTransition::Blocked, _)
         )));
     }
 
@@ -257,7 +311,7 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         assert!(
             !game.pushable_walls[wall]
@@ -286,13 +340,13 @@ mod tests {
                 break;
             }
         }
-        game.advance_dash_shoves(0.05);
+        game.advance_terrain_impulses(0.05);
         assert_eq!(
             game.recall_folding_screen(game.enemy.instance),
             crate::ScreenRecall::Contested
         );
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         assert!(
             game.pushable_walls
@@ -316,7 +370,7 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         assert_eq!(game.pushable_walls[gate].bounds.center[2], 3.0);
     }
@@ -335,17 +389,17 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         assert!(game.pushable_walls[gate].is_latched());
         assert!((game.pushable_walls[gate].bounds.center[2] - 3.3).abs() < 0.001);
         assert!(game.events.iter().any(|event| matches!(
             event,
-            crate::SimEvent::ExpressShove(ExpressShoveTransition::Completed)
+            crate::SimEvent::TerrainImpulse(TerrainImpulseTransition::Completed, _)
         )));
         assert!(!game.events.iter().any(|event| matches!(
             event,
-            crate::SimEvent::ExpressShove(ExpressShoveTransition::Cancelled)
+            crate::SimEvent::TerrainImpulse(TerrainImpulseTransition::Cancelled, _)
         )));
 
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
@@ -360,7 +414,7 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            game.advance_dash_shoves(0.05);
+            game.advance_terrain_impulses(0.05);
         }
         assert_eq!(game.pushable_walls[gate].bounds.center[2], 3.0);
     }
@@ -387,10 +441,43 @@ mod tests {
             game.recall_folding_screen(enemy),
             crate::ScreenRecall::Folded
         );
-        game.advance_dash_shoves(0.05);
+        game.advance_terrain_impulses(0.05);
         assert!(game.events.iter().any(|event| matches!(
             event,
-            crate::SimEvent::ExpressShove(ExpressShoveTransition::Cancelled)
+            crate::SimEvent::TerrainImpulse(TerrainImpulseTransition::Cancelled, _)
+        )));
+    }
+
+    #[test]
+    fn shared_impulse_preserves_source_and_cannot_reverse_a_gate() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let index = game.add_one_way_wall(wall(3.0), 0.2, Vec3::Z, 2.0).unwrap();
+        let id = game.pushable_walls[index].id();
+        assert!(!game.queue_terrain_impulse(
+            id,
+            -Vec3::Z,
+            crate::Team::Tide,
+            TerrainImpulseSource::ParcelPost,
+            1.2
+        ));
+        assert!(game.queue_terrain_impulse(
+            id,
+            Vec3::Z,
+            crate::Team::Tide,
+            TerrainImpulseSource::ParcelPost,
+            1.2
+        ));
+        for _ in 0..10 {
+            game.advance_terrain_impulses(0.05);
+        }
+        assert!(game.pushable_walls[index].bounds.center[2] > 4.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::TerrainImpulse(
+                TerrainImpulseTransition::Completed,
+                TerrainImpulseSource::ParcelPost
+            )
         )));
     }
 }

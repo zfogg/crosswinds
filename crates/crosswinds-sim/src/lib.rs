@@ -48,7 +48,9 @@ use bodies::{
     towers::{self, core_protected},
 };
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
-pub use physics::locomotion::{ExpressDashTransition, ExpressShoveTransition};
+pub use physics::locomotion::{
+    ExpressDashTransition, TerrainImpulseSource, TerrainImpulseTransition,
+};
 use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
@@ -161,7 +163,7 @@ pub enum SimEvent {
     FoldingScreen(ScreenTransition),
     WindRibbon(WindRibbonTransition),
     ExpressDash(ExpressDashTransition),
-    ExpressShove(ExpressShoveTransition),
+    TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -217,7 +219,7 @@ pub struct MatchState {
     zones: Vec<PlacedZone>,
     wind_ribbons: Vec<WindRibbon>,
     express_dashes: Vec<physics::locomotion::ExpressDash>,
-    dash_shoves: Vec<physics::locomotion::DashShove>,
+    terrain_impulses: Vec<physics::locomotion::TerrainImpulse>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
     replica_projectiles: Vec<ProjectileFrame>,
@@ -276,7 +278,7 @@ impl MatchState {
             zones: Vec::new(),
             wind_ribbons: Vec::new(),
             express_dashes: Vec::new(),
-            dash_shoves: Vec::new(),
+            terrain_impulses: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
             replica_projectiles: Vec::new(),
@@ -500,7 +502,7 @@ impl MatchState {
         self.time += dt;
         self.advance_folding_screens(dt);
         self.advance_gates(dt);
-        self.advance_dash_shoves(dt);
+        self.advance_terrain_impulses(dt);
         self.advance_express_dashes(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);

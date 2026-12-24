@@ -840,8 +840,9 @@ mod tests {
                 );
                 shove_started |= matches!(
                     event,
-                    crosswinds_sim::SimEvent::ExpressShove(
-                        crosswinds_sim::ExpressShoveTransition::Started
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Started,
+                        _
                     )
                 );
             }
@@ -862,8 +863,9 @@ mod tests {
                 );
                 shove_blocked |= matches!(
                     event,
-                    crosswinds_sim::SimEvent::ExpressShove(
-                        crosswinds_sim::ExpressShoveTransition::Blocked
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Blocked,
+                        _
                     )
                 );
             }
@@ -929,8 +931,9 @@ mod tests {
                 );
                 completed |= matches!(
                     event,
-                    crosswinds_sim::SimEvent::ExpressShove(
-                        crosswinds_sim::ExpressShoveTransition::Completed
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Completed,
+                        _
                     )
                 );
             }
@@ -960,8 +963,9 @@ mod tests {
                 );
                 queued |= matches!(
                     event,
-                    crosswinds_sim::SimEvent::ExpressShove(
-                        crosswinds_sim::ExpressShoveTransition::Started
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Started,
+                        _
                     )
                 );
             }
@@ -984,8 +988,9 @@ mod tests {
         }
         assert!(round.sim.events.iter().any(|event| matches!(
             event,
-            crosswinds_sim::SimEvent::ExpressShove(
-                crosswinds_sim::ExpressShoveTransition::Cancelled
+            crosswinds_sim::SimEvent::TerrainImpulse(
+                crosswinds_sim::TerrainImpulseTransition::Cancelled,
+                _
             )
         )));
     }

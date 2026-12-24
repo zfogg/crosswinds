@@ -1,13 +1,13 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
-mod dash_shove;
-pub(crate) use dash_shove::DashShove;
-pub use dash_shove::ExpressShoveTransition;
+mod terrain_impulse;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
     shape::{Ball, Cuboid, Shape},
 };
 use serde::{Deserialize, Serialize};
+pub(crate) use terrain_impulse::TerrainImpulse;
+pub use terrain_impulse::{TerrainImpulseSource, TerrainImpulseTransition};
 
 use super::collision::{GroundedBody, SweepHit};
 
