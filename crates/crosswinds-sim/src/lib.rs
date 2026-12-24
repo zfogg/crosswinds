@@ -746,12 +746,9 @@ impl MatchState {
             })
     }
 
-    /// Screens are visible to their owner team, or to an opposing team with nearby sight.
+    /// A screen is visible only while at least one living teammate has nearby sight.
     pub fn can_scout_screen(&self, team: Team, wall: &PushableWall) -> bool {
-        let Some(screen) = wall.folding_screen() else {
-            return true;
-        };
-        if screen.team == team {
+        if wall.folding_screen().is_none() {
             return true;
         }
         let target = Vec3::from_array(wall.bounds().center);

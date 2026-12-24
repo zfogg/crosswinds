@@ -1060,6 +1060,61 @@ mod tests {
     }
 
     #[test]
+    fn allied_screen_marker_requires_a_living_ally_with_sight() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let team = game.hero.team;
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        assert!(
+            game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        for seat in 0..crate::CAMPAIGN_TEAM_SIZE as u8 {
+            game.hero_instance_mut(HeroInstanceId(seat))
+                .unwrap()
+                .position = Vec3::new(-40.0, 1.0, -40.0);
+        }
+        assert!(
+            !game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.hero.health = 0.0;
+        assert!(
+            !game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        game.hero.health = 1.0;
+        assert!(
+            game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
     fn both_teams_projectiles_damage_an_open_screen() {
         for opposing in [false, true] {
             let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
