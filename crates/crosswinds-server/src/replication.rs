@@ -1245,7 +1245,9 @@ mod tests {
                 .all(|(_, _, accepted)| *accepted)
         );
         record(&round);
-        for _ in 0..15 {
+        // The gust travels from the back of the seven-meter zone; allow its
+        // windup and wavefront to reach the enemy beyond the banner.
+        for _ in 0..70 {
             round.sim.step_campaign([]);
             record(&round);
         }
@@ -1747,12 +1749,13 @@ mod tests {
                 .unwrap()
                 .dashing
         );
-        for _ in 0..30 {
+        for _ in 0..60 {
             round.sim.step_campaign([]);
             if !round.sim.is_express_dashing(hero) {
                 break;
             }
         }
+        assert!(!round.sim.is_express_dashing(hero));
         assert!(round.sim.hero.position.x > 4.0);
         assert_eq!(round.sim.wind_ribbons().len(), 1);
     }
