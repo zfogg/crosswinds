@@ -52,6 +52,16 @@ pub enum PushSurface {
     Wood,
 }
 
+/// Visual identity of a movable piece; its collision remains its authored bounds.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub enum PushableKind {
+    #[default]
+    Stone,
+    Planter,
+    CourierCart,
+    HollowLog,
+}
+
 /// Movable map geometry. A direction and distance constrain a one-way door.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct PushableSite {
@@ -59,6 +69,8 @@ pub(crate) struct PushableSite {
     pub transfer: f32,
     #[serde(default)]
     pub surface: PushSurface,
+    #[serde(default)]
+    pub kind: PushableKind,
     #[serde(default)]
     pub direction: Option<[f32; 3]>,
     #[serde(default)]

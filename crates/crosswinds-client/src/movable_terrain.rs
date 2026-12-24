@@ -2,7 +2,7 @@ use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
 };
-use crosswinds_sim::PushSurface;
+use crosswinds_sim::{PushSurface, PushableKind};
 use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
 use std::{sync::OnceLock, time::SystemTime};
 
@@ -53,7 +53,7 @@ fn surface_audio(surface: PushSurface) -> &'static [u8] {
     }
 }
 
-fn record_slide(surface: PushSurface, moving: bool) {
+fn record_slide(surface: PushSurface, kind: PushableKind, moving: bool) {
     static TRANSITIONS: OnceLock<Counter<u64>> = OnceLock::new();
     let surface = match surface {
         PushSurface::Stone => "stone",
@@ -61,6 +61,12 @@ fn record_slide(surface: PushSurface, moving: bool) {
         PushSurface::Wood => "wood",
     };
     let outcome = if moving { "started" } else { "stopped" };
+    let kind = match kind {
+        PushableKind::Stone => "stone",
+        PushableKind::Planter => "planter",
+        PushableKind::CourierCart => "courier_cart",
+        PushableKind::HollowLog => "hollow_log",
+    };
     if let Some(meter) = gotel::process::meter("crosswinds") {
         TRANSITIONS
             .get_or_init(|| meter.u64_counter("terrain.slide_transitions").build())
@@ -68,6 +74,7 @@ fn record_slide(surface: PushSurface, moving: bool) {
                 1,
                 &[
                     KeyValue::new("terrain.surface", surface),
+                    KeyValue::new("terrain.kind", kind),
                     KeyValue::new("outcome", outcome),
                 ],
             );
@@ -79,6 +86,7 @@ fn record_slide(surface: PushSurface, moving: bool) {
         SystemTime::now(),
     );
     operation.attribute("terrain.surface", surface);
+    operation.attribute("terrain.kind", kind);
     operation.finish(outcome, None);
 }
 
@@ -150,6 +158,24 @@ fn spawn(
     textures: Option<Res<crate::art_textures::PropTextures>>,
 ) {
     let cube = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let round = meshes.add(Sphere::new(0.5).mesh().uv(12, 8));
+    let wheel = meshes.add(Cylinder::new(0.5, 0.16).mesh().resolution(16));
+    let log_mesh = meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(20));
+    let log_end = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.12, 0.07, 0.04),
+        perceptual_roughness: 1.0,
+        ..default()
+    });
+    let foliage = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.23, 0.62, 0.38),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    let wood = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.49, 0.25, 0.12),
+        perceptual_roughness: 0.9,
+        ..default()
+    });
     let dust_mesh = meshes.add(Sphere::new(0.5).mesh().uv(8, 6));
     let dust_material = materials.add(StandardMaterial {
         base_color: Color::srgba(0.76, 0.68, 0.53, 0.45),
@@ -173,6 +199,15 @@ fn spawn(
         let size = Vec3::from_array(bounds.size);
         let (color, emissive) = gate_colors(wall.is_latched(), wall.is_cooling_down(), false);
         let mut body_material = stone.clone();
+        if wall.kind() != PushableKind::Stone {
+            body_material.base_color_texture = None;
+        }
+        match wall.kind() {
+            PushableKind::Planter => body_material.base_color = Color::srgb(0.66, 0.46, 0.36),
+            PushableKind::CourierCart => body_material.base_color = Color::srgb(0.54, 0.30, 0.16),
+            PushableKind::HollowLog => body_material.base_color = Color::srgb(0.41, 0.25, 0.14),
+            PushableKind::Stone => {}
+        }
         if wall.is_cooling_down() {
             body_material.base_color = Color::srgb(0.95, 0.16, 0.12);
             body_material.emissive = LinearRgba::rgb(0.12, 0.01, 0.005);
@@ -214,7 +249,12 @@ fn spawn(
         }
         commands
             .spawn((
-                Name::new("Movable stone gate"),
+                Name::new(match wall.kind() {
+                    PushableKind::Stone => "Movable stone cover",
+                    PushableKind::Planter => "Movable planter",
+                    PushableKind::CourierCart => "Movable courier cart",
+                    PushableKind::HollowLog => "Movable hollow log",
+                }),
                 AudioPlayer::new(sound),
                 PlaybackSettings::LOOP.with_volume(Volume::SILENT),
                 WallModel {
@@ -234,11 +274,71 @@ fn spawn(
                 Visibility::Inherited,
             ))
             .with_children(|parent| {
-                parent.spawn((
-                    Mesh3d(cube.clone()),
-                    MeshMaterial3d(body.clone()),
-                    Transform::from_scale(size),
-                ));
+                if wall.kind() == PushableKind::HollowLog {
+                    parent.spawn((
+                        Mesh3d(log_mesh.clone()),
+                        MeshMaterial3d(body.clone()),
+                        Transform::from_rotation(Quat::from_rotation_z(
+                            std::f32::consts::FRAC_PI_2,
+                        ))
+                        .with_scale(Vec3::new(size.y, size.x, size.z)),
+                    ));
+                    for end in [-1.0, 1.0] {
+                        parent.spawn((
+                            Mesh3d(wheel.clone()),
+                            MeshMaterial3d(log_end.clone()),
+                            Transform::from_xyz(end * (size.x * 0.5 + 0.01), 0.0, 0.0)
+                                .with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))
+                                .with_scale(Vec3::new(size.y * 0.60, 0.12, size.z * 0.60)),
+                        ));
+                    }
+                } else {
+                    parent.spawn((
+                        Mesh3d(cube.clone()),
+                        MeshMaterial3d(body.clone()),
+                        Transform::from_scale(size),
+                    ));
+                }
+                match wall.kind() {
+                    PushableKind::Planter => {
+                        for (x, z, scale) in
+                            [(-0.65, 0.0, 0.8), (0.0, 0.15, 1.0), (0.65, -0.1, 0.75)]
+                        {
+                            parent.spawn((
+                                Mesh3d(round.clone()),
+                                MeshMaterial3d(foliage.clone()),
+                                Transform::from_xyz(x, size.y * 0.55, z)
+                                    .with_scale(Vec3::splat(scale)),
+                            ));
+                        }
+                    }
+                    PushableKind::CourierCart => {
+                        for x in [-0.72, 0.72] {
+                            for z in [-0.7, 0.7] {
+                                parent.spawn((
+                                    Mesh3d(wheel.clone()),
+                                    MeshMaterial3d(wood.clone()),
+                                    Transform::from_xyz(x, -size.y * 0.28, z)
+                                        .with_rotation(Quat::from_rotation_x(
+                                            std::f32::consts::FRAC_PI_2,
+                                        ))
+                                        .with_scale(Vec3::splat(0.7)),
+                                ));
+                            }
+                        }
+                    }
+                    PushableKind::HollowLog => {
+                        for x in [-0.55, 0.1, 0.65] {
+                            parent.spawn((
+                                Mesh3d(round.clone()),
+                                MeshMaterial3d(foliage.clone()),
+                                Transform::from_xyz(x, size.y * 0.5, 0.0)
+                                    .with_scale(Vec3::new(0.35, 0.2, 0.4)),
+                            ));
+                        }
+                    }
+                    PushableKind::Stone => {}
+                }
                 for y in [-0.35, 0.35] {
                     parent.spawn((
                         Mesh3d(cube.clone()),
@@ -343,7 +443,7 @@ fn present(
             }
             if lit != model.lit || latch_changed || cooldown_changed {
                 if lit != model.lit {
-                    record_slide(wall.surface(), lit);
+                    record_slide(wall.surface(), wall.kind(), lit);
                 }
                 model.lit = lit;
                 model.latched = latched;
@@ -682,13 +782,13 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let mut query = world.query::<&WallModel>();
-        let model = query.single(world).unwrap();
+        let model = query.iter(world).find(|model| model.index == 0).unwrap();
         assert_ne!(model.size, campaign_size);
         assert_eq!(model.size, [3.0, 3.0, 3.0]);
         let mut tracks = world.query::<&TrackModel>();
         assert_eq!(tracks.iter(world).count(), 0);
         let mut audio = world.query::<&AudioPlayer>();
-        let stone = audio.single(world).unwrap().0.clone();
+        let stone = audio.iter(world).next().unwrap().0.clone();
         assert_eq!(
             world
                 .resource::<Assets<AudioSource>>()
@@ -698,19 +798,29 @@ mod tests {
                 .as_ref(),
             surface_audio(PushSurface::Stone)
         );
-        let mut moved = world.resource::<Game>().0.pushable_walls()[0]
-            .bounds()
-            .center;
-        moved[0] += 0.2;
+        let mut moved: Vec<_> = world
+            .resource::<Game>()
+            .0
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        moved[0][0] += 0.2;
         assert!(
             world
                 .resource_mut::<Game>()
                 .0
-                .set_replica_pushable_walls(&[moved])
+                .set_replica_pushable_walls(&moved)
         );
         app.update();
         let world = app.world_mut();
         let mut query = world.query::<&WallModel>();
-        assert!(query.single(world).unwrap().lit);
+        assert!(
+            query
+                .iter(world)
+                .find(|model| model.index == 0)
+                .unwrap()
+                .lit
+        );
     }
 }

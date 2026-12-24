@@ -271,11 +271,11 @@ fn event_map_reaches_all_ten_udp_clients() {
     for peer in &peers {
         let frame = peer.snapshot().unwrap();
         assert!(frame.arena.unwrap().push_event);
-        assert_eq!(frame.pushable_walls.len(), 4);
-        assert_eq!(frame.pushable_latched, vec![false; 4]);
-        assert_eq!(frame.pushable_cooldowns, vec![false; 4]);
+        assert_eq!(frame.pushable_walls.len(), 7);
+        assert_eq!(frame.pushable_latched, vec![false; 7]);
+        assert_eq!(frame.pushable_cooldowns, vec![false; 7]);
     }
-    let initial = peers[0].snapshot().unwrap().pushable_walls[1][0];
+    let initial = peers[0].snapshot().unwrap().pushable_walls[4][0];
     peers[0].send(ClientRoomMessage::RunScript {
         match_id: MatchId(1),
         scripts: vec![(0, "speed: 8x|navigate: x=-13 y=-19|navigate: x=-10.2 y=-19|key: w down|sleep: 3|key: w up|sleep: 2".into())],
@@ -285,7 +285,7 @@ fn event_map_reaches_all_ten_udp_clients() {
         peers.iter_mut().for_each(Peer::cycle);
         peers.iter().all(|peer| {
             peer.snapshot()
-                .is_some_and(|frame| frame.pushable_walls[1][0] > initial + 0.2)
+                .is_some_and(|frame| frame.pushable_walls[4][0] > initial + 0.2)
         })
     });
 }

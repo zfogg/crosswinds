@@ -56,7 +56,8 @@ pub use physics::{
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
-    BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, Terrain, TerrainBox,
+    BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
+    TerrainBox,
 };
 pub use zones::{PlacedZone, ZoneKind};
 
@@ -285,6 +286,7 @@ impl MatchState {
             let index = placed
                 .unwrap_or_else(|| panic!("invalid or obstructed pushable terrain: {site:?}"));
             state.pushable_walls[index].set_surface(site.surface);
+            state.pushable_walls[index].set_kind(site.kind);
         }
         state
     }

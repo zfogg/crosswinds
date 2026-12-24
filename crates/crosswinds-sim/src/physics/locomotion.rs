@@ -57,6 +57,7 @@ pub struct PushableWall {
     rail: Option<PushRail>,
     last_push: Option<f32>,
     surface: crate::PushSurface,
+    kind: crate::PushableKind,
     gate_phase: GatePhase,
 }
 
@@ -93,6 +94,14 @@ impl PushableWall {
 
     pub(crate) fn set_surface(&mut self, surface: crate::PushSurface) {
         self.surface = surface;
+    }
+
+    pub(crate) fn set_kind(&mut self, kind: crate::PushableKind) {
+        self.kind = kind;
+    }
+
+    pub fn kind(&self) -> crate::PushableKind {
+        self.kind
     }
 
     pub fn is_latched(&self) -> bool {
@@ -686,8 +695,20 @@ mod tests {
         assert_eq!(campaign.pushable_walls().len(), 1);
         assert!(campaign.pushable_walls()[0].rail.is_some());
         let arena = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
-        assert_eq!(arena.pushable_walls().len(), 1);
+        assert_eq!(arena.pushable_walls().len(), 4);
         assert!(arena.pushable_walls()[0].rail.is_none());
+        assert_eq!(
+            arena.pushable_walls()[1].kind(),
+            crate::PushableKind::Planter
+        );
+        assert_eq!(
+            arena.pushable_walls()[2].kind(),
+            crate::PushableKind::CourierCart
+        );
+        assert_eq!(
+            arena.pushable_walls()[3].kind(),
+            crate::PushableKind::HollowLog
+        );
         let map = Terrain::bellring_push_event();
         let event = MatchState::arena_on_map_with_seed(
             [HeroId::Sable; 5],
@@ -697,7 +718,32 @@ mod tests {
             0,
         );
         assert!(event.terrain().is_push_event());
-        assert_eq!(event.pushable_walls().len(), 4);
+        assert_eq!(event.pushable_walls().len(), 7);
+    }
+
+    #[test]
+    fn arena_scenery_can_be_pushed_by_either_team() {
+        for index in 1..4 {
+            for enemy in [false, true] {
+                let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+                let start = Vec3::from_array(game.pushable_walls()[index].bounds.center);
+                let hero = if enemy {
+                    &mut game.enemy
+                } else {
+                    &mut game.hero
+                };
+                hero.position = Vec3::new(start.x - 2.1, 1.0, start.z);
+                hero.facing = Vec3::X;
+                let id = hero.instance;
+                for _ in 0..240 {
+                    game.walk_hero(id, Vec3::X * 0.02);
+                }
+                assert!(
+                    game.pushable_walls()[index].bounds.center[0] > start.x + 0.1,
+                    "scenery {index} did not move for enemy={enemy}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1269,6 +1315,7 @@ impl MatchState {
             rail: None,
             last_push: None,
             surface: crate::PushSurface::Stone,
+            kind: crate::PushableKind::Stone,
             gate_phase: GatePhase::Sliding,
         };
         let footprint = wall.collision_footprint()?;

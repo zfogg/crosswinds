@@ -764,7 +764,7 @@ mod tests {
         };
         let game = game_for_baseline(HeroId::Sable, Some(frame));
         assert!(game.terrain().is_push_event());
-        assert_eq!(game.pushable_walls().len(), 4);
+        assert_eq!(game.pushable_walls().len(), 7);
     }
 
     #[test]
