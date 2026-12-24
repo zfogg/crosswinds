@@ -948,10 +948,39 @@ mod tests {
         );
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         game.enemy.position = Vec3::new(0.0, 1.0, 6.0);
+        assert!(!game.can_deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0)));
         assert!(
             game.deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
                 .is_none()
         );
+        game.enemy.position = Vec3::new(0.0, 1.0, 12.0);
+        let before = game.pushable_walls().len();
+        assert!(game.can_deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0)));
+        assert_eq!(game.pushable_walls().len(), before);
+        assert!(
+            game.deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn screen_can_open_on_campaign_lane_without_blocking_its_edges() {
+        let mut game = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        game.hero.position = Vec3::new(-196.0, 1.0, -72.561);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(-190.0, 0.0, -72.561))
+            .expect("open lane should allow a screen");
+        game.advance_folding_screens(0.4);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Open
+        );
+        assert!(wall.collision_footprint().is_some());
     }
 
     #[test]
@@ -1843,9 +1872,16 @@ impl MatchState {
         Some(index)
     }
 
-    /// Deploy a screen only where there is enough clear ground to walk around it.
-    /// The caller is responsible for the cast wind-up and resource cost.
-    pub fn deploy_folding_screen(&mut self, owner: HeroInstanceId, aim: Vec3) -> Option<u32> {
+    /// Check placement without changing the match, for cast previews and release validation.
+    pub fn can_deploy_folding_screen(&self, owner: HeroInstanceId, aim: Vec3) -> bool {
+        self.folding_screen_placement(owner, aim).is_some()
+    }
+
+    fn folding_screen_placement(
+        &self,
+        owner: HeroInstanceId,
+        aim: Vec3,
+    ) -> Option<(crate::Team, TerrainBox)> {
         let hero = self.hero_instance(owner)?;
         if !hero.is_alive()
             || !aim.is_finite()
@@ -1871,6 +1907,25 @@ impl MatchState {
         if !self.screen_clearance_available(&bounds, None) {
             return None;
         }
+        let footprint = box_footprint(&bounds);
+        if self.next_pushable_id == u32::MAX
+            || self.map.wall_floor(footprint).is_none()
+            || self.map.wall_overlaps_cover(footprint)
+            || self
+                .blockers()
+                .map(|(_, body)| body)
+                .chain(self.map.core_blockers())
+                .any(|body| footprint.overlaps(body))
+        {
+            return None;
+        }
+        Some((team, bounds))
+    }
+
+    /// Deploy a screen only where there is enough clear ground to walk around it.
+    /// The caller is responsible for the cast wind-up and resource cost.
+    pub fn deploy_folding_screen(&mut self, owner: HeroInstanceId, aim: Vec3) -> Option<u32> {
+        let (team, bounds) = self.folding_screen_placement(owner, aim)?;
         let index = self.add_pushable_wall(bounds, 0.32)?;
         let mut replaced = false;
         for wall in &mut self.pushable_walls[..index] {
