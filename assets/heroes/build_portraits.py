@@ -1,5 +1,6 @@
 """Render hero-select portraits from the shipped hero models with Blender."""
 
+import argparse
 from pathlib import Path
 
 import bpy
@@ -52,5 +53,9 @@ def render(hero):
     bpy.ops.render.render(write_still=True)
 
 
-for hero in ("brann", "sable", "ione"):
-    render(hero)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Render Crosswinds hero portraits.")
+    parser.add_argument("--hero", choices=("brann", "sable", "ione", "pip"))
+    args = parser.parse_args()
+    for hero in (args.hero,) if args.hero else ("brann", "sable", "ione", "pip"):
+        render(hero)
