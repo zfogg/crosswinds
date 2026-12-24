@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) struct HeroArt;
 
-const MODELS: [(HeroId, &str, &[u8]); 3] = [
+const MODELS: [(HeroId, &str, &[u8]); 4] = [
     (
         HeroId::Brann,
         "heroes/brann.glb",
@@ -31,6 +31,11 @@ const MODELS: [(HeroId, &str, &[u8]); 3] = [
         HeroId::Ione,
         "heroes/ione.glb",
         include_bytes!("../../../assets/heroes/ione.glb"),
+    ),
+    (
+        HeroId::Pip,
+        "heroes/pip.glb",
+        include_bytes!("../../../assets/heroes/pip.glb"),
     ),
 ];
 

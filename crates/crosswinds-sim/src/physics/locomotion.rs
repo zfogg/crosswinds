@@ -298,12 +298,13 @@ impl CollisionFootprint {
             HeroId::Brann => (HERO_CAPSULE_RADIUS, 0.31),
             HeroId::Sable => (0.49, 0.23),
             HeroId::Ione => (0.50, 0.24),
+            HeroId::Pip => (0.43, 0.20),
         };
         Self {
             position,
             radius,
             bottom: -1.0,
-            top: 1.22,
+            top: if kit == HeroId::Pip { 0.75 } else { 1.22 },
             axis: facing.cross(Vec3::Y).normalize_or_zero() * (radius - lobe_radius),
             lobe_radius,
             wall_half: None,

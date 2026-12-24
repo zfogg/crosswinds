@@ -103,6 +103,7 @@ pub(crate) fn card(
             style::PEACH,
             "Control • Protect",
         ),
+        HeroId::Pip => ("heroes/pip-portrait.png", style::MINT, "Support • Waymaker"),
     };
     let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
     row.spawn((

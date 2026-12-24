@@ -2,7 +2,7 @@
 
 You can replay a route, exercise an ability, or take screenshots while a match runs. A script starts after the game loads. At the title screen, start with `new game: bot-match` for Gale Reach or `new game: arena` for The Bellring. Both start an offline match as Sable.
 
-To choose another hero, use `new game: bot-match hero=brann` or `new game: arena hero=ione`. The names `brann`, `sable`, and `ione` work in either mode. Arena also accepts a seed, for example `new game: arena hero=ione seed=42`.
+To choose another hero, use `new game: bot-match hero=brann` or `new game: arena hero=ione`. The names `brann`, `sable`, `ione`, and `pip` work in either mode. Arena also accepts a seed, for example `new game: arena hero=ione seed=42`.
 
 The game renders the initial gameplay view before starting the simulation. In-match script commands resume after the first tick, so an opening screenshot includes the scene, hero, and HUD.
 

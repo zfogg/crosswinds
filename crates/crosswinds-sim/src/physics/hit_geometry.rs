@@ -98,9 +98,21 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
                 let armor = if hero == HeroId::Brann { 0.39 } else { 0.24 };
                 let leg = side * width * 0.21;
                 let thickness = width * 0.30;
+                // Pip's model is shorter; its shoulders and hands sit lower than the other heroes'.
+                let (shoulder_y, shoulder_height, arm_y, arm_height) = if hero == HeroId::Pip {
+                    (0.29, 0.22, 0.08, 0.55)
+                } else {
+                    (0.56, 0.28, 0.29, 0.59)
+                };
                 for (center, size) in [
-                    (v(shoulder, 0.56, 0.0), v(armor, 0.28, 0.33)),
-                    (v(shoulder + side * 0.07, 0.29, -0.02), v(0.20, 0.59, 0.23)),
+                    (
+                        v(shoulder, shoulder_y, 0.0),
+                        v(armor, shoulder_height, 0.33),
+                    ),
+                    (
+                        v(shoulder + side * 0.07, arm_y, -0.02),
+                        v(0.20, arm_height, 0.23),
+                    ),
                     (v(leg, -0.43, 0.0), v(thickness, 0.72, thickness)),
                 ] {
                     visit(Ellipsoid { center, size });
@@ -291,6 +303,27 @@ mod tests {
             assert!(contact(from).is_some());
             assert!(contact(from + Vec3::Z * clearance).is_none());
         }
+    }
+
+    #[test]
+    fn pip_can_be_hit_on_the_head_but_not_in_the_empty_space_above_it() {
+        let pip = Combatant::Hero {
+            id: crate::HeroInstanceId(0),
+            team: Team::Tide,
+            hero: HeroId::Pip,
+        };
+        let contact = |height| {
+            body_contact(
+                Vec3::NEG_Z,
+                Vec3::new(-2.0, height, 0.0),
+                Vec3::X * 4.0,
+                |visit| visit_hit_shapes(pip, visit),
+            )
+        };
+        assert!(contact(0.55).is_some());
+        assert!(contact(1.0).is_none());
+        let footprint = crate::CollisionFootprint::hero(HeroId::Pip, Vec3::ZERO, Vec3::NEG_Z);
+        assert_eq!(footprint.top, 0.75);
     }
 
     #[test]

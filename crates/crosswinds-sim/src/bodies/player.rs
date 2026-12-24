@@ -21,6 +21,7 @@ pub enum HeroId {
     Brann,
     Sable,
     Ione,
+    Pip,
 }
 
 /// A hero's seat for the lifetime of a match, independent of its kit and team.

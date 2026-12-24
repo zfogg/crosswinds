@@ -47,5 +47,21 @@
             (id: IoneStormZone, name: "Storm Zone", mana: 125.0, windup: 0.47, recovery: 0.30, ranks: [(level: 6, power: 1.00, cooldown: 25.0), (level: 9, power: 1.25, cooldown: 24.5), (level: 12, power: 1.50, cooldown: 24.0)]),
         ],
     ),
+    (
+        id: Pip,
+        name: "Pip, the Waymaker",
+        silhouette: (width: 0.55, helmet_y: 0.52, depth: 0.42),
+        health: 540.0,
+        mana: 390.0,
+        attack_range: 16.0,
+        attack_damage: 38.0,
+        attack_windup: 0.18,
+        abilities: [
+            (id: PipFoldaway, name: "Foldaway", mana: 60.0, windup: 0.50, recovery: 0.20, ranks: [(level: 1, power: 1.00, cooldown: 11.0), (level: 2, power: 1.00, cooldown: 10.0), (level: 4, power: 1.00, cooldown: 9.0)]),
+            (id: PipExpressRoute, name: "Express Route", mana: 45.0, windup: 0.15, recovery: 0.20, ranks: [(level: 1, power: 1.00, cooldown: 8.0), (level: 2, power: 1.00, cooldown: 7.5), (level: 4, power: 1.00, cooldown: 7.0)]),
+            (id: PipParcelPost, name: "Parcel Post", mana: 55.0, windup: 0.25, recovery: 0.20, ranks: [(level: 1, power: 1.00, cooldown: 7.0), (level: 2, power: 1.25, cooldown: 6.5), (level: 4, power: 1.50, cooldown: 6.0)]),
+            (id: PipGrandOpening, name: "Grand Opening", mana: 110.0, windup: 0.50, recovery: 0.30, ranks: [(level: 6, power: 1.00, cooldown: 30.0), (level: 9, power: 1.00, cooldown: 28.0), (level: 12, power: 1.00, cooldown: 26.0)]),
+        ],
+    ),
 ]
 
