@@ -66,6 +66,7 @@ enum Instruction {
     Objective(Goal),
     SelectCamera(TeamRole),
     SelectPlayer(TeamRole),
+    Level { up: bool },
     ResetCameraPlayer,
     ResetCameraView,
     NewGame(MatchMode),
@@ -307,7 +308,9 @@ impl Script {
 
 fn parse_instruction(line: &str) -> Result<Instruction, String> {
     if console::is_directive(line) {
-        return Err("start, pause, resume, and takeover are scripting console commands".into());
+        return Err(
+            "help, start, pause, resume, and takeover are scripting console commands".into(),
+        );
     }
     let Some((command, value)) = line.split_once(':') else {
         if let Some((command, value)) = line.split_once(char::is_whitespace)
@@ -359,6 +362,11 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         },
         "navigate" => parse_navigation(value),
         "camera select" => parse_role(value).map(Instruction::SelectCamera),
+        "level" => match value.trim().to_ascii_lowercase().as_str() {
+            "up" => Ok(Instruction::Level { up: true }),
+            "down" => Ok(Instruction::Level { up: false }),
+            _ => Err("expected level: up or level: down".into()),
+        },
         "player select" => parse_role(value).map(Instruction::SelectPlayer),
         "camera reset" => match value.trim().to_ascii_lowercase().as_str() {
             "player" => Ok(Instruction::ResetCameraPlayer),
@@ -1191,6 +1199,39 @@ fn play_script<const INTERACTIVE: bool>(
             script.fail(session.game.0.time, "navigation requires an active match");
         }
         Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
+        Some(Instruction::Level { up }) => {
+            if *screen.get() != Screen::Playing
+                || session
+                    .online
+                    .as_ref()
+                    .is_some_and(|online| online.round.is_some())
+            {
+                script.fail(session.game.0.time, "level requires a local match");
+                return;
+            }
+            let span = gotel::process::Span::start("script.level");
+            span.attribute(
+                "script.execution",
+                if INTERACTIVE { "console" } else { "file" },
+            );
+            span.attribute("script.direction", if up { "up" } else { "down" });
+            let _guard = span.context().attach();
+            let id = session.seats.controlled(&session.game.0).instance;
+            let result = session.game.0.adjust_script_level(id, up);
+            let outcome = if result.is_some() {
+                "changed"
+            } else {
+                "unchanged"
+            };
+            info!(name: "script.level", up, outcome, "Script level request");
+            span.finish(outcome, None);
+            if let Some(transcript) = transcript.as_mut() {
+                transcript.push(result.map_or_else(
+                    || "Level unchanged (range 1-30).".into(),
+                    |level| format!("Level {level}."),
+                ));
+            }
+        }
         Some(Instruction::SelectCamera(role)) if screen.get().match_is_live() => {
             if !session.seats.select_view(&session.game.0, role) {
                 script.fail(

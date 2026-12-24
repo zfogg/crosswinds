@@ -11,6 +11,49 @@ pub enum PracticeDrill {
 }
 
 impl MatchState {
+    /// Local scripting guardrail. Ordinary XP progression remains uncapped.
+    pub fn adjust_script_level(&mut self, id: crate::HeroInstanceId, up: bool) -> Option<u32> {
+        let hero = self.hero_instance_mut(id)?;
+        if !(1..=30).contains(&hero.level) || (up && hero.level == 30) || (!up && hero.level == 1) {
+            return None;
+        }
+        if up {
+            hero.level += 1;
+            hero.skill_points += 1;
+        } else {
+            hero.level -= 1;
+            // Refund ranks that are now locked before removing the lost point.
+            let mut refunded = 0;
+            for (ability, state) in hero
+                .definition
+                .abilities
+                .iter()
+                .zip(&mut hero.ability_states)
+            {
+                let allowed = ability
+                    .ranks
+                    .iter()
+                    .take_while(|rank| rank.level <= hero.level)
+                    .count();
+                refunded += state.rank.saturating_sub(allowed) as u32;
+                state.rank = state.rank.min(allowed);
+            }
+            hero.skill_points += refunded;
+            if hero.skill_points > 0 {
+                hero.skill_points -= 1;
+            } else if let Some(state) = hero
+                .ability_states
+                .iter_mut()
+                .max_by_key(|state| state.rank)
+                && state.rank > 1
+            {
+                state.rank -= 1;
+            }
+        }
+        hero.xp = 0.0;
+        Some(hero.level)
+    }
+
     pub fn practice(hero: HeroId, drill: PracticeDrill) -> Self {
         let mut game = Self::new(hero);
         let map = &game.map;
@@ -59,6 +102,27 @@ mod tests {
     use crate::Player;
 
     use super::*;
+
+    #[test]
+    fn scripted_levels_stop_at_both_bounds_and_preserve_xp_on_noop() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let id = game.hero.instance;
+        game.hero.xp = 50.0;
+        assert_eq!(game.adjust_script_level(id, false), None);
+        assert_eq!(game.hero.xp, 50.0);
+        for level in 2..=30 {
+            assert_eq!(game.adjust_script_level(id, true), Some(level));
+            assert_eq!(game.hero.skill_points, level - 1);
+        }
+        game.hero.xp = 10.0;
+        assert_eq!(game.adjust_script_level(id, true), None);
+        assert_eq!(game.hero.xp, 10.0);
+        for level in (1..30).rev() {
+            assert_eq!(game.adjust_script_level(id, false), Some(level));
+            assert_eq!(game.hero.skill_points, level - 1);
+            assert_eq!(game.hero.xp, 0.0);
+        }
+    }
 
     #[test]
     fn practice_starts_with_a_full_kit_and_bridge_drill_has_a_live_route() {

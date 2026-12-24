@@ -192,9 +192,17 @@ impl Interactive {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct Transcript {
     lines: VecDeque<String>,
+}
+
+impl Default for Transcript {
+    fn default() -> Self {
+        Self {
+            lines: VecDeque::from(["Type help<Enter> for commands and examples.".into()]),
+        }
+    }
 }
 
 impl Transcript {
@@ -210,7 +218,7 @@ impl Transcript {
 
 fn directive(line: &str) -> Option<(&'static str, &str)> {
     let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-    ["start", "pause", "resume", "takeover"]
+    ["help", "start", "pause", "resume", "takeover"]
         .into_iter()
         .find(|name| word.eq_ignore_ascii_case(name))
         .map(|name| (name, rest.trim()))
@@ -273,6 +281,12 @@ impl Playback<'_, '_> {
                 return Err(format!("{verb} takes no arguments."));
             }
             match verb {
+                "help" => {
+                    let help = include_str!("console_help.txt");
+                    transcript.push(help.into());
+                    // Start at the introduction, with room for the first commands.
+                    console.scroll = help.lines().count().saturating_sub(13);
+                }
                 "start" => {
                     if matches!(
                         screen,
@@ -585,6 +599,8 @@ struct Status;
 #[derive(Component)]
 struct Output;
 #[derive(Component)]
+pub(crate) struct ConsoleFont;
+#[derive(Component)]
 struct Prompt;
 
 fn spawn(mut commands: Commands) {
@@ -607,7 +623,7 @@ fn spawn(mut commands: Commands) {
             },
             GlobalZIndex(100),
             BorderColor::all(style::RULE),
-            BackgroundColor(style::INK.with_alpha(0.91)),
+            BackgroundColor(style::INK),
             Visibility::Hidden,
             Pickable::IGNORE,
         ))
@@ -633,13 +649,14 @@ fn spawn(mut commands: Commands) {
                 ))
                 .with_child((
                     Output,
+                    ConsoleFont,
                     Text::new(""),
                     Node {
                         flex_shrink: 0.0,
                         ..default()
                     },
                     TextFont::from_font_size(14.0),
-                    TextColor(style::MUTED),
+                    TextColor(Color::srgb_u8(190, 190, 190)),
                     Pickable::IGNORE,
                 ));
             parent
@@ -654,9 +671,10 @@ fn spawn(mut commands: Commands) {
                 ))
                 .with_child((
                     Prompt,
+                    ConsoleFont,
                     Text::new(""),
                     TextFont::from_font_size(15.0),
-                    TextColor(style::CREAM),
+                    TextColor(Color::srgb_u8(244, 244, 244)),
                     Pickable::IGNORE,
                 ));
         });
@@ -746,7 +764,7 @@ fn render(
                 .chars()
                 .take(54usize.saturating_sub(left.chars().count()))
                 .collect();
-            label.set_if_neq(Text::new(format!("> {left}▏{right}")));
+            label.set_if_neq(Text::new(format!("> {left}|{right}")));
         }
     }
 }
@@ -786,6 +804,47 @@ mod tests {
         key(app, KeyCode::KeyX, Some(line), ButtonState::Pressed);
         key(app, KeyCode::Enter, None, ButtonState::Pressed);
         app.update();
+    }
+
+    #[test]
+    fn help_and_level_follow_console_control_across_submissions() {
+        let mut app = crate::script::headless::console_app(Script::empty());
+        app.update();
+        toggle(&mut app);
+        assert!(app.world().resource::<Transcript>().lines[0].contains("help<Enter>"));
+        submit(&mut app, "help");
+        assert!(
+            app.world()
+                .resource::<Transcript>()
+                .lines
+                .iter()
+                .any(|line| line.starts_with("level:"))
+        );
+        submit(&mut app, "new game: bot-match|level: up|player select: 3");
+        for _ in 0..45 {
+            app.update();
+        }
+        let controlled = |app: &App| {
+            let game = &app.world().resource::<Game>().0;
+            let hero = app
+                .world()
+                .resource::<super::super::ScriptSeats>()
+                .controlled(game);
+            assert_ne!(hero.instance, game.hero.instance);
+            assert_eq!(game.hero.level, 2);
+            hero.level
+        };
+        let initial = controlled(&app);
+        submit(&mut app, "level: up");
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(controlled(&app), initial + 1);
+        submit(&mut app, "level: down");
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(controlled(&app), initial);
     }
 
     #[test]

@@ -8,6 +8,8 @@ The game renders the initial gameplay view before starting the simulation. In-ma
 
 ## Open the scripting console
 
+Type `help` and press Enter for a command table with examples. Use Page Up and Page Down to read the full table.
+
 Press **Ctrl + Backtick** in gameplay or a menu to open the scripting console in a release or debug client. Enter submits the command. Up and Down recall earlier commands, and Page Up, Page Down, or the wheel scrolls the output. Press Ctrl + Backtick again to close the panel and leave playback running.
 
 Type regular script commands such as `new game: bot-match`, `key: w down`, `mouse click: left`, and `quit: game`. A console key or mouse button held with `down` stays held until `up` or until you leave the match. You can chain commands with a single pipe and use `||` inside assertions.
@@ -142,6 +144,8 @@ Use a debug client and debug host. The debug **Run Script** menu submits a gamep
 Online scripts support gameplay keys with default bindings, mouse movement, scroll zoom and left clicks, navigation, engagement, waits, assertions, and timed speeds from `0.1x` to `32x`. Uncapped speed is available in local play. Menus, camera spectator selection, and starting a new match stay local. Use the client `--screenshot` option for online captures. Online script exit requests affect the submitting client only.
 
 ## Control and view teammates
+
+In a local match, `level: up` and `level: down` change the controlled hero by one level and reset progress toward the next level. You control your own hero by default. Try `player select: 3 | level: up` to level Mid. Camera selection has no effect. Requests outside levels 1 through 30 do nothing. Losing a level removes a skill point or a spent rank and refunds any additional ranks that become unavailable.
 
 Use the same seat numbers for `player select` and `camera select`. Both count from the start of your own team's lineup.
 

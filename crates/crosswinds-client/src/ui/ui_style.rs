@@ -223,7 +223,14 @@ fn navigate_menu(
 
 fn apply_font(
     font: Res<InterfaceFont>,
-    mut text: Query<&mut TextFont, (With<Text>, Added<TextFont>)>,
+    mut text: Query<
+        &mut TextFont,
+        (
+            With<Text>,
+            Added<TextFont>,
+            Without<crate::script::console::ConsoleFont>,
+        ),
+    >,
 ) {
     for mut text in &mut text {
         if text.font == Default::default() {

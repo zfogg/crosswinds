@@ -143,11 +143,14 @@ pub(super) fn validate(
             }
             Instruction::SelectCamera(_)
             | Instruction::SelectPlayer(_)
+            | Instruction::Level { .. }
             | Instruction::ResetCameraPlayer
             | Instruction::ResetCameraView
                 if !screens.iter().any(|screen| screen.match_is_live()) =>
             {
-                return Err(invalid("seat and camera commands require an active match"));
+                return Err(invalid(
+                    "seat, level and camera commands require an active match",
+                ));
             }
             Instruction::Button(button, Gesture::Up) => held.retain(|&key| key != button),
             Instruction::Button(button, gesture) => {
