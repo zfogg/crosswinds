@@ -61,6 +61,14 @@ impl Visibility {
                 })
                 .map(Into::into)
                 .collect(),
+            delivery_zones: sim
+                .delivery_zones()
+                .iter()
+                .filter(|zone| {
+                    viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone))
+                })
+                .map(Into::into)
+                .collect(),
             pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
             pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
@@ -620,6 +628,55 @@ mod tests {
             .unwrap();
         assert!((frame.speed_multiplier - 0.7).abs() < 0.0001);
         assert!(frame.slowed);
+    }
+
+    #[test]
+    fn delivery_zone_snapshots_follow_team_sight() {
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        let hero = round.sim.hero.instance;
+        let ability = &mut round.sim.hero.definition.abilities[2];
+        ability.id = crosswinds_sim::AbilityId::PipGrandOpening;
+        ability.windup = 0.1;
+        let commands = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::AimAt {
+                    point: [0.0, 0.0, 5.0],
+                },
+            ),
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipGrandOpening,
+                },
+            ),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(commands)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        for _ in 0..10 {
+            round.sim.step_campaign([]);
+        }
+        let own = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        let hidden = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+        assert_eq!(own.delivery_zones.len(), 1);
+        assert!(hidden.delivery_zones.is_empty());
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 6.0);
+        let seen = Visibility::default().snapshot(&round, PlayerId(5), 2, None);
+        assert_eq!(seen.delivery_zones.len(), 1);
     }
 
     #[test]

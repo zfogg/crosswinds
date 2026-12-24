@@ -18,7 +18,7 @@ mod commands;
 mod folding_screen;
 pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
 mod grand_opening;
-pub use grand_opening::{DeliveryZone, DeliveryZoneTransition};
+pub use grand_opening::{DeliveryZone, DeliveryZoneFrame, DeliveryZoneTransition};
 mod objectives;
 pub mod physics;
 mod practice;

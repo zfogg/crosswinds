@@ -217,6 +217,7 @@ fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
         AbilityId::PipFoldaway => "12 m placement",
         AbilityId::PipExpressRoute => "4.5 m dash",
         AbilityId::PipParcelPost => return format!("{} m shot", hero.attack_range),
+        AbilityId::PipGrandOpening => "16.5 m placement",
     }
     .into()
 }

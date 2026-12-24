@@ -44,13 +44,18 @@ pub enum AbilityId {
     PipFoldaway,
     PipExpressRoute,
     PipParcelPost,
+    PipGrandOpening,
 }
 
 impl AbilityId {
     pub fn uses_ground_target(self) -> bool {
         matches!(
             self,
-            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone | Self::PipFoldaway
+            Self::IoneArcingOrb
+                | Self::IoneGroundSlow
+                | Self::IoneStormZone
+                | Self::PipFoldaway
+                | Self::PipGrandOpening
         )
     }
 }

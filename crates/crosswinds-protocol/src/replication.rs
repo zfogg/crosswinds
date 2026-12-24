@@ -19,6 +19,7 @@ pub struct Snapshot {
     pub pushable_walls: Vec<[f32; 3]>,
     pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
     pub wind_ribbons: Vec<crosswinds_sim::WindRibbonFrame>,
+    pub delivery_zones: Vec<crosswinds_sim::DeliveryZoneFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],

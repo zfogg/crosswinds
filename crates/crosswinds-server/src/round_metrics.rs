@@ -8,7 +8,7 @@ use gotel::opentelemetry::{
 };
 
 const SEATS: usize = 2 * TEAM_SIZE;
-const ABILITIES: [(AbilityId, &str); 15] = [
+const ABILITIES: [(AbilityId, &str); 16] = [
     (AbilityId::BrannShoulderCharge, "brann_shoulder_charge"),
     (AbilityId::BrannGuardStance, "brann_guard_stance"),
     (AbilityId::BrannAnchorSweep, "brann_anchor_sweep"),
@@ -24,6 +24,7 @@ const ABILITIES: [(AbilityId, &str); 15] = [
     (AbilityId::PipFoldaway, "pip_foldaway"),
     (AbilityId::PipExpressRoute, "pip_express_route"),
     (AbilityId::PipParcelPost, "pip_parcel_post"),
+    (AbilityId::PipGrandOpening, "pip_grand_opening"),
 ];
 
 // The simulation thread only updates these fixed-size aggregates.
@@ -88,6 +89,7 @@ fn ability_index(ability: AbilityId) -> usize {
         AbilityId::PipFoldaway => 12,
         AbilityId::PipExpressRoute => 13,
         AbilityId::PipParcelPost => 14,
+        AbilityId::PipGrandOpening => 15,
     }
 }
 

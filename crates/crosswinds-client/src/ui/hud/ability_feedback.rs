@@ -51,6 +51,13 @@ impl SustainedSkill for AbilityId {
             | Self::SableVolley
             | Self::IoneArcingOrb => return None,
             Self::PipExpressRoute | Self::PipParcelPost => return None,
+            Self::PipGrandOpening => {
+                return Some(
+                    game.delivery_zones()
+                        .iter()
+                        .any(|zone| zone.owner == hero.instance_id()),
+                );
+            }
         };
         Some(game.zones().iter().any(|zone| {
             zone.kind == kind

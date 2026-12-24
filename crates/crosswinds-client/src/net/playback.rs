@@ -68,6 +68,31 @@ fn record_rejected_ribbon_snapshot() {
     operation.finish("rejected", None);
 }
 
+fn record_rejected_delivery_zone_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.delivery_zone_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.delivery_zone_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.delivery_zone_snapshot_rejected", reason = "invalid_snapshot", "game.delivery_zone_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -308,6 +333,9 @@ impl Playback {
             }
             if !game.set_replica_wind_ribbons(&newest.wind_ribbons) {
                 record_rejected_ribbon_snapshot();
+            }
+            if !game.set_replica_delivery_zones(&newest.delivery_zones) {
+                record_rejected_delivery_zone_snapshot();
             }
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
@@ -975,6 +1003,38 @@ pub(in crate::net) mod tests {
     }
 
     #[test]
+    fn delivery_zones_follow_snapshots_and_reject_invalid_updates() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let baseline = world(120);
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update
+            .delivery_zones
+            .push(crosswinds_sim::DeliveryZoneFrame {
+                owner: 0,
+                team: crosswinds_sim::Team::Tide,
+                center: [0.0, 0.0, 5.0],
+                health: 100.0,
+                remaining: 5.0,
+                gust_available: true,
+            });
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.delivery_zones().len(), 1);
+        update.tick = 122;
+        update.delivery_zones[0].center[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.delivery_zones()[0].center.x, 0.0);
+        let mut clear = baseline;
+        clear.tick = 123;
+        assert!(playback.push(clear, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.delivery_zones().is_empty());
+    }
+
+    #[test]
     fn wind_ribbons_follow_snapshots_and_reject_invalid_updates() {
         let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
             let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
@@ -1302,6 +1362,7 @@ pub(in crate::net) mod tests {
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),
             wind_ribbons: Vec::new(),
+            delivery_zones: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {

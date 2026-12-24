@@ -305,6 +305,7 @@ pub(crate) fn animate_joints(
                         AbilityId::PipFoldaway => (1.35, 0.45 * joint.side, -0.55 * joint.side),
                         AbilityId::PipExpressRoute => (0.95, -0.55 * joint.side, 0.35 * joint.side),
                         AbilityId::PipParcelPost => (1.45, 0.55 * joint.side, 0.25 * joint.side),
+                        AbilityId::PipGrandOpening => (1.8, -0.5 * joint.side, 0.3 * joint.side),
                     };
                     let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
                     let emphasis = if matches!(
@@ -369,6 +370,7 @@ pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Qua
         AbilityId::PipFoldaway => (-0.20, 0.22, -0.16),
         AbilityId::PipExpressRoute => (0.38, -0.12, -0.22),
         AbilityId::PipParcelPost => (-0.16, 0.34, 0.10),
+        AbilityId::PipGrandOpening => (-0.34, 0.30, -0.12),
     };
     Quat::from_rotation_y(twist * ease - twist * release * 0.45)
         * Quat::from_rotation_z(roll * ease - roll * release * 0.35)

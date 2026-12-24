@@ -1,6 +1,7 @@
 //! Server-authoritative lifecycle of Pip's delivery banner.
 
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 
 use crate::{CombatBody, HeroInstanceId, MatchState, SimEvent, Team};
 
@@ -25,6 +26,29 @@ pub struct DeliveryZone {
     pub health: f32,
     pub remaining: f32,
     gust_available: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DeliveryZoneFrame {
+    pub owner: u8,
+    pub team: Team,
+    pub center: [f32; 3],
+    pub health: f32,
+    pub remaining: f32,
+    pub gust_available: bool,
+}
+
+impl From<&DeliveryZone> for DeliveryZoneFrame {
+    fn from(zone: &DeliveryZone) -> Self {
+        Self {
+            owner: zone.owner.0,
+            team: zone.team,
+            center: zone.center.to_array(),
+            health: zone.health,
+            remaining: zone.remaining,
+            gust_available: zone.gust_available,
+        }
+    }
 }
 
 impl DeliveryZone {
@@ -82,6 +106,44 @@ impl MatchState {
         &self.delivery_zones
     }
 
+    pub fn can_scout_delivery_zone(&self, team: Team, zone: &DeliveryZone) -> bool {
+        self.can_scout_point(team, zone.center + Vec3::Y, None)
+    }
+
+    /// Validate the entire snapshot before replacing any visible zone state.
+    pub fn set_replica_delivery_zones(&mut self, frames: &[DeliveryZoneFrame]) -> bool {
+        if frames.len() > crate::CAMPAIGN_TEAM_SIZE * 2 {
+            return false;
+        }
+        let mut owners = std::collections::HashSet::new();
+        let mut zones = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let owner = HeroInstanceId(frame.owner);
+            let center = Vec3::from_array(frame.center);
+            if !owners.insert(owner)
+                || owner.team_role().is_none_or(|(team, _)| team != frame.team)
+                || !center.is_finite()
+                || !(0.0..=HEALTH).contains(&frame.health)
+                || frame.health == 0.0
+                || !(0.0..=DURATION).contains(&frame.remaining)
+                || frame.remaining == 0.0
+            {
+                return false;
+            }
+            zones.push(DeliveryZone {
+                owner,
+                team: frame.team,
+                center,
+                radius: RADIUS,
+                health: frame.health,
+                remaining: frame.remaining,
+                gust_available: frame.gust_available,
+            });
+        }
+        self.delivery_zones = zones;
+        true
+    }
+
     pub(crate) fn plant_delivery_zone(&mut self, owner: HeroInstanceId, point: Vec3) -> bool {
         let Some(hero) = self.hero_instance(owner).filter(|hero| hero.is_alive()) else {
             return false;
@@ -130,7 +192,38 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HeroId;
+    use crate::{AbilityId, HeroId, MatchCommand};
+
+    #[test]
+    fn cast_plants_after_windup_at_latest_aim_and_refreshes_screen() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.campaign_bots.clear();
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.hero.definition.abilities[0].id = AbilityId::PipFoldaway;
+        game.hero.ability_states[0].cooldown = 9.0;
+        let ultimate = &mut game.hero.definition.abilities[3];
+        ultimate.id = AbilityId::PipGrandOpening;
+        ultimate.windup = 0.5;
+        ultimate.mana = 50.0;
+        game.hero.ability_states[3].rank = 1;
+        let mana = game.hero.mana;
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: [0.0, 0.0, 5.0]
+        }));
+        assert!(game.cast(AbilityId::PipGrandOpening));
+        let id = game.hero.instance;
+        game.advance_cast_for(id, 0.25);
+        assert!(game.delivery_zones().is_empty());
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: [2.0, 0.0, 5.0]
+        }));
+        game.time = 0.51;
+        game.advance_cast_for(id, 0.26);
+        assert_eq!(game.delivery_zones().len(), 1);
+        assert!((game.delivery_zones()[0].center.x - 2.0).abs() < 0.01);
+        assert_eq!(game.hero.ability_states[0].cooldown, 0.0);
+        assert_eq!(game.hero.mana, mana - 50.0);
+    }
 
     #[test]
     fn banner_rejects_friendly_damage_and_allows_one_gust() {
@@ -143,6 +236,27 @@ mod tests {
         assert!(!zone.contains(Vec3::new(0.0, 4.0, 0.0)));
         assert!(zone.take_gust());
         assert!(!zone.take_gust());
+    }
+
+    #[test]
+    fn replica_rejects_invalid_and_duplicate_frames_without_partial_replacement() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let frame = DeliveryZoneFrame {
+            owner: game.hero.instance.0,
+            team: game.hero.team,
+            center: [1.0, 0.0, 2.0],
+            health: 100.0,
+            remaining: 4.0,
+            gust_available: true,
+        };
+        assert!(game.set_replica_delivery_zones(std::slice::from_ref(&frame)));
+        let mut bad = frame.clone();
+        bad.center[0] = f32::NAN;
+        assert!(!game.set_replica_delivery_zones(&[bad]));
+        assert!(!game.set_replica_delivery_zones(&[frame.clone(), frame]));
+        assert_eq!(game.delivery_zones()[0].center, Vec3::new(1.0, 0.0, 2.0));
+        assert!(game.set_replica_delivery_zones(&[]));
+        assert!(game.delivery_zones().is_empty());
     }
 
     #[test]

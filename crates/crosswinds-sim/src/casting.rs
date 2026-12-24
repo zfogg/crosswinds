@@ -824,6 +824,15 @@ impl MatchState {
                 bolt.effect = BoltEffect::Parcel(power);
                 self.bolts.push(bolt);
             }
+            AbilityId::PipGrandOpening => {
+                let point = action.ground.expect("banner has a ground target").center;
+                if self.plant_delivery_zone(id, point) {
+                    let hero = self.hero_instance_mut(id).expect("active caster");
+                    if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
+                        hero.ability_states[index].cooldown = 0.0;
+                    }
+                }
+            }
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
                 let direction = if ability == AbilityId::SableSidestep {

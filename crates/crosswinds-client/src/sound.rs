@@ -231,6 +231,7 @@ fn ability_cue(ability: AbilityId) -> usize {
         AbilityId::PipFoldaway => 1,
         AbilityId::PipExpressRoute => 12,
         AbilityId::PipParcelPost => 13,
+        AbilityId::PipGrandOpening => 11,
     }
 }
 
