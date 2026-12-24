@@ -504,6 +504,9 @@ fn refresh(
         }
     }
     for wall in game.0.pushable_walls() {
+        if wall.folding_screen().is_some() && !game.0.can_scout_screen(game.0.hero.team, wall) {
+            continue;
+        }
         let bounds = wall.bounds();
         let center = Vec3::from_array(bounds.center);
         let along = if bounds.size[0] > bounds.size[2] {
@@ -511,12 +514,25 @@ fn refresh(
         } else {
             Vec3::Z * (bounds.size[2] * 0.5)
         };
+        let screen = wall.folding_screen().is_some();
+        let color = if screen {
+            [111, 240, 218, 255]
+        } else {
+            [245, 179, 78, 255]
+        };
         canvas.line(
             projection.point((center - along).to_array()),
             projection.point((center + along).to_array()),
-            1.2,
-            [245, 179, 78, 255],
+            if screen { 2.2 } else { 1.2 },
+            color,
         );
+        if screen {
+            canvas.dot(
+                projection.point(center.to_array()),
+                1.5,
+                [255, 255, 235, 255],
+            );
+        }
     }
     let landings = arena.is_none().then(|| {
         map.shortcut_endpoints()

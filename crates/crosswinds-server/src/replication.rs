@@ -32,6 +32,18 @@ impl Visibility {
         let sim = &round.sim;
         let viewer_team = sim.hero_instance(player.into()).map(Friend::team);
         let visible = |entity| (self.visible)(player, entity);
+        let walls: Vec<_> = sim
+            .pushable_walls()
+            .iter()
+            .filter(|wall| {
+                wall.folding_screen().is_none()
+                    || viewer_team.is_some_and(|team| sim.can_scout_screen(team, wall))
+            })
+            .collect();
+        let dynamic_pushables = sim
+            .dynamic_pushables()
+            .filter(|frame| walls.iter().any(|wall| wall.id() == frame.id))
+            .collect();
         Snapshot {
             match_id: round.id,
             tick,
@@ -39,22 +51,10 @@ impl Visibility {
             scripted_seats: round.scripted_seats(),
             last_input,
             time: sim.time,
-            pushable_walls: sim
-                .pushable_walls()
-                .iter()
-                .map(|wall| wall.bounds().center)
-                .collect(),
-            dynamic_pushables: sim.dynamic_pushables().collect(),
-            pushable_latched: sim
-                .pushable_walls()
-                .iter()
-                .map(|wall| wall.is_latched())
-                .collect(),
-            pushable_cooldowns: sim
-                .pushable_walls()
-                .iter()
-                .map(|wall| wall.is_cooling_down())
-                .collect(),
+            pushable_walls: walls.iter().map(|wall| wall.bounds().center).collect(),
+            dynamic_pushables,
+            pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
+            pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
                 cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
                 push_event: sim.terrain().is_push_event(),
@@ -357,6 +357,98 @@ mod tests {
             assert_eq!(
                 snapshot.dynamic_pushables[0].bounds.center,
                 snapshot.pushable_walls[index]
+            );
+        }
+    }
+
+    #[test]
+    fn folding_screen_is_not_sent_to_an_unaware_enemy_team() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        use crosswinds_protocol::{RoomMap, RoomMode, RoomRules};
+        let mut lobby = Lobby::new(60).with_rules(RoomRules {
+            mode: RoomMode::Arena,
+            map: RoomMap::BellringPushEvent,
+        });
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        let id = round
+            .sim
+            .deploy_folding_screen(round.sim.hero.instance, glam::Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        round.sim.tick(0.2);
+        let own = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        let hidden = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+        assert!(own.dynamic_pushables.iter().any(|frame| frame.id == id));
+        assert!(!hidden.dynamic_pushables.iter().any(|frame| frame.id == id));
+        assert_eq!(own.pushable_walls.len(), hidden.pushable_walls.len() + 1);
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 10.0);
+        let seen = Visibility::default().snapshot(&round, PlayerId(5), 2, None);
+        let screen = seen
+            .dynamic_pushables
+            .iter()
+            .find(|frame| frame.id == id)
+            .unwrap()
+            .screen
+            .as_ref()
+            .unwrap();
+        assert!((screen.openness - 0.5).abs() < 0.001);
+        round.sim.tick(0.2);
+        assert!(round.sim.events.iter().any(|event| matches!(
+            event,
+            crosswinds_sim::SimEvent::FoldingScreen(crosswinds_sim::ScreenTransition::Opened)
+        )));
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        round.sim.events.clear();
+        assert_eq!(
+            round.sim.recall_folding_screen(round.sim.hero.instance),
+            crosswinds_sim::ScreenRecall::Folded
+        );
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        round.sim.tick(0.4);
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 10.0);
+        round
+            .sim
+            .deploy_folding_screen(round.sim.hero.instance, glam::Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 6.0);
+        round.sim.tick(0.4);
+        assert!(round.sim.events.iter().any(|event| matches!(
+            event,
+            crosswinds_sim::SimEvent::FoldingScreen(crosswinds_sim::ScreenTransition::Blocked)
+        )));
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
             );
         }
     }

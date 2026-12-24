@@ -15,6 +15,8 @@ mod campaign;
 mod casting;
 pub use casting::CastView;
 mod commands;
+mod folding_screen;
+pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
 mod objectives;
 pub mod physics;
 mod practice;
@@ -153,6 +155,7 @@ pub enum SimEvent {
     TerrainPushStarted {
         one_way: bool,
     },
+    FoldingScreen(ScreenTransition),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +220,7 @@ enum BasicTarget {
     Tower(usize),
     Barge,
     Core,
+    Screen(usize),
 }
 
 impl MatchState {
@@ -475,6 +479,7 @@ impl MatchState {
             return;
         }
         self.time += dt;
+        self.advance_folding_screens(dt);
         self.advance_gates(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
@@ -741,6 +746,36 @@ impl MatchState {
             })
     }
 
+    /// Screens are visible to their owner team, or to an opposing team with nearby sight.
+    pub fn can_scout_screen(&self, team: Team, wall: &PushableWall) -> bool {
+        let Some(screen) = wall.folding_screen() else {
+            return true;
+        };
+        if screen.team == team {
+            return true;
+        }
+        let target = Vec3::from_array(wall.bounds().center);
+        self.heroes().any(|ally| {
+            ally.team == team
+                && ally.is_alive()
+                && ally.position.distance_squared(target) <= 24.0_f32.powi(2)
+                && self
+                    .map
+                    .sphere_cast_in_match(
+                        ally.position.to_array(),
+                        target.to_array(),
+                        0.01,
+                        self.shortcut_active(),
+                    )
+                    .is_none()
+                && self
+                    .pushable_walls
+                    .iter()
+                    .filter(|other| other.id() != wall.id())
+                    .all(|other| other.sphere_cast(ally.position, target, 0.01).is_none())
+        })
+    }
+
     pub fn basic_windup(&self, team: Team, seconds_before_tick: f32) -> Option<BasicWindupView> {
         let attack = if team == self.hero.team {
             self.hero.pending_attack.as_ref()
@@ -818,10 +853,25 @@ impl MatchState {
             .and_then(|barge| barge.body.as_ref())
             .filter(|body| body.team != team && body.is_alive())
             .map(|body| (BasicTarget::Barge, body.position));
+        let screens = self
+            .pushable_walls
+            .iter()
+            .enumerate()
+            .filter(|(_, wall)| {
+                wall.folding_screen()
+                    .is_some_and(|screen| screen.is_solid())
+            })
+            .map(|(index, wall)| {
+                (
+                    BasicTarget::Screen(index),
+                    Vec3::from_array(wall.bounds().center),
+                )
+            });
         let target = heroes
             .chain(minions)
             .chain(towers)
             .chain(barge)
+            .chain(screens)
             .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
@@ -831,12 +881,26 @@ impl MatchState {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((target, position, _)) = target {
-            if let Some(contact) = self.map.sphere_cast_in_match(
+            let terrain_contact = self.map.sphere_cast_in_match(
                 origin.to_array(),
                 position.to_array(),
                 0.02,
                 shortcut_active,
-            ) {
+            );
+            let wall_contact = self
+                .pushable_walls
+                .iter()
+                .enumerate()
+                .filter(
+                    |(index, _)| !matches!(target, BasicTarget::Screen(target) if target == *index),
+                )
+                .filter_map(|(_, wall)| wall.sphere_cast(origin, position, 0.02))
+                .min_by(f32::total_cmp);
+            if let Some(contact) = terrain_contact
+                .into_iter()
+                .chain(wall_contact)
+                .min_by(f32::total_cmp)
+            {
                 self.events.push(AttackResolution::event(
                     killer,
                     AttackOutcome::Blocked,
@@ -881,6 +945,16 @@ impl MatchState {
                         &mut self.tide_core
                     };
                     *health = (*health - damage).max(0.0);
+                }
+                BasicTarget::Screen(index) => {
+                    self.pushable_walls[index].damage_screen(damage);
+                    if self.pushable_walls[index]
+                        .folding_screen()
+                        .is_some_and(|screen| screen.health == 0.0)
+                    {
+                        self.events
+                            .push(SimEvent::FoldingScreen(ScreenTransition::Destroyed));
+                    }
                 }
             }
             self.events.push(AttackResolution::event(
@@ -1300,8 +1374,9 @@ impl MatchState {
             let target_team = bolt.team.opponent();
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active)
                 .into_iter()
-                .chain(self.pushable_walls.iter().filter_map(|wall| wall.sphere_cast(bolt.position, end, BOLT_RADIUS)))
-                .min_by(f32::total_cmp);
+                .map(|fraction| (fraction, None))
+                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| wall.sphere_cast(bolt.position, end, BOLT_RADIUS).map(|fraction| (fraction, Some(index)))))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
             loop {
             let firing_tower = match bolt.source {
                 Combatant::Tower { id, team } => self.towers.iter().find(|tower| tower.id == id && tower.team == team),
@@ -1355,8 +1430,13 @@ impl MatchState {
                 .chain(barge)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some(wall) = wall.filter(|wall| target.is_none_or(|hit| *wall <= hit.0)) {
-                bolt.resolve(&mut self.events, end, wall, fraction, AttackOutcome::Blocked, true);
+            if let Some((contact, index)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
+                let damaged = index.is_some_and(|index| self.pushable_walls[index].damage_screen(bolt.damage));
+                if damaged && index.is_some_and(|index| self.pushable_walls[index].folding_screen().is_some_and(|screen| screen.health == 0.0)) {
+                    self.events.push(SimEvent::FoldingScreen(ScreenTransition::Destroyed));
+                }
+                bolt.resolve(&mut self.events, end, contact, fraction,
+                    if damaged { AttackOutcome::Hit } else { AttackOutcome::Blocked }, true);
                 return false;
             }
             let Some((contact, target)) = target else { break; };
@@ -1411,6 +1491,7 @@ impl MatchState {
                         };
                         *health = (*health - bolt.damage).max(0.0);
                     }
+                    BasicTarget::Screen(_) => unreachable!("screen contacts are resolved with terrain"),
                 }
                 bolt.resolve(&mut self.events, end, contact, fraction, AttackOutcome::Hit, !continues);
                 if !continues {

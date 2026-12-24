@@ -1,6 +1,8 @@
 use std::{sync::OnceLock, time::SystemTime};
 
-use crosswinds_sim::{AbilityId, AbilityRejection, Combatant, MatchOutcome, SimEvent, Team};
+use crosswinds_sim::{
+    AbilityId, AbilityRejection, Combatant, MatchOutcome, ScreenTransition, SimEvent, Team,
+};
 use gotel::{
     opentelemetry::{
         Context, KeyValue,
@@ -15,6 +17,30 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::FoldingScreen(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            ScreenTransition::Deployed => "deployed",
+            ScreenTransition::Opened => "opened",
+            ScreenTransition::Blocked => "blocked",
+            ScreenTransition::Recalled => "recalled",
+            ScreenTransition::Replaced => "replaced",
+            ScreenTransition::RecallContested => "recall_contested",
+            ScreenTransition::Expired => "expired",
+            ScreenTransition::Destroyed => "destroyed",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.folding_screen_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.folding_screen", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.folding_screen", state, "game.folding_screen");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::TerrainPushStarted { one_way } = event {
         static PUSHES: OnceLock<Counter<u64>> = OnceLock::new();
         let kind = if *one_way { "one_way" } else { "free" };

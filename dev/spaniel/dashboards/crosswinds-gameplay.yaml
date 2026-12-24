@@ -233,3 +233,18 @@ panels:
       w: 6
       h: 1
     position: 9
+  - title: Folding screen transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.folding_screen'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 6
+      w: 6
+      h: 1
+    position: 10

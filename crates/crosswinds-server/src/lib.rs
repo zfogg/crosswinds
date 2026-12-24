@@ -11,4 +11,7 @@ mod play_telemetry;
 mod reconnect;
 mod replication;
 mod round_metrics;
+#[cfg(test)]
+#[path = "../../telemetry_config.rs"]
+mod telemetry_config;
 pub mod transport;

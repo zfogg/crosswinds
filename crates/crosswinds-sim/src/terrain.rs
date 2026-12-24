@@ -60,6 +60,7 @@ pub enum PushableKind {
     Planter,
     CourierCart,
     HollowLog,
+    FoldingScreen,
 }
 
 /// Movable map geometry. A direction and distance constrain a one-way door.

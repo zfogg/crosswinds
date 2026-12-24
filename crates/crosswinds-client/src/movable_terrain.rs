@@ -2,7 +2,7 @@ use bevy::{
     audio::{AudioSink, AudioSinkPlayback, Volume},
     prelude::*,
 };
-use crosswinds_sim::{PushSurface, PushableKind};
+use crosswinds_sim::{PushSurface, PushableKind, ScreenPhase};
 use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
 use std::{sync::OnceLock, time::SystemTime};
 
@@ -19,6 +19,20 @@ struct SlideDust {
 }
 
 #[derive(Component)]
+struct ScreenHinge {
+    index: usize,
+    side: f32,
+    base_yaw: f32,
+    height: f32,
+}
+
+#[derive(Component)]
+struct ScreenCenter {
+    index: usize,
+    size: Vec3,
+}
+
+#[derive(Component)]
 struct WallModel {
     index: usize,
     id: u32,
@@ -32,6 +46,8 @@ struct WallModel {
     lit: bool,
     latched: bool,
     cooling: bool,
+    screen_phase: Option<ScreenPhase>,
+    screen_openness: f32,
     latch_sound: Handle<AudioSource>,
     body: Handle<StandardMaterial>,
     accent: Handle<StandardMaterial>,
@@ -42,7 +58,7 @@ impl Plugin for MovableTerrain {
         app.add_systems(OnEnter(LiveMatch), spawn)
             .add_systems(
                 Update,
-                (reconcile, present, animate_dust)
+                (reconcile, present, animate_dust, animate_screen_hinges)
                     .chain()
                     .run_if(in_state(LiveMatch)),
             )
@@ -71,6 +87,7 @@ fn record_slide(surface: PushSurface, kind: PushableKind, moving: bool) {
         PushableKind::Planter => "planter",
         PushableKind::CourierCart => "courier_cart",
         PushableKind::HollowLog => "hollow_log",
+        PushableKind::FoldingScreen => "folding_screen",
     };
     if let Some(meter) = gotel::process::meter("crosswinds") {
         TRANSITIONS
@@ -224,13 +241,17 @@ fn spawn(
         let size = Vec3::from_array(bounds.size);
         let (color, emissive) = gate_colors(wall.is_latched(), wall.is_cooling_down(), false);
         let mut body_material = stone.clone();
-        if wall.kind() != PushableKind::Stone {
+        if !matches!(
+            wall.kind(),
+            PushableKind::Stone | PushableKind::FoldingScreen
+        ) {
             body_material.base_color_texture = None;
         }
         match wall.kind() {
             PushableKind::Planter => body_material.base_color = Color::srgb(0.66, 0.46, 0.36),
             PushableKind::CourierCart => body_material.base_color = Color::srgb(0.54, 0.30, 0.16),
             PushableKind::HollowLog => body_material.base_color = Color::srgb(0.41, 0.25, 0.14),
+            PushableKind::FoldingScreen => body_material.base_color = Color::srgb(0.30, 0.68, 0.66),
             PushableKind::Stone => {}
         }
         if wall.is_cooling_down() {
@@ -279,6 +300,7 @@ fn spawn(
                     PushableKind::Planter => "Movable planter",
                     PushableKind::CourierCart => "Movable courier cart",
                     PushableKind::HollowLog => "Movable hollow log",
+                    PushableKind::FoldingScreen => "Folding courier screen",
                 }),
                 AudioPlayer::new(sound),
                 PlaybackSettings::LOOP.with_volume(Volume::SILENT),
@@ -295,6 +317,8 @@ fn spawn(
                     lit: false,
                     latched: wall.is_latched(),
                     cooling: wall.is_cooling_down(),
+                    screen_phase: wall.folding_screen().map(|screen| screen.phase),
+                    screen_openness: wall.folding_screen().map_or(0.0, |screen| screen.openness),
                     latch_sound: latch_sound.clone(),
                     body: body.clone(),
                     accent: trim.clone(),
@@ -304,7 +328,107 @@ fn spawn(
                 Visibility::Inherited,
             ))
             .with_children(|parent| {
-                if wall.kind() == PushableKind::HollowLog {
+                if wall.kind() == PushableKind::FoldingScreen {
+                    let along_x = size.x > size.z;
+                    let width = size.x.max(size.z);
+                    let depth = size.x.min(size.z);
+                    let yaw = if along_x {
+                        0.0
+                    } else {
+                        -std::f32::consts::FRAC_PI_2
+                    };
+                    parent
+                        .spawn((
+                            ScreenCenter {
+                                index,
+                                size: Vec3::new(width / 3.0, size.y, depth),
+                            },
+                            Mesh3d(cube.clone()),
+                            MeshMaterial3d(body.clone()),
+                            Transform::from_rotation(Quat::from_rotation_y(yaw))
+                                .with_scale(Vec3::new(width / 3.0, size.y, depth)),
+                        ))
+                        .with_children(|panel| {
+                            for face in [-1.0_f32, 1.0] {
+                                panel.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(trim.clone()),
+                                    Transform::from_xyz(0.0, 0.08, face * 0.56)
+                                        .with_rotation(Quat::from_rotation_z(
+                                            std::f32::consts::FRAC_PI_4,
+                                        ))
+                                        .with_scale(Vec3::new(0.28, 0.11, 0.12)),
+                                ));
+                                for y in [-0.36, 0.36] {
+                                    panel.spawn((
+                                        Mesh3d(cube.clone()),
+                                        MeshMaterial3d(trim.clone()),
+                                        Transform::from_xyz(0.0, y, face * 0.55)
+                                            .with_scale(Vec3::new(0.97, 0.035, 0.10)),
+                                    ));
+                                }
+                            }
+                        });
+                    for side in [-1.0_f32, 1.0] {
+                        let position = if along_x {
+                            Vec3::new(side * width / 6.0, 0.0, 0.0)
+                        } else {
+                            Vec3::new(0.0, 0.0, side * width / 6.0)
+                        };
+                        parent
+                            .spawn((
+                                ScreenHinge {
+                                    index,
+                                    side,
+                                    base_yaw: yaw,
+                                    height: size.y,
+                                },
+                                Transform::from_translation(position),
+                                Visibility::Inherited,
+                            ))
+                            .with_children(|hinge| {
+                                hinge.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(body.clone()),
+                                    Transform::from_xyz(side * width / 6.0, 0.0, 0.0)
+                                        .with_scale(Vec3::new(width / 3.0, size.y, depth)),
+                                ));
+                                for y in [-0.36, 0.36] {
+                                    hinge.spawn((
+                                        Mesh3d(cube.clone()),
+                                        MeshMaterial3d(trim.clone()),
+                                        Transform::from_xyz(side * width / 6.0, size.y * y, 0.0)
+                                            .with_scale(Vec3::new(
+                                                width / 3.0 + 0.03,
+                                                0.08,
+                                                depth + 0.05,
+                                            )),
+                                    ));
+                                }
+                                for face in [-1.0_f32, 1.0] {
+                                    hinge.spawn((
+                                        Mesh3d(cube.clone()),
+                                        MeshMaterial3d(trim.clone()),
+                                        Transform::from_xyz(
+                                            side * width / 6.0,
+                                            0.0,
+                                            face * (depth * 0.5 + 0.02),
+                                        )
+                                        .with_rotation(Quat::from_rotation_z(
+                                            std::f32::consts::FRAC_PI_4,
+                                        ))
+                                        .with_scale(Vec3::new(0.16, 0.16, 0.045)),
+                                    ));
+                                }
+                                hinge.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(trim.clone()),
+                                    Transform::from_xyz(side * width / 3.0, -size.y * 0.49, 0.0)
+                                        .with_scale(Vec3::new(0.22, 0.12, depth + 0.32)),
+                                ));
+                            });
+                    }
+                } else if wall.kind() == PushableKind::HollowLog {
                     parent.spawn((
                         Mesh3d(log_mesh.clone()),
                         MeshMaterial3d(body.clone()),
@@ -368,17 +492,20 @@ fn spawn(
                         }
                     }
                     PushableKind::Stone => {}
+                    PushableKind::FoldingScreen => {}
                 }
-                for y in [-0.35, 0.35] {
-                    parent.spawn((
-                        Mesh3d(cube.clone()),
-                        MeshMaterial3d(trim.clone()),
-                        Transform::from_xyz(0.0, size.y * y, 0.0).with_scale(Vec3::new(
-                            size.x + 0.04,
-                            0.08,
-                            size.z + 0.04,
-                        )),
-                    ));
+                if wall.kind() != PushableKind::FoldingScreen {
+                    for y in [-0.35, 0.35] {
+                        parent.spawn((
+                            Mesh3d(cube.clone()),
+                            MeshMaterial3d(trim.clone()),
+                            Transform::from_xyz(0.0, size.y * y, 0.0).with_scale(Vec3::new(
+                                size.x + 0.04,
+                                0.08,
+                                size.z + 0.04,
+                            )),
+                        ));
+                    }
                 }
                 for index in 0..4 {
                     parent.spawn((
@@ -431,10 +558,22 @@ fn present(
     time: Res<Time>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     settings: Option<Res<crate::settings::ClientSettings>>,
-    mut models: Query<(&mut WallModel, &mut Transform, Option<&mut AudioSink>)>,
+    mut models: Query<(
+        &mut WallModel,
+        &mut Transform,
+        Option<&mut AudioSink>,
+        &mut Visibility,
+    )>,
 ) {
-    for (mut model, mut transform, sink) in &mut models {
+    for (mut model, mut transform, sink, mut visibility) in &mut models {
         if let Some(wall) = game.0.pushable_walls().get(model.index) {
+            *visibility = if wall.folding_screen().is_some()
+                && !game.0.can_scout_screen(game.0.hero.team, wall)
+            {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
             let target = Vec3::from_array(wall.bounds().center);
             if target.distance_squared(model.actual) > 0.000001 {
                 model.glow = 0.5;
@@ -447,13 +586,28 @@ fn present(
             let cooling = wall.is_cooling_down();
             let latch_changed = latched != model.latched;
             let cooldown_changed = cooling != model.cooling;
+            let screen_phase = wall.folding_screen().map(|screen| screen.phase);
+            let screen_changed = screen_phase != model.screen_phase;
+            if let Some(screen) = wall.folding_screen() {
+                let dt = time.delta_secs();
+                let blend = if dt > 0.0 {
+                    1.0 - (-25.0 * dt).exp()
+                } else {
+                    1.0
+                };
+                let current = model.screen_openness;
+                model.screen_openness = current + (screen.openness - current) * blend;
+            }
             if cooldown_changed {
                 record_cooldown(if cooling { "started" } else { "finished" });
             }
             if latch_changed {
                 record_latch(latched);
             }
-            if latch_changed && latched {
+            if (latch_changed && latched)
+                || (screen_changed
+                    && matches!(screen_phase, Some(ScreenPhase::Open | ScreenPhase::Folding)))
+            {
                 let gain = settings.as_ref().map_or(0.0, |settings| {
                     let values = settings.values();
                     if values.effects_muted {
@@ -471,6 +625,7 @@ fn present(
                     ));
                 }
             }
+            model.screen_phase = screen_phase;
             if lit != model.lit || latch_changed || cooldown_changed {
                 if lit != model.lit {
                     record_slide(wall.surface(), wall.kind(), lit);
@@ -538,6 +693,43 @@ fn animate_dust(
             transform.translation.y = -model.size[1] * 0.45 + t * 0.5;
             transform.scale = Vec3::splat(0.08 + (1.0 - t) * 0.12);
         }
+    }
+}
+
+fn animate_screen_hinges(
+    models: Query<&WallModel>,
+    mut hinges: Query<(&ScreenHinge, &mut Transform)>,
+    mut centers: Query<(&ScreenCenter, &mut Transform), Without<ScreenHinge>>,
+) {
+    for (hinge, mut transform) in &mut hinges {
+        let Some(model) = models
+            .iter()
+            .find(|model| model.index == hinge.index && model.screen_phase.is_some())
+        else {
+            continue;
+        };
+        let progress = model.screen_openness.clamp(0.0, 1.0);
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let angle = hinge.base_yaw + hinge.side * (1.0 - eased) * std::f32::consts::FRAC_PI_2;
+        transform.rotation = Quat::from_rotation_y(angle);
+        transform.scale.y = eased.max(0.001);
+        transform.translation.y = -hinge.height * 0.5 * (1.0 - eased);
+    }
+    for (center, mut transform) in &mut centers {
+        let Some(model) = models
+            .iter()
+            .find(|model| model.index == center.index && model.screen_phase.is_some())
+        else {
+            continue;
+        };
+        let progress = model.screen_openness.clamp(0.0, 1.0);
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        transform.scale = Vec3::new(
+            center.size.x,
+            center.size.y * eased.max(0.001),
+            center.size.z,
+        );
+        transform.translation.y = -center.size.y * 0.5 * (1.0 - eased);
     }
 }
 
@@ -959,5 +1151,89 @@ mod tests {
         app.update();
         app.add_systems(Update, despawn);
         app.update();
+    }
+
+    #[test]
+    fn screen_hinges_follow_replicated_unfolding_and_folding() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        let mut frames: Vec<_> = game.dynamic_pushables().collect();
+        let positions: Vec<_> = game
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        let flags = vec![false; positions.len()];
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<AudioSource>>()
+            .insert_resource(Game(game))
+            .add_systems(Update, (reconcile, present, animate_screen_hinges).chain());
+        app.update();
+        let world = app.world_mut();
+        let mut hinges = world.query::<(&ScreenHinge, &Transform)>();
+        let folded = hinges
+            .iter(world)
+            .find(|(hinge, _)| hinge.side > 0.0)
+            .unwrap()
+            .1
+            .rotation;
+        frames[0].screen.as_mut().unwrap().openness = 0.5;
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_pushable_snapshot(&frames, &positions, &flags, &flags)
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut hinges = world.query::<(&ScreenHinge, &Transform)>();
+        let half = hinges
+            .iter(world)
+            .find(|(hinge, _)| hinge.side > 0.0)
+            .unwrap()
+            .1
+            .rotation;
+        assert!(folded.dot(half).abs() < 0.99);
+        frames[0].screen.as_mut().unwrap().openness = 1.0;
+        frames[0].screen.as_mut().unwrap().phase = crosswinds_sim::ScreenPhase::Open;
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_pushable_snapshot(&frames, &positions, &flags, &flags)
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut hinges = world.query::<(&ScreenHinge, &Transform)>();
+        let open = hinges
+            .iter(world)
+            .find(|(hinge, _)| hinge.side > 0.0)
+            .unwrap()
+            .1
+            .rotation;
+        assert!(half.dot(open).abs() < 0.99);
+        frames[0].screen.as_mut().unwrap().openness = 0.5;
+        frames[0].screen.as_mut().unwrap().phase = crosswinds_sim::ScreenPhase::Folding;
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_pushable_snapshot(&frames, &positions, &flags, &flags)
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut hinges = world.query::<(&ScreenHinge, &Transform)>();
+        let closing = hinges
+            .iter(world)
+            .find(|(hinge, _)| hinge.side > 0.0)
+            .unwrap()
+            .1
+            .rotation;
+        assert!(half.dot(closing).abs() > 0.9999);
     }
 }
