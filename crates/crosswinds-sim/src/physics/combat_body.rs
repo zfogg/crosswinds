@@ -167,15 +167,50 @@ pub trait CombatBody: HorizontalCollider {
         previous: Vec3,
         fraction: f32,
     ) -> Option<f32> {
-        let body = self.hurtbox();
-        if !self.is_alive() || body.is_friend_of(attacker) {
+        if self.hurtbox().is_friend_of(attacker) {
             return None;
         }
+        self.swept_contact(from, to, previous, fraction)
+    }
+
+    /// Contact independent of allegiance, for abilities that can aid allies
+    /// or hit enemies. Dead bodies do not intercept a projectile.
+    fn swept_contact(&self, from: Vec3, to: Vec3, previous: Vec3, fraction: f32) -> Option<f32> {
+        if !self.is_alive() {
+            return None;
+        }
+        let body = self.hurtbox();
         body_contact(
             self.facing(),
             from - previous,
             (to - from) - (body.position - previous) * fraction,
             |visit| self.visit_hit_shapes(visit),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HeroState, test_arena};
+
+    #[test]
+    fn shared_contact_can_find_an_ally_without_making_friendly_fire_valid() {
+        let mut hero =
+            HeroState::at_spawn(HeroInstanceId(0), HeroId::Sable, Team::Tide, test_arena());
+        hero.position = Vec3::new(0.0, 1.0, 5.0);
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let to = Vec3::new(0.0, 1.0, 10.0);
+        assert!(hero.swept_contact(from, to, hero.position, 1.0).is_some());
+        assert!(
+            hero.swept_hit(Team::Tide, from, to, hero.position, 1.0)
+                .is_none()
+        );
+        assert!(
+            hero.swept_hit(Team::Gale, from, to, hero.position, 1.0)
+                .is_some()
+        );
+        hero.health = 0.0;
+        assert!(hero.swept_contact(from, to, hero.position, 1.0).is_none());
     }
 }
