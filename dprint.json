@@ -2,7 +2,7 @@
   "lineWidth": 100,
   "newLineKind": "lf",
   "includes": ["**/*.{rs,md,toml,json,jsonc,yml,yaml,py,sh,sql}", "git-hooks/pre-commit"],
-  "excludes": ["**/migrations/**", "target/**", "deps/dprint-pre-commit/**"],
+  "excludes": ["**/migrations/**", "target/**", "deps/dprint-pre-commit/**", "vendor/**"],
   "exec": {
     "cwd": "${configDir}",
     "commands": [{

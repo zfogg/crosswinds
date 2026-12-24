@@ -220,6 +220,14 @@ impl Online {
         self.status.clear();
     }
 
+    pub(crate) fn shutdown_for_exit(&mut self, commands: &mut Commands) {
+        self.leave();
+        if let Some(entity) = self.link.take() {
+            commands.trigger(Disconnect { entity });
+            commands.entity(entity).try_insert(RetiredLink);
+        }
+    }
+
     fn operation(&self, name: &'static str) -> Operation {
         let operation = Operation::start(name);
         if let Some(room) = &self.room_id {
@@ -765,6 +773,27 @@ mod tests {
         let game = game_for_baseline(HeroId::Sable, Some(frame));
         assert!(game.terrain().is_push_event());
         assert_eq!(game.pushable_walls().len(), 7);
+    }
+
+    #[test]
+    fn exit_requests_disconnect_and_retires_the_link() {
+        #[derive(Resource, Default)]
+        struct Seen(bool);
+        let mut app = App::new();
+        app.init_resource::<Seen>()
+            .add_observer(|_: On<Disconnect>, mut seen: ResMut<Seen>| seen.0 = true);
+        let link = app.world_mut().spawn_empty().id();
+        let mut online = Online::new(None);
+        online.link = Some(link);
+        app.insert_resource(online);
+        app.world_mut()
+            .run_system_cached(|mut online: ResMut<Online>, mut commands: Commands| {
+                online.shutdown_for_exit(&mut commands);
+            })
+            .unwrap();
+        assert!(app.world().resource::<Online>().link.is_none());
+        assert!(app.world().resource::<Seen>().0);
+        assert!(app.world().get::<RetiredLink>(link).is_some());
     }
 
     #[test]

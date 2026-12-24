@@ -472,7 +472,9 @@ fn animate(
         NextState::Unchanged => None,
     };
     if let Some(destination) = requested {
-        if match_menu(current) && !(destination.reenter && destination.screen == current) {
+        if destination.screen == Screen::Exiting
+            || (match_menu(current) && !(destination.reenter && destination.screen == current))
+        {
             record_transition("immediate");
             transition.active = None;
             transition.queued = None;

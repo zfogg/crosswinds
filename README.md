@@ -36,7 +36,7 @@ Open Settings from the title or Esc menu to choose a display mode, resolution, D
 
 If the current screen needs more room, the game shows its minimum size in pixels. Resize the window or press F9 to restore a usable size. An active match keeps running while this message is open.
 
-Rendering has no game-imposed FPS cap. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
+By default, development builds render at up to 60 FPS and release builds follow the monitor's refresh rate. The limit can be changed in settings; background windows render at up to 30 FPS, and loading renders at up to 15 FPS to leave capacity for other applications. Set `vsync: true` to sync presentation to your display. By default the client requests unsynced presentation, with a synchronized fallback on backends that require it. The simulation runs at 60 Hz, and the actor and camera positions are interpolated between ticks.
 
 Settings are saved as you change them. Set `CROSSWINDS_SETTINGS` to use a different file for a playtest. On first launch, the client uses the defaults in `assets/settings.ron`.
 
@@ -93,5 +93,7 @@ python assets/audio/build_gale_ambience.py
 The game uses stable Rust, Bevy 0.20 and Avian 0.8. Cargo builds the game and runs the tests.
 
 Crosswinds defaults to Vulkan on Windows, Linux, and Steam Deck, and Metal on macOS. Windows falls back to DX12 when it cannot find a hardware Vulkan adapter. Set `WGPU_BACKEND=dx12` to select DX12 explicitly. Bevy logs the selected adapter and backend at info level.
+
+The client keeps disposable cached coastline geometry, decoded prop textures and their mipmaps, and, on supported Vulkan devices, driver pipeline data under `crosswinds/cache` in the local application data directory (`%LOCALAPPDATA%` on Windows). Deleting this directory is safe; the client rebuilds it. The driver checks pipeline cache compatibility after GPU or driver changes. The local `bevy_render` patch passes this cache into Bevy pipeline creation; review the patch when updating Bevy.
 
 This repository starts with the design. [Issue #1](https://github.com/zfogg/crosswinds/issues/1) describes the playable V2 and the groundwork for multiplayer in V3.

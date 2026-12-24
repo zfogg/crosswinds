@@ -4,7 +4,7 @@ use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
     image::{CompressedImageFormats, ImageFilterMode, ImageSampler, ImageType, TextureError},
     prelude::*,
-    render::render_resource::{TextureDataOrder, TextureDimension, TextureFormat},
+    render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat},
     window::{PrimaryWindow, WindowBackendScaleFactorChanged, WindowCreated},
 };
 
@@ -69,16 +69,135 @@ pub(crate) fn load_prop_texture(
     images: &mut Assets<Image>,
     bytes: &[u8],
 ) -> Result<Handle<Image>, TextureError> {
-    let mut image = Image::from_buffer(
+    use gotel::{
+        opentelemetry::{Context, trace::SpanKind},
+        process::Span,
+    };
+    let span = Span::at(
+        "render.texture_cache",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    let mut hash = blake3::Hasher::new();
+    hash.update(include_bytes!("art_textures.rs"));
+    hash.update(include_bytes!("../../../Cargo.lock"));
+    hash.update(bytes);
+    let path = dirs::data_local_dir().map(|base| {
+        base.join("crosswinds/cache/textures")
+            .join(format!("{}.bin", hash.finalize()))
+    });
+    if let Some(image) = path.as_deref().and_then(read_cached_texture) {
+        span.finish("hit", None);
+        return Ok(images.add(image));
+    }
+    let mut image = match Image::from_buffer(
         bytes,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
         true,
         ImageSampler::linear(),
         RenderAssetUsages::RENDER_WORLD,
-    )?;
+    ) {
+        Ok(image) => image,
+        Err(error) => {
+            span.finish("failure", None);
+            return Err(error);
+        }
+    };
     build_mips(&mut image);
+    if let (Some(path), Some(bytes)) = (path, serialize_texture(&image)) {
+        queue_texture(path, bytes, span.context());
+    }
+    span.finish("generated", None);
     Ok(images.add(image))
+}
+
+fn serialize_texture(image: &Image) -> Option<Vec<u8>> {
+    let desc = &image.texture_descriptor;
+    if desc.format != TextureFormat::Rgba8UnormSrgb
+        || desc.dimension != TextureDimension::D2
+        || desc.size.depth_or_array_layers != 1
+        || desc.mip_level_count < 2
+    {
+        return None;
+    }
+    let data = image.data.as_ref()?;
+    let mut bytes = Vec::with_capacity(12 + data.len());
+    for n in [desc.size.width, desc.size.height, desc.mip_level_count] {
+        bytes.extend_from_slice(&n.to_le_bytes());
+    }
+    bytes.extend_from_slice(data);
+    Some(bytes)
+}
+
+fn read_cached_texture(path: &std::path::Path) -> Option<Image> {
+    let bytes = crate::renderer::read_cache_bytes(path)?;
+    if bytes.len() < 12 {
+        return None;
+    }
+    let number = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let (width, height, levels) = (number(0), number(4), number(8));
+    if width == 0
+        || height == 0
+        || width > 16384
+        || height > 16384
+        || !width.is_power_of_two()
+        || !height.is_power_of_two()
+        || levels != width.max(height).ilog2() + 1
+    {
+        return None;
+    }
+    let expected = (0..levels).try_fold(0_usize, |total, level| {
+        total.checked_add((width >> level).max(1) as usize * (height >> level).max(1) as usize * 4)
+    })?;
+    if bytes.len() != 12 + expected {
+        return None;
+    }
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.data = Some(bytes[12..].to_vec());
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::linear();
+    configure_mip_sampler(&mut image);
+    Some(image)
+}
+
+type TextureWrite = (std::path::PathBuf, Vec<u8>, gotel::opentelemetry::Context);
+
+fn queue_texture(path: std::path::PathBuf, bytes: Vec<u8>, context: gotel::opentelemetry::Context) {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<TextureWrite>> =
+        std::sync::OnceLock::new();
+    let sender = WRITER.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<TextureWrite>();
+        std::thread::spawn(move || {
+            for (path, bytes, context) in receiver {
+                let span = gotel::process::Span::at(
+                    "render.texture_cache.save",
+                    gotel::opentelemetry::trace::SpanKind::Internal,
+                    &context,
+                    std::time::SystemTime::now(),
+                );
+                if crate::renderer::write_cache_bytes(&path, &bytes).is_ok() {
+                    span.finish("saved", None);
+                } else {
+                    span.finish("failure", None);
+                }
+            }
+        });
+        sender
+    });
+    if sender.send((path, bytes, context)).is_err() {
+        bevy::log::warn!("Could not queue a decoded texture cache entry");
+    }
 }
 
 fn filter_model_textures(
@@ -156,6 +275,10 @@ pub(crate) fn build_mips(image: &mut Image) {
     }
     descriptor.mip_level_count = levels;
 
+    configure_mip_sampler(image);
+}
+
+fn configure_mip_sampler(image: &mut Image) {
     // Sample the original artwork on close or high-density surfaces. The hardware
     // automatically selects lower levels for smaller projected texel footprints.
     let sampler = image.sampler.get_or_init_descriptor();
@@ -221,9 +344,37 @@ fn append_mips(
 
 #[cfg(test)]
 mod tests {
-    use bevy::render::render_resource::Extent3d;
-
     use super::*;
+
+    #[test]
+    fn cached_mips_preserve_texture_data_and_reject_bad_metadata() {
+        let mut image = Image::new(
+            Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            vec![128; 64],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.sampler = ImageSampler::linear();
+        build_mips(&mut image);
+        let bytes = serialize_texture(&image).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("texture");
+        crate::renderer::write_cache_bytes(&path, &bytes).unwrap();
+        let restored = read_cached_texture(&path).unwrap();
+        assert_eq!(restored.data, image.data);
+        assert_eq!(
+            restored.texture_descriptor.mip_level_count,
+            image.texture_descriptor.mip_level_count
+        );
+        assert_eq!(restored.sampler, image.sampler);
+        crate::renderer::write_cache_bytes(&path, &[0; 12]).unwrap();
+        assert!(read_cached_texture(&path).is_none());
+    }
 
     #[test]
     fn mip_chain_averages_srgb_texels_in_linear_light() {

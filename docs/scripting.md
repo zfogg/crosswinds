@@ -65,7 +65,9 @@ Add `--headless` to any script source to run the same input and match systems wi
 
 `new game: bot-match` works only from the title screen. It waits for the first simulation tick before running the next command. The client checks the script's screen transitions before opening a window and checks the actual screen again at runtime. Use `quit: game` to return to the title screen. If a menu click makes the next screen uncertain, `quit: game` gives the script a known starting point again.
 
-`quit: crosswinds` closes the application and must be the last command. It gives pending script screenshots up to five seconds to finish. If any remain, Crosswinds exits with an error.
+`quit: crosswinds` closes the application and must be the last command. It gives pending script screenshots up to five seconds to finish and hides the window after pending frames are captured and lets requested recordings finish encoding. If screenshots remain, Crosswinds exits with an error. Closing the window manually cancels unfinished recordings instead of waiting for them.
+
+Clients started by a script or a Codex agent start without taking focus where the window system supports it. They limit their worker pools and, on Windows, run at below-normal priority when launched at normal priority, leaving more capacity for other desktop work.
 
 ```text
 new game: bot-match

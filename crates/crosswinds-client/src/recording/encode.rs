@@ -3,6 +3,7 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
     sync::{
+        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::Receiver,
     },
@@ -65,6 +66,7 @@ pub(super) fn write_recording(
     spec: &RecordingSpec,
     input: Receiver<Input>,
     cancelled: &AtomicBool,
+    temporary: &Mutex<Option<std::path::PathBuf>>,
 ) -> Result<(), EncodeError> {
     let input = Frames { input, cancelled };
     let first = input
@@ -75,8 +77,19 @@ pub(super) fn write_recording(
         .parent()
         .filter(|path| !path.as_os_str().is_empty());
     let parent = parent.unwrap_or_else(|| Path::new("."));
+    if cancelled.load(Ordering::Acquire) {
+        return Err("recording cancelled".into());
+    }
     fs::create_dir_all(parent)?;
+    let mut guard = temporary
+        .lock()
+        .map_err(|_| "recording temporary file lock poisoned")?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("recording cancelled".into());
+    }
     let mut output = tempfile::NamedTempFile::new_in(parent)?;
+    *guard = Some(output.path().to_path_buf());
+    drop(guard);
     {
         let mut file = BufWriter::new(output.as_file_mut());
         match spec.format {
@@ -85,10 +98,14 @@ pub(super) fn write_recording(
         }
         file.flush()?;
     }
-    if cancelled.load(Ordering::Relaxed) {
+    let mut guard = temporary
+        .lock()
+        .map_err(|_| "recording temporary file lock poisoned")?;
+    if cancelled.load(Ordering::Acquire) {
         return Err("recording cancelled".into());
     }
     output.persist_noclobber(&spec.path)?;
+    *guard = None;
     Ok(())
 }
 
@@ -253,7 +270,29 @@ mod tests {
             sender.send(frame).unwrap();
         }
         sender.send(Input::Finish).unwrap();
-        write_recording(spec, receiver, &AtomicBool::new(false))
+        write_recording(spec, receiver, &AtomicBool::new(false), &Mutex::new(None))
+    }
+
+    #[test]
+    fn cancelled_encoder_removes_its_inflight_file() {
+        let output = tempfile::tempdir().unwrap();
+        let spec = RecordingSpec::new(output.path().join("clip.gif"), None).unwrap();
+        let mut worker = super::super::Worker::spawn(spec).unwrap();
+        worker.sender.as_ref().unwrap().send(frame(65, 10)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if worker.temporary.lock().unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not create its temporary output"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        worker.cancel();
+        assert!(worker.result().is_ok());
+        assert_eq!(fs::read_dir(output.path()).unwrap().count(), 0);
     }
 
     #[test]

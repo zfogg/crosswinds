@@ -153,6 +153,10 @@ impl Script {
         Self(Vec::new(), None, Vec::new())
     }
 
+    pub(crate) fn is_automated(&self) -> bool {
+        !self.0.is_empty() || self.1.is_some()
+    }
+
     /// A local-only observer may control the camera and capture media while the
     /// authoritative batch drives the match. It cannot issue gameplay inputs.
     pub(crate) fn director(source: &str) -> Result<Self, String> {
@@ -816,6 +820,13 @@ fn play_script<const INTERACTIVE: bool>(
     mut fixed: ResMut<Time<Fixed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
+    if session
+        .recorder
+        .as_ref()
+        .is_some_and(|recorder| recorder.is_manual_exit())
+    {
+        return;
+    }
     let (mut script, other) = if INTERACTIVE {
         let Some(console) = console.as_mut() else {
             return;
@@ -1326,6 +1337,9 @@ fn play_script<const INTERACTIVE: bool>(
             }
         }
         Some(Instruction::QuitCrosswinds) => {
+            if let Some(recorder) = session.recorder.as_mut() {
+                recorder.preserve_scripted_exit();
+            }
             if INTERACTIVE {
                 if let Some(file) = other {
                     file.stop_requested = file.active;

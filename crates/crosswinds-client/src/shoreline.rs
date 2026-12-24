@@ -1,4 +1,8 @@
-use std::{f32::consts::TAU, time::SystemTime};
+use std::{
+    f32::consts::TAU,
+    hash::{Hash, Hasher},
+    time::SystemTime,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -48,6 +52,7 @@ pub(crate) fn build(
             map.bounds[0].hypot(map.bounds[1]) * 0.64
         };
         let mut triangles = [0_u64; 2];
+        let mut cache_hits = 0_i64;
         // Broad islands sit farther back than the skerries so their silhouettes overlap.
         for (belt, count, offset) in [(0, 9, 0.04), (1, 11, 0.46)] {
             for index in 0..count {
@@ -90,7 +95,8 @@ pub(crate) fn build(
                         },
                     ),
                 ] {
-                    let mesh = island.mesh(segments, rings);
+                    let (mesh, hit) = island.mesh(segments, rings);
+                    cache_hits += i64::from(hit);
                     triangles[level] +=
                         mesh.indices().map_or(0, |indices| indices.len() as u64 / 3);
                     commands.spawn((
@@ -109,6 +115,7 @@ pub(crate) fn build(
                 }
             }
         }
+        span.attribute("cache.hits", cache_hits);
         span.attribute("render.islands", 20_i64);
         span.attribute("render.detail_triangles", triangles[0] as i64);
         span.attribute("render.silhouette_triangles", triangles[1] as i64);
@@ -124,10 +131,21 @@ struct Island {
 }
 
 impl Island {
-    fn mesh(&self, segments: usize, rings: usize) -> Mesh {
-        let mut positions = Vec::with_capacity(segments * rings + 1);
+    fn mesh(&self, segments: usize, rings: usize) -> (Mesh, bool) {
+        let vertices = segments * rings + 1;
+        let key = self.cache_key(segments, rings);
+        let path = dirs::data_local_dir().map(|base| {
+            base.join("crosswinds/cache/coastline")
+                .join(format!("{key:016x}.bin"))
+        });
+        if let Some((positions, colors)) = path
+            .as_deref()
+            .and_then(|path| read_vertices(path, vertices))
+        {
+            return (island_mesh(positions, colors, segments, rings), true);
+        }
+        let mut positions = Vec::with_capacity(vertices);
         let mut colors = Vec::with_capacity(positions.capacity());
-        let mut indices = Vec::with_capacity(segments * rings * 6);
         let phase = random(self.seed, 7) * TAU;
         let crown = Vec2::new(phase.cos() * 0.16, phase.sin() * 0.24);
         for ring in 0..rings {
@@ -157,33 +175,130 @@ impl Island {
                 colors.push(rock_color(height / self.height, strata, surface));
             }
         }
-        let peak = positions.len() as u32;
         let peak_height = self.height * ridge(crown, phase) - 2.5;
         positions.push([crown.x * self.width, peak_height, crown.y * self.depth]);
         colors.push(rock_color(peak_height / self.height, 0.0, 0.0));
-        for ring in 0..rings {
-            for side in 0..segments {
-                let a = (ring * segments + side) as u32;
-                let b = (ring * segments + (side + 1) % segments) as u32;
-                if ring + 1 == rings {
-                    indices.extend([a, peak, b]);
-                } else {
-                    let inner_a = a + segments as u32;
-                    let inner_b = b + segments as u32;
-                    indices.extend([a, inner_a, b, b, inner_a, inner_b]);
-                }
+        if let Some(path) = path {
+            let saved_positions = positions.clone();
+            let saved_colors = colors.clone();
+            queue_vertices(path, saved_positions, saved_colors);
+        }
+        (island_mesh(positions, colors, segments, rings), false)
+    }
+
+    fn cache_key(&self, segments: usize, rings: usize) -> u64 {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        // Invalidate cached geometry whenever the generator changes.
+        include_str!("shoreline.rs").hash(&mut hash);
+        self.width.to_bits().hash(&mut hash);
+        self.depth.to_bits().hash(&mut hash);
+        self.height.to_bits().hash(&mut hash);
+        self.seed.hash(&mut hash);
+        segments.hash(&mut hash);
+        rings.hash(&mut hash);
+        hash.finish()
+    }
+}
+
+fn read_vertices(path: &std::path::Path, count: usize) -> Option<(Vec<[f32; 3]>, Vec<[f32; 4]>)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take((count * 28 + 33) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() != count * 28 + 32 {
+        return None;
+    }
+    let (checksum, bytes) = bytes.split_at(32);
+    if blake3::hash(bytes).as_bytes() != checksum {
+        return None;
+    }
+    let mut positions = Vec::with_capacity(count);
+    let mut colors = Vec::with_capacity(count);
+    for vertex in bytes.chunks_exact(28) {
+        let mut values = [0.0_f32; 7];
+        for (value, bytes) in values.iter_mut().zip(vertex.chunks_exact(4)) {
+            *value = f32::from_le_bytes(bytes.try_into().ok()?);
+            if !value.is_finite() {
+                return None;
             }
         }
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        )
-        .with_inserted_indices(Indices::U32(indices))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-        mesh.compute_smooth_normals();
-        mesh
+        positions.push([values[0], values[1], values[2]]);
+        colors.push([values[3], values[4], values[5], values[6]]);
     }
+    Some((positions, colors))
+}
+
+type CacheWrite = (std::path::PathBuf, Vec<[f32; 3]>, Vec<[f32; 4]>);
+
+fn queue_vertices(path: std::path::PathBuf, positions: Vec<[f32; 3]>, colors: Vec<[f32; 4]>) {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<CacheWrite>> =
+        std::sync::OnceLock::new();
+    let sender = WRITER.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<CacheWrite>();
+        std::thread::spawn(move || {
+            for (path, positions, colors) in receiver {
+                if write_vertices(&path, &positions, &colors).is_err() {
+                    let span = Span::at(
+                        "render.coastline.cache_save",
+                        SpanKind::Internal,
+                        &Context::current(),
+                        SystemTime::now(),
+                    );
+                    span.finish("failure", None);
+                }
+            }
+        });
+        sender
+    });
+    let _ = sender.send((path, positions, colors));
+}
+
+fn write_vertices(
+    path: &std::path::Path,
+    positions: &[[f32; 3]],
+    colors: &[[f32; 4]],
+) -> std::io::Result<()> {
+    let mut bytes = Vec::with_capacity(positions.len() * 28);
+    for (position, color) in positions.iter().zip(colors) {
+        for value in position.iter().chain(color) {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    crate::renderer::write_cache_bytes(path, &bytes)
+}
+
+fn island_mesh(
+    positions: Vec<[f32; 3]>,
+    colors: Vec<[f32; 4]>,
+    segments: usize,
+    rings: usize,
+) -> Mesh {
+    let mut indices = Vec::with_capacity(segments * rings * 6);
+    let peak = (positions.len() - 1) as u32;
+    for ring in 0..rings {
+        for side in 0..segments {
+            let a = (ring * segments + side) as u32;
+            let b = (ring * segments + (side + 1) % segments) as u32;
+            if ring + 1 == rings {
+                indices.extend([a, peak, b]);
+            } else {
+                let inner_a = a + segments as u32;
+                let inner_b = b + segments as u32;
+                indices.extend([a, inner_a, b, b, inner_a, inner_b]);
+            }
+        }
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.compute_smooth_normals();
+    mesh
 }
 
 fn ridge(point: Vec2, phase: f32) -> f32 {
@@ -205,4 +320,22 @@ fn random(seed: usize, stream: usize) -> f32 {
         .wrapping_mul(0x9e37_79b9)
         .rotate_left(13);
     (bits & 1023) as f32 / 1023.0
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn vertices_round_trip_and_invalid_data_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vertices.bin");
+        let positions = vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+        let colors = vec![[0.1, 0.2, 0.3, 1.0], [0.4, 0.5, 0.6, 1.0]];
+        write_vertices(&path, &positions, &colors).unwrap();
+        assert_eq!(read_vertices(&path, 2), Some((positions, colors)));
+        assert!(read_vertices(&path, 3).is_none());
+        std::fs::write(&path, [0_u8; 3]).unwrap();
+        assert!(read_vertices(&path, 2).is_none());
+    }
 }

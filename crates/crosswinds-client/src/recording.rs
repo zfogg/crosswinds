@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
     },
@@ -213,10 +213,48 @@ fn seconds_to_tick(value: OsString) -> Result<u64, String> {
 
 impl Plugin for Recordings {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Recorder {
-            scheduled: self.0.clone(),
-            ..default()
-        });
+        app.add_message::<bevy::window::WindowCloseRequested>()
+            .insert_resource(Recorder {
+                scheduled: self.0.clone(),
+                ..default()
+            })
+            .add_systems(PreUpdate, cancel_on_window_close);
+    }
+}
+
+fn cancel_on_window_close(
+    mut close: MessageReader<bevy::window::WindowCloseRequested>,
+    primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    mut recorder: ResMut<Recorder>,
+    mut online: Option<ResMut<Online>>,
+    mut voice: Option<ResMut<crate::party_voice::Voice>>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(primary) = primary.single() else {
+        return;
+    };
+    if close.read().any(|event| event.window == primary) {
+        recorder.manual_exit = true;
+        stop_connections(&mut commands, online.as_deref_mut(), voice.as_deref_mut());
+        exit.write(AppExit::Success);
+    }
+}
+
+pub(crate) fn accepts_game_work(recorder: Option<Res<Recorder>>) -> bool {
+    !recorder.is_some_and(|recorder| recorder.manual_exit)
+}
+
+fn stop_connections(
+    commands: &mut Commands,
+    online: Option<&mut Online>,
+    voice: Option<&mut crate::party_voice::Voice>,
+) {
+    if let Some(online) = online {
+        online.shutdown_for_exit(commands);
+    }
+    if let Some(voice) = voice {
+        voice.stop();
     }
 }
 
@@ -233,6 +271,7 @@ struct Worker {
     sender: Option<Sender<encode::Input>>,
     thread: JoinHandle<Result<(), String>>,
     cancelled: Arc<AtomicBool>,
+    temporary: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl Worker {
@@ -240,10 +279,12 @@ impl Worker {
         let (sender, input) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = cancelled.clone();
+        let temporary = Arc::new(Mutex::new(None));
+        let worker_temporary = temporary.clone();
         let thread = thread::Builder::new()
             .name("crosswinds-recording".into())
             .spawn(move || {
-                encode::write_recording(&spec, input, &cancel)
+                encode::write_recording(&spec, input, &cancel, &worker_temporary)
                     .map_err(|error| format!("{}: {error}", spec.path.display()))
             })
             .map_err(|error| format!("could not start recording worker: {error}"))?;
@@ -251,6 +292,7 @@ impl Worker {
             sender: Some(sender),
             thread,
             cancelled,
+            temporary,
         })
     }
 
@@ -261,8 +303,17 @@ impl Worker {
     }
 
     fn cancel(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Release);
         self.sender.take();
+        if let Ok(mut temporary) = self.temporary.lock()
+            && let Some(path) = temporary.take()
+        {
+            if let Err(error) = std::fs::remove_file(path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                warn!(name: "recording.cancel_cleanup_failed", "Could not remove a cancelled recording's temporary file");
+            }
+        }
     }
 
     fn result(self) -> Result<(), String> {
@@ -412,9 +463,19 @@ pub(crate) struct Recorder {
     budget: buffer::Budget,
     failure: Option<String>,
     exit_requested: Option<AppExit>,
+    preserve_on_exit: bool,
+    manual_exit: bool,
 }
 
 impl Recorder {
+    pub(crate) fn is_manual_exit(&self) -> bool {
+        self.manual_exit
+    }
+
+    pub(crate) fn preserve_scripted_exit(&mut self) {
+        self.preserve_on_exit = true;
+    }
+
     // The fixed loop only yields until the current sample is submitted to Bevy.
     // GPU readbacks and the encoder can remain in flight across subsequent updates.
     pub(crate) fn frame_due(&self) -> bool {
@@ -690,10 +751,18 @@ impl Recorder {
 pub(crate) fn finish(
     mut commands: Commands,
     mut recorder: ResMut<Recorder>,
-    (screen, online): (Res<State<Screen>>, Option<Res<Online>>),
-    script: Option<Res<script::ScriptInput>>,
-    batch: Option<Res<script::batch::LocalScripts>>,
-    history: Option<Res<crate::action_recording::History>>,
+    (screen, mut online, mut voice): (
+        Res<State<Screen>>,
+        Option<ResMut<Online>>,
+        Option<ResMut<crate::party_voice::Voice>>,
+    ),
+    (script, batch, history, shutdown): (
+        Option<Res<script::ScriptInput>>,
+        Option<Res<script::batch::LocalScripts>>,
+        Option<Res<crate::action_recording::History>>,
+        Option<Res<crate::shutdown::ShutdownHandle>>,
+    ),
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut exits: ResMut<Messages<AppExit>>,
 ) {
     for exit in exits.drain() {
@@ -705,8 +774,46 @@ pub(crate) fn finish(
             recorder.exit_requested = Some(exit);
         }
     }
-    let online = online.is_some_and(|online| online.round.is_some());
-    if online && (!recorder.scheduled.is_empty() || !recorder.active.is_empty()) {
+    if recorder.exit_requested.is_some()
+        && (recorder.manual_exit
+            || !recorder.preserve_on_exit
+            || recorder
+                .exit_requested
+                .as_ref()
+                .is_some_and(AppExit::is_error))
+    {
+        let span = gotel::process::Span::start("client.exit");
+        let recordings = recorder.active.len() + recorder.draining.len();
+        span.attribute("recording.active", recordings as i64);
+        for clip in &mut recorder.active {
+            clip.cancel(&mut commands);
+        }
+        for clip in &mut recorder.draining {
+            clip.cancel(&mut commands);
+        }
+        recorder.active.clear();
+        recorder.draining.clear();
+        recorder.scheduled.clear();
+        let exit = recorder.exit_requested.take().unwrap();
+        stop_connections(&mut commands, online.as_deref_mut(), voice.as_deref_mut());
+        span.finish(
+            if exit.is_error() {
+                "failed"
+            } else if recordings == 0 {
+                "complete"
+            } else {
+                "cancelled"
+            },
+            None,
+        );
+        if let Some(shutdown) = &shutdown {
+            shutdown.begin();
+        }
+        exits.write(exit);
+        return;
+    }
+    let in_online_match = online.as_ref().is_some_and(|online| online.round.is_some());
+    if in_online_match && (!recorder.scheduled.is_empty() || !recorder.active.is_empty()) {
         recorder.scheduled.clear();
         recorder.failure = Some("recording requires a local match".into());
     }
@@ -738,15 +845,39 @@ pub(crate) fn finish(
         for clip in &mut recorder.draining {
             clip.cancel(&mut commands);
         }
+        recorder.active.clear();
+        recorder.draining.clear();
+        stop_connections(&mut commands, online.as_deref_mut(), voice.as_deref_mut());
+        if let Some(shutdown) = &shutdown {
+            shutdown.begin();
+        }
+        exits.write(recorder.exit_requested.take().unwrap());
+        return;
     }
     if ended || recorder.exit_requested.is_some() {
         recorder.stop_all();
         recorder.match_started = screen.get().match_is_live();
         recorder.scripted_match = false;
     }
+    if recorder.preserve_on_exit
+        && recorder.exit_requested.is_some()
+        && !recorder.draining.is_empty()
+        && recorder.draining.iter().all(|clip| clip.pending.is_empty())
+    {
+        for mut window in &mut windows {
+            if window.visible {
+                window.visible = false;
+                info!(name: "recording.background_drain", "Recording continues after the window closes");
+            }
+        }
+    }
     if recorder.draining.is_empty()
         && let Some(exit) = recorder.exit_requested.take()
     {
+        stop_connections(&mut commands, online.as_deref_mut(), voice.as_deref_mut());
+        if let Some(shutdown) = &shutdown {
+            shutdown.begin();
+        }
         exits.write(exit);
     }
 }
@@ -954,6 +1085,69 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_primary_window_requests_manual_exit() {
+        use bevy::window::{PrimaryWindow, WindowCloseRequested};
+        let mut app = App::new();
+        app.insert_resource(Recorder::default())
+            .add_message::<WindowCloseRequested>()
+            .add_systems(PreUpdate, cancel_on_window_close);
+        let primary = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let other = app.world_mut().spawn(Window::default()).id();
+        app.world_mut()
+            .resource_mut::<Messages<WindowCloseRequested>>()
+            .write(WindowCloseRequested { window: other });
+        app.update();
+        assert!(!app.world().resource::<Recorder>().manual_exit);
+        app.world_mut()
+            .resource_mut::<Messages<WindowCloseRequested>>()
+            .write(WindowCloseRequested { window: primary });
+        app.update();
+        assert!(app.world().resource::<Recorder>().manual_exit);
+        assert!(app.should_exit().is_some_and(|exit| exit.is_success()));
+    }
+
+    #[test]
+    fn manual_exit_cancels_an_encoding_worker_without_waiting() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut recorder = Recorder::default();
+        recorder
+            .start(
+                RecordingSpec::new(directory.path().join("slow.gif"), None).unwrap(),
+                None,
+            )
+            .unwrap();
+        let (sender, _input) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        recorder.active[0].worker = Some(Worker {
+            sender: Some(sender),
+            cancelled: cancelled.clone(),
+            temporary: Arc::new(Mutex::new(None)),
+            thread: thread::spawn(move || {
+                let _ = gate.recv_timeout(Duration::from_secs(3));
+                Ok(())
+            }),
+        });
+        recorder.preserve_scripted_exit();
+        recorder.manual_exit = true;
+        let mut app = App::new();
+        app.insert_resource(recorder)
+            .insert_resource(State::new(Screen::Title))
+            .add_systems(Last, finish);
+        app.world_mut()
+            .resource_mut::<Messages<AppExit>>()
+            .write(AppExit::Success);
+        app.update();
+        assert!(app.should_exit().is_some_and(|exit| exit.is_success()));
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(app.world().resource::<Recorder>().active.is_empty());
+        release.send(()).unwrap();
+    }
+
+    #[test]
     fn encoding_drains_without_blocking_stop_or_the_app_loop() {
         let directory = tempfile::tempdir().unwrap();
         let mut recorder = Recorder::default();
@@ -969,6 +1163,7 @@ mod tests {
         clip.worker = Some(Worker {
             sender: Some(sender),
             cancelled: Arc::new(AtomicBool::new(false)),
+            temporary: Arc::new(Mutex::new(None)),
             thread: thread::spawn(move || {
                 gate.recv_timeout(Duration::from_secs(3))
                     .map_err(|error| error.to_string())?;
@@ -977,6 +1172,7 @@ mod tests {
             }),
         });
         recorder.stop_all();
+        recorder.preserve_scripted_exit();
         assert!(recorder.active.is_empty());
         assert_eq!(recorder.draining.len(), 1);
 
@@ -984,6 +1180,10 @@ mod tests {
         app.insert_resource(recorder)
             .insert_resource(State::new(Screen::Title))
             .add_systems(Last, finish);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), bevy::window::PrimaryWindow))
+            .id();
         app.world_mut()
             .resource_mut::<Messages<AppExit>>()
             .write(AppExit::Success);
@@ -991,6 +1191,10 @@ mod tests {
         assert!(
             app.should_exit().is_none(),
             "keep pumping frames while the worker drains"
+        );
+        assert!(
+            !app.world().get::<Window>(window).unwrap().visible,
+            "hide the window while encoding finishes"
         );
         release.send(()).unwrap();
 

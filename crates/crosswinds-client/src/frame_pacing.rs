@@ -31,6 +31,7 @@ impl Plugin for FramePacing {
 
 const DEFAULT_MILLIHERTZ: u64 = 60_000;
 const BACKGROUND_MILLIHERTZ: u64 = 30_000;
+const LOADING_MILLIHERTZ: u64 = 15_000;
 const MONITOR_POLL: Duration = Duration::from_millis(500);
 const FPS_WINDOW: Duration = Duration::from_secs(1);
 const FPS_REPORT_INTERVAL: Duration = Duration::from_secs(10);
@@ -126,6 +127,7 @@ fn frame_interval(
     native: Option<u32>,
     development: bool,
     focused: bool,
+    loading: bool,
 ) -> Option<Duration> {
     let mut limit = max_fps.map_or_else(
         || profile_limit(native, development),
@@ -136,6 +138,13 @@ fn frame_interval(
             BACKGROUND_MILLIHERTZ
         } else {
             limit.min(BACKGROUND_MILLIHERTZ)
+        };
+    }
+    if loading {
+        limit = if limit == 0 {
+            LOADING_MILLIHERTZ
+        } else {
+            limit.min(LOADING_MILLIHERTZ)
         };
     }
     (limit > 0).then(|| Duration::from_secs_f64(1000.0 / limit as f64))
@@ -182,6 +191,7 @@ fn pace(
         native.0,
         cfg!(debug_assertions),
         focused,
+        matches!(screen.get(), Screen::Loading | Screen::OnlineLoading),
     );
     if let Some(interval) = interval
         && let Some(last) = *previous
@@ -293,32 +303,47 @@ mod tests {
         assert_eq!(profile_limit(Some(0), false), 60_000);
         assert_eq!(profile_limit(None, false), 60_000);
         assert_eq!(
-            frame_interval(None, Some(143_856), false, true),
+            frame_interval(None, Some(143_856), false, true, false),
             Some(Duration::from_secs_f64(1000.0 / 143_856.0))
         );
         assert_eq!(
-            frame_interval(None, Some(165_000), false, true),
+            frame_interval(None, Some(165_000), false, true, false),
             Some(Duration::from_secs_f64(1.0 / 165.0))
         );
     }
 
     #[test]
+    fn loading_limits_rendering_without_raising_lower_user_limits() {
+        assert_eq!(
+            frame_interval(Some(0), None, true, true, true),
+            Some(Duration::from_secs_f64(1.0 / 15.0))
+        );
+        assert_eq!(
+            frame_interval(Some(10), None, true, false, true),
+            Some(Duration::from_secs_f64(1.0 / 10.0))
+        );
+    }
+
+    #[test]
     fn explicit_foreground_limit_and_background_cap_override_the_default() {
-        assert_eq!(frame_interval(Some(0), Some(144_000), false, true), None);
         assert_eq!(
-            frame_interval(Some(0), Some(144_000), false, false),
-            frame_interval(Some(30), None, true, true)
+            frame_interval(Some(0), Some(144_000), false, true, false),
+            None
         );
         assert_eq!(
-            frame_interval(None, Some(144_000), false, false),
-            frame_interval(Some(30), None, true, true)
+            frame_interval(Some(0), Some(144_000), false, false, false),
+            frame_interval(Some(30), None, true, true, false)
         );
         assert_eq!(
-            frame_interval(Some(24), Some(144_000), false, false),
-            frame_interval(Some(24), None, true, true)
+            frame_interval(None, Some(144_000), false, false, false),
+            frame_interval(Some(30), None, true, true, false)
         );
         assert_eq!(
-            frame_interval(Some(73), Some(144_000), false, true),
+            frame_interval(Some(24), Some(144_000), false, false, false),
+            frame_interval(Some(24), None, true, true, false)
+        );
+        assert_eq!(
+            frame_interval(Some(73), Some(144_000), false, true, false),
             Some(Duration::from_secs_f64(1.0 / 73.0))
         );
     }

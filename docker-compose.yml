@@ -2,6 +2,8 @@ name: crosswinds
 
 services:
   postgres:
+    labels:
+      wud.trigger.docker.local.enabled: "true"
     image: postgres:19-alpine
     restart: always
     environment:
@@ -18,7 +20,9 @@ services:
       retries: 30
 
   spaniel:
-    image: ghcr.io/zfogg/spaniel@sha256:5584ead83c9f28d84c5313e4680af184ca64d15ac16fdacdb573d719de85395d
+    labels:
+      wud.trigger.docker.local.enabled: "true"
+    image: ghcr.io/zfogg/spaniel:latest
     restart: always
     profiles: [observability]
     entrypoint: ["/bin/sh", "-ec"]
@@ -38,8 +42,8 @@ services:
       - "127.0.0.1:28087:4318"
     volumes:
       - spaniel-data:/data
-      - ./dev/spaniel/dashboards:/etc/spaniel/dashboards:ro
-      - ./dev/spaniel/alerts:/etc/spaniel/alerts:ro
+      - ${CROSSWINDS_SPANIEL_CONFIG_DIR:-./dev/spaniel}/dashboards:/etc/spaniel/dashboards:ro
+      - ${CROSSWINDS_SPANIEL_CONFIG_DIR:-./dev/spaniel}/alerts:/etc/spaniel/alerts:ro
     tmpfs:
       - /run/crosswinds-spaniel:mode=1777
     healthcheck:

@@ -263,7 +263,7 @@ impl Plugin for Screenshots {
             .add_systems(
                 Last,
                 (
-                    request_screenshot,
+                    request_screenshot.run_if(crate::recording::accepts_game_work),
                     crate::recording::finish.run_if(resource_exists::<crate::recording::Recorder>),
                 )
                     .chain(),
