@@ -24,9 +24,11 @@ pub struct HeroView {
     pub respawn_seconds: f32,
     pub attack_cooldown: f32,
     pub attack_pose: f32,
+    pub attack_serial: u32,
     pub priority_parcel_ready: bool,
     pub revealed_to_viewer: bool,
     pub hidden_in_bush: bool,
+    pub dashing: bool,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
 }
@@ -89,6 +91,7 @@ impl MatchState {
                 hero.facing = frame.facing;
             }
             hero.hidden_from_viewer = frame.hidden_in_bush;
+            hero.replica_express_dashing = frame.dashing;
             hero.health = frame.health;
             hero.mana = frame.mana;
             hero.level = frame.level;
@@ -96,6 +99,7 @@ impl MatchState {
             hero.skill_points = frame.skill_points;
             hero.respawn_at = (frame.health <= 0.0).then_some(self.time + frame.respawn_seconds);
             hero.attack_cooldown = frame.attack_cooldown;
+            hero.attack_serial = frame.attack_serial;
             hero.delivery_streak
                 .set_replica_ready(frame.priority_parcel_ready);
             hero.replica_attack_pose = Some(frame.attack_pose);

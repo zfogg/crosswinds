@@ -1,7 +1,8 @@
 use crosswinds_protocol::{
     AbilityFrame, ArenaFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals,
-    MinionFrame, NetEntityId, PlayerId, ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot,
-    TowerFrame, ZoneFrame, sim::ability_slot,
+    ImpactFeedbackRecipient, ImpactMarkRecipient, MinionFrame, NetEntityId, PlayerId,
+    ProjectileFrame, ServerTick, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
+    sim::ability_slot,
 };
 use crosswinds_sim::{
     AttackOutcome, CombatBody, Combatant, Friend, MatchOutcome, Player, SimEvent, Team, ZoneKind,
@@ -143,6 +144,7 @@ impl Visibility {
                         skill_points: hero.skill_points(),
                         attack_cooldown: hero.attack_cooldown(),
                         attack_pose: hero.attack_pose(0.0),
+                        attack_serial: hero.attack_serial,
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
                         slowed: hero.is_slowed(),
                         speed_multiplier: hero.speed_multiplier(),
@@ -252,6 +254,17 @@ impl Visibility {
                     | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
                         event_visible(NetEntityId::Hero(caster))
                     }
+                    GameplayEvent::ImpactFeedback { target, .. } => match target {
+                        ImpactFeedbackRecipient::Body { id, .. } => event_visible(id),
+                        ImpactFeedbackRecipient::Movable(id) => walls.iter().any(|wall| wall.id() == id),
+                    },
+                    GameplayEvent::ImpactMark { source, target, .. } => {
+                        event_visible(source) && match target {
+                            ImpactMarkRecipient::Body { id, .. } => event_visible(id),
+                            ImpactMarkRecipient::Movable(id) => walls.iter().any(|wall| wall.id() == id),
+                            _ => true,
+                        }
+                    }
                     GameplayEvent::Bridge { .. } => true,
                     GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(id)),
                 })
@@ -263,6 +276,53 @@ impl Visibility {
 
 pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
     match event {
+        SimEvent::ImpactMark {
+            source,
+            target,
+            point,
+            normal,
+            tick_fraction,
+        } => Some(GameplayEvent::ImpactMark {
+            source: source.into(),
+            source_team: source.team().into(),
+            target: match target {
+                crosswinds_sim::ImpactMarkTarget::Body(body) => ImpactMarkRecipient::Body {
+                    id: body.into(),
+                    team: body.team().into(),
+                },
+                crosswinds_sim::ImpactMarkTarget::Movable(id) => ImpactMarkRecipient::Movable(id),
+                crosswinds_sim::ImpactMarkTarget::Terrain(
+                    crosswinds_sim::TerrainSurface::Static(id),
+                ) => ImpactMarkRecipient::StaticTerrain(id),
+                crosswinds_sim::ImpactMarkTarget::Terrain(
+                    crosswinds_sim::TerrainSurface::ArenaCover(id),
+                ) => ImpactMarkRecipient::ArenaCover(id),
+                crosswinds_sim::ImpactMarkTarget::Core(team) => {
+                    ImpactMarkRecipient::Core(team.into())
+                }
+                crosswinds_sim::ImpactMarkTarget::Banner(id) => ImpactMarkRecipient::Banner(id),
+            },
+            point: point.to_array(),
+            normal: normal.to_array(),
+            tick_fraction,
+        }),
+        SimEvent::ImpactFeedback {
+            target,
+            friendly,
+            tick_fraction,
+        } => Some(GameplayEvent::ImpactFeedback {
+            target: match target {
+                crosswinds_sim::ImpactFeedbackTarget::Body(body) => ImpactFeedbackRecipient::Body {
+                    id: body.into(),
+                    team: body.team().into(),
+                },
+                crosswinds_sim::ImpactFeedbackTarget::Movable(id) => {
+                    ImpactFeedbackRecipient::Movable(id)
+                }
+            },
+            friendly,
+            tick_fraction,
+        }),
         SimEvent::PriorityParcel {
             owner,
             position,
@@ -326,6 +386,157 @@ mod tests {
     use crosswinds_protocol::{AbilitySlot, HeroPick, MatchEvent, MatchId};
 
     #[test]
+    fn impact_mark_and_flash_preserve_target_and_tick_fraction() {
+        let hero = Combatant::Hero {
+            id: crosswinds_sim::HeroInstanceId(0),
+            team: Team::Tide,
+            hero: crosswinds_sim::HeroId::Pip,
+        };
+        let target = Combatant::Minion {
+            team: Team::Gale,
+            id: 7,
+        };
+        let mark = event(SimEvent::ImpactMark {
+            source: hero,
+            target: crosswinds_sim::ImpactMarkTarget::Body(target),
+            point: glam::Vec3::new(1.0, 2.0, 3.0),
+            normal: glam::Vec3::Y,
+            tick_fraction: 0.25,
+        })
+        .unwrap();
+        assert!(matches!(
+            mark,
+            GameplayEvent::ImpactMark {
+                target: ImpactMarkRecipient::Body {
+                    id: NetEntityId::Minion(7),
+                    ..
+                },
+                point: [1.0, 2.0, 3.0],
+                normal: [0.0, 1.0, 0.0],
+                tick_fraction: 0.25,
+                ..
+            }
+        ));
+        let flash = event(SimEvent::ImpactFeedback {
+            target: crosswinds_sim::ImpactFeedbackTarget::Body(target),
+            friendly: false,
+            tick_fraction: 0.5,
+        })
+        .unwrap();
+        assert!(matches!(
+            flash,
+            GameplayEvent::ImpactFeedback {
+                target: ImpactFeedbackRecipient::Body {
+                    id: NetEntityId::Minion(7),
+                    ..
+                },
+                friendly: false,
+                tick_fraction: 0.5
+            }
+        ));
+    }
+
+    #[test]
+    fn contested_push_uses_real_server_ticks_and_reports_transitions() {
+        use crosswinds_sim::{
+            AbilityId, ContestedPushTransition, HeroId, MatchCommand, MatchState, TerrainBox,
+        };
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+        let seats: Vec<_> = game.heroes().map(|hero| hero.instance).collect();
+        for seat in seats {
+            game.take_control_from_bot(seat);
+        }
+        let owner = game.hero.instance;
+        let enemy = game.enemy.instance;
+        game.hero.position = glam::Vec3::new(0.0, 1.0, -2.0);
+        game.hero.level = 6;
+        game.hero.skill_points = 1;
+        let ability = AbilityId::PipGrandOpening;
+        let outcomes = game.step_campaign([
+            (owner, MatchCommand::RankUp { ability }),
+            (
+                owner,
+                MatchCommand::AimAt {
+                    point: [0.0, 0.0, 0.0],
+                },
+            ),
+            (owner, MatchCommand::Cast { ability }),
+        ]);
+        assert!(
+            outcomes.iter().all(|(_, _, accepted)| *accepted),
+            "{outcomes:?}"
+        );
+        for _ in 0..45 {
+            game.step_campaign([]);
+        }
+        assert!(
+            !game.delivery_zones().is_empty(),
+            "the real cast should create the zone"
+        );
+        let wall = game
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 4.0],
+                    size: [2.0, 2.0, 0.4],
+                },
+                0.3,
+            )
+            .unwrap();
+        game.hero.position = glam::Vec3::new(0.0, 1.0, 3.599);
+        game.enemy.position = glam::Vec3::new(0.0, 1.0, 4.511);
+        game.hero.facing = glam::Vec3::NEG_Z;
+        game.enemy.facing = glam::Vec3::NEG_Z;
+        let start = game.pushable_walls()[wall].bounds().center[2];
+        let mut started = false;
+        let mut ended = false;
+        for tick in 0..36 {
+            if tick < 30 {
+                game.step_campaign([
+                    (
+                        enemy,
+                        MatchCommand::Move {
+                            direction: [0.0, 0.0, -1.0],
+                        },
+                    ),
+                    (
+                        owner,
+                        MatchCommand::Move {
+                            direction: [0.0, 0.0, 1.0],
+                        },
+                    ),
+                ]);
+            } else {
+                game.step_campaign([]);
+            }
+            for event in &game.events {
+                started |= matches!(
+                    event,
+                    SimEvent::ContestedPush(ContestedPushTransition::Started)
+                );
+                ended |= matches!(
+                    event,
+                    SimEvent::ContestedPush(ContestedPushTransition::Ended)
+                );
+                crate::play_telemetry::match_event(
+                    event,
+                    game.time,
+                    gotel::opentelemetry::Context::current,
+                );
+            }
+        }
+        assert!(
+            started && ended,
+            "the server should observe both ends of the push"
+        );
+        assert!(game.pushable_walls()[wall].bounds().center[2] > start + 0.5);
+    }
+
+    #[test]
     fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
         let mut lobby = Lobby::new(60);
         for i in 0..SEAT_COUNT {
@@ -348,6 +559,47 @@ mod tests {
                 position: actual,
             },
         });
+        round.events.extend([
+            MatchEvent {
+                tick: 1,
+                ordinal: 1,
+                effect: GameplayEvent::ImpactMark {
+                    source: NetEntityId::Hero(PlayerId(5)),
+                    source_team: crosswinds_protocol::Team::Gale,
+                    target: ImpactMarkRecipient::StaticTerrain(42),
+                    point: actual,
+                    normal: [0.0, 1.0, 0.0],
+                    tick_fraction: 0.5,
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 2,
+                effect: GameplayEvent::ImpactMark {
+                    source: NetEntityId::Hero(PlayerId(0)),
+                    source_team: crosswinds_protocol::Team::Tide,
+                    target: ImpactMarkRecipient::Body {
+                        id: NetEntityId::Hero(PlayerId(5)),
+                        team: crosswinds_protocol::Team::Gale,
+                    },
+                    point: actual,
+                    normal: [0.0, 1.0, 0.0],
+                    tick_fraction: 0.5,
+                },
+            },
+            MatchEvent {
+                tick: 1,
+                ordinal: 3,
+                effect: GameplayEvent::ImpactFeedback {
+                    target: ImpactFeedbackRecipient::Body {
+                        id: NetEntityId::Hero(PlayerId(5)),
+                        team: crosswinds_protocol::Team::Gale,
+                    },
+                    friendly: false,
+                    tick_fraction: 0.5,
+                },
+            },
+        ]);
         let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         let enemy = snapshot
             .heroes
@@ -385,7 +637,7 @@ mod tests {
         assert!(!enemy.hidden_in_bush);
         assert_eq!(enemy.position, actual);
         assert!(enemy.vitals.is_some());
-        assert_eq!(snapshot.events.len(), 1);
+        assert_eq!(snapshot.events.len(), 4);
     }
 
     #[test]
@@ -1569,7 +1821,7 @@ mod tests {
         let frame = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         assert_eq!(
             frame.projectiles[0].kind,
-            crosswinds_sim::ProjectileKind::Parcel
+            crosswinds_sim::ProjectileKind::ParcelPost
         );
         let mut impact = false;
         for _ in 0..40 {
@@ -1584,7 +1836,7 @@ mod tests {
                     matches!(
                         event,
                         GameplayEvent::Impact {
-                            kind: crosswinds_sim::ProjectileKind::Parcel,
+                            kind: crosswinds_sim::ProjectileKind::ParcelPost,
                             ..
                         }
                     )

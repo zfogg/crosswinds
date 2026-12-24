@@ -33,9 +33,9 @@ struct ScreenCenter {
 }
 
 #[derive(Component)]
-struct WallModel {
+pub(crate) struct WallModel {
     index: usize,
-    id: u32,
+    pub(crate) id: u32,
     dynamic: bool,
     kind: PushableKind,
     surface: PushSurface,

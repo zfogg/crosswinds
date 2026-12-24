@@ -46,6 +46,8 @@ struct FireballAssets {
     parcel_mesh: Handle<Mesh>,
     parcel_paper: Handle<StandardMaterial>,
     parcel_ribbon: Handle<StandardMaterial>,
+    post_paper: Handle<StandardMaterial>,
+    post_ribbon: Handle<StandardMaterial>,
     parcel_flash: Handle<StandardMaterial>,
 }
 
@@ -58,6 +60,9 @@ struct ParcelPool(Vec<Entity>);
 #[derive(Default, Resource)]
 struct PriorityParcelPool(Vec<Entity>);
 
+#[derive(Default, Resource)]
+struct PostParcelPool(Vec<Entity>);
+
 pub(crate) struct Fireballs;
 
 impl Plugin for Fireballs {
@@ -65,6 +70,7 @@ impl Plugin for Fireballs {
         app.init_resource::<FireballPool>()
             .init_resource::<ParcelPool>()
             .init_resource::<PriorityParcelPool>()
+            .init_resource::<PostParcelPool>()
             .init_resource::<Impacts>()
             .add_systems(Startup, load_fireballs)
             .add_systems(OnEnter(LiveMatch), reset_impacts)
@@ -124,6 +130,20 @@ fn load_fireballs(
         emissive: LinearRgba::rgb(0.25, 1.2, 0.75),
         ..default()
     });
+    let post_paper = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.82, 0.46),
+        emissive: LinearRgba::rgb(0.65, 0.27, 0.05),
+        metallic: 0.12,
+        perceptual_roughness: 0.42,
+        ..default()
+    });
+    let post_ribbon = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.25, 0.97, 0.75),
+        emissive: LinearRgba::rgb(0.55, 2.6, 1.45),
+        metallic: 0.15,
+        perceptual_roughness: 0.35,
+        ..default()
+    });
     let parcel_flash = materials.add(flame(
         Color::srgba(0.55, 1.0, 0.80, 0.55),
         LinearRgba::rgb(0.8, 2.0, 1.2),
@@ -136,6 +156,8 @@ fn load_fireballs(
         parcel_mesh: meshes.add(Cuboid::from_size(Vec3::ONE)),
         parcel_paper,
         parcel_ribbon,
+        post_paper,
+        post_ribbon,
         parcel_flash,
     });
 }
@@ -250,8 +272,10 @@ fn spawn_parcel(
     commands: &mut Commands,
     assets: &FireballAssets,
     transform: Transform,
-    priority: bool,
+    kind: ProjectileKind,
 ) -> Entity {
+    let priority = kind == ProjectileKind::PriorityParcel;
+    let post = kind == ProjectileKind::ParcelPost;
     commands
         .spawn((
             ParcelRoot,
@@ -260,12 +284,12 @@ fn spawn_parcel(
             Visibility::Inherited,
         ))
         .with_children(|root| {
-            if priority {
+            if priority || post {
                 root.spawn((
                     PointLight {
                         color: Color::srgb(1.0, 0.75, 0.28),
-                        intensity: 160.0,
-                        range: 2.5,
+                        intensity: if post { 1_200.0 } else { 160.0 },
+                        range: if post { 4.5 } else { 2.5 },
                         shadow_maps_enabled: false,
                         ..default()
                     },
@@ -276,17 +300,29 @@ fn spawn_parcel(
                 .with_children(|body| {
                     body.spawn((
                         Mesh3d(assets.parcel_mesh.clone()),
-                        MeshMaterial3d(assets.parcel_paper.clone()),
+                        MeshMaterial3d(if post {
+                            assets.post_paper.clone()
+                        } else {
+                            assets.parcel_paper.clone()
+                        }),
                         Transform::from_scale(Vec3::new(0.22, 0.18, 0.18)),
                     ));
                     body.spawn((
                         Mesh3d(assets.parcel_mesh.clone()),
-                        MeshMaterial3d(assets.parcel_ribbon.clone()),
+                        MeshMaterial3d(if post {
+                            assets.post_ribbon.clone()
+                        } else {
+                            assets.parcel_ribbon.clone()
+                        }),
                         Transform::from_scale(Vec3::new(0.055, 0.19, 0.19)),
                     ));
                     body.spawn((
                         Mesh3d(assets.parcel_mesh.clone()),
-                        MeshMaterial3d(assets.parcel_ribbon.clone()),
+                        MeshMaterial3d(if post {
+                            assets.post_ribbon.clone()
+                        } else {
+                            assets.parcel_ribbon.clone()
+                        }),
                         Transform::from_scale(Vec3::new(0.23, 0.05, 0.19)),
                     ));
                 });
@@ -302,12 +338,14 @@ fn present_parcels(
     impacts: Res<Impacts>,
     mut pool: ResMut<ParcelPool>,
     mut priority_pool: ResMut<PriorityParcelPool>,
+    mut post_pool: ResMut<PostParcelPool>,
     mut roots: Query<(&mut Transform, &mut Visibility), With<ParcelRoot>>,
 ) {
     let now = presentation_time(game.0.time, &fixed);
     for (kind, pool) in [
         (ProjectileKind::Parcel, &mut pool.0),
         (ProjectileKind::PriorityParcel, &mut priority_pool.0),
+        (ProjectileKind::ParcelPost, &mut post_pool.0),
     ] {
         let active = game
             .0
@@ -342,19 +380,20 @@ fn present_parcels(
             } else {
                 Vec3::Z
             };
-            let pose = Transform::from_translation(position).looking_to(direction, up);
+            let pose = Transform::from_translation(position)
+                .looking_to(direction, up)
+                .with_scale(Vec3::splat(if kind == ProjectileKind::ParcelPost {
+                    1.8
+                } else {
+                    1.0
+                }));
             if let Some(entity) = pool.get(index) {
                 if let Ok((mut transform, mut visibility)) = roots.get_mut(*entity) {
                     *transform = pose;
                     visibility.set_if_neq(Visibility::Inherited);
                 }
             } else {
-                pool.push(spawn_parcel(
-                    &mut commands,
-                    &assets,
-                    pose,
-                    kind == ProjectileKind::PriorityParcel,
-                ));
+                pool.push(spawn_parcel(&mut commands, &assets, pose, kind));
             }
         }
         for &entity in &pool[count..] {
@@ -490,7 +529,7 @@ fn present_impacts(
         };
         let material = if matches!(
             impact.hit.kind,
-            ProjectileKind::Parcel | ProjectileKind::PriorityParcel
+            ProjectileKind::Parcel | ProjectileKind::PriorityParcel | ProjectileKind::ParcelPost
         ) {
             &assets.parcel_flash
         } else {

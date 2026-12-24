@@ -1,5 +1,9 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
+mod contested;
 mod terrain_impulse;
+
+pub(crate) const EXPRESS_DASH_DISTANCE: f32 = 13.5;
+pub use contested::ContestedPushTransition;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
@@ -62,6 +66,7 @@ pub struct PushableWall {
     rail: Option<PushRail>,
     last_push: Option<f32>,
     last_push_attempt: [Option<f32>; 2],
+    contest: Option<(f32, bool)>,
     surface: crate::PushSurface,
     kind: crate::PushableKind,
     screen: Option<crate::FoldingScreen>,
@@ -1217,16 +1222,24 @@ mod tests {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let owner = game.hero.instance;
-        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 3.0))
+        game.deploy_folding_screen(owner, Vec3::new(3.0, 0.0, 0.0))
             .unwrap();
         game.advance_folding_screens(0.4);
-        assert!(game.start_express_dash(owner, Vec3::Z));
-        assert!(!game.start_express_dash(owner, Vec3::Z));
+        assert!(game.start_express_dash(owner, Vec3::X));
+        assert!(
+            (game.express_dashes[0]
+                .start
+                .distance(game.express_dashes[0].target)
+                - 13.5)
+                .abs()
+                < 0.01
+        );
+        assert!(!game.start_express_dash(owner, Vec3::X));
         let start = game.hero.position;
         assert!(game.apply_hero_command(
             owner,
             crate::MatchCommand::Move {
-                direction: [1.0, 0.0, 0.0]
+                direction: [0.0, 0.0, 1.0]
             },
             1.0,
             false
@@ -1234,16 +1247,16 @@ mod tests {
         assert_eq!(game.hero.position, start);
         game.advance_express_dashes(0.05);
         let first = game.hero.position;
-        assert!(first.z > 0.0 && first.z < 4.5);
+        assert!(first.x > 0.0 && first.x < 4.5);
         assert!(game.wind_ribbons().is_empty());
-        for _ in 0..10 {
+        for _ in 0..20 {
             game.advance_express_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
         }
         assert!(!game.is_express_dashing(owner));
-        assert!(game.hero.position.z > 4.0);
+        assert!(game.hero.position.x > 13.0);
         assert!(!game.inside_owned_screen(owner, game.hero.position));
         assert_eq!(game.wind_ribbons().len(), 1);
         assert!(game.events.iter().any(|event| matches!(
@@ -1267,7 +1280,7 @@ mod tests {
             0.2,
         )
         .unwrap();
-        for _ in 0..10 {
+        for _ in 0..20 {
             game.advance_express_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
@@ -2226,6 +2239,7 @@ impl MatchState {
             rail: None,
             last_push: None,
             last_push_attempt: [None; 2],
+            contest: None,
             surface: crate::PushSurface::Stone,
             kind: crate::PushableKind::Stone,
             screen: None,
@@ -2557,6 +2571,11 @@ impl MatchState {
             }
         }
         for index in remove.into_iter().rev() {
+            if self.pushable_walls[index].contest.is_some() {
+                self.events.push(crate::SimEvent::ContestedPush(
+                    ContestedPushTransition::Cancelled,
+                ));
+            }
             self.pushable_walls.remove(index);
         }
     }
@@ -2643,6 +2662,7 @@ impl MatchState {
                 }),
                 last_push: previous.and_then(|wall| wall.last_push),
                 last_push_attempt: previous.map_or([None; 2], |wall| wall.last_push_attempt),
+                contest: previous.and_then(|wall| wall.contest),
                 surface: frame.surface,
                 kind: frame.kind,
                 screen: frame.screen.clone(),
@@ -2822,6 +2842,9 @@ impl MatchState {
 
     pub fn is_express_dashing(&self, owner: HeroInstanceId) -> bool {
         self.express_dashes.iter().any(|dash| dash.owner == owner)
+            || self
+                .hero_instance(owner)
+                .is_some_and(|hero| hero.replica_express_dashing)
     }
 
     fn express_dash_plan(
@@ -2835,8 +2858,9 @@ impl MatchState {
         }
         let hero = self.hero_instance(owner)?;
         let start = hero.position;
-        let planned = self.plan_dash_through_owned_screen(owner, direction * 4.5)?;
-        let desired = start + direction * 4.5;
+        let planned =
+            self.plan_dash_through_owned_screen(owner, direction * EXPRESS_DASH_DISTANCE)?;
+        let desired = start + direction * EXPRESS_DASH_DISTANCE;
         let target = if self.inside_owned_screen(owner, desired) {
             planned
         } else {
@@ -2862,7 +2886,7 @@ impl MatchState {
             target,
             last_safe: start,
             elapsed: 0.0,
-            duration: 0.35,
+            duration: 0.65,
             retreating: false,
             forward: direction,
         });
@@ -3099,9 +3123,16 @@ impl MatchState {
     }
 
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
-        use crate::{MovableContext, MovableInteraction, PhysicalBody, PhysicalShape};
+        self.walk_hero_inner(id, step, true);
+    }
+
+    fn walk_hero_inner(&mut self, id: HeroInstanceId, step: Vec3, allow_contest: bool) {
+        use crate::{
+            MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape,
+        };
         let hero = self.hero_instance(id).expect("active seat");
         let team = hero.team;
+        let initiator = PushTarget::Combatant(hero.combatant());
         let in_delivery_zone = self
             .delivery_zones()
             .iter()
@@ -3154,13 +3185,62 @@ impl MatchState {
             self.anchor.is_open(),
             colliders,
         );
-        if let Some(PushTarget::Wall(index)) = motion.attempted {
+        let attempted = match motion.attempted {
+            Some(PushTarget::Wall(index)) => Some(index),
+            _ => None,
+        };
+        let pressure = attempted.and_then(|index| {
+            let wall = &self.pushable_walls[index];
+            let direction = step.with_y(0.0).try_normalize()?;
+            let crate::MovableResponse::Continuous { multiplier } = hero.movable_response(
+                wall,
+                MovableContext {
+                    allied_delivery_zone: in_delivery_zone,
+                    ..Default::default()
+                },
+            ) else {
+                return None;
+            };
+            Some(MovablePressure {
+                wall_id: wall.id(),
+                team: Some(team),
+                direction,
+                strength: multiplier,
+                time: self.time,
+            })
+        });
+        if let Some(index) = attempted {
             self.pushable_walls[index].record_push_attempt(team, self.time);
         }
+        // The ordinary solver can report a microscopic wall displacement from
+        // floating-point contact noise. It has not actually moved the cover;
+        // let the contested solver handle that case too.
+        let was_blocked = motion.displaced.is_none_or(|(target, position)| {
+            if let PushTarget::Wall(index) = target {
+                let start = Vec3::from_array(self.pushable_walls[index].bounds().center);
+                (position - start).with_y(0.0).length_squared() <= 1.0e-10
+            } else {
+                false
+            }
+        });
         if let Some((target, position)) = motion.displaced {
             self.set_pushed_position(target, position);
         }
-        self.hero_instance_mut(id).expect("active seat").position = motion.position;
+        let hero = self.hero_instance_mut(id).expect("active seat");
+        hero.position = motion.position;
+        hero.movable_pressure = pressure;
+        if allow_contest
+            && in_delivery_zone
+            && was_blocked
+            && let Some(index) = attempted
+        {
+            let remaining = (step.with_y(0.0).length()
+                - (motion.position - mover.position).with_y(0.0).length())
+            .max(0.0);
+            if remaining > 0.00001 && self.resolve_contested_push(initiator, index, remaining) {
+                self.walk_hero_inner(id, step.with_y(0.0).normalize_or_zero() * remaining, false);
+            }
+        }
     }
 
     pub(crate) fn turn_hero(&mut self, id: HeroInstanceId, direction: Vec3) {

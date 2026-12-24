@@ -29,7 +29,7 @@ struct BannerAssets {
 }
 
 #[derive(Component)]
-struct Banner(HeroInstanceId);
+pub(crate) struct Banner(pub(crate) HeroInstanceId);
 
 #[derive(Component)]
 struct BannerCloth;

@@ -533,6 +533,176 @@ mod tests {
     }
 
     #[test]
+    fn allied_zone_overpowers_an_opposing_pusher_more_slowly_than_free_cover() {
+        fn run(
+            zone: bool,
+            opposing: bool,
+            active: bool,
+            enemy_first: bool,
+            barrier: bool,
+        ) -> (f32, MatchState) {
+            let mut game = MatchState::on_map(HeroId::Pip, crate::test_arena());
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            game.enemy.position = Vec3::new(0.0, 1.0, 12.0);
+            let wall = game
+                .add_pushable_wall(
+                    crate::TerrainBox {
+                        center: [0.0, 1.0, 4.0],
+                        size: [2.0, 2.0, 0.4],
+                    },
+                    0.3,
+                )
+                .unwrap();
+            if barrier {
+                game.add_pushable_wall(
+                    crate::TerrainBox {
+                        center: [0.0, 1.0, 4.95],
+                        size: [2.0, 2.0, 0.4],
+                    },
+                    0.3,
+                )
+                .unwrap();
+            }
+            game.hero.facing = Vec3::NEG_Z;
+            game.enemy.facing = Vec3::NEG_Z;
+            game.hero.position = Vec3::new(0.0, 1.0, 3.599);
+            if opposing {
+                game.enemy.position = Vec3::new(0.0, 1.0, 4.431);
+            }
+            if zone {
+                assert!(game.plant_delivery_zone(game.hero.instance, Vec3::new(0.0, 0.0, 4.0)));
+            }
+            let start = game.pushable_walls()[wall].bounds().center[2];
+            for _ in 0..30 {
+                game.time += crate::MATCH_TICK_SECONDS;
+                if opposing && active && enemy_first {
+                    game.walk_hero(game.enemy.instance, Vec3::NEG_Z * 0.07);
+                }
+                game.walk_hero(game.hero.instance, Vec3::Z * 0.07);
+                if opposing && active && !enemy_first {
+                    game.walk_hero(game.enemy.instance, Vec3::NEG_Z * 0.07);
+                }
+            }
+            (game.pushable_walls()[wall].bounds().center[2] - start, game)
+        }
+        let (free, _) = run(true, false, false, true, false);
+        let (contested, mut game) = run(true, true, true, true, false);
+        let (reverse_order, _) = run(true, true, true, false, false);
+        let (without_zone, _) = run(false, true, true, true, false);
+        let (stationary, _) = run(true, true, false, true, false);
+        let (blocked, mut blocked_game) = run(true, true, true, true, true);
+        assert!(free > 0.1, "free cover should move: {free}");
+        assert!(
+            contested > 0.01 && contested < free,
+            "opposition should slow, but not stop, the allied push: {contested} versus {free}"
+        );
+        assert!(
+            without_zone.abs() < 0.01,
+            "the zone is required to overpower an opponent: {without_zone}"
+        );
+        assert!(
+            stationary.abs() < 0.01,
+            "a stationary blocking body must not be shoved: {stationary}"
+        );
+        assert!(
+            (contested - reverse_order).abs() < 0.03,
+            "input order should change at most the initial tick: {contested} versus {reverse_order}"
+        );
+        use crate::HorizontalCollider;
+        assert!(
+            blocked < contested,
+            "cover behind the defender must constrain the push"
+        );
+        let barrier = blocked_game
+            .pushable_walls()
+            .last()
+            .unwrap()
+            .collision_footprint()
+            .unwrap();
+        assert!(!barrier.overlaps(blocked_game.enemy.collision_footprint().unwrap()));
+        assert!(
+            !game
+                .hero
+                .collision_footprint()
+                .unwrap()
+                .overlaps(game.enemy.collision_footprint().unwrap())
+        );
+        let wall = game
+            .pushable_walls()
+            .last()
+            .unwrap()
+            .collision_footprint()
+            .unwrap();
+        assert!(!wall.overlaps(game.hero.collision_footprint().unwrap()));
+        assert!(!wall.overlaps(game.enemy.collision_footprint().unwrap()));
+        assert!(game.events.contains(&SimEvent::ContestedPush(
+            crate::ContestedPushTransition::Started
+        )));
+        game.time += 0.1;
+        game.advance_contested_pushes();
+        assert!(game.events.contains(&SimEvent::ContestedPush(
+            crate::ContestedPushTransition::Ended
+        )));
+        assert!(blocked_game.events.contains(&SimEvent::ContestedPush(
+            crate::ContestedPushTransition::Blocked
+        )));
+        blocked_game.time += 0.1;
+        blocked_game.advance_contested_pushes();
+        assert!(blocked_game.events.contains(&SimEvent::ContestedPush(
+            crate::ContestedPushTransition::Cancelled
+        )));
+    }
+
+    #[test]
+    fn contested_cover_uses_authoritative_campaign_ticks() {
+        let mut game = MatchState::on_map(HeroId::Pip, crate::test_arena());
+        game.campaign_bots.clear();
+        let wall = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [0.0, 1.0, 4.0],
+                    size: [2.0, 2.0, 0.4],
+                },
+                0.3,
+            )
+            .unwrap();
+        game.hero.position = Vec3::new(0.0, 1.0, 3.599);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.431);
+        game.hero.facing = Vec3::NEG_Z;
+        game.enemy.facing = Vec3::NEG_Z;
+        assert!(game.plant_delivery_zone(game.hero.instance, Vec3::new(0.0, 0.0, 4.0)));
+        let start = game.pushable_walls()[wall].bounds().center[2];
+        let mut started = false;
+        for _ in 0..30 {
+            game.step_campaign([
+                (
+                    game.enemy.instance,
+                    MatchCommand::Move {
+                        direction: Vec3::NEG_Z.to_array(),
+                    },
+                ),
+                (
+                    game.hero.instance,
+                    MatchCommand::Move {
+                        direction: Vec3::Z.to_array(),
+                    },
+                ),
+            ]);
+            started |= game.events.contains(&SimEvent::ContestedPush(
+                crate::ContestedPushTransition::Started,
+            ));
+        }
+        assert!(
+            started,
+            "the authoritative path should report contested pressure"
+        );
+        assert!(
+            game.pushable_walls()[wall].bounds().center[2] > start + 0.50,
+            "opposing pressure should continue to move cover across the zone"
+        );
+    }
+
+    #[test]
     fn gust_recast_uses_windup_and_does_not_charge_mana_or_restart_cooldown() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);

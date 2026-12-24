@@ -11,6 +11,39 @@ impl Plugin for WindRibbonVisual {
 }
 
 fn draw(game: Res<Game>, time: Res<Time>, mut gizmos: Gizmos) {
+    use crosswinds_sim::Player;
+    for hero in game.0.heroes().filter(|hero| {
+        hero.definition.id == crosswinds_sim::HeroId::Pip
+            && game.0.is_express_dashing(hero.instance)
+            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+    }) {
+        let position = Vec3::from_array(hero.position.to_array());
+        let delta =
+            Vec3::from_array((hero.position - hero.previous_position()).to_array()).with_y(0.0);
+        let facing = Vec3::from_array(hero.facing.to_array());
+        let forward = delta.try_normalize().unwrap_or(facing);
+        let side = forward.cross(Vec3::Y).normalize_or_zero();
+        let phase = time.elapsed_secs() * 11.0;
+        for strand in 0..5 {
+            let offset = strand as f32 * 1.256_637;
+            let mut previous = None;
+            for segment in 0..=10 {
+                let t = segment as f32 / 10.0;
+                let swirl = phase + offset - t * 5.0;
+                let at = position - forward * (0.35 + t * 2.6)
+                    + side * swirl.cos() * (0.18 + t * 0.22)
+                    + Vec3::Y * (0.08 + swirl.sin() * (0.12 + t * 0.12));
+                if let Some(from) = previous {
+                    gizmos.line(
+                        from,
+                        at,
+                        Color::srgba(0.55 + 0.4 * (1.0 - t), 1.0, 0.86, 0.88 * (1.0 - t * 0.7)),
+                    );
+                }
+                previous = Some(at);
+            }
+        }
+    }
     for ribbon in game.0.wind_ribbons() {
         if !game.0.can_scout_wind_ribbon(game.0.hero.team, ribbon) {
             continue;

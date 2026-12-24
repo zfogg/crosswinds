@@ -22,8 +22,8 @@ pub use locomotion::{
     PushableWall,
 };
 pub use movable::{
-    MovableContact, MovableContext, MovableInteraction, MovableResponse, PhysicalBody,
-    PhysicalShape,
+    MovableContact, MovableContext, MovableInteraction, MovablePressure, MovableResponse,
+    PhysicalBody, PhysicalShape, contested_push_ratio,
 };
 pub use projectiles::{
     BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,

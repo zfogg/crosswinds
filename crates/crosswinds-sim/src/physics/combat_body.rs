@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use super::hit_geometry::{body_contact, visit_hit_shapes};
+use super::hit_geometry::{body_contact_details, body_contact_radius, visit_hit_shapes};
 
 use crate::{
     AbilityId, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team,
@@ -167,23 +167,76 @@ pub trait CombatBody: HorizontalCollider {
         previous: Vec3,
         fraction: f32,
     ) -> Option<f32> {
+        self.swept_hit_radius(
+            attacker,
+            from,
+            to,
+            previous,
+            fraction,
+            crate::PROJECTILE_RADIUS,
+        )
+    }
+
+    fn swept_hit_radius(
+        &self,
+        attacker: Team,
+        from: Vec3,
+        to: Vec3,
+        previous: Vec3,
+        fraction: f32,
+        radius: f32,
+    ) -> Option<f32> {
         if self.hurtbox().is_friend_of(attacker) {
             return None;
         }
-        self.swept_contact(from, to, previous, fraction)
+        self.swept_contact_radius(from, to, previous, fraction, radius)
     }
 
-    /// Contact independent of allegiance, for abilities that can aid allies
-    /// or hit enemies. Dead bodies do not intercept a projectile.
+    /// Contact independent of allegiance, for abilities that can aid allies or hit enemies.
     fn swept_contact(&self, from: Vec3, to: Vec3, previous: Vec3, fraction: f32) -> Option<f32> {
+        self.swept_contact_radius(from, to, previous, fraction, crate::PROJECTILE_RADIUS)
+    }
+
+    fn swept_contact_radius(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        previous: Vec3,
+        fraction: f32,
+        radius: f32,
+    ) -> Option<f32> {
         if !self.is_alive() {
             return None;
         }
         let body = self.hurtbox();
-        body_contact(
+        body_contact_radius(
             self.facing(),
             from - previous,
             (to - from) - (body.position - previous) * fraction,
+            radius,
+            |visit| self.visit_hit_shapes(visit),
+        )
+    }
+
+    /// The same swept collision, with the target's outward normal for effects
+    /// that need to be placed on the actual surface.
+    fn swept_contact_details(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        previous: Vec3,
+        fraction: f32,
+        radius: f32,
+    ) -> Option<(f32, Vec3)> {
+        if !self.is_alive() {
+            return None;
+        }
+        let body = self.hurtbox();
+        body_contact_details(
+            self.facing(),
+            from - previous,
+            (to - from) - (body.position - previous) * fraction,
+            radius,
             |visit| self.visit_hit_shapes(visit),
         )
     }

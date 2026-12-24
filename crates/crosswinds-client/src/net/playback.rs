@@ -2,8 +2,9 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use crosswinds_protocol::{
-    AbilitySlot, Action, Aim, GameplayEvent, HeroFrame, InputChannel, InputFrame, MatchEvent,
-    MatchId, NetEntityId, PlayerId, RoomPhase, Snapshot, Team,
+    AbilitySlot, Action, Aim, GameplayEvent, HeroFrame, ImpactFeedbackRecipient,
+    ImpactMarkRecipient, InputChannel, InputFrame, MatchEvent, MatchId, NetEntityId, PlayerId,
+    RoomPhase, Snapshot, Team,
 };
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
@@ -699,9 +700,11 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         respawn_seconds: frame.respawn_seconds,
         attack_cooldown: frame.attack_cooldown,
         attack_pose: frame.attack_pose,
+        attack_serial: frame.attack_serial,
         priority_parcel_ready: frame.priority_parcel_ready,
         revealed_to_viewer: frame.revealed_to_viewer,
         hidden_in_bush: frame.hidden_in_bush,
+        dashing: frame.dashing,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -750,6 +753,53 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
         _ => None,
     };
     match *event {
+        GameplayEvent::ImpactMark {
+            source,
+            source_team,
+            target,
+            point,
+            normal,
+            tick_fraction,
+        } => Some(SimEvent::ImpactMark {
+            source: actor(source, source_team)?,
+            target: match target {
+                ImpactMarkRecipient::Body { id, team } => {
+                    crosswinds_sim::ImpactMarkTarget::Body(actor(id, team)?)
+                }
+                ImpactMarkRecipient::Movable(id) => crosswinds_sim::ImpactMarkTarget::Movable(id),
+                ImpactMarkRecipient::StaticTerrain(id) => {
+                    crosswinds_sim::ImpactMarkTarget::Terrain(
+                        crosswinds_sim::TerrainSurface::Static(id),
+                    )
+                }
+                ImpactMarkRecipient::ArenaCover(id) => crosswinds_sim::ImpactMarkTarget::Terrain(
+                    crosswinds_sim::TerrainSurface::ArenaCover(id),
+                ),
+                ImpactMarkRecipient::Core(team) => {
+                    crosswinds_sim::ImpactMarkTarget::Core(team.into())
+                }
+                ImpactMarkRecipient::Banner(id) => crosswinds_sim::ImpactMarkTarget::Banner(id),
+            },
+            point: point.into(),
+            normal: normal.into(),
+            tick_fraction,
+        }),
+        GameplayEvent::ImpactFeedback {
+            target,
+            friendly,
+            tick_fraction,
+        } => Some(SimEvent::ImpactFeedback {
+            target: match target {
+                ImpactFeedbackRecipient::Body { id, team } => {
+                    crosswinds_sim::ImpactFeedbackTarget::Body(actor(id, team)?)
+                }
+                ImpactFeedbackRecipient::Movable(id) => {
+                    crosswinds_sim::ImpactFeedbackTarget::Movable(id)
+                }
+            },
+            friendly,
+            tick_fraction,
+        }),
         GameplayEvent::PriorityParcelReady { player, position } => Some(SimEvent::PriorityParcel {
             owner: player.into(),
             position: position.into(),
@@ -1013,6 +1063,26 @@ pub(in crate::net) mod tests {
     }
 
     #[test]
+    fn attack_sequence_and_dash_state_follow_the_snapshot() {
+        let mut snapshot = world(120);
+        snapshot.heroes[0].attack_serial = 17;
+        snapshot.heroes[0].dashing = true;
+        let mut game = MatchState::new(HeroId::Sable);
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert_eq!(game.hero.attack_serial, 17);
+        assert!(game.is_express_dashing(game.hero.instance));
+        snapshot.heroes[0].dashing = false;
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(!game.is_express_dashing(game.hero.instance));
+    }
+
+    #[test]
     fn concealed_replica_keeps_its_last_position_and_does_not_interpolate_on_reveal() {
         use crosswinds_sim::Player;
         let mut game = MatchState::new(HeroId::Sable);
@@ -1173,6 +1243,37 @@ pub(in crate::net) mod tests {
             game.projectile_frames().next().unwrap().kind,
             crosswinds_sim::ProjectileKind::Parcel
         );
+    }
+
+    #[test]
+    fn projectile_mark_and_flash_decode_with_their_target_and_timing() {
+        let snapshot = world(120);
+        let mark = GameplayEvent::ImpactMark {
+            source: NetEntityId::Hero(snapshot.heroes[0].player),
+            source_team: snapshot.heroes[0].team,
+            target: ImpactMarkRecipient::Body {
+                id: NetEntityId::Minion(7),
+                team: Team::Gale,
+            },
+            point: [1.0, 2.0, 3.0],
+            normal: [0.0, 1.0, 0.0],
+            tick_fraction: 0.25,
+        };
+        assert!(matches!(convert_event(&mark, &snapshot),
+            Some(SimEvent::ImpactMark { target: crosswinds_sim::ImpactMarkTarget::Body(Combatant::Minion { id: 7, .. }), point, tick_fraction: 0.25, .. }) if point == crosswinds_sim::presentation::Position::from([1.0, 2.0, 3.0])));
+        let flash = GameplayEvent::ImpactFeedback {
+            target: ImpactFeedbackRecipient::Movable(9),
+            friendly: false,
+            tick_fraction: 0.5,
+        };
+        assert!(matches!(
+            convert_event(&flash, &snapshot),
+            Some(SimEvent::ImpactFeedback {
+                target: crosswinds_sim::ImpactFeedbackTarget::Movable(9),
+                friendly: false,
+                tick_fraction: 0.5
+            })
+        ));
     }
 
     #[test]
@@ -1376,6 +1477,7 @@ pub(in crate::net) mod tests {
             skill_points: 0,
             attack_cooldown: 0.0,
             attack_pose: 0.0,
+            attack_serial: 0,
             respawn_seconds: 0.0,
             slowed: false,
             speed_multiplier: 1.0,

@@ -32,6 +32,8 @@ mod deaths;
 mod debug_view;
 mod fireball;
 mod frame_pacing;
+mod impact_flash;
+mod impact_marks;
 mod impacts;
 mod ladder;
 mod loading;
@@ -121,6 +123,22 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     let mut sources = script::batch::sources(&args)?;
     let targeted = !sources.is_empty();
     let batch_arena = cfg!(debug_assertions) && args.get_flag("batch-arena");
+    let batch_hero = if cfg!(debug_assertions) {
+        match args.get_one::<String>("batch-hero").map(String::as_str) {
+            Some("brann") => HeroId::Brann,
+            Some("ione") => HeroId::Ione,
+            Some("pip") => HeroId::Pip,
+            _ => HeroId::Sable,
+        }
+    } else {
+        HeroId::Sable
+    };
+    if cfg!(debug_assertions) && args.contains_id("batch-hero") && !targeted {
+        return Err(screenshots::cli().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "--batch-hero requires a scripted player",
+        ));
+    }
     if batch_arena && !targeted {
         return Err(screenshots::cli().error(
             clap::error::ErrorKind::MissingRequiredArgument,
@@ -144,7 +162,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         None
     };
     if targeted && invite.is_none() {
-        script::batch::validate_local(&sources, batch_arena)?;
+        script::batch::validate_local(&sources, batch_arena, batch_hero)?;
     }
     let director = if cfg!(debug_assertions) {
         args.get_one::<String>("director-script")
@@ -249,6 +267,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         debug_view::DebugViews,
         minion_visual::MinionVisuals,
     ))
+    .add_plugins((impact_flash::ImpactFlashes, impact_marks::ImpactMarks))
     .add_plugins((
         renderer::PersistentPipelineCache,
         art_textures::ArtTextures,
@@ -284,7 +303,12 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_plugins((screenshots, recordings))
     .add_plugins(script)
     .add_plugins(script::console::ScriptConsole)
-    .add_plugins(script::batch::LocalScriptPlugin(local_scripts, batch_arena))
+    .add_plugins(script::batch::LocalScriptPlugin(
+        local_scripts,
+        batch_arena,
+        batch_hero,
+        director_mode,
+    ))
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
     app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));

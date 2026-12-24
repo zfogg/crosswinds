@@ -75,6 +75,7 @@ pub struct HeroFrame {
     pub skill_points: u32,
     pub attack_cooldown: f32,
     pub attack_pose: f32,
+    pub attack_serial: u32,
     pub respawn_seconds: f32,
     pub slowed: bool,
     pub speed_multiplier: f32,
@@ -160,8 +161,37 @@ pub struct MatchEvent {
     pub effect: GameplayEvent,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ImpactFeedbackRecipient {
+    Body { id: NetEntityId, team: Team },
+    Movable(u32),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ImpactMarkRecipient {
+    Body { id: NetEntityId, team: Team },
+    Movable(u32),
+    StaticTerrain(u64),
+    ArenaCover(u32),
+    Core(Team),
+    Banner(u32),
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum GameplayEvent {
+    ImpactMark {
+        source: NetEntityId,
+        source_team: Team,
+        target: ImpactMarkRecipient,
+        point: [f32; 3],
+        normal: [f32; 3],
+        tick_fraction: f32,
+    },
+    ImpactFeedback {
+        target: ImpactFeedbackRecipient,
+        friendly: bool,
+        tick_fraction: f32,
+    },
     PriorityParcelReady {
         player: PlayerId,
         position: [f32; 3],

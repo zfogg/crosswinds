@@ -1,6 +1,8 @@
 //! The short-lived route left by Pip's dash.
 
 use glam::Vec3;
+
+const MAX_RIBBON_LENGTH: f32 = crate::physics::locomotion::EXPRESS_DASH_DISTANCE + 0.1;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
@@ -92,7 +94,7 @@ impl MatchState {
                 || owner.team_role().is_none_or(|(team, _)| team != frame.team)
                 || !start.is_finite()
                 || !end.is_finite()
-                || !(0.01..=100.0).contains(&start.distance_squared(end))
+                || !(0.01..=MAX_RIBBON_LENGTH.powi(2)).contains(&start.distance_squared(end))
                 || !frame.remaining.is_finite()
                 || !(0.0..=LIFETIME).contains(&frame.remaining)
                 || frame.remaining == 0.0
@@ -121,7 +123,7 @@ impl MatchState {
             || !start.is_finite()
             || !end.is_finite()
             || start.distance_squared(end) < 0.01
-            || start.distance_squared(end) > 100.0
+            || start.distance_squared(end) > MAX_RIBBON_LENGTH.powi(2)
         {
             return false;
         }

@@ -5,8 +5,8 @@ use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use crate::{
     BodyPushable, CollisionFootprint, CombatBody, Combatant, Damage, Foe, Friend, HeroInstanceId,
     HeroState, HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary,
-    HorizontalLine, Hurtbox, MovableContext, MovableInteraction, PhysicalBody, PhysicalShape,
-    SimEvent, Team, Terrain, Tower, TowerLine,
+    HorizontalLine, Hurtbox, MovableContext, MovableInteraction, MovablePressure, PhysicalBody,
+    PhysicalShape, SimEvent, Team, Terrain, Tower, TowerLine,
     physics::{collision::GroundedBody, locomotion::WalkCollider},
 };
 
@@ -140,6 +140,7 @@ fn target_roll(id: u32, strike: u32) -> u32 {
 pub struct Minion {
     pub(crate) id: u32,
     pub(crate) slow_remaining: f32,
+    pub(crate) movable_pressure: Option<MovablePressure>,
     pub position: Vec3,
     pub facing: Vec3,
     pub team: Team,
@@ -197,6 +198,7 @@ impl Minion {
         Self {
             id: frame.id,
             slow_remaining: if frame.slowed { 1.0 } else { 0.0 },
+            movable_pressure: None,
             position: frame.position,
             previous: frame.previous,
             facing: frame.facing,
@@ -367,8 +369,21 @@ impl WaveWalk<'_, '_> {
         } else {
             direct
         };
+        unit.movable_pressure = None;
         if let Some(WaveContact::Wall(index)) = motion.attempted {
-            self.walls[index].record_push_attempt(unit.team, self.time);
+            let wall = &mut self.walls[index];
+            wall.record_push_attempt(unit.team, self.time);
+            if self.minions_can_push
+                && let Some(direction) = (destination - start).with_y(0.0).try_normalize()
+            {
+                unit.movable_pressure = Some(MovablePressure {
+                    wall_id: wall.id(),
+                    team: Some(unit.team),
+                    direction,
+                    strength: 1.0,
+                    time: self.time,
+                });
+            }
         }
         if let Some((target, position)) = motion.displaced {
             match target {
@@ -837,6 +852,7 @@ fn spawn_pending_minions(
         waves.units.push(Minion {
             id: waves.next_id,
             slow_remaining: 0.0,
+            movable_pressure: None,
             position,
             facing,
             previous: position,

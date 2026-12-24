@@ -37,6 +37,21 @@ pub enum BridgeContact {
     Landing(usize),
 }
 
+/// Stable identifier for a terrain surface within a match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TerrainSurface {
+    Static(u64),
+    ArenaCover(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TerrainSurfaceContact {
+    pub fraction: f32,
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub surface: TerrainSurface,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TerrainBox {
     pub center: [f32; 3],
@@ -304,6 +319,17 @@ impl Terrain {
         bounds: Vec3,
         shape: &dyn Shape,
     ) -> Option<SweepHit> {
+        self.sweep_cover_indexed(from, delta, bounds, shape)
+            .map(|(_, hit)| hit)
+    }
+
+    fn sweep_cover_indexed(
+        &self,
+        from: Vec3,
+        delta: Vec3,
+        bounds: Vec3,
+        shape: &dyn Shape,
+    ) -> Option<(usize, SweepHit)> {
         let moving = self.moving_cover.as_ref()?;
         let end = from + delta;
         if from.z.abs().max(end.z.abs()) + bounds.z < moving.center_clearance {
@@ -315,7 +341,8 @@ impl Terrain {
         self.cover
             .iter()
             .zip(tops)
-            .filter_map(|(slot, top)| {
+            .enumerate()
+            .filter_map(|(index, (slot, top))| {
                 if top <= 0.003 {
                     return None;
                 }
@@ -326,12 +353,15 @@ impl Terrain {
                 }
                 let box_shape = Cuboid::new(Vector::from_array(half.to_array()));
                 let hit = cast(from, delta, shape, center, &box_shape)?;
-                Some(SweepHit {
-                    fraction: hit.time_of_impact,
-                    normal: Vec3::from_array(hit.normal2.to_array()),
-                })
+                Some((
+                    index,
+                    SweepHit {
+                        fraction: hit.time_of_impact,
+                        normal: Vec3::from_array(hit.normal2.to_array()),
+                    },
+                ))
             })
-            .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
+            .min_by(|a, b| a.1.fraction.total_cmp(&b.1.fraction))
     }
 
     pub fn cover(&self) -> &[TerrainBox] {
@@ -466,6 +496,38 @@ impl Terrain {
             .sweep_cover(from, delta, Vec3::splat(radius), &Ball::new(radius))
             .map(|hit| hit.fraction);
         fixed.into_iter().chain(moving).min_by(f32::total_cmp)
+    }
+
+    /// Contact point and normal for placing effects on fixed or moving terrain.
+    pub fn sphere_surface_contact(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+        bridge_open: bool,
+    ) -> Option<TerrainSurfaceContact> {
+        let delta = to - from;
+        let fixed = self
+            .queries()
+            .sphere_surface(from, delta, radius, bridge_open)
+            .map(|(fraction, point, normal, id)| TerrainSurfaceContact {
+                fraction,
+                point,
+                normal,
+                surface: TerrainSurface::Static(id),
+            });
+        let moving = self
+            .sweep_cover_indexed(from, delta, Vec3::splat(radius), &Ball::new(radius))
+            .map(|(index, hit)| TerrainSurfaceContact {
+                fraction: hit.fraction,
+                point: from + delta * hit.fraction - hit.normal * radius,
+                normal: hit.normal,
+                surface: TerrainSurface::ArenaCover(index as u32),
+            });
+        fixed
+            .into_iter()
+            .chain(moving)
+            .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
     }
 
     pub fn on_bridge(&self, position: Vec3) -> bool {
@@ -1253,6 +1315,16 @@ mod tests {
             .sphere_cast([0.0, 8.0, 0.0], [0.0, -3.0, 0.0], 0.1)
             .unwrap();
         assert!((0.59..0.62).contains(&hit));
+        let surface = map
+            .sphere_surface_contact(
+                Vec3::new(0.0, 8.0, 0.0),
+                Vec3::new(0.0, -3.0, 0.0),
+                0.1,
+                false,
+            )
+            .unwrap();
+        assert!((surface.fraction - hit).abs() < 0.001);
+        assert!(surface.normal.dot(Vec3::Y) > 0.8);
     }
 
     #[test]

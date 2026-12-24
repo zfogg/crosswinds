@@ -130,6 +130,7 @@ pub struct HeroState {
     pub xp: f32,
     pub skill_points: u32,
     pub attack_cooldown: f32,
+    pub attack_serial: u32,
     pub(crate) ability_states: Vec<AbilityState>,
     pub statuses: Vec<StatusEffect>,
     pub(crate) respawn_at: Option<f32>,
@@ -141,6 +142,9 @@ pub struct HeroState {
     pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
     pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
+    pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
+    pub(crate) movement_intent: Vec3,
+    pub(crate) replica_express_dashing: bool,
     /// Set only on a client replica when the server conceals this hero.
     pub hidden_from_viewer: bool,
 }
@@ -423,6 +427,7 @@ impl HeroState {
             xp: 0.0,
             skill_points: 0,
             attack_cooldown: 0.0,
+            attack_serial: 0,
             statuses: Vec::new(),
             respawn_at: None,
             aim_direction: map.spawn_heading(team),
@@ -433,6 +438,9 @@ impl HeroState {
             replica_attack_pose: None,
             cover_ride: None,
             delivery_streak: Default::default(),
+            movable_pressure: None,
+            movement_intent: Vec3::ZERO,
+            replica_express_dashing: false,
             hidden_from_viewer: false,
         }
     }

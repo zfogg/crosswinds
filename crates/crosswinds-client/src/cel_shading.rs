@@ -8,7 +8,9 @@ pub(crate) struct CelShadeRoot;
 #[derive(Component)]
 pub(crate) struct CelShadeInk(pub Handle<StandardMaterial>);
 #[derive(Component)]
-struct Outline;
+pub(crate) struct NoCelShade;
+#[derive(Component)]
+pub(crate) struct Outline;
 
 pub(crate) trait CelShade {
     fn cel_shade(&mut self) -> &mut Self;
@@ -43,7 +45,10 @@ fn make_ink(mut commands: Commands, mut materials: ResMut<Assets<StandardMateria
 fn outline_new_meshes(
     mut commands: Commands,
     ink: Res<Ink>,
-    meshes: Query<(Entity, &Mesh3d, Option<&ChildOf>), (Added<Mesh3d>, Without<Outline>)>,
+    meshes: Query<
+        (Entity, &Mesh3d, Option<&ChildOf>),
+        (Added<Mesh3d>, Without<Outline>, Without<NoCelShade>),
+    >,
     parents: Query<&ChildOf>,
     roots: Query<Option<&CelShadeInk>, With<CelShadeRoot>>,
     names: Query<&Name>,

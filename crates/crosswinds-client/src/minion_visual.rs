@@ -17,6 +17,9 @@ use crate::{
 
 pub(crate) struct MinionVisuals;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MinionAnimation;
+
 const HIT_SECONDS: f32 = 0.22;
 const SLASH_SECONDS: f32 = 0.15;
 const ARCHER_BOW_CENTER: Vec3 = Vec3::new(0.0, 0.26, -0.04);
@@ -33,7 +36,12 @@ impl Plugin for MinionVisuals {
                 FixedUpdate,
                 record_hits.after(tick).run_if(in_state(LiveMatch)),
             )
-            .add_systems(Update, (present_minions, animate_combat).chain());
+            .add_systems(
+                Update,
+                (present_minions, animate_combat)
+                    .chain()
+                    .in_set(MinionAnimation),
+            );
     }
 }
 
@@ -80,8 +88,8 @@ fn ranged_muzzle(kind: MinionKind) -> Vec3 {
 }
 
 #[derive(Component)]
-struct MinionModel {
-    id: u32,
+pub(crate) struct MinionModel {
+    pub(crate) id: u32,
     kind: MinionKind,
     fall_rotation: Option<Quat>,
     animating: bool,

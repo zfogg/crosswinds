@@ -19,6 +19,39 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    // These can happen on every shot, so aggregate locally rather than exporting
+    // a span or log for every projectile on the gameplay thread.
+    if let SimEvent::ImpactMark { target, .. } = event {
+        static MARKS: OnceLock<Counter<u64>> = OnceLock::new();
+        let target = match target {
+            crosswinds_sim::ImpactMarkTarget::Body(_) => "body",
+            crosswinds_sim::ImpactMarkTarget::Movable(_) => "movable",
+            crosswinds_sim::ImpactMarkTarget::Terrain(_) => "terrain",
+            crosswinds_sim::ImpactMarkTarget::Core(_) => "core",
+            crosswinds_sim::ImpactMarkTarget::Banner(_) => "banner",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            MARKS
+                .get_or_init(|| meter.u64_counter("game.impact_marks").build())
+                .add(1, &[KeyValue::new("target.kind", target)]);
+        }
+        return;
+    }
+    if let SimEvent::ImpactFeedback { friendly, .. } = event {
+        static FEEDBACK: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            FEEDBACK
+                .get_or_init(|| meter.u64_counter("game.impact_feedback").build())
+                .add(
+                    1,
+                    &[KeyValue::new(
+                        "relation",
+                        if *friendly { "friendly" } else { "hostile" },
+                    )],
+                );
+        }
+        return;
+    }
     if let SimEvent::PriorityParcel { transition, .. } = event {
         let state = match transition {
             crosswinds_sim::DeliveryTransition::Ready => "ready",
@@ -37,6 +70,27 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         operation.attribute("state", state);
         let _guard = operation.context().attach();
         bevy_log::info!(name: "game.priority_parcel", state, "game.priority_parcel");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::ContestedPush(transition) = event {
+        let state = match transition {
+            crosswinds_sim::ContestedPushTransition::Started => "started",
+            crosswinds_sim::ContestedPushTransition::Blocked => "blocked",
+            crosswinds_sim::ContestedPushTransition::Resumed => "resumed",
+            crosswinds_sim::ContestedPushTransition::Ended => "ended",
+            crosswinds_sim::ContestedPushTransition::Cancelled => "cancelled",
+        };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.contested_push_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.contested_push", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.contested_push", state, "game.contested_push");
         operation.finish(state, None);
         return;
     }

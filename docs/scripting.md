@@ -124,9 +124,13 @@ crosswinds-client --script 'speed: 8x|navigate: x=-161.256 y=-58.189' `
 
 Supply one script per seat for up to ten running together. Crosswinds checks every `player select` before starting the batch. A script can switch to an unclaimed ally, and a seat selected by another script is already claimed. Shared speed changes apply to the whole match. If several scripts issue speed on the same tick, the submitting player's script takes priority, followed by seat order.
 
+For a local debug batch, use `--batch-hero pip` to select the hero controlled by the primary script. The accepted names are `brann`, `sable`, `ione`, and `pip`; Sable is the default. Combine this with `--batch-arena` to use the Arena map.
+
 Add `--batch-arena` to run a local scripted batch on The Bellring instead of Gale Reach. This debug-only option starts an Arena practice match with the usual starting levels and passive experience. It uses cover seed zero so repeated runs start with the same layout.
 
 For local visual tests, a debug build also accepts `--director-script` alongside one or more `--script-for-player` flags. This script starts when the match is ready and controls only the camera and captures; the player scripts still run the match. It accepts camera selection and reset, Left Ctrl and Left Shift, mouse movement, scrolling, sleep, screenshots, and recording commands. Hold both modifiers while moving the mouse so the movement stays in orbit mode. For example:
+
+You can also supply `--script` or `--script-file` for your own player in the same batch. The director keeps control of the camera while that player script controls movement and combat.
 
 ```powershell
 crosswinds-client --director-script 'camera select: 2|key: ControlLeft down|key: LeftShift down|mouse move: x=1800 y=300|sleep: 5|gif start: brann.gif|sleep: 4|gif stop|key: LeftShift up|key: ControlLeft up' `

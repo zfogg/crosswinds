@@ -223,6 +223,63 @@ mod folding_screen_tests {
     }
 
     #[test]
+    fn express_route_uses_held_movement_direction_at_cast_time() {
+        for (direction, server_tick) in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+            .into_iter()
+            .flat_map(|direction| [(direction, false), (direction, true)])
+        {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            game.hero.ability_states[1].rank = 1;
+            let owner = game.hero.instance;
+            let commands = [
+                MatchCommand::Move {
+                    direction: direction.to_array(),
+                },
+                MatchCommand::Aim {
+                    direction: Vec3::Y.to_array(),
+                },
+                MatchCommand::Cast {
+                    ability: AbilityId::PipExpressRoute,
+                },
+            ];
+            if server_tick {
+                assert!(
+                    game.step_campaign(commands.into_iter().map(|command| (owner, command)))
+                        .iter()
+                        .all(|(_, _, accepted)| *accepted)
+                );
+            } else {
+                game.step(commands);
+            }
+            if server_tick {
+                for _ in 0..20 {
+                    game.step_campaign([]);
+                    if game.is_express_dashing(owner) {
+                        break;
+                    }
+                }
+                assert!(game.is_express_dashing(owner));
+            } else {
+                game.advance_cast_for(owner, 0.2);
+            }
+            let before = game.hero.position;
+            if server_tick {
+                game.step_campaign([]);
+            } else {
+                game.advance_express_dashes(0.05);
+            }
+            let moved = (game.hero.position - before)
+                .with_y(0.0)
+                .normalize_or_zero();
+            assert!(
+                moved.dot(direction) > 0.999,
+                "dash should follow held movement: {direction:?}, server tick: {server_tick}"
+            );
+        }
+    }
+
+    #[test]
     fn express_route_tracks_aim_then_moves_over_ticks_and_leaves_a_ribbon() {
         let mut game = game();
         game.campaign_bots.clear();
@@ -249,7 +306,7 @@ mod folding_screen_tests {
         assert!(game.is_express_dashing(hero));
         assert_eq!(game.hero.position, Vec3::new(0.0, 1.0, 0.0));
         assert_eq!(game.hero.mana, mana - 45.0);
-        for _ in 0..10 {
+        for _ in 0..20 {
             game.advance_express_dashes(0.05);
             if !game.is_express_dashing(hero) {
                 break;
@@ -298,10 +355,10 @@ mod parcel_post_tests {
         game.advance_cast_for(game.hero.instance, 0.26);
         assert_eq!(
             game.projectile_frames().next().unwrap().kind,
-            crate::ProjectileKind::Parcel
+            crate::ProjectileKind::ParcelPost
         );
         game.advance_bolts(0.5);
-        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(impact) if impact.kind == crate::ProjectileKind::Parcel)));
+        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(impact) if impact.kind == crate::ProjectileKind::ParcelPost)));
     }
 
     #[test]
@@ -318,6 +375,8 @@ mod parcel_post_tests {
         assert_eq!(ally.health, ally_health);
         assert!((ally.shield_amount() - 65.0).abs() < 0.001);
         assert!((ally.speed_multiplier() - 1.25).abs() < 0.001);
+        assert!(game.events.iter().any(|event| matches!(event,
+            SimEvent::ImpactFeedback { target: crate::ImpactFeedbackTarget::Body(crate::Combatant::Hero { id, .. }), friendly: true, .. } if *id == ally.instance)));
         assert_eq!(game.enemy.health, enemy_health);
     }
 
@@ -330,6 +389,8 @@ mod parcel_post_tests {
         shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
         assert!((game.enemy.health - (before - 65.0)).abs() < 0.001);
         assert!(game.enemy.is_slowed());
+        assert!(game.events.iter().any(|event| matches!(event,
+            SimEvent::ImpactFeedback { target: crate::ImpactFeedbackTarget::Body(crate::Combatant::Hero { id, .. }), friendly: false, .. } if *id == enemy)));
         assert!((game.enemy.speed_multiplier() - 0.7).abs() < 0.001);
     }
 
@@ -351,6 +412,8 @@ mod parcel_post_tests {
         shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
         assert_eq!(game.enemy.health, before);
         assert_eq!(game.pushable_walls()[wall].bounds().center[2], 5.0);
+        assert!(game.events.iter().any(|event| matches!(event,
+            SimEvent::ImpactFeedback { target: crate::ImpactFeedbackTarget::Movable(id), friendly: false, .. } if *id == game.pushable_walls()[wall].id())));
         for _ in 0..10 {
             game.advance_terrain_impulses(0.05);
         }
@@ -411,7 +474,7 @@ mod parcel_post_tests {
         let mut game = game();
         shoot(&mut game, Vec3::new(0.0, -1.0, 6.0));
         assert!(game.projectile_frames().next().is_none());
-        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(hit) if hit.kind == crate::ProjectileKind::Parcel && hit.stopped && hit.outcome == crate::AttackOutcome::Blocked)));
+        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(hit) if hit.kind == crate::ProjectileKind::ParcelPost && hit.stopped && hit.outcome == crate::AttackOutcome::Blocked)));
     }
 }
 
@@ -419,6 +482,7 @@ mod parcel_post_tests {
 pub(crate) struct AbilityAction {
     pub id: AbilityId,
     pub direction: Vec3,
+    dash_direction: Option<Vec3>,
     point: Option<Vec3>,
     pub ground: Option<PlacementPreview>,
     pub clock: crate::commands::WindupClock,
@@ -653,6 +717,9 @@ impl MatchState {
         let action = AbilityAction {
             id: ability,
             direction,
+            dash_direction: (ability == AbilityId::PipExpressRoute)
+                .then(|| hero.movement_intent.try_normalize())
+                .flatten(),
             point: hero.aim_position,
             ground,
             clock: crate::commands::WindupClock::new(windup),
@@ -795,7 +862,8 @@ impl MatchState {
                 return;
             }
             let forward = action
-                .direction
+                .dash_direction
+                .unwrap_or(action.direction)
                 .with_y(0.0)
                 .try_normalize()
                 .unwrap_or(hero.facing);
@@ -849,7 +917,7 @@ impl MatchState {
             }
             AbilityId::PipExpressRoute => {
                 assert!(
-                    self.start_express_dash(id, planar()),
+                    self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)),
                     "dash was checked at release"
                 );
                 self.events.push(SimEvent::Dash);

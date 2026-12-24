@@ -181,7 +181,7 @@ fn barge_text(status: BargeStatus) -> String {
 }
 
 #[derive(Component)]
-struct BargeModel;
+pub(crate) struct BargeModel;
 
 #[derive(Component)]
 struct BargeLens;

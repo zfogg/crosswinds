@@ -59,22 +59,25 @@ use bodies::{
 };
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use physics::locomotion::{
-    ExpressDashTransition, TerrainImpulseSource, TerrainImpulseTransition,
+    ContestedPushTransition, ExpressDashTransition, TerrainImpulseSource, TerrainImpulseTransition,
 };
-use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, DeliveryShot, unit_hit_fraction};
+use physics::projectiles::{
+    BOLT_RADIUS, Bolt, BoltEffect, DeliveryShot, unit_hit_fraction, unit_hit_fraction_radius,
+};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
     Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
     HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MINION_MODEL_LIFT, MovableContact, MovableContext, MovableInteraction, MovableResponse,
-    PROJECTILE_RADIUS, PhysicalBody, PhysicalShape, ProjectileFrame, ProjectileImpact,
-    ProjectileKind, PushableWall, hit_shape_rotation, visit_hit_shapes,
+    MINION_MODEL_LIFT, MovableContact, MovableContext, MovableInteraction, MovablePressure,
+    MovableResponse, PROJECTILE_RADIUS, PhysicalBody, PhysicalShape, ProjectileFrame,
+    ProjectileImpact, ProjectileKind, PushableWall, contested_push_ratio, hit_shape_rotation,
+    visit_hit_shapes,
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
     BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
-    TerrainBox,
+    TerrainBox, TerrainSurface, TerrainSurfaceContact,
 };
 pub use wind_ribbon::{WindRibbon, WindRibbonFrame};
 pub use zones::{PlacedZone, ZoneKind};
@@ -95,6 +98,23 @@ pub enum MatchOutcome {
     InProgress,
     TideVictory,
     GaleVictory,
+}
+
+/// A physical recipient for reusable impact feedback from any ability.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImpactFeedbackTarget {
+    Body(Combatant),
+    Movable(u32),
+}
+
+/// The surface receiving a projectile mark. Effects can reuse this for abilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImpactMarkTarget {
+    Body(Combatant),
+    Movable(u32),
+    Terrain(TerrainSurface),
+    Core(Team),
+    Banner(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,6 +146,18 @@ pub enum SimEvent {
     HeroRespawned(Team),
     Damage(Damage),
     ProjectileImpact(ProjectileImpact),
+    ImpactMark {
+        source: Combatant,
+        target: ImpactMarkTarget,
+        point: Vec3,
+        normal: Vec3,
+        tick_fraction: f32,
+    },
+    ImpactFeedback {
+        target: ImpactFeedbackTarget,
+        friendly: bool,
+        tick_fraction: f32,
+    },
     AttackResolved(AttackResolution),
     AttackStarted {
         source: Combatant,
@@ -171,6 +203,7 @@ pub enum SimEvent {
     TerrainPushStarted {
         one_way: bool,
     },
+    ContestedPush(ContestedPushTransition),
     MinionMovableMode {
         enabled: bool,
     },
@@ -265,6 +298,21 @@ enum BasicTarget {
     Core,
     Screen(usize),
     Banner(usize),
+}
+
+fn melee_surface_mark(
+    body: &(impl CombatBody + ?Sized),
+    from: Vec3,
+    to: Vec3,
+) -> Option<(ImpactMarkTarget, Vec3, Vec3)> {
+    const RADIUS: f32 = 0.02;
+    let (fraction, normal) =
+        body.swept_contact_details(from, to, body.hurtbox().position, 1.0, RADIUS)?;
+    Some((
+        ImpactMarkTarget::Body(body.combatant()),
+        from.lerp(to, fraction) - normal * RADIUS,
+        normal,
+    ))
 }
 
 impl MatchState {
@@ -526,17 +574,18 @@ impl MatchState {
     }
 
     pub fn tick(&mut self, dt: f32) {
+        self.events.clear();
         self.remember_positions();
         self.tick_simulation(dt);
     }
 
     fn tick_simulation(&mut self, dt: f32) {
-        self.events.clear();
         if self.outcome != MatchOutcome::InProgress {
             return;
         }
         self.time += dt;
         self.advance_folding_screens(dt);
+        self.advance_contested_pushes();
         self.advance_gates(dt);
         self.advance_terrain_impulses(dt);
         self.advance_express_dashes(dt);
@@ -1040,6 +1089,74 @@ impl MatchState {
                 ));
                 return;
             }
+            let mark = match target {
+                BasicTarget::Hero(id) => self
+                    .hero_instance(id)
+                    .and_then(|hero| melee_surface_mark(hero, origin, position)),
+                BasicTarget::Minion(index) => {
+                    melee_surface_mark(&self.waves.units[index], origin, position)
+                }
+                BasicTarget::Tower(index) => {
+                    melee_surface_mark(&self.towers[index], origin, position)
+                }
+                BasicTarget::Barge => self
+                    .barge
+                    .as_ref()
+                    .and_then(|barge| barge.body.as_ref())
+                    .and_then(|body| melee_surface_mark(body, origin, position)),
+                BasicTarget::Screen(index) => self.pushable_walls[index]
+                    .sphere_contact(origin, position, 0.02)
+                    .map(|(fraction, normal)| {
+                        (
+                            ImpactMarkTarget::Movable(self.pushable_walls[index].id()),
+                            origin.lerp(position, fraction) - normal * 0.02,
+                            normal,
+                        )
+                    }),
+                BasicTarget::Core => unit_hit_fraction_radius(
+                    origin,
+                    position,
+                    position,
+                    position,
+                    CORE_RADIUS,
+                    0.02,
+                )
+                .and_then(|fraction| {
+                    let center = origin.lerp(position, fraction);
+                    let normal = (center - position).try_normalize()?;
+                    Some((
+                        ImpactMarkTarget::Core(team.opponent()),
+                        center - normal * 0.02,
+                        normal,
+                    ))
+                }),
+                BasicTarget::Banner(index) => unit_hit_fraction_radius(
+                    origin,
+                    position,
+                    position,
+                    position,
+                    DELIVERY_BANNER_RADIUS,
+                    0.02,
+                )
+                .and_then(|fraction| {
+                    let center = origin.lerp(position, fraction);
+                    let normal = (center - position).try_normalize()?;
+                    Some((
+                        ImpactMarkTarget::Banner(u32::from(self.delivery_zones[index].owner.0)),
+                        center - normal * 0.02,
+                        normal,
+                    ))
+                }),
+            };
+            if let Some((target, point, normal)) = mark {
+                self.events.push(SimEvent::ImpactMark {
+                    source: killer,
+                    target,
+                    point,
+                    normal,
+                    tick_fraction: 1.0,
+                });
+            }
             match target {
                 BasicTarget::Hero(id) => {
                     let mut events = std::mem::take(&mut self.events);
@@ -1537,6 +1654,7 @@ impl MatchState {
         let mut impulses = Vec::new();
         let mut delivery_outcomes = Vec::new();
         self.bolts.retain_mut(|bolt| {
+            let projectile_radius = bolt.radius();
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
             let flight_dt = bolt.flight_remaining.map_or(dt, |remaining| remaining.min(dt));
@@ -1551,7 +1669,7 @@ impl MatchState {
             let fraction = if dt > 0.0 { step_fraction * (flight_dt / dt) } else { 0.0 };
             let end = bolt.position + step * step_fraction;
             let target_team = bolt.team.opponent();
-            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active)
+            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), projectile_radius, shortcut_active)
                 .into_iter()
                 .map(|fraction| (fraction, None))
                 .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| bolt.contact_movable(wall, end - bolt.position).map(|hit| (hit.fraction, Some((index, hit.normal))))))
@@ -1567,9 +1685,9 @@ impl MatchState {
                 .filter(|hero| firing_tower.is_none_or(|tower| tower.in_attack_range(hero.position)))
                 .filter_map(|hero| {
                     let contact = if matches!(bolt.effect, BoltEffect::Parcel(_)) {
-                        hero.swept_contact(bolt.position, end, hero.previous_position, fraction)
+                        hero.swept_contact_radius(bolt.position, end, hero.previous_position, fraction, projectile_radius)
                     } else {
-                        hero.swept_hit(bolt.team, bolt.position, end, hero.previous_position, fraction)
+                        hero.swept_hit_radius(bolt.team, bolt.position, end, hero.previous_position, fraction, projectile_radius)
                     };
                     contact
                         .map(|hit| (hit, BasicTarget::Hero(hero.instance)))
@@ -1584,18 +1702,19 @@ impl MatchState {
                         && bolt.effect.can_hit_minion(unit.id)
                 })
                 .filter_map(|(i, unit)| {
-                    unit.swept_hit(
+                    unit.swept_hit_radius(
                         bolt.team,
                         bolt.position,
                         end,
                         unit.previous_position(),
                         fraction,
+                        projectile_radius,
                     )
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
             let core_hit = (!arena)
-                .then(|| unit_hit_fraction(bolt.position, end, core, core, CORE_RADIUS))
+                .then(|| unit_hit_fraction_radius(bolt.position, end, core, core, CORE_RADIUS, projectile_radius))
                 .flatten();
             let towers = self
                 .towers
@@ -1603,17 +1722,17 @@ impl MatchState {
                 .enumerate()
                 .filter(|(_, tower)| tower.team == target_team && tower.health > 0.0)
                 .filter_map(|(i, tower)| {
-                    tower.swept_hit(bolt.team, bolt.position, end, tower.position, 1.0)
+                    tower.swept_hit_radius(bolt.team, bolt.position, end, tower.position, 1.0, projectile_radius)
                     .map(|hit| (hit, BasicTarget::Tower(i)))
                 });
             let barge = self.barge.as_ref().and_then(|barge| barge.body.as_ref())
-                .and_then(|body| body.swept_hit(bolt.team, bolt.position, end, body.position, fraction))
+                .and_then(|body| body.swept_hit_radius(bolt.team, bolt.position, end, body.position, fraction, projectile_radius))
                 .map(|hit| (hit, BasicTarget::Barge));
             let banners = self.delivery_zones.iter().enumerate()
                 .filter(|(_, zone)| zone.team != bolt.team && zone.health > 0.0)
                 .filter_map(|(index, zone)| {
                     let center = zone.banner_center();
-                    unit_hit_fraction(bolt.position, end, center, center, DELIVERY_BANNER_RADIUS)
+                    unit_hit_fraction_radius(bolt.position, end, center, center, DELIVERY_BANNER_RADIUS, projectile_radius)
                         .map(|hit| (hit, BasicTarget::Banner(index)))
                 });
             let target = hero_hits
@@ -1624,6 +1743,23 @@ impl MatchState {
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
+                if matches!(bolt.source, Combatant::Hero { .. }) && bolt.ability.is_none() {
+                    let mark = if let Some((index, normal)) = hit_wall {
+                        Some((
+                            ImpactMarkTarget::Movable(self.pushable_walls[index].id()),
+                            bolt.position.lerp(end, contact) - normal * projectile_radius,
+                            normal,
+                        ))
+                    } else {
+                        map.sphere_surface_contact(bolt.position, end, projectile_radius, shortcut_active)
+                            .map(|surface| (ImpactMarkTarget::Terrain(surface.surface), surface.point, surface.normal))
+                    };
+                    if let Some((target, point, normal)) = mark {
+                        self.events.push(SimEvent::ImpactMark {
+                            source: bolt.source, target, point, normal, tick_fraction: contact * fraction,
+                        });
+                    }
+                }
                 if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
                     delivery_outcomes.push((id, false));
                 }
@@ -1670,6 +1806,13 @@ impl MatchState {
                     return false;
                 }
                 let parcel = matches!(bolt.effect, BoltEffect::Parcel(_));
+                if parcel && let Some((index, _)) = hit_wall {
+                    self.events.push(SimEvent::ImpactFeedback {
+                        target: ImpactFeedbackTarget::Movable(self.pushable_walls[index].id()),
+                        friendly: false,
+                        tick_fraction: contact * fraction,
+                    });
+                }
                 if let Some((index, normal)) = hit_wall {
                     let wall = &self.pushable_walls[index];
                     if let MovableResponse::Impulse { distance, source } = bolt.movable_response(wall, MovableContext::default()) {
@@ -1686,10 +1829,60 @@ impl MatchState {
                 return false;
             }
             let Some((contact, target)) = target else { break; };
+            if matches!(bolt.source, Combatant::Hero { .. }) && bolt.ability.is_none() {
+                let mark = match target {
+                    BasicTarget::Hero(id) => heroes.iter().find(|hero| hero.instance == id).and_then(|hero| {
+                        hero.swept_contact_details(bolt.position, end, hero.previous_position, fraction, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(hero.combatant()), normal))
+                    }),
+                    BasicTarget::Minion(index) => {
+                        let unit = &self.waves.units[index];
+                        unit.swept_contact_details(bolt.position, end, unit.previous_position(), fraction, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(unit.combatant()), normal))
+                    }
+                    BasicTarget::Tower(index) => {
+                        let tower = &self.towers[index];
+                        tower.swept_contact_details(bolt.position, end, tower.position, 1.0, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(tower.combatant()), normal))
+                    }
+                    BasicTarget::Barge => self.barge.as_ref().and_then(|barge| barge.body.as_ref()).and_then(|body| {
+                        body.swept_contact_details(bolt.position, end, body.position, fraction, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(body.combatant()), normal))
+                    }),
+                    BasicTarget::Core => (bolt.position.lerp(end, contact) - core).try_normalize()
+                        .map(|normal| (ImpactMarkTarget::Core(target_team), normal)),
+                    BasicTarget::Banner(index) => (bolt.position.lerp(end, contact) - self.delivery_zones[index].banner_center()).try_normalize()
+                        .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.delivery_zones[index].owner.0)), normal)),
+                    BasicTarget::Screen(_) => None,
+                };
+                if let Some((target, normal)) = mark {
+                    self.events.push(SimEvent::ImpactMark {
+                        source: bolt.source,
+                        target,
+                        point: bolt.position.lerp(end, contact) - normal * projectile_radius,
+                        normal,
+                        tick_fraction: contact * fraction,
+                    });
+                }
+            }
             if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
                 delivery_outcomes.push((id, matches!(target, BasicTarget::Hero(_))));
             }
             let tick_fraction = contact * fraction;
+            if matches!(bolt.effect, BoltEffect::Parcel(_)) {
+                let recipient = match target {
+                    BasicTarget::Hero(id) => heroes.iter().find(|hero| hero.instance == id).map(|hero| hero.combatant()),
+                    BasicTarget::Minion(index) => Some(self.waves.units[index].combatant()),
+                    _ => None,
+                };
+                if let Some(recipient) = recipient {
+                    self.events.push(SimEvent::ImpactFeedback {
+                        target: ImpactFeedbackTarget::Body(recipient),
+                        friendly: recipient.team() == bolt.team,
+                        tick_fraction,
+                    });
+                }
+            }
             let mut continues = false;
                 match target {
                     BasicTarget::Hero(id) => {

@@ -5,12 +5,7 @@ use parry3d::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::cast_fraction;
-
-use crate::{
-    Combatant, HeroDefinition, HeroId, MinionKind, PROJECTILE_RADIUS,
-    bodies::minions::geometry as minion,
-};
+use crate::{Combatant, HeroDefinition, HeroId, MinionKind, bodies::minions::geometry as minion};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct HeroSilhouette {
@@ -31,16 +26,37 @@ impl HeroSilhouette {
 
 pub const MINION_MODEL_LIFT: f32 = 0.12;
 
+#[cfg(test)]
 pub(crate) fn body_contact(
     direction: Vec3,
     origin: Vec3,
     delta: Vec3,
     visit_shapes: impl FnOnce(&mut dyn FnMut(HitShape)),
 ) -> Option<f32> {
+    body_contact_radius(
+        direction,
+        origin,
+        delta,
+        crate::PROJECTILE_RADIUS,
+        visit_shapes,
+    )
+}
+
+pub(crate) fn body_contact_radius(
+    direction: Vec3,
+    origin: Vec3,
+    delta: Vec3,
+    radius: f32,
+    visit_shapes: impl FnOnce(&mut dyn FnMut(HitShape)),
+) -> Option<f32> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
     let yaw = hit_shape_rotation(direction);
     let ray = RelativeSweep {
         from: yaw.conjugate() * origin,
         step: yaw.conjugate() * delta,
+        radius,
     };
     if ray.from.length_squared() > 4.0 && ray.from.length() > ray.step.length() + 2.0 {
         return None;
@@ -49,6 +65,37 @@ pub(crate) fn body_contact(
     visit_shapes(&mut |shape| {
         if let Some(hit) = ray.contact(shape) {
             closest = Some(closest.map_or(hit, |previous| previous.min(hit)));
+        }
+    });
+    closest
+}
+
+/// Contact fraction and outward surface normal in world orientation.
+pub(crate) fn body_contact_details(
+    direction: Vec3,
+    origin: Vec3,
+    delta: Vec3,
+    radius: f32,
+    visit_shapes: impl FnOnce(&mut dyn FnMut(HitShape)),
+) -> Option<(f32, Vec3)> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let yaw = hit_shape_rotation(direction);
+    let ray = RelativeSweep {
+        from: yaw.conjugate() * origin,
+        step: yaw.conjugate() * delta,
+        radius,
+    };
+    if ray.from.length_squared() > 4.0 && ray.from.length() > ray.step.length() + 2.0 {
+        return None;
+    }
+    let mut closest: Option<(f32, Vec3)> = None;
+    visit_shapes(&mut |shape| {
+        if let Some((fraction, normal)) = ray.contact_details(shape)
+            && closest.is_none_or(|previous| fraction < previous.0)
+        {
+            closest = Some((fraction, yaw * normal));
         }
     });
     closest
@@ -202,11 +249,12 @@ pub(crate) fn visit_minion_hit_shapes(kind: MinionKind, visit: &mut dyn FnMut(Hi
 struct RelativeSweep {
     from: Vec3,
     step: Vec3,
+    radius: f32,
 }
 
 impl RelativeSweep {
     fn ellipsoid(self, center: Vec3, size: Vec3) -> Option<f32> {
-        let axes = size * 0.5 + Vec3::splat(PROJECTILE_RADIUS);
+        let axes = size * 0.5 + Vec3::splat(self.radius);
         let origin = (self.from - center) / axes;
         let step = self.step / axes;
         let distance = origin.length_squared() - 1.0;
@@ -223,26 +271,6 @@ impl RelativeSweep {
         (hit <= 1.0).then_some(hit)
     }
 
-    fn box_part(self, center: Vec3, size: Vec3) -> Option<f32> {
-        cast_fraction(
-            self.from,
-            self.step,
-            &Ball::new(PROJECTILE_RADIUS),
-            center,
-            &Cuboid::new(Vector::from_array(size.to_array()) * 0.5),
-        )
-    }
-
-    fn cylinder(self, center: Vec3, radius: f32, height: f32) -> Option<f32> {
-        cast_fraction(
-            self.from,
-            self.step,
-            &Ball::new(PROJECTILE_RADIUS),
-            center,
-            &Cylinder::new(height * 0.5, radius),
-        )
-    }
-
     fn contact(self, shape: HitShape) -> Option<f32> {
         match shape {
             HitShape::Ellipsoid { center, size } => self.ellipsoid(center, size),
@@ -252,17 +280,70 @@ impl RelativeSweep {
                 rotation,
             } => {
                 let inverse = rotation.conjugate();
-                Self {
-                    from: inverse * (self.from - center),
-                    step: inverse * self.step,
-                }
-                .box_part(Vec3::ZERO, size)
+                super::cast_fraction(
+                    inverse * (self.from - center),
+                    inverse * self.step,
+                    &Ball::new(self.radius),
+                    Vec3::ZERO,
+                    &Cuboid::new(Vector::from_array(size.to_array()) * 0.5),
+                )
             }
             HitShape::Cylinder {
                 center,
                 radius,
                 height,
-            } => self.cylinder(center, radius, height),
+            } => super::cast_fraction(
+                self.from,
+                self.step,
+                &Ball::new(self.radius),
+                center,
+                &Cylinder::new(height * 0.5, radius),
+            ),
+        }
+    }
+
+    fn contact_details(self, shape: HitShape) -> Option<(f32, Vec3)> {
+        match shape {
+            HitShape::Ellipsoid { center, size } => {
+                let fraction = self.ellipsoid(center, size)?;
+                let axes = size * 0.5 + Vec3::splat(self.radius);
+                let normal = ((self.from + self.step * fraction - center) / (axes * axes))
+                    .try_normalize()
+                    .or_else(|| (-self.step).try_normalize())?;
+                Some((fraction, normal))
+            }
+            HitShape::Box {
+                center,
+                size,
+                rotation,
+            } => {
+                let inverse = rotation.conjugate();
+                let hit = super::cast(
+                    inverse * (self.from - center),
+                    inverse * self.step,
+                    &Ball::new(self.radius),
+                    Vec3::ZERO,
+                    &Cuboid::new(Vector::from_array(size.to_array()) * 0.5),
+                )?;
+                Some((
+                    hit.time_of_impact,
+                    rotation * Vec3::from_array(hit.normal2.to_array()),
+                ))
+            }
+            HitShape::Cylinder {
+                center,
+                radius,
+                height,
+            } => {
+                let hit = super::cast(
+                    self.from,
+                    self.step,
+                    &Ball::new(self.radius),
+                    center,
+                    &Cylinder::new(height * 0.5, radius),
+                )?;
+                Some((hit.time_of_impact, Vec3::from_array(hit.normal2.to_array())))
+            }
         }
     }
 }
@@ -302,6 +383,58 @@ mod tests {
             };
             assert!(contact(from).is_some());
             assert!(contact(from + Vec3::Z * clearance).is_none());
+        }
+    }
+
+    #[test]
+    fn projectile_radius_changes_contact_without_inflating_the_target() {
+        let contact = |radius| {
+            body_contact_radius(
+                Vec3::NEG_Z,
+                Vec3::new(-2.0, 0.0, 0.34),
+                Vec3::X * 4.0,
+                radius,
+                |visit| {
+                    visit(HitShape::Ellipsoid {
+                        center: Vec3::ZERO,
+                        size: Vec3::splat(0.4),
+                    });
+                },
+            )
+        };
+        assert!(contact(crate::PROJECTILE_RADIUS).is_none());
+        assert!(contact(0.18).is_some());
+    }
+
+    #[test]
+    fn contact_details_report_outward_normals_for_each_shape() {
+        let shapes = [
+            HitShape::Ellipsoid {
+                center: Vec3::ZERO,
+                size: Vec3::splat(1.0),
+            },
+            HitShape::Box {
+                center: Vec3::ZERO,
+                size: Vec3::splat(1.0),
+                rotation: Quat::IDENTITY,
+            },
+            HitShape::Cylinder {
+                center: Vec3::ZERO,
+                radius: 0.5,
+                height: 1.0,
+            },
+        ];
+        for shape in shapes {
+            let (fraction, normal) = body_contact_details(
+                Vec3::NEG_Z,
+                Vec3::new(-2.0, 0.0, 0.0),
+                Vec3::X * 4.0,
+                0.1,
+                |visit| visit(shape),
+            )
+            .unwrap();
+            assert!((0.0..1.0).contains(&fraction));
+            assert!(normal.dot(Vec3::NEG_X) > 0.99, "{shape:?}: {normal:?}");
         }
     }
 

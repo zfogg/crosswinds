@@ -6,9 +6,9 @@ use super::{
     locomotion::{
         CollisionFootprint, HorizontalCollider, PushableWall, TerrainImpulseSource, box_footprint,
     },
-    projectiles::{BOLT_RADIUS, Bolt, BoltEffect},
+    projectiles::{Bolt, BoltEffect},
 };
-use crate::{Combatant, HeroState, Minion, TerrainBox, Tower};
+use crate::{Combatant, HeroState, Minion, Team, TerrainBox, Tower};
 
 /// The physical shape used to query a moving body against movable scenery.
 #[derive(Clone, Copy, Debug)]
@@ -98,7 +98,7 @@ impl PhysicalBody for Bolt {
     fn physical_shape(&self) -> Option<PhysicalShape> {
         Some(PhysicalShape::Sphere {
             center: self.position,
-            radius: BOLT_RADIUS,
+            radius: self.radius(),
         })
     }
 }
@@ -122,12 +122,73 @@ pub enum MovableResponse {
     },
 }
 
+/// A recent, directed attempt to move a particular piece of scenery.
+/// Unowned physical bodies may leave `team` as `None`.
+#[derive(Clone, Copy, Debug)]
+pub struct MovablePressure {
+    pub wall_id: u32,
+    pub team: Option<Team>,
+    pub direction: Vec3,
+    pub strength: f32,
+    pub time: f32,
+}
+
+/// Resolve simultaneous directed pressure without depending on entity type or iteration order.
+/// Callers supply only bodies that are still in contact with the movable.
+pub fn contested_push_ratio(
+    pressures: impl IntoIterator<Item = MovablePressure>,
+    wall_id: u32,
+    team: Team,
+    direction: Vec3,
+    now: f32,
+) -> f32 {
+    let Some(direction) = direction.with_y(0.0).try_normalize() else {
+        return 0.0;
+    };
+    let mut friendly = 0.0;
+    let mut opposing = 0.0;
+    for pressure in pressures {
+        if pressure.wall_id != wall_id
+            || !pressure.time.is_finite()
+            || !now.is_finite()
+            || !(0.0..=crate::MATCH_TICK_SECONDS * 2.0).contains(&(now - pressure.time))
+            || !pressure.strength.is_finite()
+            || pressure.strength <= 0.0
+        {
+            continue;
+        }
+        let Some(heading) = pressure.direction.with_y(0.0).try_normalize() else {
+            continue;
+        };
+        let aligned = heading.dot(direction);
+        if pressure.team == Some(team) && aligned > 0.5 {
+            friendly += pressure.strength * aligned;
+        } else if pressure.team == Some(team.opponent()) && aligned < -0.5 {
+            opposing += pressure.strength * -aligned;
+        }
+    }
+    if opposing <= 0.0 || friendly <= opposing {
+        0.0
+    } else {
+        ((friendly - opposing) / friendly).clamp(0.0, 1.0)
+    }
+}
+
 /// Per-entity policy; movement and impulses still use the common collision solver.
 pub trait MovableInteraction: PhysicalBody {
     fn movable_response(&self, wall: &PushableWall, context: MovableContext) -> MovableResponse;
+
+    /// Ongoing pressure is optional: projectiles and fixed scenery need not supply it.
+    fn movable_pressure(&self) -> Option<MovablePressure> {
+        None
+    }
 }
 
 impl MovableInteraction for HeroState {
+    fn movable_pressure(&self) -> Option<MovablePressure> {
+        self.movable_pressure
+    }
+
     fn movable_response(&self, wall: &PushableWall, context: MovableContext) -> MovableResponse {
         let owner = wall
             .folding_screen()
@@ -143,6 +204,10 @@ impl MovableInteraction for HeroState {
 }
 
 impl MovableInteraction for Minion {
+    fn movable_pressure(&self) -> Option<MovablePressure> {
+        self.movable_pressure
+    }
+
     fn movable_response(&self, _: &PushableWall, context: MovableContext) -> MovableResponse {
         if context.minions_can_push {
             MovableResponse::Continuous { multiplier: 1.0 }
@@ -189,6 +254,35 @@ blocks_movable!(
 mod tests {
     use super::*;
     use crate::{HeroId, MatchState, MinionKind, Team, presentation::MinionView};
+
+    #[test]
+    fn contested_force_sums_allies_and_opponents_independent_of_order() {
+        let pressure = |team, direction, strength| MovablePressure {
+            wall_id: 9,
+            team: Some(team),
+            direction,
+            strength,
+            time: 1.0,
+        };
+        let a = pressure(Team::Tide, Vec3::Z, 1.5);
+        let b = pressure(Team::Tide, Vec3::Z, 1.5);
+        let enemy = pressure(Team::Gale, Vec3::NEG_Z, 1.0);
+        let ratio = contested_push_ratio([a, b, enemy], 9, Team::Tide, Vec3::Z, 1.0);
+        assert!((ratio - 2.0 / 3.0).abs() < 0.0001);
+        assert_eq!(
+            ratio,
+            contested_push_ratio([enemy, b, a], 9, Team::Tide, Vec3::Z, 1.0)
+        );
+        assert_eq!(
+            contested_push_ratio([a, enemy, enemy], 9, Team::Tide, Vec3::Z, 1.0),
+            0.0
+        );
+        assert_eq!(
+            contested_push_ratio([a, enemy], 9, Team::Tide, Vec3::Z, 1.1),
+            0.0,
+            "stale pressure must expire"
+        );
+    }
 
     #[test]
     fn physical_bodies_share_contact_queries_and_choose_their_own_response() {

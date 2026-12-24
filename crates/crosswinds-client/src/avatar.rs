@@ -281,68 +281,136 @@ pub(crate) fn animate_joints(
         };
         let cast = game.0.cast_view_for(state.instance, seconds_before_tick);
         let attack = state.attack_pose(seconds_before_tick);
+        let dashing =
+            state.definition.id == HeroId::Pip && game.0.is_express_dashing(state.instance);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
-        let turn = match joint.kind {
-            Motion::Leg => {
-                let brace = cast.map_or(attack * 0.10, |cast| cast.pose * 0.18);
-                Quat::from_rotation_z(brace * joint.side)
-                    * Quat::from_rotation_x(stride * (0.60 - brace))
-            }
-            Motion::Arm => {
-                if let Some(cast) = cast {
-                    let (pitch, yaw, roll) = match cast.ability {
-                        AbilityId::BrannShoulderCharge => {
-                            (0.75, 0.42 * joint.side, 0.25 * joint.side)
-                        }
-                        AbilityId::BrannGuardStance => (1.15, -0.45 * joint.side, 0.5 * joint.side),
-                        AbilityId::BrannAnchorSweep => (0.7 * joint.side, 1.15, 0.8 * joint.side),
-                        AbilityId::BrannShockwave => (1.7, 0.55 * joint.side, -0.55 * joint.side),
-                        AbilityId::SablePiercingShot => {
-                            (1.4 + 0.25 * joint.side, -0.3 * joint.side, 0.1)
-                        }
-                        AbilityId::SableSidestep => (0.65, 0.65 * joint.side, -0.5 * joint.side),
-                        AbilityId::SableSnaringLine => (1.2, 0.75 * joint.side, 0.4 * joint.side),
-                        AbilityId::SableVolley => (1.85, -0.4 * joint.side, 0.25 * joint.side),
-                        AbilityId::IoneArcingOrb => (1.1, 0.6 * joint.side, -0.4 * joint.side),
-                        AbilityId::IoneGroundSlow => (1.5, 0.25 * joint.side, 0.65 * joint.side),
-                        AbilityId::IoneShield => (1.15, -0.45 * joint.side, 0.5 * joint.side),
-                        AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
-                        AbilityId::PipFoldaway => (1.35, 0.45 * joint.side, -0.55 * joint.side),
-                        AbilityId::PipExpressRoute => (0.95, -0.55 * joint.side, 0.35 * joint.side),
-                        AbilityId::PipParcelPost => (1.45, 0.55 * joint.side, 0.25 * joint.side),
-                        AbilityId::PipGrandOpening => (1.8, -0.5 * joint.side, 0.3 * joint.side),
-                    };
-                    let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
-                    let emphasis = if matches!(
-                        cast.ability,
-                        AbilityId::BrannShockwave
-                            | AbilityId::SableVolley
-                            | AbilityId::IoneStormZone
-                    ) {
-                        1.28
-                    } else {
-                        1.12
-                    };
-                    // A recovery-only arc gives the release a follow-through while
-                    // remaining continuous at both the release and the resting pose.
-                    let follow_through = recovery_arc(cast.windup, cast.pose) * joint.side;
-                    Quat::from_rotation_y(yaw * pose * emphasis + follow_through * 0.34)
-                        * Quat::from_rotation_z(roll * pose * emphasis - follow_through * 0.26)
-                        * Quat::from_rotation_x(-pitch * pose * emphasis)
-                } else {
-                    Quat::from_rotation_y(attack * 0.22 * joint.side)
-                        * Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+        let attack_side = if state.attack_serial.is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let turn = if dashing {
+            match joint.kind {
+                Motion::Leg => {
+                    Quat::from_rotation_x(if joint.side > 0.0 { -0.85 } else { 0.55 })
+                        * Quat::from_rotation_z(joint.side * 0.12)
                 }
+                Motion::Arm => {
+                    Quat::from_rotation_x(-1.05) * Quat::from_rotation_z(joint.side * 0.48)
+                }
+                Motion::Mantle => Quat::from_rotation_x(0.65 + 0.10 * (phase * 14.0).sin()),
             }
-            Motion::Mantle => {
-                let exertion = cast.map_or(attack, |cast| cast.pose);
-                Quat::from_rotation_x(
-                    stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16,
-                )
+        } else if state.definition.id == HeroId::Pip && cast.is_none() && attack > 0.0 {
+            match joint.kind {
+                Motion::Leg => {
+                    Quat::from_rotation_z(joint.side * attack * 0.16)
+                        * Quat::from_rotation_x(
+                            stride * (1.0 - attack * 0.7)
+                                + attack_side * joint.side * attack * 0.20,
+                        )
+                }
+                Motion::Arm => {
+                    let lead = if joint.side == attack_side {
+                        1.0
+                    } else {
+                        -0.35
+                    };
+                    Quat::from_rotation_y(attack_side * attack * 0.45)
+                        * Quat::from_rotation_z(joint.side * attack * 0.30)
+                        * Quat::from_rotation_x(-attack * 1.30 * lead - stride * 0.20)
+                }
+                Motion::Mantle => Quat::from_rotation_x(attack * 0.26 + stride.abs() * 0.16),
+            }
+        } else {
+            match joint.kind {
+                Motion::Leg => {
+                    let brace = cast.map_or(attack * 0.10, |cast| cast.pose * 0.18);
+                    Quat::from_rotation_z(brace * joint.side)
+                        * Quat::from_rotation_x(stride * (0.60 - brace))
+                }
+                Motion::Arm => {
+                    if let Some(cast) = cast {
+                        let (pitch, yaw, roll) = match cast.ability {
+                            AbilityId::BrannShoulderCharge => {
+                                (0.75, 0.42 * joint.side, 0.25 * joint.side)
+                            }
+                            AbilityId::BrannGuardStance => {
+                                (1.15, -0.45 * joint.side, 0.5 * joint.side)
+                            }
+                            AbilityId::BrannAnchorSweep => {
+                                (0.7 * joint.side, 1.15, 0.8 * joint.side)
+                            }
+                            AbilityId::BrannShockwave => {
+                                (1.7, 0.55 * joint.side, -0.55 * joint.side)
+                            }
+                            AbilityId::SablePiercingShot => {
+                                (1.4 + 0.25 * joint.side, -0.3 * joint.side, 0.1)
+                            }
+                            AbilityId::SableSidestep => {
+                                (0.65, 0.65 * joint.side, -0.5 * joint.side)
+                            }
+                            AbilityId::SableSnaringLine => {
+                                (1.2, 0.75 * joint.side, 0.4 * joint.side)
+                            }
+                            AbilityId::SableVolley => (1.85, -0.4 * joint.side, 0.25 * joint.side),
+                            AbilityId::IoneArcingOrb => (1.1, 0.6 * joint.side, -0.4 * joint.side),
+                            AbilityId::IoneGroundSlow => {
+                                (1.5, 0.25 * joint.side, 0.65 * joint.side)
+                            }
+                            AbilityId::IoneShield => (1.15, -0.45 * joint.side, 0.5 * joint.side),
+                            AbilityId::IoneStormZone => (2.0, 0.7 * joint.side, -0.6 * joint.side),
+                            AbilityId::PipFoldaway => (1.35, 0.45 * joint.side, -0.55 * joint.side),
+                            AbilityId::PipExpressRoute => {
+                                (0.95, -0.55 * joint.side, 0.35 * joint.side)
+                            }
+                            AbilityId::PipParcelPost => {
+                                (1.45, 0.55 * joint.side, 0.25 * joint.side)
+                            }
+                            AbilityId::PipGrandOpening => {
+                                (1.8, -0.5 * joint.side, 0.3 * joint.side)
+                            }
+                        };
+                        let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
+                        let emphasis = if matches!(
+                            cast.ability,
+                            AbilityId::BrannShockwave
+                                | AbilityId::SableVolley
+                                | AbilityId::IoneStormZone
+                        ) {
+                            1.28
+                        } else {
+                            1.12
+                        };
+                        // A recovery-only arc gives the release a follow-through while
+                        // remaining continuous at both the release and the resting pose.
+                        let follow_through = recovery_arc(cast.windup, cast.pose) * joint.side;
+                        Quat::from_rotation_y(yaw * pose * emphasis + follow_through * 0.34)
+                            * Quat::from_rotation_z(roll * pose * emphasis - follow_through * 0.26)
+                            * Quat::from_rotation_x(-pitch * pose * emphasis)
+                    } else {
+                        Quat::from_rotation_y(attack * 0.22 * joint.side)
+                            * Quat::from_rotation_x(-stride * 0.38 - attack * 0.85 * joint.side)
+                    }
+                }
+                Motion::Mantle => {
+                    let exertion = cast.map_or(attack, |cast| cast.pose);
+                    Quat::from_rotation_x(
+                        stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16,
+                    )
+                }
             }
         };
         transform.rotation = joint.rest * turn;
     }
+}
+
+/// Pip shifts her weight and twists into each throw, alternating sides per attack.
+pub(crate) fn pip_basic_body_pose(pose: f32, serial: u32) -> Quat {
+    let pose = pose.clamp(0.0, 1.0);
+    let side = if serial.is_multiple_of(2) { 1.0 } else { -1.0 };
+    Quat::from_rotation_y(side * pose * 0.38)
+        * Quat::from_rotation_z(side * pose * 0.22)
+        * Quat::from_rotation_x(-pose * 0.20)
 }
 
 fn recovery_arc(windup: bool, pose: f32) -> f32 {
@@ -385,6 +453,17 @@ pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Qua
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pip_basic_pose_alternates_and_returns_to_rest() {
+        let left = pip_basic_body_pose(1.0, 1);
+        let right = pip_basic_body_pose(1.0, 2);
+        assert!(!left.abs_diff_eq(right, 0.01));
+        assert!(left.y * right.y < 0.0);
+        assert!(left.z * right.z < 0.0);
+        assert!(pip_basic_body_pose(0.0, 1).abs_diff_eq(Quat::IDENTITY, 0.00001));
+        assert!(pip_basic_body_pose(0.0, 2).abs_diff_eq(Quat::IDENTITY, 0.00001));
+    }
 
     #[test]
     fn follow_through_is_continuous_at_release_and_rest() {

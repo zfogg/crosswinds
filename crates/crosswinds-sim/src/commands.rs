@@ -67,8 +67,10 @@ impl MatchState {
     /// The tick and the input phase both leave events available for presentation or replication.
     /// A batch can move the hero once. A rematch starts a fresh round and ends the batch.
     pub fn step(&mut self, commands: impl IntoIterator<Item = MatchCommand>) {
+        self.events.clear();
         self.recent_actions.clear();
         self.remember_positions();
+        self.clear_movement_intents();
         let mut deferred = Vec::new();
         let mut moved = false;
         for command in commands {
@@ -96,8 +98,10 @@ impl MatchState {
         &mut self,
         commands: impl IntoIterator<Item = (HeroInstanceId, MatchCommand)>,
     ) -> Vec<(HeroInstanceId, MatchCommand, bool)> {
+        self.events.clear();
         self.recent_actions.clear();
         self.remember_positions();
+        self.clear_movement_intents();
         let mut moved = [false; CAMPAIGN_TEAM_SIZE * 2];
         let mut deferred = Vec::new();
         for (id, command) in commands {
@@ -155,6 +159,14 @@ impl MatchState {
                 (id, command, accepted)
             })
             .collect()
+    }
+
+    fn clear_movement_intents(&mut self) {
+        self.hero.movement_intent = Vec3::ZERO;
+        self.enemy.movement_intent = Vec3::ZERO;
+        for hero in &mut self.other_heroes {
+            hero.movement_intent = Vec3::ZERO;
+        }
     }
 
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
@@ -237,6 +249,9 @@ impl MatchState {
             } else {
                 heading * limit
             };
+            self.hero_instance_mut(id)
+                .expect("active seat")
+                .movement_intent = heading;
             self.walk_hero(id, step);
             return true;
         }
@@ -281,6 +296,7 @@ impl MatchState {
                 if !AttackWindup::begin(hero) {
                     return false;
                 }
+                hero.attack_serial = hero.attack_serial.wrapping_add(1);
                 let event = SimEvent::AttackStarted {
                     source: hero.combatant(),
                     position: hero.position,
@@ -292,5 +308,23 @@ impl MatchState {
             MatchCommand::RankUp { ability } => self.rank_up_for(id, ability),
             MatchCommand::Rematch => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod attack_sequence_tests {
+    use crate::{HeroId, MatchState};
+
+    #[test]
+    fn only_accepted_basic_attacks_advance_the_alternating_sequence() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+        assert!(game.attack());
+        assert_eq!(game.hero.attack_serial, 1);
+        assert!(!game.attack());
+        assert_eq!(game.hero.attack_serial, 1);
+        game.hero.pending_attack = None;
+        game.hero.attack_cooldown = 0.0;
+        assert!(game.attack());
+        assert_eq!(game.hero.attack_serial, 2);
     }
 }

@@ -120,12 +120,18 @@ pub(crate) fn cli() -> Command {
                     .help("Run scripted local player batches on the Arena map."),
             )
             .arg(
+                Arg::new("batch-hero")
+                    .long("batch-hero")
+                    .value_name("HERO")
+                    .value_parser(["brann", "sable", "ione", "pip"])
+                    .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                    .help("Choose the local hero for a debug scripted player batch."),
+            )
+            .arg(
                 Arg::new("director-script")
                     .long("director-script")
                     .value_name("COMMANDS")
                     .conflicts_with_all([
-                        "script",
-                        "script-file",
                         "script-builtin",
                         "script-list-builtins",
                         "headless",

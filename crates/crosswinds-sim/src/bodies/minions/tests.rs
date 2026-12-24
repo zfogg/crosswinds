@@ -3,6 +3,32 @@ use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
 use super::*;
 
 #[test]
+fn hero_projectile_marks_the_actual_minion_body() {
+    let map = test_arena();
+    let mut waves = Waves::default();
+    waves.tick(2.0, map, &mut [], &mut Vec::new(), &mut [], &[]);
+    waves.units.truncate(1);
+    let unit = &mut waves.units[0];
+    unit.team = Team::Gale;
+    unit.position = Vec3::new(0.0, MINION_RADIUS, 0.0);
+    unit.previous = unit.position;
+    unit.facing = Vec3::NEG_X;
+    let id = unit.id;
+    let mut game = MatchState::on_map(HeroId::Pip, map);
+    game.waves = waves;
+    let mut bolt = crate::physics::projectiles::Bolt::basic(&game.hero, Vec3::X);
+    bolt.position = Vec3::new(-1.0, MINION_RADIUS + crate::MINION_MODEL_LIFT, 0.0);
+    game.bolts.push(bolt);
+    game.advance_bolts(0.15);
+    assert!(game.events.iter().any(|event| matches!(event,
+        SimEvent::ImpactMark {
+            target: crate::ImpactMarkTarget::Body(Combatant::Minion { id: actual, .. }),
+            normal, ..
+        } if *actual == id && normal.dot(Vec3::NEG_X) > 0.7
+    )));
+}
+
+#[test]
 fn minions_push_movable_cover_only_when_the_mode_enables_it() {
     fn push_distance(enabled: bool) -> f32 {
         let map = test_arena();
@@ -43,6 +69,7 @@ fn minions_push_movable_cover_only_when_the_mode_enables_it() {
             &mut events,
         );
         let moved = game.pushable_walls[wall].bounds().center[0] - start;
+        assert_eq!(unit.movable_pressure().is_some(), enabled);
         if enabled {
             assert!(
                 events

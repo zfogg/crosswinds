@@ -168,6 +168,34 @@ impl TerrainQueries {
             .map(|hit| hit.fraction)
     }
 
+    /// Return the actual terrain contact for an effect that needs a surface.
+    pub fn sphere_surface(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        radius: f32,
+        include_shortcut: bool,
+    ) -> Option<(f32, Vec3, Vec3, u64)> {
+        let mask = COVER | DECK | if include_shortcut { SHORTCUT } else { 0 };
+        let (direction, distance) = Dir3::new_and_length(step).ok()?;
+        let hit = self.with_query(|query| {
+            query.cast_shape(
+                &Collider::sphere(radius),
+                start,
+                Quat::IDENTITY,
+                direction,
+                &ShapeCastConfig::from_max_distance(distance.next_up()),
+                &SpatialQueryFilter::from_mask(mask),
+            )
+        })?;
+        Some((
+            hit.distance / distance,
+            hit.point1,
+            hit.normal1,
+            hit.entity.to_bits(),
+        ))
+    }
+
     pub fn sweep_motion(
         &self,
         body: GroundedBody,
