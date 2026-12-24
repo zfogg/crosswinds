@@ -1,4 +1,7 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
+mod dash_shove;
+pub(crate) use dash_shove::DashShove;
+pub use dash_shove::ExpressShoveTransition;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
@@ -75,6 +78,7 @@ pub(crate) struct ExpressDash {
     elapsed: f32,
     duration: f32,
     retreating: bool,
+    forward: Vec3,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2666,8 +2670,14 @@ impl MatchState {
             return false;
         };
         let start = hero.position;
-        let Some(target) = self.plan_dash_through_owned_screen(owner, direction * 4.5) else {
+        let Some(planned) = self.plan_dash_through_owned_screen(owner, direction * 4.5) else {
             return false;
+        };
+        let desired = start + direction * 4.5;
+        let target = if self.inside_owned_screen(owner, desired) {
+            planned
+        } else {
+            desired
         };
         if start.distance_squared(target) < 0.0001 {
             return false;
@@ -2681,6 +2691,7 @@ impl MatchState {
             elapsed: 0.0,
             duration: 0.35,
             retreating: false,
+            forward: direction,
         });
         self.events
             .push(crate::SimEvent::ExpressDash(ExpressDashTransition::Started));
@@ -2769,6 +2780,9 @@ impl MatchState {
                 // Keep trying to leave if another body temporarily blocks the exit.
                 self.express_dashes.push(dash);
             } else if blocked || dash.elapsed >= dash.duration {
+                if !dash.retreating {
+                    self.queue_dash_shove(dash.owner, dash.forward);
+                }
                 self.leave_wind_ribbon(dash.owner, dash.start, end);
                 self.events.push(crate::SimEvent::ExpressDash(
                     if blocked || dash.retreating {

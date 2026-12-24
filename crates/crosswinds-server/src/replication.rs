@@ -812,7 +812,18 @@ mod tests {
                 0.2,
             )
             .unwrap();
+        round
+            .sim
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 3.9],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.2,
+            )
+            .unwrap();
         let mut blocked = false;
+        let mut shove_started = false;
         for _ in 0..30 {
             round.sim.step_campaign([]);
             for event in &round.sim.events {
@@ -827,12 +838,40 @@ mod tests {
                         crosswinds_sim::ExpressDashTransition::Blocked
                     )
                 );
+                shove_started |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::ExpressShove(
+                        crosswinds_sim::ExpressShoveTransition::Started
+                    )
+                );
             }
             if blocked {
                 break;
             }
         }
         assert!(blocked);
+        assert!(shove_started);
+        let mut shove_blocked = false;
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                shove_blocked |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::ExpressShove(
+                        crosswinds_sim::ExpressShoveTransition::Blocked
+                    )
+                );
+            }
+            if shove_blocked {
+                break;
+            }
+        }
+        assert!(shove_blocked);
         round.sim.hero.position = glam::Vec3::new(10.0, 1.0, 0.0);
         assert!(round.sim.start_express_dash(hero, glam::Vec3::X));
         round.sim.hero.health = 0.0;
@@ -847,6 +886,107 @@ mod tests {
         assert!(round.sim.events.iter().any(|event| matches!(
             event,
             crosswinds_sim::SimEvent::ExpressDash(crosswinds_sim::ExpressDashTransition::Cancelled)
+        )));
+    }
+
+    #[test]
+    fn shove_telemetry_covers_completion_and_target_cancellation() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let hero = round.sim.hero.instance;
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        round
+            .sim
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 3.0],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.2,
+            )
+            .unwrap();
+        assert!(round.sim.start_express_dash(hero, glam::Vec3::Z));
+        let mut completed = false;
+        for _ in 0..60 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                completed |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::ExpressShove(
+                        crosswinds_sim::ExpressShoveTransition::Completed
+                    )
+                );
+            }
+            if completed {
+                break;
+            }
+        }
+        assert!(completed);
+        round.sim.hero.position = glam::Vec3::new(10.0, 1.0, 0.0);
+        round.sim.enemy.position = glam::Vec3::new(10.0, 1.0, 6.0);
+        let enemy = round.sim.enemy.instance;
+        round
+            .sim
+            .deploy_folding_screen(enemy, glam::Vec3::new(10.0, 0.0, 3.0))
+            .unwrap();
+        round.sim.tick(0.4);
+        round.sim.enemy.position = glam::Vec3::new(20.0, 1.0, 6.0);
+        assert!(round.sim.start_express_dash(hero, glam::Vec3::Z));
+        let mut queued = false;
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                queued |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::ExpressShove(
+                        crosswinds_sim::ExpressShoveTransition::Started
+                    )
+                );
+            }
+            if queued {
+                break;
+            }
+        }
+        assert!(queued);
+        assert_eq!(
+            round.sim.recall_folding_screen(enemy),
+            crosswinds_sim::ScreenRecall::Folded
+        );
+        round.sim.step_campaign([]);
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        assert!(round.sim.events.iter().any(|event| matches!(
+            event,
+            crosswinds_sim::SimEvent::ExpressShove(
+                crosswinds_sim::ExpressShoveTransition::Cancelled
+            )
         )));
     }
 }
