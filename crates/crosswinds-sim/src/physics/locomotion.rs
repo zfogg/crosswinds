@@ -1409,6 +1409,40 @@ mod tests {
     }
 
     #[test]
+    fn screen_owner_pushes_faster_without_changing_other_cover() {
+        fn pushed_distance(owner_pushes: bool, ordinary_cover: bool) -> f32 {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            let owner = game.hero.instance;
+            let id = game
+                .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+                .unwrap();
+            game.advance_folding_screens(0.4);
+            let index = game
+                .pushable_walls
+                .iter()
+                .position(|wall| wall.id == id)
+                .unwrap();
+            if ordinary_cover {
+                game.pushable_walls[index].screen = None;
+            } else if !owner_pushes {
+                game.pushable_walls[index].screen.as_mut().unwrap().owner = game.enemy.instance.0;
+            }
+            game.hero.position = Vec3::new(0.0, 1.0, 5.5);
+            game.hero.facing = Vec3::Z;
+            let start = game.pushable_walls[index].bounds.center[2];
+            game.walk_hero(owner, Vec3::Z * 0.4);
+            game.pushable_walls[index].bounds.center[2] - start
+        }
+
+        let owner = pushed_distance(true, false);
+        let other = pushed_distance(false, false);
+        assert!(other > 0.0, "the other hero should move the screen");
+        assert!(owner > other * 1.4, "owner {owner}, other {other}");
+        assert!((pushed_distance(true, true) - other).abs() < 0.0001);
+    }
+
+    #[test]
     fn opposing_push_prevents_recall_until_the_contest_ends() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
@@ -2967,7 +3001,18 @@ impl MatchState {
                 self.pushable_walls
                     .iter()
                     .enumerate()
-                    .filter_map(|(index, wall)| WalkCollider::wall(PushTarget::Wall(index), wall)),
+                    .filter_map(|(index, wall)| {
+                        let mut collider = WalkCollider::wall(PushTarget::Wall(index), wall)?;
+                        if wall
+                            .screen
+                            .as_ref()
+                            .is_some_and(|screen| screen.owner == id.0)
+                            && let Some((_, _, transfer)) = &mut collider.pushable
+                        {
+                            *transfer *= 1.5;
+                        }
+                        Some(collider)
+                    }),
             );
         let motion = self.map.walk_with_push(
             mover,
