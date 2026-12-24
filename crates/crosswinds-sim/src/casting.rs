@@ -13,6 +13,7 @@ pub(crate) struct QueuedCast {
     pub index: usize,
     pub rank: AbilityRank,
     recall_screen: Option<u32>,
+    delivery_gust: bool,
 }
 
 #[cfg(test)]
@@ -591,6 +592,11 @@ impl MatchState {
         let recall_screen = (ability == AbilityId::PipFoldaway)
             .then(|| self.aimed_folding_screen(id, aim))
             .flatten();
+        let delivery_gust = ability == AbilityId::PipGrandOpening
+            && self
+                .delivery_zones()
+                .iter()
+                .any(|zone| zone.owner == id && zone.gust_available());
         let Some(&rank) = state
             .rank
             .checked_sub(1)
@@ -599,14 +605,14 @@ impl MatchState {
             self.events.push(SimEvent::AbilityLocked(ability));
             return false;
         };
-        if state.cooldown > 0.0 && recall_screen.is_none() {
+        if state.cooldown > 0.0 && recall_screen.is_none() && !delivery_gust {
             self.events.push(SimEvent::AbilityRejected {
                 ability,
                 reason: AbilityRejection::Cooldown,
             });
             return false;
         }
-        if hero.mana < definition.mana && recall_screen.is_none() {
+        if hero.mana < definition.mana && recall_screen.is_none() && !delivery_gust {
             self.events.push(SimEvent::NotEnoughMana);
             self.events.push(SimEvent::AbilityRejected {
                 ability,
@@ -614,7 +620,7 @@ impl MatchState {
             });
             return false;
         }
-        let ground = if ability.uses_ground_target() && recall_screen.is_none() {
+        let ground = if ability.uses_ground_target() && recall_screen.is_none() && !delivery_gust {
             let Some((point, true)) = self.placement_contact(hero.position, ability, aim) else {
                 self.events.push(SimEvent::InvalidPlacement(ability));
                 return false;
@@ -629,7 +635,7 @@ impl MatchState {
             None
         };
         let direction = hero.aim_direction;
-        let windup = if recall_screen.is_some() {
+        let windup = if recall_screen.is_some() || delivery_gust {
             0.2
         } else {
             definition.windup
@@ -647,6 +653,7 @@ impl MatchState {
                 index,
                 rank,
                 recall_screen,
+                delivery_gust,
             }),
         };
         self.hero_instance_mut(id)
@@ -698,6 +705,30 @@ impl MatchState {
             return;
         }
         if let Some(cast) = action.queued.take() {
+            if cast.delivery_gust {
+                let success = self.release_delivery_gust(id, action.direction);
+                if success {
+                    self.events.push(SimEvent::AbilityReleased(ability));
+                    self.events.push(SimEvent::AbilityCost {
+                        ability,
+                        mana: 0.0,
+                        windup_s: self.time - action.started_at,
+                    });
+                } else {
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                }
+                self.events.push(SimEvent::CastEnded {
+                    caster: id,
+                    ability,
+                    released: success,
+                });
+                if self.time < action.ready_at {
+                    self.hero_instance_mut(id)
+                        .expect("active caster")
+                        .ability_action = Some(action);
+                }
+                return;
+            }
             if let Some(screen) = cast.recall_screen {
                 let aim = action.point.unwrap_or(position + action.direction * 12.0);
                 let success = self.aimed_folding_screen(id, aim) == Some(screen)

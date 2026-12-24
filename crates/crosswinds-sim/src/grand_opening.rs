@@ -3,7 +3,10 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::{CombatBody, HeroInstanceId, MatchState, SimEvent, Team};
+use crate::{
+    AbilityId, CombatBody, HeroInstanceId, MatchState, SimEvent, StatusEffect, Team,
+    TerrainImpulseSource,
+};
 
 const RADIUS: f32 = 7.0;
 const DURATION: f32 = 8.0;
@@ -169,6 +172,69 @@ impl MatchState {
         true
     }
 
+    /// Release once from a living banner. The movement solver still checks every
+    /// object against terrain, rails, and bodies as the impulse unfolds.
+    pub(crate) fn release_delivery_gust(&mut self, owner: HeroInstanceId, direction: Vec3) -> bool {
+        let Some(direction) = direction.with_y(0.0).try_normalize() else {
+            return false;
+        };
+        let Some(source) = self
+            .hero_instance(owner)
+            .filter(|hero| hero.is_alive())
+            .map(CombatBody::combatant)
+        else {
+            return false;
+        };
+        let Some(zone) = self
+            .delivery_zones
+            .iter_mut()
+            .find(|zone| zone.owner == owner)
+        else {
+            return false;
+        };
+        if !zone.take_gust() {
+            return false;
+        }
+        let zone = zone.clone();
+        for hero in [&mut self.hero, &mut self.enemy]
+            .into_iter()
+            .chain(&mut self.other_heroes)
+            .filter(|hero| {
+                hero.team != zone.team && hero.is_alive() && zone.contains(hero.position)
+            })
+        {
+            hero.receive_ability_hit(source, 45.0, AbilityId::PipGrandOpening, &mut self.events);
+            hero.statuses.push(StatusEffect::Slowed {
+                multiplier: 0.75,
+                remaining: 1.0,
+            });
+            self.events
+                .push(SimEvent::AbilityControl(AbilityId::PipGrandOpening));
+        }
+        for minion in self.waves.units.iter_mut().filter(|unit| {
+            unit.team != zone.team && unit.is_alive() && zone.contains(unit.position)
+        }) {
+            minion.receive_ability_hit(source, 45.0, AbilityId::PipGrandOpening, &mut self.events);
+            minion.slow_remaining = minion.slow_remaining.max(1.0);
+        }
+        let walls: Vec<_> = self
+            .pushable_walls
+            .iter()
+            .filter(|wall| zone.contains(Vec3::from_array(wall.bounds().center)))
+            .map(|wall| wall.id())
+            .collect();
+        for wall in walls {
+            self.queue_terrain_impulse(
+                wall,
+                direction,
+                zone.team,
+                TerrainImpulseSource::GrandOpening,
+                0.9,
+            );
+        }
+        true
+    }
+
     pub(crate) fn advance_delivery_zones(&mut self, dt: f32) {
         if !dt.is_finite() || dt <= 0.0 {
             return;
@@ -192,7 +258,7 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AbilityId, HeroId, MatchCommand};
+    use crate::{AbilityId, HeroId, MatchCommand, Player};
 
     #[test]
     fn cast_plants_after_windup_at_latest_aim_and_refreshes_screen() {
@@ -223,6 +289,75 @@ mod tests {
         assert!((game.delivery_zones()[0].center.x - 2.0).abs() < 0.01);
         assert_eq!(game.hero.ability_states[0].cooldown, 0.0);
         assert_eq!(game.hero.mana, mana - 50.0);
+    }
+
+    #[test]
+    fn gust_damages_and_slows_enemies_shoves_scenery_and_can_only_fire_once() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        let owner = game.hero.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        let wall = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [3.0, 1.0, 3.0],
+                    size: [1.0, 2.0, 1.0],
+                },
+                0.3,
+            )
+            .unwrap();
+        let start = game.pushable_walls()[wall].bounds().center[2];
+        let enemy_health = game.enemy.health;
+        let own_health = game.hero.health;
+        assert!(game.release_delivery_gust(owner, Vec3::Z));
+        assert!(game.enemy.health < enemy_health);
+        assert!(game.enemy.is_slowed());
+        assert_eq!(game.hero.health, own_health);
+        assert!(!game.release_delivery_gust(owner, Vec3::Z));
+        game.advance_terrain_impulses(0.32);
+        assert!(game.pushable_walls()[wall].bounds().center[2] > start);
+    }
+
+    #[test]
+    fn gust_recast_uses_windup_and_does_not_charge_mana_or_restart_cooldown() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        let owner = game.hero.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        game.hero.definition.abilities[3].id = AbilityId::PipGrandOpening;
+        game.hero.ability_states[3].rank = 1;
+        game.hero.ability_states[3].cooldown = 40.0;
+        game.hero.mana = 0.0;
+        let wall = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [3.0, 1.0, 3.0],
+                    size: [1.0, 2.0, 1.0],
+                },
+                0.3,
+            )
+            .unwrap();
+        let start = game.pushable_walls()[wall].bounds().center[0];
+        assert!(game.apply_command(MatchCommand::Aim {
+            direction: Vec3::Z.to_array()
+        }));
+        assert!(game.cast(AbilityId::PipGrandOpening));
+        let health = game.enemy.health;
+        game.advance_cast_for(owner, 0.1);
+        assert_eq!(game.enemy.health, health);
+        assert!(game.apply_command(MatchCommand::Aim {
+            direction: Vec3::X.to_array()
+        }));
+        game.time = 0.21;
+        game.advance_cast_for(owner, 0.11);
+        assert!(game.enemy.health < health);
+        assert_eq!(game.hero.mana, 0.0);
+        assert_eq!(game.hero.ability_states[3].cooldown, 40.0);
+        assert!(!game.delivery_zones()[0].gust_available());
+        game.advance_terrain_impulses(0.32);
+        assert!(game.pushable_walls()[wall].bounds().center[0] > start);
     }
 
     #[test]

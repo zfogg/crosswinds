@@ -677,6 +677,37 @@ mod tests {
         round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 6.0);
         let seen = Visibility::default().snapshot(&round, PlayerId(5), 2, None);
         assert_eq!(seen.delivery_zones.len(), 1);
+        for _ in 0..60 {
+            round.sim.step_campaign([]);
+        }
+        let health = round.sim.enemy.health;
+        let recast = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Aim {
+                    direction: [0.0, 0.0, 1.0],
+                },
+            ),
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipGrandOpening,
+                },
+            ),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(recast)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        for _ in 0..15 {
+            round.sim.step_campaign([]);
+        }
+        assert!(round.sim.enemy.health < health);
+        let after = Visibility::default().snapshot(&round, PlayerId(5), 3, None);
+        assert!(!after.delivery_zones[0].gust_available);
     }
 
     #[test]
