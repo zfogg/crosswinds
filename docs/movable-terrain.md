@@ -10,6 +10,8 @@ The optional `surface` field selects the movement sound: `Stone` (the default), 
 
 The movement rules are shared by offline and server matches. Clients render the server's latest positions, smoothing the visible motion. The `terrain.pushes` counter and `game.terrain_push` span distinguish free-moving pieces from one-way gates without recording player identities.
 
+When a match creates cover at runtime, snapshots include its stable ID and shape as well as its position. Clients validate the complete update before replacing their local geometry; an invalid update leaves the previous cover intact. The `terrain.dynamic_cover` span records presentation changes, and `terrain.snapshot_rejected` identifies invalid updates.
+
 ## Ideas to explore
 
 **Pip, the Waymaker**, is a planned courier hero who can deploy a folding screen and use movable scenery to help her team. Her approved kit, screen animations, and contested-push rules are described in [issue #28](https://github.com/zfogg/crosswinds/issues/28). Pip is not playable yet.

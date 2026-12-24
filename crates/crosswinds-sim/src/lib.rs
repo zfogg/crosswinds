@@ -48,10 +48,10 @@ pub use objectives::{ObjectiveEvent, ObjectiveKind};
 use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
-    Combatant, Damage, Death, Deck, HeroSilhouette, HitShape, HorizontalCollider,
-    HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox, MINION_MODEL_LIFT,
-    PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, PushableWall, hit_shape_rotation,
-    visit_hit_shapes,
+    Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
+    HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
+    MINION_MODEL_LIFT, PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, PushableWall,
+    hit_shape_rotation, visit_hit_shapes,
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
@@ -207,6 +207,7 @@ pub struct MatchState {
     waves: Waves,
     towers: Vec<Tower>,
     pushable_walls: Vec<PushableWall>,
+    next_pushable_id: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -261,6 +262,7 @@ impl MatchState {
             bot: bot::Bot::default(),
             waves: Waves::default(),
             pushable_walls: Vec::new(),
+            next_pushable_id: 0,
             towers: map
                 .towers
                 .iter()

@@ -17,7 +17,8 @@ pub use hit_geometry::{
 };
 pub use horizontal_boundary::{HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine};
 pub use locomotion::{
-    BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
+    BodyPushable, BodyUnpushable, CollisionFootprint, DynamicPushableFrame, HorizontalCollider,
+    PushableWall,
 };
 pub use projectiles::{BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact};
 

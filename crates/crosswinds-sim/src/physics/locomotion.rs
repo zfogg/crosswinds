@@ -4,6 +4,7 @@ use parry3d::{
     query::{ShapeCastOptions, cast_shapes},
     shape::{Ball, Cuboid, Shape},
 };
+use serde::{Deserialize, Serialize};
 
 use super::collision::{GroundedBody, SweepHit};
 
@@ -52,6 +53,7 @@ pub struct CollisionFootprint {
 /// A wall with the same box geometry as map cover and a resistance to shoving.
 #[derive(Debug)]
 pub struct PushableWall {
+    id: u32,
     bounds: TerrainBox,
     transfer: f32,
     rail: Option<PushRail>,
@@ -59,6 +61,18 @@ pub struct PushableWall {
     surface: crate::PushSurface,
     kind: crate::PushableKind,
     gate_phase: GatePhase,
+}
+
+/// The immutable identity and shape of a wall created during a match.
+/// Positions and gate states are carried alongside this metadata in snapshots.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DynamicPushableFrame {
+    pub id: u32,
+    pub bounds: TerrainBox,
+    pub transfer: f32,
+    pub surface: crate::PushSurface,
+    pub kind: crate::PushableKind,
+    pub rail: Option<([f32; 3], [f32; 3], f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +98,9 @@ struct PushRail {
 }
 
 impl PushableWall {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
     pub fn bounds(&self) -> &TerrainBox {
         &self.bounds
     }
@@ -722,6 +739,71 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_wall_snapshots_create_replace_and_remove_geometry_atomically() {
+        let mut authority = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let index = authority
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .expect("open arena placement");
+        let id = authority.pushable_walls()[index].id();
+        let frames: Vec<_> = authority.dynamic_pushables().collect();
+        let positions: Vec<_> = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds.center)
+            .collect();
+        let flags = vec![false; positions.len()];
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert!(replica.set_replica_pushable_snapshot(&frames, &positions, &flags, &flags));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+        assert_eq!(replica.pushable_walls()[index].bounds.size, [2.0, 2.0, 1.0]);
+
+        let mut invalid = frames.clone();
+        invalid[0].bounds.size[0] = f32::NAN;
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        invalid[0] = frames[0].clone();
+        invalid[0].bounds.center[0] = 1.0e30;
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        invalid[0] = frames[0].clone();
+        invalid[0].rail = Some(([0.0; 3], [2.0, 0.0, 0.0], 5.0));
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        assert!(!replica.set_replica_pushable_snapshot(
+            &frames,
+            &positions[..index],
+            &flags,
+            &flags
+        ));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+        let mut duplicate = frames.clone();
+        duplicate.push(frames[0].clone());
+        assert!(!replica.set_replica_dynamic_pushables(&duplicate));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+
+        assert!(replica.set_replica_pushable_snapshot(
+            &[],
+            &positions[..index],
+            &flags[..index],
+            &flags[..index]
+        ));
+        assert_eq!(replica.pushable_walls().len(), index);
+        let replacement = replica
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        assert_ne!(replica.pushable_walls()[replacement].id(), id);
+    }
+
+    #[test]
     fn arena_scenery_can_be_pushed_by_either_team() {
         for index in 1..4 {
             for enemy in [false, true] {
@@ -1310,6 +1392,7 @@ impl MatchState {
             return None;
         }
         let mut wall = PushableWall {
+            id: self.next_pushable_id,
             bounds,
             transfer,
             rail: None,
@@ -1332,6 +1415,7 @@ impl MatchState {
             return None;
         }
         let index = self.pushable_walls.len();
+        self.next_pushable_id = self.next_pushable_id.checked_add(1)?;
         self.pushable_walls.push(wall);
         Some(index)
     }
@@ -1360,6 +1444,116 @@ impl MatchState {
 
     pub fn pushable_walls(&self) -> &[PushableWall] {
         &self.pushable_walls
+    }
+
+    /// Describes walls created after the authored map was loaded.
+    pub fn dynamic_pushables(&self) -> impl Iterator<Item = DynamicPushableFrame> + '_ {
+        self.pushable_walls
+            .iter()
+            .skip(self.map.pushables.len())
+            .map(|wall| DynamicPushableFrame {
+                id: wall.id,
+                bounds: wall.bounds.clone(),
+                transfer: wall.transfer,
+                surface: wall.surface,
+                kind: wall.kind,
+                rail: wall.opening_rail(),
+            })
+    }
+
+    /// Reconciles authoritative dynamic geometry before applying its positions.
+    /// Rejects the entire update if any shape or identity is invalid.
+    pub fn set_replica_dynamic_pushables(&mut self, frames: &[DynamicPushableFrame]) -> bool {
+        let base = self.map.pushables.len();
+        if self.pushable_walls.len() < base || frames.len() > 1024 {
+            return false;
+        }
+        let mut ids = std::collections::HashSet::new();
+        if frames.iter().any(|frame| {
+            frame.id == u32::MAX
+                || !ids.insert(frame.id)
+                || self.pushable_walls[..base]
+                    .iter()
+                    .any(|wall| wall.id == frame.id)
+                || frame
+                    .bounds
+                    .center
+                    .iter()
+                    .any(|value| !value.is_finite() || value.abs() > 4096.0)
+                || frame
+                    .bounds
+                    .size
+                    .iter()
+                    .any(|value| !value.is_finite() || *value <= 0.0 || *value > 1024.0)
+                || !frame.transfer.is_finite()
+                || !(0.0..=1.0).contains(&frame.transfer)
+                || frame.transfer == 0.0
+                || frame.rail.is_some_and(|(origin, direction, distance)| {
+                    origin
+                        .iter()
+                        .any(|value| !value.is_finite() || value.abs() > 4096.0)
+                        || direction.iter().any(|value| !value.is_finite())
+                        || !distance.is_finite()
+                        || distance <= 0.0
+                        || distance > 4096.0
+                        || (Vec3::from_array(direction).length_squared() - 1.0).abs() > 0.001
+                        || direction[1].abs() > 0.001
+                })
+        }) {
+            return false;
+        }
+        let mut dynamic = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let previous = self.pushable_walls[base..]
+                .iter()
+                .find(|wall| wall.id == frame.id);
+            dynamic.push(PushableWall {
+                id: frame.id,
+                bounds: frame.bounds.clone(),
+                transfer: frame.transfer,
+                rail: frame.rail.map(|(origin, direction, distance)| PushRail {
+                    origin: origin.into(),
+                    direction: direction.into(),
+                    distance,
+                }),
+                last_push: previous.and_then(|wall| wall.last_push),
+                surface: frame.surface,
+                kind: frame.kind,
+                gate_phase: previous.map_or(GatePhase::Sliding, |wall| wall.gate_phase),
+            });
+        }
+        self.pushable_walls.truncate(base);
+        self.pushable_walls.extend(dynamic);
+        if let Some(maximum) = frames.iter().map(|frame| frame.id).max() {
+            self.next_pushable_id = self.next_pushable_id.max(maximum + 1);
+        }
+        true
+    }
+
+    /// Apply a complete authoritative wall snapshot without partially changing the world.
+    pub fn set_replica_pushable_snapshot(
+        &mut self,
+        frames: &[DynamicPushableFrame],
+        positions: &[[f32; 3]],
+        latches: &[bool],
+        cooldowns: &[bool],
+    ) -> bool {
+        let expected = self.map.pushables.len().saturating_add(frames.len());
+        if positions.len() != expected
+            || latches.len() != expected
+            || cooldowns.len() != expected
+            || positions
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite() || value.abs() > 4096.0)
+            || latches.iter().zip(cooldowns).any(|(&a, &b)| a && b)
+            || !self.set_replica_dynamic_pushables(frames)
+        {
+            return false;
+        }
+        // All conditions checked above, before the geometry was changed.
+        self.set_replica_pushable_walls(positions)
+            && self.set_replica_gate_states(latches, cooldowns)
     }
 
     /// Applies the authoritative positions from a server snapshot.

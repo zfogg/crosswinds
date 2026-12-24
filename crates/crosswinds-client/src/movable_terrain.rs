@@ -21,6 +21,11 @@ struct SlideDust {
 #[derive(Component)]
 struct WallModel {
     index: usize,
+    id: u32,
+    dynamic: bool,
+    kind: PushableKind,
+    surface: PushSurface,
+    rail: Option<([f32; 3], [f32; 3], f32)>,
     size: [f32; 3],
     actual: Vec3,
     glow: f32,
@@ -149,6 +154,25 @@ fn record_cooldown(state: &'static str) {
     operation.finish(state, None);
 }
 
+fn record_dynamic_cover(state: &'static str) {
+    static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        CHANGES
+            .get_or_init(|| meter.u64_counter("terrain.dynamic_cover_changes").build())
+            .add(1, &[KeyValue::new("state", state)]);
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.dynamic_cover",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("state", state);
+    let _guard = operation.context().attach();
+    info!(name: "terrain.dynamic_cover", state, "terrain.dynamic_cover");
+    operation.finish(state, None);
+}
+
 fn spawn(
     mut commands: Commands,
     game: Res<Game>,
@@ -194,6 +218,7 @@ fn spawn(
             .as_slice()
             .into(),
     });
+    let dynamic_ids: Vec<_> = game.0.dynamic_pushables().map(|frame| frame.id).collect();
     for (index, wall) in game.0.pushable_walls().iter().enumerate() {
         let bounds = wall.bounds();
         let size = Vec3::from_array(bounds.size);
@@ -259,6 +284,11 @@ fn spawn(
                 PlaybackSettings::LOOP.with_volume(Volume::SILENT),
                 WallModel {
                     index,
+                    id: wall.id(),
+                    dynamic: dynamic_ids.contains(&wall.id()),
+                    kind: wall.kind(),
+                    surface: wall.surface(),
+                    rail: wall.opening_rail(),
                     size: bounds.size,
                     actual: bounds.center.into(),
                     glow: 0.0,
@@ -526,12 +556,26 @@ fn reconcile(
     let walls = game.0.pushable_walls();
     if models.iter().count() == walls.len()
         && models.iter().all(|(_, model)| {
-            walls
-                .get(model.index)
-                .is_some_and(|wall| wall.bounds().size == model.size)
+            walls.get(model.index).is_some_and(|wall| {
+                wall.id() == model.id
+                    && wall.kind() == model.kind
+                    && wall.surface() == model.surface
+                    && wall.opening_rail() == model.rail
+                    && wall.bounds().size == model.size
+            })
         })
     {
         return;
+    }
+    for frame in game.0.dynamic_pushables() {
+        if !models.iter().any(|(_, model)| model.id == frame.id) {
+            record_dynamic_cover("created");
+        }
+    }
+    for (_, model) in &models {
+        if model.dynamic && !walls.iter().any(|wall| wall.id() == model.id) {
+            record_dynamic_cover("removed");
+        }
     }
     for (entity, model) in &models {
         if model.cooling {
@@ -552,6 +596,9 @@ fn despawn(
     for (entity, model) in &models {
         if model.is_some_and(|model| model.cooling) {
             record_cooldown("cancelled");
+        }
+        if model.is_some_and(|model| model.dynamic) {
+            record_dynamic_cover("cancelled");
         }
         commands.entity(entity).despawn();
     }
@@ -822,5 +869,95 @@ mod tests {
                 .unwrap()
                 .lit
         );
+    }
+
+    #[test]
+    fn dynamic_cover_models_follow_authoritative_creation_and_removal() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+            crate::logging::init();
+            telemetry
+        });
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<AudioSource>>()
+            .insert_resource(Game(MatchState::arena_practice_with_seed(HeroId::Sable, 0)))
+            .add_systems(Update, (reconcile, present, animate_dust).chain());
+        app.update();
+        let world = app.world_mut();
+        let index = world
+            .resource_mut::<Game>()
+            .0
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let id = world.resource::<Game>().0.pushable_walls()[index].id();
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        assert!(
+            query
+                .iter(world)
+                .any(|model| model.id == id && model.dynamic)
+        );
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_dynamic_pushables(&[])
+        );
+        let replacement = world
+            .resource_mut::<Game>()
+            .0
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let replacement_id = world.resource::<Game>().0.pushable_walls()[replacement].id();
+        assert_ne!(id, replacement_id);
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        assert!(!query.iter(world).any(|model| model.id == id));
+        assert!(
+            query
+                .iter(world)
+                .any(|model| model.id == replacement_id && model.dynamic)
+        );
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_dynamic_pushables(&[])
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<&WallModel>();
+        assert!(!query.iter(world).any(|model| model.id == replacement_id));
+        world
+            .resource_mut::<Game>()
+            .0
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        app.update();
+        app.add_systems(Update, despawn);
+        app.update();
     }
 }

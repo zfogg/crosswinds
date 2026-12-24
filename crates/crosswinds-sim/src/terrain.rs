@@ -21,7 +21,7 @@ use parry3d::{
     math::Vector,
     shape::{Ball, Capsule, Cuboid, Shape},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const HERO_CAPSULE_RADIUS: f32 = 0.65;
 pub const HERO_CAPSULE_SEGMENT: f32 = 1.4;
@@ -37,14 +37,14 @@ pub enum BridgeContact {
     Landing(usize),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TerrainBox {
     pub center: [f32; 3],
     pub size: [f32; 3],
 }
 
 /// Ground beneath movable terrain determines its friction sound.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum PushSurface {
     #[default]
     Stone,
@@ -53,7 +53,7 @@ pub enum PushSurface {
 }
 
 /// Visual identity of a movable piece; its collision remains its authored bounds.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum PushableKind {
     #[default]
     Stone,

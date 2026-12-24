@@ -22,6 +22,27 @@ const DISPLAY_DELAY: f64 = 7.0;
 const INPUT_LEAD: u64 = 5;
 const INPUT_HISTORY: usize = 96;
 
+fn record_rejected_wall_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| meter.u64_counter("terrain.snapshot_rejections").build())
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "terrain.snapshot_rejected", reason = "invalid_snapshot", "terrain.snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -35,6 +56,7 @@ pub(crate) struct Playback {
     last_event: Option<(u64, u16)>,
     predicted_cast: Option<(u32, AbilitySlot, u64)>,
     presented_tick: f64,
+    wall_snapshot_tick: Option<u64>,
 }
 
 impl Playback {
@@ -58,6 +80,7 @@ impl Playback {
             pending_events: VecDeque::new(),
             predicted_cast: None,
             presented_tick: 0.0,
+            wall_snapshot_tick: None,
         }
     }
 
@@ -248,8 +271,17 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
-        game.set_replica_pushable_walls(&newest.pushable_walls);
-        game.set_replica_gate_states(&newest.pushable_latched, &newest.pushable_cooldowns);
+        if self.wall_snapshot_tick != Some(newest.tick) {
+            self.wall_snapshot_tick = Some(newest.tick);
+            if !game.set_replica_pushable_snapshot(
+                &newest.dynamic_pushables,
+                &newest.pushable_walls,
+                &newest.pushable_latched,
+                &newest.pushable_cooldowns,
+            ) {
+                record_rejected_wall_snapshot();
+            }
+        }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
             game.set_replica_objectives(&newest.objectives);
         }
@@ -849,6 +881,64 @@ pub(in crate::net) mod tests {
     }
 
     #[test]
+    fn dynamic_cover_appears_and_disappears_from_authoritative_snapshots() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+            crate::logging::init();
+            telemetry
+        });
+        let mut authority = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut baseline = world(120);
+        baseline.pushable_walls = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        baseline.pushable_latched = vec![false; baseline.pushable_walls.len()];
+        baseline.pushable_cooldowns = vec![false; baseline.pushable_walls.len()];
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let index = authority
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update.dynamic_pushables = authority.dynamic_pushables().collect();
+        update.pushable_walls = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        update.pushable_latched = vec![false; update.pushable_walls.len()];
+        update.pushable_cooldowns = vec![false; update.pushable_walls.len()];
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(
+            replica.pushable_walls()[index].id(),
+            authority.pushable_walls()[index].id()
+        );
+        update.tick = 122;
+        update.dynamic_pushables[0].bounds.size[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(
+            replica.pushable_walls()[index].id(),
+            authority.pushable_walls()[index].id()
+        );
+        playback.present(&mut replica, 0.1);
+        baseline.tick = 123;
+        assert!(playback.push(baseline, 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(replica.pushable_walls().len(), index);
+    }
+
+    #[test]
     fn replicated_release_uses_the_casters_ability_slot() {
         let snapshot = world(120);
         let hero = &snapshot.heroes[0];
@@ -1096,6 +1186,7 @@ pub(in crate::net) mod tests {
             minions: Vec::new(),
             towers: Vec::new(),
             pushable_walls: Vec::new(),
+            dynamic_pushables: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {

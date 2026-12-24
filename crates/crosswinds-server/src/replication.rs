@@ -44,6 +44,7 @@ impl Visibility {
                 .iter()
                 .map(|wall| wall.bounds().center)
                 .collect(),
+            dynamic_pushables: sim.dynamic_pushables().collect(),
             pushable_latched: sim
                 .pushable_walls()
                 .iter()
@@ -332,10 +333,32 @@ mod tests {
             assert!(lobby.connect(player));
             assert!(lobby.pick(player, HeroPick::Sable));
         }
-        let round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
         let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         assert!(snapshot.arena.unwrap().push_event);
         assert_eq!(snapshot.pushable_walls.len(), 7);
+        assert!(snapshot.dynamic_pushables.is_empty());
+        let index = round
+            .sim
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .expect("open event arena placement");
+        let id = round.sim.pushable_walls()[index].id();
+        for player in [PlayerId(0), PlayerId(5)] {
+            let snapshot = Visibility::default().snapshot(&round, player, 2, None);
+            assert_eq!(snapshot.pushable_walls.len(), 8);
+            assert_eq!(snapshot.dynamic_pushables.len(), 1);
+            assert_eq!(snapshot.dynamic_pushables[0].id, id);
+            assert_eq!(
+                snapshot.dynamic_pushables[0].bounds.center,
+                snapshot.pushable_walls[index]
+            );
+        }
     }
 
     #[test]

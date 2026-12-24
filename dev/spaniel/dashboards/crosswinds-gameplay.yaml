@@ -203,3 +203,33 @@ panels:
       w: 6
       h: 1
     position: 7
+  - title: Dynamic cover changes
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.dynamic_cover'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 6
+      h: 1
+    position: 8
+  - title: Rejected terrain snapshots
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."reason"') AS reason, count(*) AS rejections
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.snapshot_rejected'
+      GROUP BY 1
+      ORDER BY rejections DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 5
+      w: 6
+      h: 1
+    position: 9

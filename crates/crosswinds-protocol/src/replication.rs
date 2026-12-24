@@ -17,6 +17,7 @@ pub struct Snapshot {
     pub minions: Vec<MinionFrame>,
     pub towers: Vec<TowerFrame>,
     pub pushable_walls: Vec<[f32; 3]>,
+    pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],
