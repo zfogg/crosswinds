@@ -26,7 +26,9 @@ struct WallModel {
     glow: f32,
     lit: bool,
     latched: bool,
+    cooling: bool,
     latch_sound: Handle<AudioSource>,
+    body: Handle<StandardMaterial>,
     accent: Handle<StandardMaterial>,
 }
 
@@ -100,6 +102,45 @@ fn record_latch(latched: bool) {
     operation.finish(state, None);
 }
 
+fn gate_colors(latched: bool, cooling: bool, lit: bool) -> (Color, LinearRgba) {
+    let intensity = if lit { 1.5 } else { 0.45 };
+    if cooling {
+        (
+            Color::srgb(0.95, 0.12, 0.10),
+            LinearRgba::rgb(intensity, intensity * 0.04, intensity * 0.025),
+        )
+    } else if latched {
+        (
+            Color::srgb(0.25, 0.95, 0.68),
+            LinearRgba::rgb(intensity * 0.08, intensity, intensity * 0.44),
+        )
+    } else {
+        (
+            Color::srgb(0.95, 0.67, 0.24),
+            LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055),
+        )
+    }
+}
+
+fn record_cooldown(state: &'static str) {
+    static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        CHANGES
+            .get_or_init(|| meter.u64_counter("terrain.gate_cooldowns").build())
+            .add(1, &[KeyValue::new("state", state)]);
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.gate_cooldown",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("state", state);
+    let _guard = operation.context().attach();
+    info!(name: "terrain.gate_cooldown", state, "terrain.gate_cooldown");
+    operation.finish(state, None);
+}
+
 fn spawn(
     mut commands: Commands,
     game: Res<Game>,
@@ -116,12 +157,12 @@ fn spawn(
         unlit: true,
         ..default()
     });
-    let stone = materials.add(StandardMaterial {
+    let stone = StandardMaterial {
         base_color: Color::srgb(0.66, 0.80, 0.94),
         base_color_texture: textures.as_ref().map(|textures| textures.stone.clone()),
         perceptual_roughness: 0.8,
         ..default()
-    });
+    };
     let latch_sound = sounds.add(AudioSource {
         bytes: include_bytes!("../../../assets/audio/gate-latch.ogg")
             .as_slice()
@@ -130,18 +171,17 @@ fn spawn(
     for (index, wall) in game.0.pushable_walls().iter().enumerate() {
         let bounds = wall.bounds();
         let size = Vec3::from_array(bounds.size);
+        let (color, emissive) = gate_colors(wall.is_latched(), wall.is_cooling_down(), false);
+        let mut body_material = stone.clone();
+        if wall.is_cooling_down() {
+            body_material.base_color = Color::srgb(0.95, 0.16, 0.12);
+            body_material.emissive = LinearRgba::rgb(0.12, 0.01, 0.005);
+        }
+        let body = materials.add(body_material);
         let trim = materials.add(StandardMaterial {
-            base_color: if wall.is_latched() {
-                Color::srgb(0.25, 0.95, 0.68)
-            } else {
-                Color::srgb(0.95, 0.67, 0.24)
-            },
+            base_color: color,
             base_color_texture: textures.as_ref().map(|textures| textures.brass.clone()),
-            emissive: if wall.is_latched() {
-                LinearRgba::rgb(0.036, 0.45, 0.198)
-            } else {
-                LinearRgba::rgb(0.45, 0.18, 0.025)
-            },
+            emissive,
             metallic: 0.45,
             ..default()
         });
@@ -184,7 +224,9 @@ fn spawn(
                     glow: 0.0,
                     lit: false,
                     latched: wall.is_latched(),
+                    cooling: wall.is_cooling_down(),
                     latch_sound: latch_sound.clone(),
+                    body: body.clone(),
                     accent: trim.clone(),
                 },
                 crate::cel_shading::CelShadeRoot,
@@ -194,7 +236,7 @@ fn spawn(
             .with_children(|parent| {
                 parent.spawn((
                     Mesh3d(cube.clone()),
-                    MeshMaterial3d(stone.clone()),
+                    MeshMaterial3d(body.clone()),
                     Transform::from_scale(size),
                 ));
                 for y in [-0.35, 0.35] {
@@ -272,7 +314,12 @@ fn present(
             }
             let lit = model.glow > 0.0;
             let latched = wall.is_latched();
+            let cooling = wall.is_cooling_down();
             let latch_changed = latched != model.latched;
+            let cooldown_changed = cooling != model.cooling;
+            if cooldown_changed {
+                record_cooldown(if cooling { "started" } else { "finished" });
+            }
             if latch_changed {
                 record_latch(latched);
             }
@@ -294,24 +341,29 @@ fn present(
                     ));
                 }
             }
-            if lit != model.lit || latch_changed {
+            if lit != model.lit || latch_changed || cooldown_changed {
                 if lit != model.lit {
                     record_slide(wall.surface(), lit);
                 }
                 model.lit = lit;
                 model.latched = latched;
+                model.cooling = cooling;
+                if cooldown_changed && let Some(mut material) = materials.get_mut(&model.body) {
+                    material.base_color = if cooling {
+                        Color::srgb(0.95, 0.16, 0.12)
+                    } else {
+                        Color::srgb(0.66, 0.80, 0.94)
+                    };
+                    material.emissive = if cooling {
+                        LinearRgba::rgb(0.12, 0.01, 0.005)
+                    } else {
+                        LinearRgba::rgb(0.0, 0.0, 0.0)
+                    };
+                }
                 if let Some(mut material) = materials.get_mut(&model.accent) {
-                    material.base_color = if latched {
-                        Color::srgb(0.25, 0.95, 0.68)
-                    } else {
-                        Color::srgb(0.95, 0.67, 0.24)
-                    };
-                    let intensity = if lit { 1.5 } else { 0.45 };
-                    material.emissive = if latched {
-                        LinearRgba::rgb(intensity * 0.08, intensity, intensity * 0.44)
-                    } else {
-                        LinearRgba::rgb(intensity, intensity * 0.4, intensity * 0.055)
-                    };
+                    let (color, emissive) = gate_colors(latched, cooling, lit);
+                    material.base_color = color;
+                    material.emissive = emissive;
                 }
             }
             if let Some(mut sink) = sink {
@@ -381,7 +433,10 @@ fn reconcile(
     {
         return;
     }
-    for (entity, _) in &models {
+    for (entity, model) in &models {
+        if model.cooling {
+            record_cooldown("cancelled");
+        }
         commands.entity(entity).despawn();
     }
     for entity in &tracks {
@@ -390,8 +445,14 @@ fn reconcile(
     spawn(commands, game, meshes, materials, sounds, textures);
 }
 
-fn despawn(mut commands: Commands, models: Query<Entity, Or<(With<WallModel>, With<TrackModel>)>>) {
-    for entity in &models {
+fn despawn(
+    mut commands: Commands,
+    models: Query<(Entity, Option<&WallModel>), Or<(With<WallModel>, With<TrackModel>)>>,
+) {
+    for (entity, model) in &models {
+        if model.is_some_and(|model| model.cooling) {
+            record_cooldown("cancelled");
+        }
         commands.entity(entity).despawn();
     }
 }
@@ -441,7 +502,7 @@ mod tests {
             app.world_mut()
                 .resource_mut::<Game>()
                 .0
-                .set_replica_gate_latches(&[true])
+                .set_replica_gate_states(&[true], &[false])
         );
         app.update();
         let world = app.world_mut();
@@ -466,6 +527,65 @@ mod tests {
             players.iter(world).count(),
             2,
             "a repeated snapshot must not replay the click"
+        );
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_gate_states(&[false], &[true])
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut walls = world.query::<&WallModel>();
+        let wall = walls.single(world).unwrap();
+        assert!(wall.cooling);
+        let accent = wall.accent.clone();
+        let body = wall.body.clone();
+        assert_eq!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&body)
+                .unwrap()
+                .base_color,
+            Color::srgb(0.95, 0.16, 0.12)
+        );
+        assert_eq!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&accent)
+                .unwrap()
+                .base_color,
+            Color::srgb(0.95, 0.12, 0.10)
+        );
+        let mut players = world.query::<&AudioPlayer>();
+        assert_eq!(
+            players.iter(world).count(),
+            2,
+            "cooldown must not replay the latch click"
+        );
+        assert!(
+            world
+                .resource_mut::<Game>()
+                .0
+                .set_replica_gate_states(&[false], &[false])
+        );
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&body)
+                .unwrap()
+                .base_color,
+            Color::srgb(0.66, 0.80, 0.94)
+        );
+        assert_eq!(
+            world
+                .resource::<Assets<StandardMaterial>>()
+                .get(&accent)
+                .unwrap()
+                .base_color,
+            Color::srgb(0.95, 0.67, 0.24)
         );
     }
 
@@ -492,7 +612,7 @@ mod tests {
                 app.world_mut()
                     .resource_mut::<Game>()
                     .0
-                    .set_replica_gate_latches(&[true])
+                    .set_replica_gate_states(&[true], &[false])
             );
             app.update();
             let world = app.world_mut();
@@ -509,7 +629,7 @@ mod tests {
     fn initially_latched_wall_is_green_without_playing_a_click() {
         let mut game = MatchState::new(HeroId::Sable);
         game.hero.position = Vec3::new(-158.0, -1.0, 19.0);
-        assert!(game.set_replica_gate_latches(&[true]));
+        assert!(game.set_replica_gate_states(&[true], &[false]));
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()

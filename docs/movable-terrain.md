@@ -1,6 +1,6 @@
 # Movable terrain
 
-Gale Reach has a heavy one-way gate on the jungle approach to Low Docks. Walk into it from the jungle side to push it toward the lane. A partially opened gate slowly springs shut when released. Push it all the way open to latch it for 90 seconds: it changes color and clicks for nearby players, then returns quickly. The returning gate nudges bodies out of its way when possible and waits if they cannot move safely. It blocks movement and projectiles, and cannot be pushed back from the lane side. Fixed walls and the surrounding terrain prevent a short bypass, while the main lane remains open.
+Gale Reach has a heavy one-way gate on the jungle approach to Low Docks. Walk into it from the jungle side to push it toward the lane. A partially opened gate slowly springs shut when released and can be pushed again immediately. Push it all the way open to latch it for 90 seconds: it changes color and clicks for nearby players, then returns quickly. Once fully closed after a full opening, it turns red and cannot be opened for three minutes. The returning gate nudges bodies out of its way when possible and waits if they cannot move safely. It blocks movement and projectiles, and cannot be pushed back from the lane side. Fixed walls and the surrounding terrain prevent a short bypass, while the main lane remains open.
 
 The Bellring has a movable stone block. Players can push it in any horizontal direction to change the cover in a fight. Fixed cover, towers, and cores remain solid.
 

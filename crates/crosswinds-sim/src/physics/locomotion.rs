@@ -65,9 +65,11 @@ enum GatePhase {
     Sliding,
     Latched { remaining: f32 },
     Closing,
+    Cooldown { remaining: f64 },
 }
 
 const GATE_LATCH_SECONDS: f32 = 90.0;
+const GATE_COOLDOWN_SECONDS: f64 = 180.0;
 const GATE_SPRING_SPEED: f32 = 0.25;
 const GATE_RETURN_SPEED: f32 = 3.0;
 const GATE_PUSH_GRACE: f32 = 0.25;
@@ -95,6 +97,11 @@ impl PushableWall {
 
     pub fn is_latched(&self) -> bool {
         matches!(self.gate_phase, GatePhase::Latched { .. })
+    }
+
+    /// True only during the lockout following a fully opened gate's return.
+    pub fn is_cooling_down(&self) -> bool {
+        matches!(self.gate_phase, GatePhase::Cooldown { .. })
     }
 
     pub fn surface(&self) -> crate::PushSurface {
@@ -832,6 +839,19 @@ mod tests {
             game.hero.position.x > player + 0.1,
             "closing gate should gently move the nearby player"
         );
+        game.hero.position = Vec3::new(-150.0, -1.0, 19.0);
+        game.advance_gates(20.0);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.pushable_walls()[0].bounds.center[0] < -160.1,
+            "partial return must remain immediately pushable"
+        );
     }
 
     #[test]
@@ -864,7 +884,93 @@ mod tests {
         assert!(game.pushable_walls()[0].bounds.center[0] > opened + 2.5);
         game.advance_gates(3.0);
         assert!((game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01);
-        assert_eq!(game.pushable_walls()[0].gate_phase, GatePhase::Sliding);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            (game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01,
+            "cooldown must block pushing"
+        );
+        game.advance_gates(179.9);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.advance_gates(0.11);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.pushable_walls()[0].bounds.center[0] < -160.1,
+            "gate should reopen after cooldown"
+        );
+    }
+
+    #[test]
+    fn cooldown_starts_only_after_a_blocked_return_finishes() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].bounds.center[0] = -164.0;
+        game.pushable_walls[0].gate_phase = GatePhase::Closing;
+        game.hero.position = Vec3::new(-162.8, -1.0, 19.0);
+        game.enemy.position = Vec3::new(-161.5, -1.0, 19.0);
+        game.advance_gates(2.0);
+        assert!(game.pushable_walls()[0].bounds.center[0] < -160.1);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-150.0, -1.0, 19.0);
+        game.enemy.position = Vec3::new(-150.0, -1.0, 21.0);
+        game.advance_gates(3.0);
+        assert!((game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+    }
+
+    #[test]
+    fn returning_gate_finishes_when_a_player_touches_its_closed_endpoint() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].bounds.center[0] = -160.00122;
+        game.pushable_walls[0].gate_phase = GatePhase::Closing;
+        game.hero.position = Vec3::new(-159.0694, -1.0, 18.999615);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.advance_gates(MATCH_TICK_SECONDS);
+            if game.pushable_walls()[0].is_cooling_down() {
+                break;
+            }
+        }
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
+        assert!(
+            !game.pushable_walls()[0]
+                .collision_footprint()
+                .unwrap()
+                .overlaps(game.hero.collision_footprint().unwrap())
+        );
+    }
+
+    #[test]
+    fn cooldown_lasts_exactly_three_minutes_of_fixed_ticks() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].gate_phase = GatePhase::Cooldown {
+            remaining: GATE_COOLDOWN_SECONDS,
+        };
+        for _ in 0..(crate::MATCH_TICK_HZ * 180 - 1) {
+            game.advance_gates(MATCH_TICK_SECONDS);
+        }
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.advance_gates(MATCH_TICK_SECONDS);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+    }
+
+    #[test]
+    fn invalid_replica_gate_flags_leave_the_current_state_unchanged() {
+        let mut game = MatchState::new(HeroId::Sable);
+        assert!(game.set_replica_gate_states(&[false], &[true]));
+        assert!(!game.set_replica_gate_states(&[true], &[true]));
+        assert!(!game.set_replica_gate_states(&[false], &[]));
+        assert!(game.pushable_walls()[0].is_cooling_down());
     }
 
     #[test]
@@ -1222,15 +1328,27 @@ impl MatchState {
         true
     }
 
-    /// Apply authoritative gate latches from the same snapshot as wall positions.
-    pub fn set_replica_gate_latches(&mut self, latches: &[bool]) -> bool {
-        if latches.len() != self.pushable_walls.len() {
+    /// Apply authoritative latch and cooldown states from the same snapshot as positions.
+    pub fn set_replica_gate_states(&mut self, latches: &[bool], cooldowns: &[bool]) -> bool {
+        if latches.len() != self.pushable_walls.len()
+            || cooldowns.len() != latches.len()
+            || latches
+                .iter()
+                .zip(cooldowns)
+                .any(|(&latched, &cooldown)| latched && cooldown)
+        {
             return false;
         }
-        for (wall, &latched) in self.pushable_walls.iter_mut().zip(latches) {
-            wall.gate_phase = if latched && wall.rail.is_some() {
+        for ((wall, &latched), &cooldown) in
+            self.pushable_walls.iter_mut().zip(latches).zip(cooldowns)
+        {
+            wall.gate_phase = if wall.rail.is_some() && latched {
                 GatePhase::Latched {
                     remaining: GATE_LATCH_SECONDS,
+                }
+            } else if wall.rail.is_some() && cooldown {
+                GatePhase::Cooldown {
+                    remaining: GATE_COOLDOWN_SECONDS,
                 }
             } else {
                 GatePhase::Sliding
@@ -1304,6 +1422,16 @@ impl MatchState {
                 .clamp(0.0, rail.distance);
             let mut motion_dt = dt;
             let phase = match wall.gate_phase {
+                GatePhase::Cooldown { remaining } if remaining > f64::from(dt) => {
+                    self.pushable_walls[index].gate_phase = GatePhase::Cooldown {
+                        remaining: remaining - f64::from(dt),
+                    };
+                    continue;
+                }
+                GatePhase::Cooldown { .. } => {
+                    self.pushable_walls[index].gate_phase = GatePhase::Sliding;
+                    continue;
+                }
                 GatePhase::Latched { remaining } if remaining > dt => {
                     self.pushable_walls[index].gate_phase = GatePhase::Latched {
                         remaining: remaining - dt,
@@ -1327,10 +1455,25 @@ impl MatchState {
                 _ => continue,
             };
             if travelled <= 0.0001 {
-                self.pushable_walls[index].gate_phase = GatePhase::Sliding;
+                self.pushable_walls[index].gate_phase = if phase == GatePhase::Closing {
+                    GatePhase::Cooldown {
+                        remaining: GATE_COOLDOWN_SECONDS,
+                    }
+                } else {
+                    GatePhase::Sliding
+                };
                 continue;
             }
-            let step = -rail.direction * (speed * motion_dt).min(travelled);
+            // Probe slightly past the endpoint when extremely close. The movement
+            // solver has a small contact tolerance; a shorter probe can otherwise
+            // leave the door permanently stuck a millimeter from its closed pose.
+            // Clamp the resulting position to the rail origin below.
+            let probe_distance = if travelled < 0.02 {
+                (speed * motion_dt).min(0.02)
+            } else {
+                (speed * motion_dt).min(travelled)
+            };
+            let step = -rail.direction * probe_distance;
             let footprint = self.pushable_walls[index]
                 .collision_footprint()
                 .expect("wall footprint");
@@ -1380,7 +1523,13 @@ impl MatchState {
             self.pushable_walls[index].bounds.center = end.to_array();
             if (end - rail.origin).dot(rail.direction) <= 0.0001 {
                 self.pushable_walls[index].bounds.center = rail.origin.to_array();
-                self.pushable_walls[index].gate_phase = GatePhase::Sliding;
+                self.pushable_walls[index].gate_phase = if phase == GatePhase::Closing {
+                    GatePhase::Cooldown {
+                        remaining: GATE_COOLDOWN_SECONDS,
+                    }
+                } else {
+                    GatePhase::Sliding
+                };
             }
         }
     }

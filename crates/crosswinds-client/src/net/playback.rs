@@ -249,7 +249,7 @@ impl Playback {
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
         game.set_replica_pushable_walls(&newest.pushable_walls);
-        game.set_replica_gate_latches(&newest.pushable_latched);
+        game.set_replica_gate_states(&newest.pushable_latched, &newest.pushable_cooldowns);
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
             game.set_replica_objectives(&newest.objectives);
         }
@@ -826,16 +826,26 @@ pub(in crate::net) mod tests {
         let mut baseline = world(120);
         baseline.pushable_walls = vec![start];
         baseline.pushable_latched = vec![false];
+        baseline.pushable_cooldowns = vec![false];
         let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
         let mut update = world(121);
         let mut moved = start;
         moved[0] -= 1.0;
         update.pushable_walls = vec![moved];
         update.pushable_latched = vec![true];
+        update.pushable_cooldowns = vec![false];
         assert!(playback.push(update, 0.0));
         playback.present(&mut game, 0.0);
         assert_eq!(game.pushable_walls()[0].bounds().center, moved);
         assert!(game.pushable_walls()[0].is_latched());
+        let mut cooling = world(122);
+        cooling.pushable_walls = vec![start];
+        cooling.pushable_latched = vec![false];
+        cooling.pushable_cooldowns = vec![true];
+        assert!(playback.push(cooling, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert!(!game.pushable_walls()[0].is_latched());
     }
 
     #[test]
@@ -1087,6 +1097,7 @@ pub(in crate::net) mod tests {
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             pushable_latched: Vec::new(),
+            pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
                 team,
                 health: crosswinds_sim::CORE_MAX_HEALTH,

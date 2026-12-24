@@ -49,6 +49,11 @@ impl Visibility {
                 .iter()
                 .map(|wall| wall.is_latched())
                 .collect(),
+            pushable_cooldowns: sim
+                .pushable_walls()
+                .iter()
+                .map(|wall| wall.is_cooling_down())
+                .collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
                 cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
                 push_event: sim.terrain().is_push_event(),
@@ -289,6 +294,7 @@ mod tests {
         let baseline = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         assert_eq!(baseline.pushable_walls.len(), 1);
         assert_eq!(baseline.pushable_latched, [false]);
+        assert_eq!(baseline.pushable_cooldowns, [false]);
         round.sim.hero.position = glam::Vec3::new(-158.5, -1.0, 19.0);
         round.sim.hero.facing = -glam::Vec3::X;
         for _ in 0..2400 {
@@ -309,6 +315,9 @@ mod tests {
         round.sim.tick(90.1);
         let released = Visibility::default().snapshot(&round, PlayerId(1), 3, None);
         assert_eq!(released.pushable_latched, [false]);
+        round.sim.tick(4.0);
+        let cooling = Visibility::default().snapshot(&round, PlayerId(1), 4, None);
+        assert_eq!(cooling.pushable_cooldowns, [true]);
     }
 
     #[test]

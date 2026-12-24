@@ -273,6 +273,7 @@ fn event_map_reaches_all_ten_udp_clients() {
         assert!(frame.arena.unwrap().push_event);
         assert_eq!(frame.pushable_walls.len(), 4);
         assert_eq!(frame.pushable_latched, vec![false; 4]);
+        assert_eq!(frame.pushable_cooldowns, vec![false; 4]);
     }
     let initial = peers[0].snapshot().unwrap().pushable_walls[1][0];
     peers[0].send(ClientRoomMessage::RunScript {
@@ -293,9 +294,10 @@ fn event_map_reaches_all_ten_udp_clients() {
 fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
     let server = Server::start("campaign", &[]);
     let mut peers = enter_match(&server, RoomMode::Campaign);
+    eprintln!("all ten clients entered the Campaign match");
     peers[0].send(ClientRoomMessage::RunScript {
         match_id: MatchId(1),
-        scripts: vec![(0, "speed: 8x|navigate: x=-161 y=-58|navigate: x=-136.5 y=-3.2|navigate: x=-154.5 y=17.6|navigate: x=-158.2 y=19|navigate: x=-171 y=19 async|sleep: 13.5|navigate: x=-164 y=19 async|sleep: 105".into())],
+        scripts: vec![(0, "speed: 8x|navigate: x=-161 y=-58|navigate: x=-136.5 y=-3.2|navigate: x=-154.5 y=17.6|navigate: x=-158.2 y=19|navigate: x=-171 y=19 async|sleep: 13.5|navigate: x=-164 y=19 async|sleep: 300".into())],
         viewport: [1280, 720],
     });
     until(Duration::from_secs(60), || {
@@ -306,6 +308,7 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
         })
     });
     let open = peers[0].snapshot().unwrap().pushable_walls[0][0];
+    eprintln!("all ten clients observed the open latch");
     assert!(open < -167.9);
     until(Duration::from_secs(30), || {
         peers.iter_mut().for_each(Peer::cycle);
@@ -315,6 +318,47 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
             })
         })
     });
+    eprintln!("all ten clients observed the return starting");
+    let cooldown_wait_started = Instant::now();
+    let mut diagnosed = false;
+    until(Duration::from_secs(30), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        if !diagnosed && cooldown_wait_started.elapsed() > Duration::from_secs(5) {
+            diagnosed = true;
+            if let Some(frame) = peers[0].snapshot() {
+                let nearby: Vec<_> = frame
+                    .heroes
+                    .iter()
+                    .filter(|hero| {
+                        (hero.position[0] + 160.0).abs() < 15.0
+                            && (hero.position[2] - 19.0).abs() < 10.0
+                    })
+                    .map(|hero| (hero.player, hero.position))
+                    .collect();
+                eprintln!(
+                    "gate diagnostic: time={}, rate={}, position={:?}, latched={:?}, cooling={:?}, nearby={nearby:?}",
+                    frame.time,
+                    frame.simulation_rate,
+                    frame.pushable_walls,
+                    frame.pushable_latched,
+                    frame.pushable_cooldowns
+                );
+            }
+        }
+        peers.iter().all(|peer| {
+            peer.snapshot()
+                .is_some_and(|frame| frame.pushable_cooldowns == [true])
+        })
+    });
+    eprintln!("all ten clients observed the cooldown starting");
+    until(Duration::from_secs(60), || {
+        peers.iter_mut().for_each(Peer::cycle);
+        peers.iter().all(|peer| {
+            peer.snapshot()
+                .is_some_and(|frame| frame.pushable_cooldowns == [false])
+        })
+    });
+    eprintln!("all ten clients observed the cooldown ending");
 }
 
 #[test]
