@@ -673,6 +673,14 @@ fn present(
             transform.translation = transform
                 .translation
                 .lerp(target, (time.delta_secs() * 16.0).min(1.0));
+            if wall.kind() == PushableKind::FoldingScreen {
+                let size = Vec3::from_array(wall.bounds().size);
+                let original = Vec3::from_array(model.size);
+                let desired_scale = size / original;
+                transform.scale = transform
+                    .scale
+                    .lerp(desired_scale, (time.delta_secs() * 8.0).min(1.0));
+            }
         }
     }
 }
@@ -753,7 +761,8 @@ fn reconcile(
                     && wall.kind() == model.kind
                     && wall.surface() == model.surface
                     && wall.opening_rail() == model.rail
-                    && wall.bounds().size == model.size
+                    && (wall.kind() == PushableKind::FoldingScreen
+                        || wall.bounds().size == model.size)
             })
         })
     {

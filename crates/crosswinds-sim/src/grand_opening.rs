@@ -11,6 +11,7 @@ use crate::{
 const RADIUS: f32 = 7.0;
 const DURATION: f32 = 8.0;
 const HEALTH: f32 = 220.0;
+const GUST_SPEED: f32 = 10.0;
 pub const DELIVERY_BANNER_RADIUS: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +20,8 @@ pub enum DeliveryZoneTransition {
     Replaced,
     Expired,
     Destroyed,
+    GustStarted,
+    GustFinished,
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +33,22 @@ pub struct DeliveryZone {
     pub health: f32,
     pub remaining: f32,
     gust_available: bool,
+    gust: Option<DeliveryGust>,
+}
+
+#[derive(Clone, Debug)]
+struct DeliveryGust {
+    direction: Vec3,
+    progress: f32,
+    heroes_hit: Vec<HeroInstanceId>,
+    minions_hit: Vec<u32>,
+    walls_hit: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DeliveryGustFrame {
+    pub direction: [f32; 3],
+    pub progress: f32,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -40,6 +59,7 @@ pub struct DeliveryZoneFrame {
     pub health: f32,
     pub remaining: f32,
     pub gust_available: bool,
+    pub gust: Option<DeliveryGustFrame>,
 }
 
 impl From<&DeliveryZone> for DeliveryZoneFrame {
@@ -51,6 +71,10 @@ impl From<&DeliveryZone> for DeliveryZoneFrame {
             health: zone.health,
             remaining: zone.remaining,
             gust_available: zone.gust_available,
+            gust: zone.gust.as_ref().map(|gust| DeliveryGustFrame {
+                direction: gust.direction.to_array(),
+                progress: gust.progress,
+            }),
         }
     }
 }
@@ -68,7 +92,15 @@ impl DeliveryZone {
             health: HEALTH,
             remaining: DURATION,
             gust_available: true,
+            gust: None,
         }
+    }
+
+    /// The current wavefront, measured from the zone center along its direction.
+    pub fn gust_front(&self) -> Option<(Vec3, f32)> {
+        self.gust
+            .as_ref()
+            .map(|gust| (gust.direction, gust.progress))
     }
 
     pub fn contains(&self, point: Vec3) -> bool {
@@ -134,6 +166,14 @@ impl MatchState {
                 || frame.health == 0.0
                 || !(0.0..=DURATION).contains(&frame.remaining)
                 || frame.remaining == 0.0
+                || frame.gust.as_ref().is_some_and(|gust| {
+                    let direction = Vec3::from_array(gust.direction);
+                    frame.gust_available
+                        || !direction.is_finite()
+                        || direction.y.abs() > 0.001
+                        || (direction.length_squared() - 1.0).abs() > 0.01
+                        || !(-RADIUS..=RADIUS).contains(&gust.progress)
+                })
             {
                 return false;
             }
@@ -145,6 +185,13 @@ impl MatchState {
                 health: frame.health,
                 remaining: frame.remaining,
                 gust_available: frame.gust_available,
+                gust: frame.gust.as_ref().map(|gust| DeliveryGust {
+                    direction: Vec3::from_array(gust.direction),
+                    progress: gust.progress,
+                    heroes_hit: Vec::new(),
+                    minions_hit: Vec::new(),
+                    walls_hit: Vec::new(),
+                }),
             });
         }
         self.delivery_zones = zones;
@@ -182,13 +229,12 @@ impl MatchState {
         let Some(direction) = direction.with_y(0.0).try_normalize() else {
             return false;
         };
-        let Some(source) = self
+        if !self
             .hero_instance(owner)
-            .filter(|hero| hero.is_alive())
-            .map(CombatBody::combatant)
-        else {
+            .is_some_and(|hero| hero.is_alive())
+        {
             return false;
-        };
+        }
         let Some(zone) = self
             .delivery_zones
             .iter_mut()
@@ -199,45 +245,15 @@ impl MatchState {
         if !zone.take_gust() {
             return false;
         }
-        let zone = zone.clone();
-        for hero in [&mut self.hero, &mut self.enemy]
-            .into_iter()
-            .chain(&mut self.other_heroes)
-            .filter(|hero| {
-                hero.team != zone.team && hero.is_alive() && zone.contains(hero.position)
-            })
-        {
-            hero.receive_ability_hit(source, 45.0, AbilityId::PipGrandOpening, &mut self.events);
-            hero.statuses.push(StatusEffect::Slowed {
-                multiplier: 0.75,
-                remaining: 1.0,
-            });
-            self.events
-                .push(SimEvent::AbilityControl(AbilityId::PipGrandOpening));
-        }
-        for minion in self.waves.units.iter_mut().filter(|unit| {
-            unit.team != zone.team && unit.is_alive() && zone.contains(unit.position)
-        }) {
-            minion.receive_ability_hit(source, 45.0, AbilityId::PipGrandOpening, &mut self.events);
-            minion.slow_remaining = minion.slow_remaining.max(1.0);
-        }
-        let walls: Vec<_> = self
-            .pushable_walls
-            .iter()
-            .filter(|wall| zone.contains(Vec3::from_array(wall.bounds().center)))
-            .map(|wall| wall.id())
-            .collect();
-        for wall in walls {
-            self.request_movable_response(
-                wall,
-                -direction,
-                Some(zone.team),
-                crate::MovableResponse::Impulse {
-                    source: TerrainImpulseSource::GrandOpening,
-                    distance: 0.9,
-                },
-            );
-        }
+        zone.gust = Some(DeliveryGust {
+            direction,
+            progress: -zone.radius,
+            heroes_hit: Vec::new(),
+            minions_hit: Vec::new(),
+            walls_hit: Vec::new(),
+        });
+        self.events
+            .push(SimEvent::DeliveryZone(DeliveryZoneTransition::GustStarted));
         true
     }
 
@@ -245,6 +261,94 @@ impl MatchState {
         if !dt.is_finite() || dt <= 0.0 {
             return;
         }
+        // Work on the zones separately so the wave can invoke the shared movement solver.
+        let mut zones = std::mem::take(&mut self.delivery_zones);
+        for zone in &mut zones {
+            if zone.health <= 0.0 || zone.remaining <= 0.0 {
+                continue;
+            }
+            let Some(mut gust) = zone.gust.take() else {
+                continue;
+            };
+            let previous = gust.progress;
+            gust.progress = (gust.progress + GUST_SPEED * dt.min(zone.remaining)).min(zone.radius);
+            let direction = gust.direction;
+            let progress = gust.progress;
+            let crosses = |point: Vec3| {
+                let along = (point - zone.center).dot(direction);
+                zone.contains(point) && along >= previous && along <= progress
+            };
+            if let Some(source) = self.hero_instance(zone.owner).map(CombatBody::combatant) {
+                for hero in [&mut self.hero, &mut self.enemy]
+                    .into_iter()
+                    .chain(&mut self.other_heroes)
+                {
+                    if hero.team != zone.team
+                        && hero.is_alive()
+                        && !gust.heroes_hit.contains(&hero.instance)
+                        && crosses(hero.position)
+                    {
+                        gust.heroes_hit.push(hero.instance);
+                        hero.receive_ability_hit(
+                            source,
+                            45.0,
+                            AbilityId::PipGrandOpening,
+                            &mut self.events,
+                        );
+                        hero.statuses.push(StatusEffect::Slowed {
+                            multiplier: 0.75,
+                            remaining: 1.0,
+                        });
+                        self.events
+                            .push(SimEvent::AbilityControl(AbilityId::PipGrandOpening));
+                    }
+                }
+                for minion in &mut self.waves.units {
+                    if minion.team != zone.team
+                        && minion.is_alive()
+                        && !gust.minions_hit.contains(&minion.id())
+                        && crosses(minion.position)
+                    {
+                        gust.minions_hit.push(minion.id());
+                        minion.receive_ability_hit(
+                            source,
+                            45.0,
+                            AbilityId::PipGrandOpening,
+                            &mut self.events,
+                        );
+                        minion.slow_remaining = minion.slow_remaining.max(1.0);
+                    }
+                }
+            }
+            let walls: Vec<_> = self
+                .pushable_walls
+                .iter()
+                .filter(|wall| {
+                    !gust.walls_hit.contains(&wall.id())
+                        && crosses(Vec3::from_array(wall.bounds().center))
+                })
+                .map(|wall| wall.id())
+                .collect();
+            for wall in walls {
+                gust.walls_hit.push(wall);
+                self.request_movable_response(
+                    wall,
+                    -gust.direction,
+                    Some(zone.team),
+                    crate::MovableResponse::Impulse {
+                        source: TerrainImpulseSource::GrandOpening,
+                        distance: 0.9,
+                    },
+                );
+            }
+            if gust.progress < zone.radius {
+                zone.gust = Some(gust);
+            } else {
+                self.events
+                    .push(SimEvent::DeliveryZone(DeliveryZoneTransition::GustFinished));
+            }
+        }
+        self.delivery_zones = zones;
         let events = &mut self.events;
         self.delivery_zones.retain_mut(|zone| {
             zone.remaining = (zone.remaining - dt).max(0.0);
@@ -265,6 +369,26 @@ impl MatchState {
 mod tests {
     use super::*;
     use crate::{AbilityId, HeroId, MatchCommand, Player};
+
+    #[test]
+    fn pip_is_in_the_roster_with_all_four_abilities() {
+        let game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+        assert_eq!(game.hero.definition.id, HeroId::Pip);
+        assert_eq!(
+            game.hero
+                .definition
+                .abilities
+                .iter()
+                .map(|ability| ability.id)
+                .collect::<Vec<_>>(),
+            [
+                AbilityId::PipFoldaway,
+                AbilityId::PipExpressRoute,
+                AbilityId::PipParcelPost,
+                AbilityId::PipGrandOpening
+            ]
+        );
+    }
 
     #[test]
     fn cast_plants_after_windup_at_latest_aim_and_refreshes_screen() {
@@ -317,12 +441,95 @@ mod tests {
         let enemy_health = game.enemy.health;
         let own_health = game.hero.health;
         assert!(game.release_delivery_gust(owner, Vec3::Z));
+        assert_eq!(game.enemy.health, enemy_health);
+        game.advance_delivery_zones(0.5);
+        assert_eq!(
+            game.enemy.health, enemy_health,
+            "the wave has not reached the enemy"
+        );
+        game.advance_delivery_zones(0.4);
         assert!(game.enemy.health < enemy_health);
         assert!(game.enemy.is_slowed());
+        let health_after_hit = game.enemy.health;
+        game.advance_delivery_zones(0.1);
+        assert_eq!(
+            game.enemy.health, health_after_hit,
+            "a wave hits each enemy once"
+        );
         assert_eq!(game.hero.health, own_health);
         assert!(!game.release_delivery_gust(owner, Vec3::Z));
         game.advance_terrain_impulses(0.32);
         assert!(game.pushable_walls()[wall].bounds().center[2] > start);
+    }
+
+    #[test]
+    fn gust_front_round_trips_through_snapshots_and_stops_with_destroyed_banner() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 4.0);
+        let owner = game.hero.instance;
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 3.0)));
+        assert!(game.release_delivery_gust(owner, Vec3::Z));
+        game.advance_delivery_zones(0.2);
+        let (direction, progress) = game.delivery_zones()[0].gust_front().unwrap();
+        assert_eq!(direction, Vec3::Z);
+        assert!((progress + 5.0).abs() < 0.001);
+        let frame = DeliveryZoneFrame::from(&game.delivery_zones()[0]);
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert!(replica.set_replica_delivery_zones(&[frame]));
+        assert_eq!(
+            replica.delivery_zones()[0].gust_front(),
+            Some((direction, progress))
+        );
+        let health = game.enemy.health;
+        assert!(game.delivery_zones[0].damage(Team::Gale, HEALTH));
+        game.advance_delivery_zones(1.0);
+        assert!(game.delivery_zones().is_empty());
+        assert_eq!(game.enemy.health, health);
+    }
+
+    #[test]
+    fn zone_empowers_screen_without_expanding_into_a_body_and_removes_bonus_on_exit() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 8.0);
+        let owner = game.hero.instance;
+        let screen = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 4.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.plant_delivery_zone(owner, Vec3::new(0.0, 0.0, 4.0)));
+        game.enemy.position = Vec3::new(1.8, 1.0, 4.0);
+        game.advance_folding_screens(0.01);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == screen)
+            .unwrap();
+        assert_eq!(wall.bounds().size[0], 2.4);
+        assert_eq!(wall.folding_screen().unwrap().health, 260.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 8.0);
+        game.advance_folding_screens(0.01);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == screen)
+            .unwrap();
+        assert_eq!(wall.bounds().size[0], 3.0);
+        assert_eq!(
+            wall.folding_screen().unwrap().health,
+            260.0,
+            "health must not be granted on every tick"
+        );
+        game.delivery_zones.clear();
+        game.advance_folding_screens(0.01);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == screen)
+            .unwrap();
+        assert_eq!(wall.bounds().size[0], 2.4);
+        assert_eq!(wall.folding_screen().unwrap().health, 200.0);
     }
 
     #[test]
@@ -362,6 +569,11 @@ mod tests {
         }));
         game.time = 0.21;
         game.advance_cast_for(owner, 0.11);
+        assert_eq!(
+            game.enemy.health, health,
+            "releasing starts the wave rather than hitting instantly"
+        );
+        game.advance_delivery_zones(1.1);
         assert!(game.enemy.health < health);
         assert_eq!(game.hero.mana, 0.0);
         assert_eq!(game.hero.ability_states[3].cooldown, 40.0);
@@ -510,11 +722,19 @@ mod tests {
             health: 100.0,
             remaining: 4.0,
             gust_available: true,
+            gust: None,
         };
         assert!(game.set_replica_delivery_zones(std::slice::from_ref(&frame)));
         let mut bad = frame.clone();
         bad.center[0] = f32::NAN;
         assert!(!game.set_replica_delivery_zones(&[bad]));
+        let mut invalid_gust = frame.clone();
+        invalid_gust.gust_available = false;
+        invalid_gust.gust = Some(DeliveryGustFrame {
+            direction: [0.0, 0.0, 0.0],
+            progress: 0.0,
+        });
+        assert!(!game.set_replica_delivery_zones(&[invalid_gust]));
         assert!(!game.set_replica_delivery_zones(&[frame.clone(), frame]));
         assert_eq!(game.delivery_zones()[0].center, Vec3::new(1.0, 0.0, 2.0));
         assert!(game.set_replica_delivery_zones(&[]));

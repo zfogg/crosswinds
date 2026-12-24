@@ -45,6 +45,8 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             DeliveryZoneTransition::Replaced => "replaced",
             DeliveryZoneTransition::Expired => "expired",
             DeliveryZoneTransition::Destroyed => "destroyed",
+            DeliveryZoneTransition::GustStarted => "gust_started",
+            DeliveryZoneTransition::GustFinished => "gust_finished",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             CHANGES
@@ -141,6 +143,8 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             ScreenTransition::RecallContested => "recall_contested",
             ScreenTransition::Expired => "expired",
             ScreenTransition::Destroyed => "destroyed",
+            ScreenTransition::Empowered => "empowered",
+            ScreenTransition::EmpowermentEnded => "empowerment_ended",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             CHANGES

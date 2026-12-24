@@ -161,11 +161,50 @@ fn zone_outline(game: &crosswinds_sim::MatchState, center: Vec3, radius: f32) ->
     }
 }
 
-fn draw_zone(outlines: Query<&BannerOutline>, time: Res<Time>, mut gizmos: Gizmos) {
+fn draw_zone(
+    outlines: Query<&BannerOutline>,
+    game: Res<Game>,
+    time: Res<Time>,
+    mut gizmos: Gizmos,
+) {
     let pulse = 0.7 + 0.2 * (time.elapsed_secs() * 2.0).sin();
     for outline in &outlines {
         for &(from, to) in &outline.edges {
             gizmos.line(from, to, Color::srgba(0.32, 1.0, 0.79, pulse));
+        }
+    }
+    for zone in game.0.delivery_zones() {
+        let Some((direction, progress)) = zone.gust_front() else {
+            continue;
+        };
+        if !game.0.can_scout_delivery_zone(game.0.hero.team, zone) {
+            continue;
+        }
+        let across = Vec3::new(-direction.z, 0.0, direction.x);
+        let half_width = (zone.radius * zone.radius - progress * progress)
+            .max(0.0)
+            .sqrt();
+        let mut previous = None;
+        for index in 0..=20 {
+            let lateral = (index as f32 / 10.0 - 1.0) * half_width;
+            let point = zone.center + direction * progress + across * lateral;
+            let ground = game
+                .0
+                .terrain()
+                .ground_point(point, game.0.shortcut_active());
+            if let (Some(from), Some(to)) = (previous, ground) {
+                gizmos.line(
+                    from + Vec3::Y * 0.2,
+                    to + Vec3::Y * 0.2,
+                    Color::srgba(0.72, 1.0, 0.86, 0.95),
+                );
+                gizmos.line(
+                    from + Vec3::Y * 0.8,
+                    to + Vec3::Y * 0.8,
+                    Color::srgba(1.0, 0.78, 0.35, 0.75),
+                );
+            }
+            previous = ground;
         }
     }
 }

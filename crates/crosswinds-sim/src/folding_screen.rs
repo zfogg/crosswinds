@@ -7,6 +7,7 @@ use crate::{CAMPAIGN_TEAM_SIZE, HeroInstanceId, Team};
 const FOLD_SECONDS: f32 = 0.4;
 const HOLD_SECONDS: f32 = 7.0;
 const HEALTH: f32 = 200.0;
+const BONUS_HEALTH: f32 = 60.0;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ScreenPhase {
@@ -32,6 +33,8 @@ pub enum ScreenTransition {
     RecallContested,
     Expired,
     Destroyed,
+    Empowered,
+    EmpowermentEnded,
 }
 
 /// Authoritative state shared by the simulation and screen presentation.
@@ -43,6 +46,8 @@ pub struct FoldingScreen {
     pub openness: f32,
     pub remaining: f32,
     pub health: f32,
+    pub empowered: bool,
+    pub bonus_health: f32,
 }
 
 impl FoldingScreen {
@@ -54,6 +59,8 @@ impl FoldingScreen {
             openness: 0.0,
             remaining: HOLD_SECONDS,
             health: HEALTH,
+            empowered: false,
+            bonus_health: 0.0,
         }
     }
 
@@ -72,7 +79,16 @@ impl FoldingScreen {
             && self.remaining.is_finite()
             && (0.0..=HOLD_SECONDS).contains(&self.remaining)
             && self.health.is_finite()
-            && (0.0..=HEALTH).contains(&self.health)
+            && (0.0..=if self.empowered {
+                HEALTH + BONUS_HEALTH
+            } else {
+                HEALTH
+            })
+                .contains(&self.health)
+            && self.bonus_health.is_finite()
+            && (0.0..=BONUS_HEALTH).contains(&self.bonus_health)
+            && self.bonus_health <= self.health
+            && (self.empowered || self.bonus_health == 0.0)
             && match self.phase {
                 ScreenPhase::Unfolding => self.openness < 1.0 && self.health > 0.0,
                 ScreenPhase::Open => {
@@ -80,6 +96,21 @@ impl FoldingScreen {
                 }
                 ScreenPhase::Folding => true,
             }
+    }
+
+    /// Bonus health is granted once on entering the zone, and capped on exit.
+    pub(crate) fn set_empowered(&mut self, empowered: bool) {
+        if self.empowered == empowered {
+            return;
+        }
+        self.empowered = empowered;
+        if empowered {
+            self.bonus_health = BONUS_HEALTH;
+            self.health += self.bonus_health;
+        } else {
+            self.health = (self.health - self.bonus_health).max(0.0);
+            self.bonus_health = 0.0;
+        }
     }
 
     pub(crate) fn fold(&mut self) {
@@ -91,6 +122,7 @@ impl FoldingScreen {
             return false;
         }
         self.health = (self.health - amount).max(0.0);
+        self.bonus_health = (self.bonus_health - amount).max(0.0);
         if self.health == 0.0 {
             self.fold();
         }
@@ -165,6 +197,27 @@ mod tests {
         assert_eq!(screen.phase, ScreenPhase::Folding);
         assert!(!screen.is_solid());
         assert!(screen.advance(0.4, false));
+    }
+
+    #[test]
+    fn empowerment_grants_health_once_and_caps_it_on_exit() {
+        let mut screen = FoldingScreen::new(HeroInstanceId(0), Team::Tide);
+        screen.advance(0.4, true);
+        assert!(screen.damage(30.0));
+        screen.set_empowered(true);
+        screen.set_empowered(true);
+        assert_eq!(screen.health, 230.0);
+        assert!(screen.valid());
+        screen.health = 261.0;
+        assert!(!screen.valid());
+        screen.health = 230.0;
+        screen.set_empowered(false);
+        assert_eq!(screen.health, 170.0);
+        assert!(screen.valid());
+        screen.set_empowered(true);
+        assert!(screen.damage(90.0));
+        screen.set_empowered(false);
+        assert_eq!(screen.health, 140.0);
     }
 
     #[test]

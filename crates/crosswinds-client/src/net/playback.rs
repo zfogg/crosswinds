@@ -1018,6 +1018,7 @@ pub(in crate::net) mod tests {
                 health: 100.0,
                 remaining: 5.0,
                 gust_available: true,
+                gust: None,
             });
         assert!(playback.push(update.clone(), 0.0));
         playback.present(&mut game, 0.0);

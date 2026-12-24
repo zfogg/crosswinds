@@ -19,7 +19,8 @@ mod folding_screen;
 pub use folding_screen::{FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition};
 mod grand_opening;
 pub use grand_opening::{
-    DELIVERY_BANNER_RADIUS, DeliveryZone, DeliveryZoneFrame, DeliveryZoneTransition,
+    DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryZone, DeliveryZoneFrame,
+    DeliveryZoneTransition,
 };
 mod objectives;
 pub mod physics;

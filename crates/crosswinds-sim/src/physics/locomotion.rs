@@ -2474,6 +2474,48 @@ impl MatchState {
         for index in 0..self.pushable_walls.len() {
             let wall = &self.pushable_walls[index];
             let Some(screen) = &wall.screen else { continue };
+            let center = Vec3::from_array(wall.bounds.center);
+            let empowered = screen.phase != crate::ScreenPhase::Folding
+                && self
+                    .delivery_zones()
+                    .iter()
+                    .any(|zone| zone.owner.0 == screen.owner && zone.contains(center));
+            let mut desired = wall.bounds.clone();
+            let axis = if desired.size[0] > desired.size[2] {
+                0
+            } else {
+                2
+            };
+            desired.size[axis] = if empowered { 3.0 } else { 2.4 };
+            let needs_resize = desired.size[axis] != wall.bounds.size[axis];
+            let footprint = box_footprint(&desired);
+            let clear = !needs_resize
+                || !empowered
+                || (self.screen_clearance_available(&desired, Some(index))
+                    && !self
+                        .blockers()
+                        .filter(|(target, _)| *target != PushTarget::Wall(index))
+                        .map(|(_, body)| body)
+                        .chain(self.map.core_blockers())
+                        .any(|body| footprint.overlaps(body)));
+            if screen.empowered != empowered {
+                self.events
+                    .push(crate::SimEvent::FoldingScreen(if empowered {
+                        crate::ScreenTransition::Empowered
+                    } else {
+                        crate::ScreenTransition::EmpowermentEnded
+                    }));
+            }
+            let wall = &mut self.pushable_walls[index];
+            wall.screen
+                .as_mut()
+                .expect("screen")
+                .set_empowered(empowered);
+            if needs_resize && clear {
+                wall.bounds = desired;
+            }
+            let wall = &self.pushable_walls[index];
+            let screen = wall.screen.as_ref().expect("screen");
             let opening = screen.will_open(dt);
             let footprint = wall.full_footprint();
             let can_open = !opening
