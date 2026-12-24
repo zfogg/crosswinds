@@ -55,6 +55,12 @@ pub(crate) fn tick(
     (mut batch, mut captures, mut recorder, mut fixed, mut exit): TickAutomation,
     mut transcript: Option<ResMut<script::console::Transcript>>,
 ) {
+    if recorder
+        .as_ref()
+        .is_some_and(|recorder| recorder.is_manual_exit())
+    {
+        return;
+    }
     if online.is_some_and(|session| session.round.is_some()) {
         return;
     }
@@ -98,6 +104,9 @@ pub(crate) fn tick(
                 if batch.failure.is_some() {
                     exit.write(AppExit::error());
                 } else {
+                    if let Some(recorder) = recorder.as_mut() {
+                        recorder.preserve_scripted_exit();
+                    }
                     next.set_if_different(Screen::Exiting);
                 }
                 leaving_match = true;

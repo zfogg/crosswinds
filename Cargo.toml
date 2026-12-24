@@ -40,3 +40,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = 0
+
+[patch.crates-io]
+bevy_render = { path = "vendor/bevy_render" }

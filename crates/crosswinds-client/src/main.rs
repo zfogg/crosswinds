@@ -20,6 +20,7 @@ use presentation::*;
 use world::*;
 mod art_textures;
 mod avatar;
+mod background;
 mod bindings;
 mod campaign_api;
 mod campaign_identity;
@@ -53,6 +54,7 @@ mod settings;
 mod shadow_query;
 mod shoreline;
 mod shoulder;
+mod shutdown;
 mod social;
 mod sound;
 mod status_visual;
@@ -91,9 +93,10 @@ mod play_telemetry;
 mod telemetry_config;
 
 fn main() -> AppExit {
-    let _telemetry = telemetry_config::Telemetry::start("crosswinds-client");
+    let telemetry = telemetry_config::Telemetry::start("crosswinds-client");
+    let shutdown = shutdown::ShutdownHandle::new(move || drop(telemetry));
     logging::init();
-    match run() {
+    match run(shutdown.clone()) {
         Ok(exit) => exit,
         Err(error) => {
             play_telemetry::ScriptRun::new("client", &gotel::opentelemetry::Context::current())
@@ -104,7 +107,7 @@ fn main() -> AppExit {
     }
 }
 
-fn run() -> Result<AppExit, clap::Error> {
+fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     let args = screenshots::cli().get_matches();
     if args.get_flag("script-list-builtins") {
         script::print_builtins();
@@ -193,6 +196,11 @@ fn run() -> Result<AppExit, clap::Error> {
     }
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
+    let automated = script.is_automated()
+        || targeted
+        || online_script.is_some()
+        || std::env::var_os("CODEX_THREAD_ID").is_some();
+    let startup_priority = background::configure(automated);
     let settings = match settings::ClientSettings::load() {
         Ok(settings) => settings,
         Err(error) => {
@@ -204,16 +212,23 @@ fn run() -> Result<AppExit, clap::Error> {
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     let mut app = App::new();
+    app.insert_resource(shutdown)
+        .insert_resource(startup_priority);
     if director_mode {
         app.insert_resource(script::DirectorMode);
+    }
+    let mut primary_window = settings.window();
+    if automated {
+        primary_window.focused = false;
     }
     app.add_plugins((
         DefaultPlugins
             .set(WindowPlugin {
-                primary_window: Some(settings.window()),
+                primary_window: Some(primary_window),
                 ..default()
             })
             .set(renderer::plugin())
+            .set(background::task_pools(automated))
             .disable::<bevy::log::LogPlugin>(),
         scenery::MapArt,
         storm_bridge::StormBridge,
@@ -231,6 +246,7 @@ fn run() -> Result<AppExit, clap::Error> {
         minion_visual::MinionVisuals,
     ))
     .add_plugins((
+        renderer::PersistentPipelineCache,
         art_textures::ArtTextures,
         zone_visual::ZoneVisuals,
         ultimate_visual::UltimateVisuals,
@@ -254,6 +270,7 @@ fn run() -> Result<AppExit, clap::Error> {
     ))
     .add_plugins(ui::arena_hud::ArenaHud)
     .add_plugins(frame_pacing::FramePacing)
+    .add_systems(Update, background::restore_after_startup)
     .add_plugins((screenshots, recordings))
     .add_plugins(script)
     .add_plugins(script::console::ScriptConsole)

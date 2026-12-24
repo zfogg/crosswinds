@@ -32,7 +32,8 @@ impl Plugin for OnlinePlay {
                     lobby::update,
                     crate::avatar::sync_match_avatars,
                 )
-                    .chain(),
+                    .chain()
+                    .run_if(crate::recording::accepts_game_work),
             )
             .add_systems(FixedUpdate, playback::advance.before(crate::tick));
     }
