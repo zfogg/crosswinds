@@ -566,4 +566,48 @@ mod tests {
         round.sim.enemy.position = opposing_base;
         assert_eq!(enemy_vitals(&round, 3), None);
     }
+
+    #[test]
+    fn snapshots_carry_composed_haste_and_slow_for_client_prediction() {
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        round
+            .sim
+            .hero
+            .statuses
+            .push(crosswinds_sim::StatusEffect::Haste {
+                multiplier: 1.4,
+                remaining: 2.0,
+            });
+        let viewer = PlayerId(0);
+        let frame = Visibility::default()
+            .snapshot(&round, viewer, 1, None)
+            .heroes
+            .into_iter()
+            .find(|hero| hero.player == viewer)
+            .unwrap();
+        assert!((frame.speed_multiplier - 1.4).abs() < 0.0001);
+        assert!(!frame.slowed);
+        round
+            .sim
+            .hero
+            .statuses
+            .push(crosswinds_sim::StatusEffect::Slowed {
+                multiplier: 0.5,
+                remaining: 1.0,
+            });
+        let frame = Visibility::default()
+            .snapshot(&round, viewer, 2, None)
+            .heroes
+            .into_iter()
+            .find(|hero| hero.player == viewer)
+            .unwrap();
+        assert!((frame.speed_multiplier - 0.7).abs() < 0.0001);
+        assert!(frame.slowed);
+    }
 }
