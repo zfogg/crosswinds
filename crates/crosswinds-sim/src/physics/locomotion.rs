@@ -182,6 +182,11 @@ impl PushableWall {
     }
 
     pub(crate) fn sphere_cast(&self, from: Vec3, to: Vec3, radius: f32) -> Option<f32> {
+        self.sphere_contact(from, to, radius)
+            .map(|(fraction, _)| fraction)
+    }
+
+    pub(crate) fn sphere_contact(&self, from: Vec3, to: Vec3, radius: f32) -> Option<(f32, Vec3)> {
         if self
             .screen
             .as_ref()
@@ -203,7 +208,7 @@ impl PushableWall {
             },
         )
         .expect("sphere and box support shape casts")?;
-        Some(hit.time_of_impact)
+        Some((hit.time_of_impact, Vec3::from_array(hit.normal2.to_array())))
     }
 }
 

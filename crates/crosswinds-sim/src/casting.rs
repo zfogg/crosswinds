@@ -260,6 +260,160 @@ mod folding_screen_tests {
     }
 }
 
+#[cfg(test)]
+mod parcel_post_tests {
+    use super::*;
+    use crate::{
+        HeroId, MatchCommand, Team, TeamRole, TerrainBox, TerrainImpulseSource,
+        TerrainImpulseTransition,
+    };
+
+    fn game() -> MatchState {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.hero.previous_position = game.hero.position;
+        let definition = &mut game.hero.definition.abilities[2];
+        definition.id = AbilityId::PipParcelPost;
+        definition.mana = 55.0;
+        definition.windup = 0.25;
+        definition.recovery = 0.2;
+        game.hero.ability_states[2].rank = 1;
+        game.campaign_bots.clear();
+        game
+    }
+
+    fn position(game: &mut MatchState, id: HeroInstanceId, point: Vec3) {
+        let hero = game.hero_instance_mut(id).unwrap();
+        hero.position = point;
+        hero.previous_position = point;
+    }
+
+    fn shoot(game: &mut MatchState, aim: Vec3) {
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: aim.to_array()
+        }));
+        assert!(game.cast(AbilityId::PipParcelPost));
+        game.time = 0.26;
+        game.advance_cast_for(game.hero.instance, 0.26);
+        assert_eq!(
+            game.projectile_frames().next().unwrap().kind,
+            crate::ProjectileKind::Parcel
+        );
+        game.advance_bolts(0.5);
+        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(impact) if impact.kind == crate::ProjectileKind::Parcel)));
+    }
+
+    #[test]
+    fn parcel_shields_and_hastens_only_the_first_allied_hero() {
+        let mut game = game();
+        let ally = TeamRole::Jungler.hero(Team::Tide);
+        position(&mut game, ally, Vec3::new(0.0, 1.0, 5.0));
+        let enemy = game.enemy.instance;
+        position(&mut game, enemy, Vec3::new(0.0, 1.0, 8.0));
+        let ally_health = game.hero_instance(ally).unwrap().health;
+        let enemy_health = game.enemy.health;
+        shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
+        let ally = game.hero_instance(ally).unwrap();
+        assert_eq!(ally.health, ally_health);
+        assert!((ally.shield_amount() - 65.0).abs() < 0.001);
+        assert!((ally.speed_multiplier() - 1.25).abs() < 0.001);
+        assert_eq!(game.enemy.health, enemy_health);
+    }
+
+    #[test]
+    fn parcel_damages_and_slows_an_enemy() {
+        let mut game = game();
+        let enemy = game.enemy.instance;
+        position(&mut game, enemy, Vec3::new(0.0, 1.0, 5.0));
+        let before = game.enemy.health;
+        shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
+        assert!((game.enemy.health - (before - 65.0)).abs() < 0.001);
+        assert!(game.enemy.is_slowed());
+        assert!((game.enemy.speed_multiplier() - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn parcel_is_intercepted_by_scenery_and_shoves_it_gradually() {
+        let mut game = game();
+        let enemy = game.enemy.instance;
+        position(&mut game, enemy, Vec3::new(0.0, 1.0, 8.0));
+        let before = game.enemy.health;
+        let wall = game
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 5.0],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.2,
+            )
+            .unwrap();
+        shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
+        assert_eq!(game.enemy.health, before);
+        assert_eq!(game.pushable_walls()[wall].bounds().center[2], 5.0);
+        for _ in 0..10 {
+            game.advance_terrain_impulses(0.05);
+        }
+        let z = game.pushable_walls()[wall].bounds().center[2];
+        assert!(z > 5.0 && z <= 5.91, "parcel shove: {z}");
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            SimEvent::TerrainImpulse(
+                TerrainImpulseTransition::Completed,
+                TerrainImpulseSource::ParcelPost
+            )
+        )));
+    }
+
+    #[test]
+    fn parcel_shoves_its_owners_screen_further_without_damaging_it() {
+        let mut game = game();
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 5.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        shoot(&mut game, Vec3::new(0.0, 1.0, 10.0));
+        for _ in 0..10 {
+            game.advance_terrain_impulses(0.05);
+        }
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert!(wall.bounds().center[2] > 6.2);
+        assert_eq!(wall.folding_screen().unwrap().health, 200.0);
+    }
+
+    #[test]
+    fn parcel_uses_current_aim_and_can_intercept_a_moving_ally() {
+        let mut game = game();
+        let ally_id = TeamRole::Jungler.hero(Team::Tide);
+        let ally = game.hero_instance_mut(ally_id).unwrap();
+        ally.previous_position = Vec3::new(1.0, 1.0, 5.0);
+        ally.position = Vec3::new(-1.0, 1.0, 5.0);
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: [8.0, 1.0, 0.0]
+        }));
+        assert!(game.cast(AbilityId::PipParcelPost));
+        game.advance_cast_for(game.hero.instance, 0.20);
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: [0.0, 1.0, 10.0]
+        }));
+        game.time = 0.26;
+        game.advance_cast_for(game.hero.instance, 0.06);
+        game.advance_bolts(0.5);
+        assert!(game.hero_instance(ally_id).unwrap().shield_amount() > 0.0);
+    }
+
+    #[test]
+    fn parcel_bursts_when_it_reaches_the_ground() {
+        let mut game = game();
+        shoot(&mut game, Vec3::new(0.0, -1.0, 6.0));
+        assert!(game.projectile_frames().next().is_none());
+        assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(hit) if hit.kind == crate::ProjectileKind::Parcel && hit.stopped && hit.outcome == crate::AttackOutcome::Blocked)));
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct AbilityAction {
     pub id: AbilityId,
@@ -659,6 +813,16 @@ impl MatchState {
                     "dash was checked at release"
                 );
                 self.events.push(SimEvent::Dash);
+            }
+            AbilityId::PipParcelPost => {
+                let direction = Bolt::direction_to(origin, action.point, direction);
+                let mut bolt =
+                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
+                bolt.damage = 65.0 * power;
+                bolt.ability = Some(ability);
+                bolt.speed = 26.0;
+                bolt.effect = BoltEffect::Parcel(power);
+                self.bolts.push(bolt);
             }
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();

@@ -6,7 +6,7 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 26;
+const CUE_COUNT: usize = 27;
 const BARGE_ARRIVAL: usize = 12;
 
 #[derive(Resource)]
@@ -77,6 +77,7 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/ione-shield.ogg")),
         cue(include_bytes!("../../../assets/audio/ione-storm.ogg")),
         cue(include_bytes!("../../../assets/audio/pip-dash.ogg")),
+        cue(include_bytes!("../../../assets/audio/pip-parcel.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -229,6 +230,7 @@ fn ability_cue(ability: AbilityId) -> usize {
         AbilityId::IoneStormZone => 11,
         AbilityId::PipFoldaway => 1,
         AbilityId::PipExpressRoute => 12,
+        AbilityId::PipParcelPost => 13,
     }
 }
 

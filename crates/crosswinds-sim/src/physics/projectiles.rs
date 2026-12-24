@@ -1,5 +1,6 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
+use serde::{Deserialize, Serialize};
 
 use super::cast_fraction;
 
@@ -67,6 +68,7 @@ pub(crate) enum BoltEffect {
         hit_minions: Vec<u32>,
     },
     Snare(f32),
+    Parcel(f32),
 }
 
 impl BoltEffect {
@@ -79,6 +81,12 @@ impl BoltEffect {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ProjectileKind {
+    Fireball,
+    Parcel,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectileFrame {
     pub id: u32,
@@ -86,6 +94,7 @@ pub struct ProjectileFrame {
     pub position: [f32; 3],
     pub direction: [f32; 3],
     pub team: Team,
+    pub kind: ProjectileKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,9 +107,17 @@ pub struct ProjectileImpact {
     pub tick_fraction: f32,
     pub stopped: bool,
     pub outcome: AttackOutcome,
+    pub kind: ProjectileKind,
 }
 
 impl Bolt {
+    pub(crate) fn kind(&self) -> ProjectileKind {
+        if matches!(self.effect, BoltEffect::Parcel(_)) {
+            ProjectileKind::Parcel
+        } else {
+            ProjectileKind::Fireball
+        }
+    }
     pub(crate) fn direction_to(origin: Vec3, point: Option<Vec3>, fallback: Vec3) -> Vec3 {
         point
             .and_then(|point| (point - origin).try_normalize())
@@ -126,6 +143,7 @@ impl Bolt {
             tick_fraction: contact * step_fraction,
             stopped,
             outcome,
+            kind: self.kind(),
         }));
         events.push(AttackResolution::event(self.source, outcome, center));
     }

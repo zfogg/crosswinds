@@ -327,6 +327,7 @@ fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 
         PipExpressRoute => {
             "Dash through your screen or shove scenery, leaving a route for an ally."
         }
+        PipParcelPost => "Throw a parcel to shield an ally, slow a foe or shove scenery.",
     };
     let rank = ability.ranks.get(state.rank.saturating_sub(1));
     let stats = rank.map_or_else(

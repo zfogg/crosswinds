@@ -56,8 +56,8 @@ pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
     Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
     HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MINION_MODEL_LIFT, PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, PushableWall,
-    hit_shape_rotation, visit_hit_shapes,
+    MINION_MODEL_LIFT, PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,
+    PushableWall, hit_shape_rotation, visit_hit_shapes,
 };
 pub use practice::PracticeDrill;
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
@@ -1019,6 +1019,7 @@ impl MatchState {
                 position: bolt.position.to_array(),
                 direction: bolt.direction.to_array(),
                 team: bolt.team,
+                kind: bolt.kind(),
             })
             .chain(self.replica_projectiles.iter().copied())
     }
@@ -1392,6 +1393,7 @@ impl MatchState {
             .into_iter()
             .chain(&mut self.other_heroes)
             .collect::<Vec<_>>();
+        let mut impulses = Vec::new();
         self.bolts.retain_mut(|bolt| {
             let velocity = bolt.direction * bolt.speed;
             let gravity = Vec3::NEG_Y * bolt.gravity;
@@ -1410,7 +1412,7 @@ impl MatchState {
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), BOLT_RADIUS, shortcut_active)
                 .into_iter()
                 .map(|fraction| (fraction, None))
-                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| wall.sphere_cast(bolt.position, end, BOLT_RADIUS).map(|fraction| (fraction, Some(index)))))
+                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| wall.sphere_contact(bolt.position, end, BOLT_RADIUS).map(|(fraction, normal)| (fraction, Some((index, normal))))))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             loop {
             let firing_tower = match bolt.source {
@@ -1419,9 +1421,15 @@ impl MatchState {
             };
             let hero_hits = heroes.iter()
                 .filter(|hero| bolt.effect.can_hit_hero(hero.instance))
+                .filter(|hero| !matches!(bolt.source, Combatant::Hero { id, .. } if id == hero.instance))
                 .filter(|hero| firing_tower.is_none_or(|tower| tower.in_attack_range(hero.position)))
                 .filter_map(|hero| {
-                    hero.swept_hit(bolt.team, bolt.position, end, hero.previous_position, fraction)
+                    let contact = if matches!(bolt.effect, BoltEffect::Parcel(_)) {
+                        hero.swept_contact(bolt.position, end, hero.previous_position, fraction)
+                    } else {
+                        hero.swept_hit(bolt.team, bolt.position, end, hero.previous_position, fraction)
+                    };
+                    contact
                         .map(|hit| (hit, BasicTarget::Hero(hero.instance)))
                 });
             let minions = self
@@ -1465,13 +1473,20 @@ impl MatchState {
                 .chain(barge)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((contact, index)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
-                let damaged = index.is_some_and(|index| self.pushable_walls[index].damage_screen(bolt.damage));
-                if damaged && index.is_some_and(|index| self.pushable_walls[index].folding_screen().is_some_and(|screen| screen.health == 0.0)) {
+            if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
+                let parcel = matches!(bolt.effect, BoltEffect::Parcel(_));
+                if parcel && let Some((index, normal)) = hit_wall {
+                    let wall = &self.pushable_walls[index];
+                    let own_screen = wall.folding_screen().is_some_and(|screen| matches!(bolt.source, Combatant::Hero { id, .. } if id.0 == screen.owner));
+                    let direction = (-normal).with_y(0.0).try_normalize().unwrap_or(bolt.direction.with_y(0.0));
+                    impulses.push((wall.id(), direction, bolt.team, if own_screen { 1.4 } else { 0.9 }));
+                }
+                let damaged = !parcel && hit_wall.is_some_and(|(index, _)| self.pushable_walls[index].damage_screen(bolt.damage));
+                if damaged && hit_wall.is_some_and(|(index, _)| self.pushable_walls[index].folding_screen().is_some_and(|screen| screen.health == 0.0)) {
                     self.events.push(SimEvent::FoldingScreen(ScreenTransition::Destroyed));
                 }
                 bolt.resolve(&mut self.events, end, contact, fraction,
-                    if damaged { AttackOutcome::Hit } else { AttackOutcome::Blocked }, true);
+                    if damaged || (parcel && hit_wall.is_some()) { AttackOutcome::Hit } else { AttackOutcome::Blocked }, true);
                 return false;
             }
             let Some((contact, target)) = target else { break; };
@@ -1480,7 +1495,10 @@ impl MatchState {
                 match target {
                     BasicTarget::Hero(id) => {
                         let opponent = heroes.iter_mut().find(|hero| hero.instance == id).expect("projectile target");
-                        opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        let friendly_parcel = matches!(bolt.effect, BoltEffect::Parcel(_)) && opponent.team == bolt.team;
+                        if !friendly_parcel {
+                            opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        }
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_heroes, .. } => {
                                 hit_heroes.push(opponent.instance);
@@ -1494,6 +1512,18 @@ impl MatchState {
                                 if let Some(ability) = bolt.ability {
                                     self.events.push(SimEvent::AbilityControl(ability));
                                 }
+                            }
+                            BoltEffect::Parcel(power) => {
+                                let elapsed = (1.0 - tick_fraction) * dt;
+                                if friendly_parcel {
+                                    let amount = 65.0 * *power;
+                                    opponent.statuses.push(StatusEffect::Shield { amount, remaining: (2.0 - elapsed).max(0.0) });
+                                    opponent.statuses.push(StatusEffect::Haste { multiplier: 1.25, remaining: (1.5 - elapsed).max(0.0) });
+                                    self.events.push(SimEvent::AbilityShield { ability: AbilityId::PipParcelPost, amount });
+                                } else {
+                                    opponent.statuses.push(StatusEffect::Slowed { multiplier: 0.7, remaining: (1.5 - elapsed).max(0.0) });
+                                }
+                                self.events.push(SimEvent::AbilityControl(AbilityId::PipParcelPost));
                             }
                             BoltEffect::Stop => {}
                         }
@@ -1509,6 +1539,7 @@ impl MatchState {
                             BoltEffect::Snare(remaining) => {
                                 unit.slow_remaining = unit.slow_remaining.max(*remaining);
                             }
+                            BoltEffect::Parcel(_) => { unit.slow_remaining = unit.slow_remaining.max(1.5); }
                             BoltEffect::Stop => {}
                         }
                     }
@@ -1552,6 +1583,16 @@ impl MatchState {
             }
             true
         });
+        drop(heroes);
+        for (wall, direction, team, distance) in impulses {
+            self.queue_terrain_impulse(
+                wall,
+                direction,
+                team,
+                TerrainImpulseSource::ParcelPost,
+                distance,
+            );
+        }
     }
 
     fn rank_up_for(&mut self, id: HeroInstanceId, ability: AbilityId) -> bool {

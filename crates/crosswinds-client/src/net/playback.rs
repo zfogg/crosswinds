@@ -546,6 +546,7 @@ impl Playback {
                         .lerp(Vec3::from_array(next.position), blend)
                         .to_array(),
                     direction: frame.direction,
+                    kind: frame.kind,
                 }
             }),
             before.zones.iter().filter_map(|zone| {
@@ -755,6 +756,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             position,
             direction,
             team,
+            kind,
             hit,
             blocked,
             stopped,
@@ -776,6 +778,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 tick_fraction,
                 stopped,
                 outcome,
+                kind,
             }))
         }
         GameplayEvent::AbilityStarted { player, slot }
@@ -1035,6 +1038,42 @@ pub(in crate::net) mod tests {
         };
         assert!(matches!(convert_event(&start, &snapshot),
             Some(SimEvent::CastStarted { caster, ability: actual }) if actual == expected && caster == hero.player.into()));
+    }
+
+    #[test]
+    fn parcel_kind_survives_snapshot_and_impact_playback() {
+        let mut baseline = world(120);
+        baseline
+            .projectiles
+            .push(crosswinds_protocol::ProjectileFrame {
+                id: 42,
+                team: Team::Tide,
+                position: [0.0, 1.0, 1.0],
+                direction: [0.0, 0.0, 1.0],
+                kind: crosswinds_sim::ProjectileKind::Parcel,
+            });
+        let impact = GameplayEvent::Impact {
+            source: NetEntityId::Hero(PlayerId(0)),
+            from: [0.0, 1.0, 1.0],
+            position: [0.0, 1.0, 2.0],
+            direction: [0.0, 0.0, 1.0],
+            team: Team::Tide,
+            kind: crosswinds_sim::ProjectileKind::Parcel,
+            hit: true,
+            blocked: false,
+            stopped: true,
+            tick_fraction: 0.5,
+        };
+        assert!(
+            matches!(convert_event(&impact, &baseline), Some(SimEvent::ProjectileImpact(hit)) if hit.kind == crosswinds_sim::ProjectileKind::Parcel)
+        );
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.0);
+        assert_eq!(
+            game.projectile_frames().next().unwrap().kind,
+            crosswinds_sim::ProjectileKind::Parcel
+        );
     }
 
     #[test]

@@ -20,7 +20,9 @@ pub use locomotion::{
     BodyPushable, BodyUnpushable, CollisionFootprint, DynamicPushableFrame, HorizontalCollider,
     PushableWall,
 };
-pub use projectiles::{BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact};
+pub use projectiles::{
+    BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,
+};
 
 use glam::Vec3;
 use parry3d::{

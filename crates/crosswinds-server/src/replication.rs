@@ -174,6 +174,7 @@ impl Visibility {
                     team: frame.team.into(),
                     position: frame.position,
                     direction: frame.direction,
+                    kind: frame.kind,
                 })
                 .collect(),
             zones: sim
@@ -264,6 +265,7 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             position: hit.center.to_array(),
             direction: hit.direction.to_array(),
             team: hit.team.into(),
+            kind: hit.kind,
             hit: hit.outcome == AttackOutcome::Hit,
             blocked: hit.outcome == AttackOutcome::Blocked,
             stopped: hit.stopped,
@@ -1066,5 +1068,203 @@ mod tests {
         }
         assert!(round.sim.hero.position.x > 4.0);
         assert_eq!(round.sim.wind_ribbons().len(), 1);
+    }
+
+    #[test]
+    fn parcel_projectile_and_impact_keep_their_kind_in_server_frames() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        fn record(round: &LiveRound) {
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+            }
+        }
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let hero = round.sim.hero.instance;
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        round.sim.enemy.position = glam::Vec3::new(0.0, 1.0, 8.0);
+        let definition = &mut round.sim.hero.definition.abilities[2];
+        definition.id = crosswinds_sim::AbilityId::PipParcelPost;
+        definition.windup = 0.25;
+        definition.mana = 55.0;
+        let commands = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::AimAt {
+                    point: [0.0, 1.0, 10.0],
+                },
+            ),
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipParcelPost,
+                },
+            ),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(commands)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        record(&round);
+        for _ in 0..25 {
+            round.sim.step_campaign([]);
+            record(&round);
+            if round.sim.projectile_frames().next().is_some() {
+                break;
+            }
+        }
+        let frame = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert_eq!(
+            frame.projectiles[0].kind,
+            crosswinds_sim::ProjectileKind::Parcel
+        );
+        let mut impact = false;
+        for _ in 0..40 {
+            round.sim.step_campaign([]);
+            record(&round);
+            impact |= round
+                .sim
+                .events
+                .iter()
+                .filter_map(|event| super::event(*event))
+                .any(|event| {
+                    matches!(
+                        event,
+                        GameplayEvent::Impact {
+                            kind: crosswinds_sim::ProjectileKind::Parcel,
+                            ..
+                        }
+                    )
+                });
+            if impact {
+                break;
+            }
+        }
+        assert!(impact);
+        let rejected = round.sim.step_campaign([(
+            hero,
+            crosswinds_sim::MatchCommand::Cast {
+                ability: crosswinds_sim::AbilityId::PipParcelPost,
+            },
+        )]);
+        assert!(!rejected[0].2);
+        record(&round);
+        let enemy = round.sim.enemy.instance;
+        let definition = &mut round.sim.enemy.definition.abilities[2];
+        definition.id = crosswinds_sim::AbilityId::PipParcelPost;
+        definition.windup = 0.25;
+        assert!(
+            round.sim.step_campaign([(
+                enemy,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipParcelPost
+                }
+            )])[0]
+                .2
+        );
+        record(&round);
+        round.sim.enemy.health = 0.0;
+        round.sim.step_campaign([]);
+        assert!(round.sim.events.iter().any(|event| matches!(
+            event,
+            crosswinds_sim::SimEvent::AbilityCanceled(crosswinds_sim::AbilityId::PipParcelPost)
+        )));
+        record(&round);
+    }
+
+    #[test]
+    fn parcel_shove_is_simulated_and_replicated_on_server_ticks() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let hero = round.sim.hero.instance;
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        let wall = round
+            .sim
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 5.0],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.2,
+            )
+            .unwrap();
+        let definition = &mut round.sim.hero.definition.abilities[2];
+        definition.id = crosswinds_sim::AbilityId::PipParcelPost;
+        definition.windup = 0.25;
+        let commands = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::AimAt {
+                    point: [0.0, 1.0, 10.0],
+                },
+            ),
+            (
+                hero,
+                crosswinds_sim::MatchCommand::Cast {
+                    ability: crosswinds_sim::AbilityId::PipParcelPost,
+                },
+            ),
+        ];
+        assert!(
+            round
+                .sim
+                .step_campaign(commands)
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
+        );
+        let mut completed = false;
+        for _ in 0..80 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                completed |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::TerrainImpulse(
+                        crosswinds_sim::TerrainImpulseTransition::Completed,
+                        crosswinds_sim::TerrainImpulseSource::ParcelPost
+                    )
+                );
+            }
+            if completed {
+                break;
+            }
+        }
+        assert!(completed);
+        let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert!(snapshot.pushable_walls[wall][2] > 5.5);
     }
 }

@@ -242,6 +242,7 @@ fn ability_name(ability: AbilityId) -> &'static str {
         AbilityId::IoneStormZone => "ione_storm",
         AbilityId::PipFoldaway => "pip_foldaway",
         AbilityId::PipExpressRoute => "pip_express_route",
+        AbilityId::PipParcelPost => "pip_parcel_post",
     }
 }
 

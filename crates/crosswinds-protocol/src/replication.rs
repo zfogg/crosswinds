@@ -127,6 +127,7 @@ pub struct ProjectileFrame {
     pub team: Team,
     pub position: [f32; 3],
     pub direction: [f32; 3],
+    pub kind: crosswinds_sim::ProjectileKind,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -182,6 +183,7 @@ pub enum GameplayEvent {
         position: [f32; 3],
         direction: [f32; 3],
         team: Team,
+        kind: crosswinds_sim::ProjectileKind,
         hit: bool,
         blocked: bool,
         stopped: bool,
