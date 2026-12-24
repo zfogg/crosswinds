@@ -1027,6 +1027,39 @@ mod tests {
     }
 
     #[test]
+    fn screen_recall_aim_requires_ownership_and_a_clear_ray() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let aim = Vec3::new(0.0, 1.0, 10.0);
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+        game.advance_folding_screens(0.4);
+        assert_eq!(game.aimed_folding_screen(owner, aim), Some(id));
+        assert_eq!(
+            game.aimed_folding_screen(owner, Vec3::new(8.0, 1.0, 10.0)),
+            None
+        );
+        assert_eq!(game.aimed_folding_screen(game.enemy.instance, aim), None);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 3.0],
+                size: [1.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Folded
+        );
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+    }
+
+    #[test]
     fn both_teams_projectiles_damage_an_open_screen() {
         for opposing in [false, true] {
             let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
@@ -1949,6 +1982,43 @@ impl MatchState {
             crate::ScreenTransition::Deployed,
         ));
         Some(id)
+    }
+
+    /// Find the owner's open screen under an unobstructed aim ray.
+    /// This does not recall it: a cast can track the ray throughout its wind-up.
+    pub fn aimed_folding_screen(&self, owner: HeroInstanceId, aim: Vec3) -> Option<u32> {
+        let hero = self.hero_instance(owner)?;
+        if !hero.is_alive() || !aim.is_finite() || aim.distance_squared(hero.position) < 0.0001 {
+            return None;
+        }
+        let origin = hero.position;
+        let (screen, contact) = self
+            .pushable_walls
+            .iter()
+            .filter_map(|wall| {
+                let screen = wall.folding_screen()?;
+                (screen.owner == owner.0 && screen.is_solid()).then(|| {
+                    wall.sphere_cast(origin, aim, 0.02)
+                        .map(|contact| (wall, contact))
+                })?
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let blocked_by_terrain = self
+            .map
+            .sphere_cast_in_match(
+                origin.to_array(),
+                aim.to_array(),
+                0.02,
+                self.shortcut_active(),
+            )
+            .is_some_and(|fraction| fraction < contact);
+        let blocked_by_cover = self
+            .pushable_walls
+            .iter()
+            .filter(|wall| wall.id != screen.id)
+            .filter_map(|wall| wall.sphere_cast(origin, aim, 0.02))
+            .any(|fraction| fraction < contact);
+        (!blocked_by_terrain && !blocked_by_cover).then_some(screen.id)
     }
 
     /// Fold the owner's screen unless an opponent has been pushing it recently.
