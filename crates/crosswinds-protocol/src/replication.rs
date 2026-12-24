@@ -74,6 +74,7 @@ pub struct HeroFrame {
     pub respawn_seconds: f32,
     pub slowed: bool,
     pub speed_multiplier: f32,
+    pub dashing: bool,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
 }

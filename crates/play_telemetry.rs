@@ -1,8 +1,8 @@
 use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, Combatant, MatchOutcome, ScreenTransition, SimEvent, Team,
-    WindRibbonTransition,
+    AbilityId, AbilityRejection, Combatant, ExpressDashTransition, MatchOutcome, ScreenTransition,
+    SimEvent, Team, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -18,6 +18,26 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    if let SimEvent::ExpressDash(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            ExpressDashTransition::Started => "started",
+            ExpressDashTransition::Completed => "completed",
+            ExpressDashTransition::Blocked => "blocked",
+            ExpressDashTransition::Cancelled => "cancelled",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.express_dash_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.express_dash", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.express_dash", state, "game.express_dash");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::WindRibbon(transition) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {

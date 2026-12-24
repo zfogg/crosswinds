@@ -206,6 +206,15 @@ impl MatchState {
         if self.outcome != MatchOutcome::InProgress {
             return false;
         }
+        if let MatchCommand::Move { direction } = command
+            && self.is_express_dashing(id)
+        {
+            return self.hero_instance(id).is_some_and(|hero| hero.is_alive())
+                && Vec3::from_array(direction)
+                    .with_y(0.0)
+                    .try_normalize()
+                    .is_some();
+        }
         let Some(hero) = self.hero_instance(id) else {
             return false;
         };

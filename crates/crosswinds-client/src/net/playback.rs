@@ -358,6 +358,11 @@ impl Playback {
             let spacing = (newest.tick - previous.tick) as f64;
             let ahead = (self.estimated_server_tick(now) - newest.tick as f64).clamp(0.0, 3.0);
             let fraction = (ahead / spacing) as f32;
+            if local.dashing && older.dashing {
+                hero.position += (Vec3::from_array(local.position)
+                    - Vec3::from_array(older.position))
+                    * fraction;
+            }
             hero.attack_pose = (local.attack_pose
                 + (local.attack_pose - older.attack_pose) * fraction)
                 .clamp(0.0, 1.0);
@@ -368,7 +373,7 @@ impl Playback {
                 cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
             }
         }
-        if hero.health > 0.0 {
+        if hero.health > 0.0 && !local.dashing {
             let map = game.terrain();
             let blockers = newest
                 .heroes
@@ -1233,6 +1238,7 @@ pub(in crate::net) mod tests {
             respawn_seconds: 0.0,
             slowed: false,
             speed_multiplier: 1.0,
+            dashing: false,
             abilities: [AbilityFrame {
                 rank: 1,
                 cooldown: 0.0,
@@ -1346,6 +1352,25 @@ pub(in crate::net) mod tests {
             map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
         );
         assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn authoritative_dash_does_not_replay_regular_movement_prediction() {
+        let mut baseline = world(100);
+        baseline.heroes[0].dashing = true;
+        let authority = Vec3::from_array(baseline.heroes[0].position);
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.hero.position, authority);
     }
 
     #[test]

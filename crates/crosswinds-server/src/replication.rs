@@ -124,6 +124,7 @@ impl Visibility {
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
                         slowed: hero.is_slowed(),
                         speed_multiplier: hero.speed_multiplier(),
+                        dashing: sim.is_express_dashing(hero.instance_id()),
                         abilities,
                         cast,
                     }
@@ -738,5 +739,114 @@ mod tests {
             }
         }
         assert!(expired);
+    }
+
+    #[test]
+    fn authoritative_dash_snapshots_and_lifecycle_are_tick_driven() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-server");
+            crate::logging::init();
+            telemetry
+        });
+        let mut lobby = Lobby::new(60).with_rules(crosswinds_protocol::RoomRules::for_mode(
+            crosswinds_protocol::RoomMode::Arena,
+        ));
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+        let hero = round.sim.hero.instance;
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        assert!(round.sim.start_express_dash(hero, glam::Vec3::Z));
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        let before = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert!(
+            before
+                .heroes
+                .iter()
+                .find(|frame| frame.player == PlayerId(0))
+                .unwrap()
+                .dashing
+        );
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+            }
+            if !round.sim.is_express_dashing(hero) {
+                break;
+            }
+        }
+        let after = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
+        assert!(
+            !after
+                .heroes
+                .iter()
+                .find(|frame| frame.player == PlayerId(0))
+                .unwrap()
+                .dashing
+        );
+        assert!(round.sim.hero.position.z > 4.0);
+        assert_eq!(round.sim.wind_ribbons().len(), 1);
+        round.sim.hero.position = glam::Vec3::new(0.0, 1.0, 0.0);
+        assert!(round.sim.start_express_dash(hero, glam::Vec3::Z));
+        round
+            .sim
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 3.0],
+                    size: [2.0, 2.0, 0.5],
+                },
+                0.2,
+            )
+            .unwrap();
+        let mut blocked = false;
+        for _ in 0..30 {
+            round.sim.step_campaign([]);
+            for event in &round.sim.events {
+                crate::play_telemetry::match_event(
+                    event,
+                    round.sim.time,
+                    gotel::opentelemetry::Context::current,
+                );
+                blocked |= matches!(
+                    event,
+                    crosswinds_sim::SimEvent::ExpressDash(
+                        crosswinds_sim::ExpressDashTransition::Blocked
+                    )
+                );
+            }
+            if blocked {
+                break;
+            }
+        }
+        assert!(blocked);
+        round.sim.hero.position = glam::Vec3::new(10.0, 1.0, 0.0);
+        assert!(round.sim.start_express_dash(hero, glam::Vec3::X));
+        round.sim.hero.health = 0.0;
+        round.sim.step_campaign([]);
+        for event in &round.sim.events {
+            crate::play_telemetry::match_event(
+                event,
+                round.sim.time,
+                gotel::opentelemetry::Context::current,
+            );
+        }
+        assert!(round.sim.events.iter().any(|event| matches!(
+            event,
+            crosswinds_sim::SimEvent::ExpressDash(crosswinds_sim::ExpressDashTransition::Cancelled)
+        )));
     }
 }

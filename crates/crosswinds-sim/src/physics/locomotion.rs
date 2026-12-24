@@ -65,6 +65,26 @@ pub struct PushableWall {
     gate_phase: GatePhase,
 }
 
+#[derive(Debug)]
+pub(crate) struct ExpressDash {
+    owner: HeroInstanceId,
+    start: Vec3,
+    origin: Vec3,
+    target: Vec3,
+    last_safe: Vec3,
+    elapsed: f32,
+    duration: f32,
+    retreating: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpressDashTransition {
+    Started,
+    Completed,
+    Blocked,
+    Cancelled,
+}
+
 /// The immutable identity and shape of a wall created during a match.
 /// Positions and gate states are carried alongside this metadata in snapshots.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1151,6 +1171,130 @@ mod tests {
             stopped.z < 8.0,
             "other scenery must still block: {stopped:?}"
         );
+    }
+
+    #[test]
+    fn express_dash_moves_over_ticks_and_leaves_a_wind_ribbon() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 3.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        assert!(!game.start_express_dash(owner, Vec3::Z));
+        let start = game.hero.position;
+        assert!(game.apply_hero_command(
+            owner,
+            crate::MatchCommand::Move {
+                direction: [1.0, 0.0, 0.0]
+            },
+            1.0,
+            false
+        ));
+        assert_eq!(game.hero.position, start);
+        game.advance_express_dashes(0.05);
+        let first = game.hero.position;
+        assert!(first.z > 0.0 && first.z < 4.5);
+        assert!(game.wind_ribbons().is_empty());
+        for _ in 0..10 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.hero.position.z > 4.0);
+        assert!(!game.inside_owned_screen(owner, game.hero.position));
+        assert_eq!(game.wind_ribbons().len(), 1);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Completed)
+        )));
+    }
+
+    #[test]
+    fn express_dash_stops_when_new_scenery_blocks_its_route() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        game.advance_express_dashes(0.05);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 3.0],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        for _ in 0..10 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.hero.position.z < 3.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Blocked)
+        )));
+    }
+
+    #[test]
+    fn express_dash_retreats_safely_if_blocked_inside_its_screen() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 3.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        for _ in 0..8 {
+            game.advance_express_dashes(0.05);
+            if game.inside_owned_screen(owner, game.hero.position) {
+                break;
+            }
+        }
+        assert!(game.inside_owned_screen(owner, game.hero.position));
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 4.2],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        for _ in 0..12 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(!game.inside_owned_screen(owner, game.hero.position));
+        assert!(game.hero.position.z < 3.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Blocked)
+        )));
+    }
+
+    #[test]
+    fn death_cancels_an_express_dash_without_a_ribbon() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        game.hero.health = 0.0;
+        game.advance_express_dashes(0.05);
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.wind_ribbons().is_empty());
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Cancelled)
+        )));
     }
 
     #[test]
@@ -2502,6 +2646,140 @@ impl MatchState {
             Some(self.hero_motion(hero, step, false, BodyInteraction::Block))
         } else {
             Some(end)
+        }
+    }
+
+    pub fn is_express_dashing(&self, owner: HeroInstanceId) -> bool {
+        self.express_dashes.iter().any(|dash| dash.owner == owner)
+    }
+
+    /// Begin a tick-driven dash. Each step checks current blockers, and a
+    /// blocked dash never ends inside a screen.
+    pub fn start_express_dash(&mut self, owner: HeroInstanceId, direction: Vec3) -> bool {
+        let Some(direction) = direction.with_y(0.0).try_normalize() else {
+            return false;
+        };
+        if self.is_express_dashing(owner) {
+            return false;
+        }
+        let Some(hero) = self.hero_instance(owner) else {
+            return false;
+        };
+        let start = hero.position;
+        let Some(target) = self.plan_dash_through_owned_screen(owner, direction * 4.5) else {
+            return false;
+        };
+        if start.distance_squared(target) < 0.0001 {
+            return false;
+        }
+        self.express_dashes.push(ExpressDash {
+            owner,
+            start,
+            origin: start,
+            target,
+            last_safe: start,
+            elapsed: 0.0,
+            duration: 0.35,
+            retreating: false,
+        });
+        self.events
+            .push(crate::SimEvent::ExpressDash(ExpressDashTransition::Started));
+        true
+    }
+
+    fn express_dash_step(&self, owner: HeroInstanceId, step: Vec3) -> Option<Vec3> {
+        let hero = self.hero_instance(owner)?;
+        let mover = CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing);
+        let blockers = self
+            .blockers()
+            .filter_map(|(target, footprint)| match target {
+                PushTarget::Combatant(actor) if actor == hero.combatant() => None,
+                PushTarget::Wall(index)
+                    if self.pushable_walls[index]
+                        .folding_screen()
+                        .is_some_and(|screen| screen.owner == owner.0) =>
+                {
+                    None
+                }
+                _ => Some(footprint),
+            });
+        Some(self.map.move_with_bodies(
+            mover,
+            step,
+            false,
+            self.anchor.is_open(),
+            GroundedBody::Hero,
+            BodyInteraction::Block,
+            blockers,
+        ))
+    }
+
+    fn inside_owned_screen(&self, owner: HeroInstanceId, position: Vec3) -> bool {
+        let Some(hero) = self.hero_instance(owner) else {
+            return false;
+        };
+        let mover = CollisionFootprint::hero(hero.definition.id, position, hero.facing);
+        self.pushable_walls.iter().any(|wall| {
+            wall.folding_screen()
+                .is_some_and(|screen| screen.owner == owner.0)
+                && wall
+                    .collision_footprint()
+                    .is_some_and(|screen| mover.overlaps(screen))
+        })
+    }
+
+    pub(crate) fn advance_express_dashes(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for mut dash in std::mem::take(&mut self.express_dashes) {
+            let Some(hero) = self
+                .hero_instance(dash.owner)
+                .filter(|hero| hero.is_alive())
+            else {
+                self.events.push(crate::SimEvent::ExpressDash(
+                    ExpressDashTransition::Cancelled,
+                ));
+                continue;
+            };
+            let before = hero.position;
+            dash.elapsed = (dash.elapsed + dt).min(dash.duration);
+            let t = dash.elapsed / dash.duration;
+            let eased = t * t * (3.0 - 2.0 * t);
+            let desired = dash.origin.lerp(dash.target, eased);
+            let Some(end) = self.express_dash_step(dash.owner, desired - before) else {
+                continue;
+            };
+            self.hero_instance_mut(dash.owner)
+                .expect("active dasher")
+                .position = end;
+            let inside = self.inside_owned_screen(dash.owner, end);
+            if !inside {
+                dash.last_safe = end;
+            }
+            let blocked = end.distance_squared(desired) > 0.0004;
+            if inside && (blocked || dash.elapsed >= dash.duration) && !dash.retreating {
+                dash.origin = end;
+                dash.target = dash.last_safe;
+                dash.elapsed = 0.0;
+                dash.duration = 0.15;
+                dash.retreating = true;
+                self.express_dashes.push(dash);
+            } else if dash.retreating && inside {
+                // Keep trying to leave if another body temporarily blocks the exit.
+                self.express_dashes.push(dash);
+            } else if blocked || dash.elapsed >= dash.duration {
+                self.leave_wind_ribbon(dash.owner, dash.start, end);
+                self.events.push(crate::SimEvent::ExpressDash(
+                    if blocked || dash.retreating {
+                        ExpressDashTransition::Blocked
+                    } else {
+                        ExpressDashTransition::Completed
+                    },
+                ));
+            } else {
+                self.express_dashes.push(dash);
+            }
         }
     }
 

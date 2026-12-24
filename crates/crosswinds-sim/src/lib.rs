@@ -48,6 +48,7 @@ use bodies::{
     towers::{self, core_protected},
 };
 pub use objectives::{ObjectiveEvent, ObjectiveKind};
+pub use physics::locomotion::ExpressDashTransition;
 use physics::projectiles::{BOLT_RADIUS, Bolt, BoltEffect, unit_hit_fraction};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
@@ -159,6 +160,7 @@ pub enum SimEvent {
     },
     FoldingScreen(ScreenTransition),
     WindRibbon(WindRibbonTransition),
+    ExpressDash(ExpressDashTransition),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,6 +215,7 @@ pub struct MatchState {
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     wind_ribbons: Vec<WindRibbon>,
+    express_dashes: Vec<physics::locomotion::ExpressDash>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
     replica_projectiles: Vec<ProjectileFrame>,
@@ -270,6 +273,7 @@ impl MatchState {
             replica_arena: None,
             zones: Vec::new(),
             wind_ribbons: Vec::new(),
+            express_dashes: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
             replica_projectiles: Vec::new(),
@@ -493,6 +497,7 @@ impl MatchState {
         self.time += dt;
         self.advance_folding_screens(dt);
         self.advance_gates(dt);
+        self.advance_express_dashes(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
             let after = self.map.cover_heights().expect("moving Arena cover");
