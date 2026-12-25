@@ -854,11 +854,16 @@ fn despawn(
     models: Query<(Entity, Option<&WallModel>), Or<(With<WallModel>, With<TrackModel>)>>,
 ) {
     for (entity, model) in &models {
-        if model.is_some_and(|model| model.cooling) {
-            record_cooldown("cancelled");
-        }
-        if model.is_some_and(|model| model.dynamic) {
-            record_dynamic_cover("cancelled");
+        if let Some(model) = model {
+            if model.lit {
+                record_slide(model.surface, model.kind, false);
+            }
+            if model.cooling {
+                record_cooldown("cancelled");
+            }
+            if model.dynamic {
+                record_dynamic_cover("cancelled");
+            }
         }
         commands.entity(entity).despawn();
     }

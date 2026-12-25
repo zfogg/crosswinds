@@ -53,11 +53,12 @@ impl PhysicalShape {
         let ball = Ball::new(radius);
         let options = ShapeCastOptions {
             max_time_of_impact: 1.0,
+            stop_at_penetration: false,
             ..Default::default()
         };
-        let hit = if let Some(size) = target.wall_size() {
+        if let Some(size) = target.wall_size() {
             let half = size * 0.5;
-            cast_shapes(
+            let hit = cast_shapes(
                 &from,
                 delta,
                 &ball,
@@ -66,26 +67,36 @@ impl PhysicalShape {
                 &Cuboid::new(Vector::from_array(half.to_array())),
                 options,
             )
-            .expect("sphere and cuboid support shape casts")?
-        } else {
-            let height = target.top - target.bottom;
-            let mid_y = target.position.y + (target.top + target.bottom) * 0.5;
-            let cyl_center = Vec3::new(target.position.x, mid_y, target.position.z);
-            cast_shapes(
-                &from,
-                delta,
-                &ball,
-                &Pose::from_translation(Vector::from_array(cyl_center.to_array())),
-                Vector::ZERO,
-                &Cylinder::new(height * 0.5, target.radius),
-                options,
-            )
-            .expect("sphere and cylinder support shape casts")?
-        };
-        Some(MovableContact {
-            fraction: hit.time_of_impact,
-            normal: Vec3::from_array(hit.normal2.to_array()),
-        })
+            .expect("sphere and cuboid support shape casts")?;
+            let normal = Vec3::from_array(hit.normal2.to_array());
+            return (normal.dot(displacement) < 0.0).then_some(MovableContact {
+                fraction: hit.time_of_impact,
+                normal,
+            });
+        }
+        let height = target.top - target.bottom;
+        let mid_y = target.position.y + (target.top + target.bottom) * 0.5;
+        target
+            .lobes()
+            .filter_map(|(lobe, lobe_radius)| {
+                let cyl_center = Vec3::new(lobe.x, mid_y, lobe.z);
+                let hit = cast_shapes(
+                    &from,
+                    delta,
+                    &ball,
+                    &Pose::from_translation(Vector::from_array(cyl_center.to_array())),
+                    Vector::ZERO,
+                    &Cylinder::new(height * 0.5, lobe_radius),
+                    options,
+                )
+                .expect("sphere and cylinder support shape casts")?;
+                let normal = Vec3::from_array(hit.normal2.to_array());
+                (normal.dot(displacement) < 0.0).then_some(MovableContact {
+                    fraction: hit.time_of_impact,
+                    normal,
+                })
+            })
+            .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
     }
 
     /// Symmetric swept contact between any two physical shapes.
@@ -136,13 +147,15 @@ impl PhysicalShape {
                     &Ball::new(r2),
                     ShapeCastOptions {
                         max_time_of_impact: 1.0,
+                        stop_at_penetration: false,
                         ..Default::default()
                     },
                 )
                 .expect("spheres support shape casts")?;
-                Some(MovableContact {
+                let normal = Vec3::from_array(hit.normal2.to_array());
+                (normal.dot(displacement) < 0.0).then_some(MovableContact {
                     fraction: hit.time_of_impact,
-                    normal: Vec3::from_array(hit.normal2.to_array()),
+                    normal,
                 })
             }
         }
@@ -165,11 +178,6 @@ pub trait PhysicalBody {
     fn contact(&self, other: &dyn PhysicalBody, displacement: Vec3) -> Option<MovableContact> {
         self.physical_shape()?
             .sweep_against(other.physical_shape()?, displacement)
-    }
-
-    fn contact_movable(&self, target: &dyn Movable, displacement: Vec3) -> Option<MovableContact> {
-        self.physical_shape()?
-            .sweep_against(target.physical_shape()?, displacement)
     }
 }
 
@@ -570,6 +578,30 @@ mod tests {
         );
         assert!(wall.physical_shape().is_some());
         assert!(wall.bounds().physical_shape().is_some());
+
+        // Regression: separating contact at t = 0 does not block movement away from cover.
+        let flush_sphere = PhysicalShape::Sphere {
+            center: Vec3::new(0.0, 1.0, 3.8 - 0.1),
+            radius: 0.15,
+        };
+        assert!(
+            flush_sphere
+                .sweep_against(wall.physical_shape().unwrap(), Vec3::NEG_Z * 2.0)
+                .is_none(),
+            "moving away from flush cover must not report a separating contact"
+        );
+        // Regression: multi-lobe hero sweep uses lobe_radius rather than full hero radius.
+        let pip = CollisionFootprint::hero(HeroId::Pip, Vec3::new(0.0, 1.0, 0.0), Vec3::Z);
+        let probe = PhysicalShape::Sphere {
+            center: Vec3::new(-2.0, 1.0, 0.35),
+            radius: 0.05,
+        };
+        assert!(
+            probe
+                .sweep_against(PhysicalShape::Grounded(pip), Vec3::X * 4.0)
+                .is_none(),
+            "sphere passing outside Pip's 0.20m lobe depth must miss"
+        );
     }
 
     #[test]

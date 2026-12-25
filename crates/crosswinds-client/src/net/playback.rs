@@ -867,6 +867,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 stopped,
                 outcome,
                 kind,
+                target: None,
             }))
         }
         GameplayEvent::AbilityStarted { player, slot }
@@ -963,6 +964,12 @@ pub(super) fn advance(
         > 9.0
     {
         previous.hero = Vec3::from_array(game.0.hero.position.to_array());
+    }
+    let enemy_pos = Vec3::from_array(game.0.enemy.position.to_array());
+    if crosswinds_sim::Player::previous_position(&game.0.enemy) == game.0.enemy.position
+        || previous.enemy.distance_squared(enemy_pos) > 9.0
+    {
+        previous.enemy = enemy_pos;
     }
 }
 

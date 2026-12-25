@@ -118,6 +118,7 @@ pub struct ProjectileImpact {
     pub stopped: bool,
     pub outcome: AttackOutcome,
     pub kind: ProjectileKind,
+    pub target: Option<crate::ImpactMarkTarget>,
 }
 
 impl Bolt {
@@ -158,6 +159,19 @@ impl Bolt {
         outcome: AttackOutcome,
         stopped: bool,
     ) {
+        self.resolve_target(events, end, contact, step_fraction, outcome, stopped, None);
+    }
+
+    pub(crate) fn resolve_target(
+        &self,
+        events: &mut Vec<SimEvent>,
+        end: Vec3,
+        contact: f32,
+        step_fraction: f32,
+        outcome: AttackOutcome,
+        stopped: bool,
+        target: Option<crate::ImpactMarkTarget>,
+    ) {
         let center = self.position.lerp(end, contact);
         events.push(SimEvent::ProjectileImpact(ProjectileImpact {
             source: self.source,
@@ -169,6 +183,7 @@ impl Bolt {
             stopped,
             outcome,
             kind: self.kind(),
+            target,
         }));
         events.push(AttackResolution::event(self.source, outcome, center));
     }

@@ -476,6 +476,39 @@ mod parcel_post_tests {
         assert!(game.projectile_frames().next().is_none());
         assert!(game.events.iter().any(|event| matches!(event, SimEvent::ProjectileImpact(hit) if hit.kind == crate::ProjectileKind::ParcelPost && hit.stopped && hit.outcome == crate::AttackOutcome::Blocked)));
     }
+
+    #[test]
+    fn failed_deployment_at_release_preserves_mana_and_cooldown() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let mana_before = game.hero.mana;
+        let aim = Vec3::new(0.0, 0.0, 6.0);
+        assert!(game.apply_command(MatchCommand::AimAt {
+            point: aim.to_array()
+        }));
+        assert!(game.apply_command(MatchCommand::Cast {
+            ability: AbilityId::PipFoldaway
+        }));
+        // Invalidate the ground target mid-windup so release_cast cannot deploy.
+        game.hero.ability_action.as_mut().unwrap().ground = None;
+        game.time = 0.6;
+        game.advance_cast_for(game.hero.instance, 0.6);
+        assert_eq!(game.hero.mana, mana_before);
+        let slot = game.hero.ability_index(AbilityId::PipFoldaway).unwrap();
+        assert_eq!(game.hero.ability_states[slot].cooldown, 0.0);
+        assert!(game.hero.ability_action.is_none());
+        assert!(
+            game.events
+                .iter()
+                .any(|event| matches!(event, SimEvent::InvalidPlacement(AbilityId::PipFoldaway)))
+        );
+        assert!(
+            !game
+                .events
+                .iter()
+                .any(|event| matches!(event, SimEvent::AbilityReleased(AbilityId::PipFoldaway)))
+        );
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -885,7 +918,9 @@ impl MatchState {
                 return;
             }
             action.ready_at = self.time + definition.recovery;
-            self.release_cast(id, &action, cast);
+            if !self.release_cast(id, &action, cast) {
+                return;
+            }
         }
         if self.time < action.ready_at {
             self.hero_instance_mut(id)
@@ -894,7 +929,62 @@ impl MatchState {
         }
     }
 
-    fn release_cast(&mut self, id: HeroInstanceId, action: &AbilityAction, cast: QueuedCast) {
+    fn release_cast(
+        &mut self,
+        id: HeroInstanceId,
+        action: &AbilityAction,
+        cast: QueuedCast,
+    ) -> bool {
+        let ability = action.id;
+        let deployed_grand_opening = match ability {
+            AbilityId::PipFoldaway => {
+                let Some(placement) = action.ground else {
+                    self.events.push(SimEvent::InvalidPlacement(ability));
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                    self.events.push(SimEvent::CastEnded {
+                        caster: id,
+                        ability,
+                        released: false,
+                    });
+                    return false;
+                };
+                if self.deploy_folding_screen(id, placement.center).is_none() {
+                    self.events.push(SimEvent::InvalidPlacement(ability));
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                    self.events.push(SimEvent::CastEnded {
+                        caster: id,
+                        ability,
+                        released: false,
+                    });
+                    return false;
+                }
+                false
+            }
+            AbilityId::PipGrandOpening => {
+                let Some(placement) = action.ground else {
+                    self.events.push(SimEvent::InvalidPlacement(ability));
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                    self.events.push(SimEvent::CastEnded {
+                        caster: id,
+                        ability,
+                        released: false,
+                    });
+                    return false;
+                };
+                if !self.plant_delivery_zone(id, placement.center) {
+                    self.events.push(SimEvent::InvalidPlacement(ability));
+                    self.events.push(SimEvent::AbilityCanceled(ability));
+                    self.events.push(SimEvent::CastEnded {
+                        caster: id,
+                        ability,
+                        released: false,
+                    });
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        };
         let hero = self.hero_instance_mut(id).expect("active caster");
         let mana = hero.definition.abilities[cast.index].mana;
         hero.mana -= mana;
@@ -903,7 +993,6 @@ impl MatchState {
         let facing = hero.facing;
         let killer = hero.combatant();
         let power = cast.rank.power;
-        let ability = action.id;
         let direction = action.direction;
         let planar = || direction.with_y(0.0).try_normalize().unwrap_or(facing);
         self.events.push(SimEvent::AbilityReleased(ability));
@@ -918,11 +1007,7 @@ impl MatchState {
             released: true,
         });
         match ability {
-            AbilityId::PipFoldaway => {
-                if let Some(placement) = action.ground {
-                    let _ = self.deploy_folding_screen(id, placement.center);
-                }
-            }
+            AbilityId::PipFoldaway => {}
             AbilityId::PipExpressRoute => {
                 assert!(
                     self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)),
@@ -941,8 +1026,7 @@ impl MatchState {
                 self.bolts.push(bolt);
             }
             AbilityId::PipGrandOpening => {
-                let point = action.ground.expect("banner has a ground target").center;
-                if self.plant_delivery_zone(id, point) {
+                if deployed_grand_opening {
                     let hero = self.hero_instance_mut(id).expect("active caster");
                     if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
                         hero.ability_states[index].cooldown = 0.0;
@@ -1058,5 +1142,6 @@ impl MatchState {
                 self.events.push(SimEvent::ZoneCreated);
             }
         }
+        true
     }
 }

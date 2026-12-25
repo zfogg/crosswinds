@@ -19,12 +19,58 @@ use crate::{
 
 const EVENT_HISTORY: ServerTick = 12;
 
+pub(crate) struct RecordedEvent {
+    pub event: MatchEvent,
+    /// Per-team visibility captured on the tick the event occurred (`[Tide, Gale]`).
+    pub visible_to_team: [bool; 2],
+}
+
+impl RecordedEvent {
+    pub(crate) fn visible(event: MatchEvent) -> Self {
+        Self {
+            event,
+            visible_to_team: [true, true],
+        }
+    }
+}
+
+fn impact_visible_to(
+    sim: &MatchState,
+    team: crosswinds_sim::Team,
+    hit: &crosswinds_sim::ProjectileImpact,
+) -> bool {
+    if let crosswinds_sim::Combatant::Hero { id, .. } = hit.source
+        && sim
+            .hero_instance(id)
+            .is_some_and(|hero| sim.hero_hidden_in_bush(team, hero))
+    {
+        return false;
+    }
+    match hit.target {
+        Some(crosswinds_sim::ImpactMarkTarget::Body(crosswinds_sim::Combatant::Hero {
+            id,
+            ..
+        })) => sim
+            .hero_instance(id)
+            .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero)),
+        Some(crosswinds_sim::ImpactMarkTarget::Movable(id)) => sim
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .is_none_or(|wall| sim.can_scout_screen(team, wall)),
+        Some(crosswinds_sim::ImpactMarkTarget::Banner(_)) => {
+            sim.can_scout_point_for_team(team, hit.center)
+        }
+        _ => true,
+    }
+}
+
 pub(crate) struct LiveRound {
     pub id: MatchId,
     pub sim: MatchState,
     pub bridge_story: Option<crate::bridge_story::BridgeStory>,
     pub bridge_effective_tick: ServerTick,
-    pub events: VecDeque<MatchEvent>,
+    pub events: VecDeque<RecordedEvent>,
     script: Option<(PlayerId, ScriptBatch)>,
     script_run: Option<ScriptRun>,
     pub trace_parent: Context,
@@ -263,10 +309,11 @@ impl LiveRound {
                 self.metrics.take();
             }
         }
-        self.events.retain(|event| {
-            tick - event.tick <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
+        self.events.retain(|recorded| {
+            tick - recorded.event.tick
+                <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
         });
-        let mut effects = Vec::new();
+        let mut effects: Vec<(GameplayEvent, [bool; 2])> = Vec::new();
         for event in &self.sim.events {
             play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
@@ -277,10 +324,13 @@ impl LiveRound {
                     if let Some(hero) = self.sim.hero_instance(caster)
                         && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
                     {
-                        effects.push(GameplayEvent::AbilityStarted {
-                            player: caster.into(),
-                            slot,
-                        });
+                        effects.push((
+                            GameplayEvent::AbilityStarted {
+                                player: caster.into(),
+                                slot,
+                            },
+                            [true, true],
+                        ));
                     }
                 }
                 SimEvent::CastEnded {
@@ -292,23 +342,36 @@ impl LiveRound {
                         && let Some(hero) = self.sim.hero_instance(caster)
                         && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
                     {
-                        effects.push(GameplayEvent::AbilityReleased {
-                            player: caster.into(),
-                            slot,
-                        });
+                        effects.push((
+                            GameplayEvent::AbilityReleased {
+                                player: caster.into(),
+                                slot,
+                            },
+                            [true, true],
+                        ));
                     }
                     if let Some(sequence) = self.pending_casts[usize::from(caster.0)].take() {
-                        effects.push(GameplayEvent::CastEnded {
-                            player: caster.into(),
-                            sequence,
-                            released,
-                        });
+                        effects.push((
+                            GameplayEvent::CastEnded {
+                                player: caster.into(),
+                                sequence,
+                                released,
+                            },
+                            [true, true],
+                        ));
                     }
                 }
                 _ => {}
             }
             if let Some(effect) = replication::event(*event) {
-                effects.push(effect);
+                let visible_to_team = match event {
+                    SimEvent::ProjectileImpact(hit) => [
+                        impact_visible_to(&self.sim, crosswinds_sim::Team::Tide, hit),
+                        impact_visible_to(&self.sim, crosswinds_sim::Team::Gale, hit),
+                    ],
+                    _ => [true, true],
+                };
+                effects.push((effect, visible_to_team));
             }
         }
         for (id, command, accepted) in outcomes {
@@ -324,24 +387,27 @@ impl LiveRound {
                 if accepted {
                     self.pending_casts[i] = Some(sequence);
                 }
-                effects.push(GameplayEvent::CastRequest {
-                    player: id.into(),
-                    sequence,
-                    slot,
-                    accepted,
-                });
+                effects.push((
+                    GameplayEvent::CastRequest {
+                        player: id.into(),
+                        sequence,
+                        slot,
+                        accepted,
+                    },
+                    [true, true],
+                ));
             }
         }
-        self.events.extend(
-            effects
-                .into_iter()
-                .enumerate()
-                .map(|(i, effect)| MatchEvent {
+        self.events.extend(effects.into_iter().enumerate().map(
+            |(i, (effect, visible_to_team))| RecordedEvent {
+                event: MatchEvent {
                     tick,
                     ordinal: i as u16,
                     effect,
-                }),
-        );
+                },
+                visible_to_team,
+            },
+        ));
         match self.sim.outcome {
             MatchOutcome::InProgress => None,
             MatchOutcome::TideVictory => Some(Team::Tide),
@@ -439,7 +505,7 @@ mod tests {
         let results: Vec<_> = round
             .events
             .iter()
-            .filter_map(|event| match event.effect {
+            .filter_map(|recorded| match recorded.event.effect {
                 GameplayEvent::CastRequest {
                     player,
                     sequence,
@@ -466,9 +532,9 @@ mod tests {
         );
         for tick in 2..=30 {
             round.step(tick, [None; SEAT_COUNT]);
-            if round.events.iter().any(|event| {
+            if round.events.iter().any(|recorded| {
                 matches!(
-                    event.effect,
+                    recorded.event.effect,
                     GameplayEvent::AbilityReleased {
                         player: PlayerId(2),
                         slot: AbilitySlot::First

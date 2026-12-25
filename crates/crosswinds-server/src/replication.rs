@@ -61,27 +61,10 @@ impl Visibility {
             .filter(|zone| viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone)))
             .map(Into::into)
             .collect();
-        let impact_hits_concealed = |position: [f32; 3]| {
-            let Some(team) = viewer_team else {
-                return false;
-            };
-            let point = glam::Vec3::from_array(position);
-            let hidden_hero = sim.heroes().any(|hero| {
-                sim.hero_hidden_in_bush(team, hero)
-                    && hero.position().distance_squared(point) <= 2.25_f32.powi(2)
-            });
-            let hidden_screen = sim.pushable_walls().iter().any(|wall| {
-                wall.folding_screen().is_some()
-                    && !sim.can_scout_screen(team, wall)
-                    && glam::Vec3::from_array(wall.bounds().center).distance_squared(point)
-                        <= 2.5_f32.powi(2)
-            });
-            let hidden_banner = sim.delivery_zones().iter().any(|zone| {
-                !sim.can_scout_delivery_zone(team, zone)
-                    && zone.banner_center().distance_squared(point) <= 1.5_f32.powi(2)
-            });
-            hidden_hero || hidden_screen || hidden_banner
-        };
+        let team_index = viewer_team.map(|team| match team {
+            Team::Tide => 0,
+            Team::Gale => 1,
+        });
         Snapshot {
             match_id: round.id,
             tick,
@@ -257,20 +240,14 @@ impl Visibility {
             events: round
                 .events
                 .iter()
-                .filter_map(|event| {
-                    let mut event = event.clone();
+                .filter_map(|recorded| {
+                    if team_index.is_some_and(|i| !recorded.visible_to_team[i]) {
+                        return None;
+                    }
+                    let mut event = recorded.event.clone();
                     let keep = match &mut event.effect {
-                        GameplayEvent::Attack { source, .. } => event_visible(*source),
-                        GameplayEvent::Impact {
-                            source,
-                            position,
-                            hit,
-                            blocked,
-                            ..
-                        } => {
-                            event_visible(*source)
-                                && !((*hit || *blocked) && impact_hits_concealed(*position))
-                        }
+                        GameplayEvent::Attack { source, .. }
+                        | GameplayEvent::Impact { source, .. } => event_visible(*source),
                         GameplayEvent::Death {
                             source,
                             victim,
@@ -601,55 +578,61 @@ mod tests {
         round.sim.enemy.position = bush.center + glam::Vec3::Y;
         round.sim.hero.position = round.sim.enemy.position + glam::Vec3::X * (bush.radius + 2.0);
         let actual = round.sim.enemy.position.to_array();
-        round.events.push_back(MatchEvent {
-            tick: 1,
-            ordinal: 0,
-            effect: GameplayEvent::PriorityParcelReady {
-                player: PlayerId(5),
-                position: actual,
-            },
-        });
-        round.events.extend([
-            MatchEvent {
+        round
+            .events
+            .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
                 tick: 1,
-                ordinal: 1,
-                effect: GameplayEvent::ImpactMark {
-                    source: NetEntityId::Hero(PlayerId(5)),
-                    source_team: crosswinds_protocol::Team::Gale,
-                    target: ImpactMarkRecipient::StaticTerrain(42),
-                    point: actual,
-                    normal: [0.0, 1.0, 0.0],
-                    tick_fraction: 0.5,
+                ordinal: 0,
+                effect: GameplayEvent::PriorityParcelReady {
+                    player: PlayerId(5),
+                    position: actual,
                 },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 2,
-                effect: GameplayEvent::ImpactMark {
-                    source: NetEntityId::Hero(PlayerId(0)),
-                    source_team: crosswinds_protocol::Team::Tide,
-                    target: ImpactMarkRecipient::Body {
-                        id: NetEntityId::Hero(PlayerId(5)),
-                        team: crosswinds_protocol::Team::Gale,
+            }));
+        round.events.extend(
+            [
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 1,
+                    effect: GameplayEvent::ImpactMark {
+                        source: NetEntityId::Hero(PlayerId(5)),
+                        source_team: crosswinds_protocol::Team::Gale,
+                        target: ImpactMarkRecipient::StaticTerrain(42),
+                        point: actual,
+                        normal: [0.0, 1.0, 0.0],
+                        tick_fraction: 0.5,
                     },
-                    point: actual,
-                    normal: [0.0, 1.0, 0.0],
-                    tick_fraction: 0.5,
                 },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 3,
-                effect: GameplayEvent::ImpactFeedback {
-                    target: ImpactFeedbackRecipient::Body {
-                        id: NetEntityId::Hero(PlayerId(5)),
-                        team: crosswinds_protocol::Team::Gale,
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 2,
+                    effect: GameplayEvent::ImpactMark {
+                        source: NetEntityId::Hero(PlayerId(0)),
+                        source_team: crosswinds_protocol::Team::Tide,
+                        target: ImpactMarkRecipient::Body {
+                            id: NetEntityId::Hero(PlayerId(5)),
+                            team: crosswinds_protocol::Team::Gale,
+                        },
+                        point: actual,
+                        normal: [0.0, 1.0, 0.0],
+                        tick_fraction: 0.5,
                     },
-                    friendly: false,
-                    tick_fraction: 0.5,
                 },
-            },
-        ]);
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 3,
+                    effect: GameplayEvent::ImpactFeedback {
+                        target: ImpactFeedbackRecipient::Body {
+                            id: NetEntityId::Hero(PlayerId(5)),
+                            team: crosswinds_protocol::Team::Gale,
+                        },
+                        friendly: false,
+                        tick_fraction: 0.5,
+                    },
+                },
+            ]
+            .into_iter()
+            .map(crate::match_host::RecordedEvent::visible),
+        );
         let snapshot = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
         let enemy = snapshot
             .heroes
@@ -913,48 +896,52 @@ mod tests {
             assert!(lobby.pick(player, HeroPick::Sable));
         }
         let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
-        round.events.extend([
-            MatchEvent {
-                tick: 1,
-                ordinal: 0,
-                effect: GameplayEvent::Attack {
-                    source: NetEntityId::Hero(enemy),
-                    team: crosswinds_protocol::Team::Gale,
-                    position: [5.0, 1.0, 2.0],
+        round.events.extend(
+            [
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 0,
+                    effect: GameplayEvent::Attack {
+                        source: NetEntityId::Hero(enemy),
+                        team: crosswinds_protocol::Team::Gale,
+                        position: [5.0, 1.0, 2.0],
+                    },
                 },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 1,
-                effect: GameplayEvent::CastRequest {
-                    player: enemy,
-                    sequence: 7,
-                    slot: AbilitySlot::First,
-                    accepted: false,
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 1,
+                    effect: GameplayEvent::CastRequest {
+                        player: enemy,
+                        sequence: 7,
+                        slot: AbilitySlot::First,
+                        accepted: false,
+                    },
                 },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 2,
-                effect: GameplayEvent::Bridge { open: true },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 3,
-                effect: GameplayEvent::AbilityReleased {
-                    player: enemy,
-                    slot: AbilitySlot::First,
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 2,
+                    effect: GameplayEvent::Bridge { open: true },
                 },
-            },
-            MatchEvent {
-                tick: 1,
-                ordinal: 4,
-                effect: GameplayEvent::AbilityStarted {
-                    player: enemy,
-                    slot: AbilitySlot::First,
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 3,
+                    effect: GameplayEvent::AbilityReleased {
+                        player: enemy,
+                        slot: AbilitySlot::First,
+                    },
                 },
-            },
-        ]);
+                MatchEvent {
+                    tick: 1,
+                    ordinal: 4,
+                    effect: GameplayEvent::AbilityStarted {
+                        player: enemy,
+                        slot: AbilitySlot::First,
+                    },
+                },
+            ]
+            .into_iter()
+            .map(crate::match_host::RecordedEvent::visible),
+        );
         let visibility = Visibility {
             visible: |viewer, entity| {
                 viewer != PlayerId(0) || entity != NetEntityId::Hero(PlayerId(5))
@@ -2025,5 +2012,77 @@ mod tests {
                 gotel::opentelemetry::Context::current,
             );
         }
+    }
+
+    #[test]
+    fn impact_visibility_tracks_exact_target_across_history_replay() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(MatchId(77), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = round.sim.enemy.position + glam::Vec3::X * (bush.radius + 3.0);
+        let dir = (round.sim.enemy.position - round.sim.hero.position)
+            .with_y(0.0)
+            .normalize();
+        let mut inputs = [None; SEAT_COUNT];
+        inputs[0] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(77),
+            tick: 1,
+            sequence: 1,
+            movement: [0.0; 2],
+            facing: [dir.x, dir.z],
+            aim: crosswinds_protocol::Aim::Direction(dir.to_array()),
+            attack_held: true,
+            action: None,
+        });
+        let mut hit_tick = None;
+        for tick in 1..=25 {
+            round.step(
+                tick,
+                if tick == 1 {
+                    inputs
+                } else {
+                    [None; SEAT_COUNT]
+                },
+            );
+            if round.events.iter().any(|recorded| {
+                matches!(
+                    recorded.event.effect,
+                    GameplayEvent::Impact { hit: true, .. }
+                )
+            }) {
+                hit_tick = Some(tick);
+                break;
+            }
+        }
+        let tick = hit_tick.expect("shot hits concealed enemy");
+        let snap1 = Visibility::default().snapshot(&round, PlayerId(0), tick, None);
+        assert!(
+            !snap1
+                .events
+                .iter()
+                .any(|e| matches!(e.effect, GameplayEvent::Impact { hit: true, .. })),
+            "concealed impact must be hidden on hit tick"
+        );
+        round.sim.enemy.position += glam::Vec3::X * 20.0;
+        let snap2 = Visibility::default().snapshot(&round, PlayerId(0), tick + 1, None);
+        assert!(
+            !snap2
+                .events
+                .iter()
+                .any(|e| matches!(e.effect, GameplayEvent::Impact { hit: true, .. })),
+            "retained concealed impact must not flip visible after target moves"
+        );
     }
 }

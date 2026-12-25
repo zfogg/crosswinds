@@ -368,11 +368,15 @@ fn spawn(
 
 fn fade(
     mut commands: Commands,
+    entities: &bevy::ecs::entity::Entities,
     time: Res<Time>,
     mut history: ResMut<MarkHistory>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     history.active.retain(|mark| {
+        if !entities.contains(mark.entity) {
+            return false;
+        }
         let age = time.elapsed_secs() - mark.born;
         if age >= MARK_LIFETIME {
             commands.entity(mark.entity).try_despawn();

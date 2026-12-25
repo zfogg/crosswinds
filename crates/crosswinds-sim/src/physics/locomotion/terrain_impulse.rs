@@ -71,21 +71,21 @@ impl MatchState {
                 {
                     return None;
                 }
-                let footprint = wall.collision_footprint()?;
+                let _footprint = wall.collision_footprint()?;
                 let hit = hero.contact(wall, probe)?;
                 if hit.fraction * probe.length() > reachable + 0.002
                     || probe.dot(hit.normal) >= -0.00001
                 {
                     return None;
                 }
-                let mut push = -hit.normal.with_y(0.0).normalize_or_zero();
-                if let Some(rail) = wall.rail {
-                    let from_wall = (hero.position - footprint.position).dot(rail.direction);
-                    if direction.dot(rail.direction) <= 0.0 || from_wall >= 0.0 {
-                        return None;
-                    }
-                    push = rail.direction;
+                let raw_push = -hit.normal.with_y(0.0).normalize_or_zero();
+                if !crate::Movable::allows_push(wall, hero.position, direction) {
+                    return None;
                 }
+                let push = crate::Movable::constrain_move(wall, raw_push)
+                    .delta
+                    .with_y(0.0)
+                    .try_normalize()?;
                 Some((hit.fraction, wall.id, push))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -118,7 +118,7 @@ impl MatchState {
         let Some(wall) = self.pushable_walls.iter().find(|wall| wall.id == wall_id) else {
             return self.reject_movable_impulse(source);
         };
-        let Some(mut direction) = direction.with_y(0.0).try_normalize() else {
+        let Some(direction) = direction.with_y(0.0).try_normalize() else {
             return self.reject_movable_impulse(source);
         };
         if !distance.is_finite()
@@ -128,12 +128,10 @@ impl MatchState {
         {
             return self.reject_movable_impulse(source);
         }
-        if let Some(rail) = wall.rail {
-            if direction.dot(rail.direction) <= 0.0 {
-                return self.reject_movable_impulse(source);
-            }
-            direction = rail.direction;
-        }
+        let constrained = crate::Movable::constrain_move(wall, direction * distance).delta;
+        let Some(direction) = constrained.with_y(0.0).try_normalize() else {
+            return self.reject_movable_impulse(source);
+        };
         self.terrain_impulses.push(TerrainImpulse {
             wall_id,
             direction,
@@ -195,17 +193,15 @@ impl MatchState {
             shove.elapsed = (shove.elapsed + dt).min(DURATION);
             let next = shove.elapsed / DURATION;
             let ease = |t: f32| t * t * (3.0 - 2.0 * t);
-            let mut amount = shove.distance * (ease(next) - ease(old));
-            if let Some(rail) = wall.rail {
-                let travelled = (footprint.position - rail.origin).dot(rail.direction);
-                amount = amount.min((rail.distance - travelled).max(0.0));
-            }
+            let raw_step = shove.direction * (shove.distance * (ease(next) - ease(old)));
+            let step = crate::Movable::constrain_move(wall, raw_step).delta;
+            let amount = step.length();
             let blockers = self
                 .blockers()
                 .filter_map(|(target, other)| (target != PushTarget::Wall(index)).then_some(other));
             let end = self.map.move_with_bodies(
                 footprint,
-                shove.direction * amount,
+                step,
                 false,
                 self.anchor.is_open(),
                 GroundedBody::Wall,

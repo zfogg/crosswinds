@@ -127,17 +127,19 @@ impl MatchState {
         let Some(mut direction) = (-contact.normal).with_y(0.0).try_normalize() else {
             return false;
         };
-        if own.direction.dot(direction) <= 0.5 {
+        if own.direction.dot(direction) <= 0.5
+            || !crate::Movable::allows_push(wall, actor.footprint.position, direction)
+        {
             return false;
         }
-        let mut rail_remaining = f32::INFINITY;
-        if let Some(rail) = wall.rail {
-            if direction.dot(rail.direction) <= 0.5 {
+        let unit_move = crate::Movable::constrain_move(wall, direction);
+        if let Some(constrained_dir) = unit_move.delta.with_y(0.0).try_normalize() {
+            if direction.dot(constrained_dir) <= 0.5 {
                 return false;
             }
-            direction = rail.direction;
-            rail_remaining =
-                (rail.distance - (wall_body.position - rail.origin).dot(direction)).max(0.0);
+            direction = constrained_dir;
+        } else {
+            return false;
         }
         let ratio = contested_push_ratio(
             bodies.iter().map(|body| body.pressure),
@@ -170,7 +172,8 @@ impl MatchState {
                 return false;
             }};
         }
-        let requested = (distance * wall.transfer * own.strength * ratio).min(rail_remaining);
+        let raw = direction * (distance * wall.transfer * own.strength * ratio);
+        let requested = crate::Movable::constrain_move(wall, raw).delta.length();
         if requested <= 0.00001 || !requested.is_finite() {
             blocked!();
         }

@@ -1968,6 +1968,28 @@ mod tests {
     }
 
     #[test]
+    fn advance_gates_ignores_invalid_dt_and_does_not_shove_past_origin() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let origin = game.pushable_walls()[0].bounds.center;
+        game.pushable_walls[0].gate_phase = GatePhase::Latched { remaining: 10.0 };
+        game.advance_gates(f32::NAN);
+        game.advance_gates(-5.0);
+        assert!(game.pushable_walls()[0].is_latched());
+        assert_eq!(game.pushable_walls()[0].bounds.center, origin);
+
+        // Final 1 cm closing step with a hero standing flush on the closed side.
+        game.pushable_walls[0].gate_phase = GatePhase::Closing;
+        game.pushable_walls[0].bounds.center[0] = origin[0] - 0.01;
+        game.hero.position = Vec3::new(-159.0694, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        let hero_before = game.hero.position;
+        game.advance_gates(MATCH_TICK_SECONDS);
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], origin[0]);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert_eq!(game.hero.position, hero_before);
+    }
+
+    #[test]
     fn cooldown_lasts_exactly_three_minutes_of_fixed_ticks() {
         let mut game = MatchState::new(HeroId::Sable);
         game.pushable_walls[0].gate_phase = GatePhase::Cooldown {
@@ -2059,7 +2081,7 @@ impl HorizontalCollider for CoreSite {
 pub(crate) struct WalkCollider<K> {
     footprint: CollisionFootprint,
     pushable: Option<(K, GroundedBody, f32)>,
-    rail: Option<PushRail>,
+    motion: crate::MotionRule,
 }
 
 impl<K: Copy> WalkCollider<K> {
@@ -2067,7 +2089,7 @@ impl<K: Copy> WalkCollider<K> {
         Self {
             footprint,
             pushable: None,
-            rail: None,
+            motion: crate::MotionRule::Free(crate::FreeHorizontal),
         }
     }
 
@@ -2075,13 +2097,13 @@ impl<K: Copy> WalkCollider<K> {
         Some(Self {
             footprint: target.collision_footprint()?,
             pushable: Some((key, body, target.push_transfer())),
-            rail: None,
+            motion: crate::MotionRule::Free(crate::FreeHorizontal),
         })
     }
 
     fn wall(key: K, wall: &PushableWall) -> Option<Self> {
         let mut collider = Self::pushable(key, GroundedBody::Wall, wall)?;
-        collider.rail = wall.rail;
+        collider.motion = wall.motion_rule();
         if !matches!(wall.gate_phase, GatePhase::Sliding) {
             collider.pushable = None;
         }
@@ -2168,13 +2190,14 @@ impl Terrain {
         let candidate = colliders
             .clone()
             .filter_map(|other| {
+                use crate::MotionConstraint;
                 let (key, body, transfer) = other.pushable?;
                 let hit = mover.sweep(step, other.footprint)?;
-                if let Some(rail) = other.rail {
-                    let from_wall = (mover.position - other.footprint.position).dot(rail.direction);
-                    if step.dot(rail.direction) <= 0.0 || from_wall >= 0.0 {
-                        return None;
-                    }
+                if !other
+                    .motion
+                    .allows_push(other.footprint.position, mover.position, step)
+                {
+                    return None;
                 }
                 // Static cover and any nearer contact take precedence over a push.
                 (hit.fraction * distance <= stopped + 0.001).then_some((
@@ -2183,22 +2206,19 @@ impl Terrain {
                     key,
                     body,
                     transfer,
-                    other.rail,
+                    other.motion,
                 ))
             })
             .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
         let attempted = candidate
             .as_ref()
             .and_then(|(hit, _, key, ..)| (step.dot(hit.normal) < -0.00001).then_some(*key));
-        let pushed = candidate.and_then(|(hit, footprint, key, body, transfer, rail)| {
+        let pushed = candidate.and_then(|(hit, footprint, key, body, transfer, motion)| {
+            use crate::MotionConstraint;
             let normal = hit.normal.with_y(0.0).normalize_or_zero();
             let remaining = step * (1.0 - hit.fraction);
-            let mut push = normal * remaining.dot(normal).min(0.0) * transfer;
-            if let Some(rail) = rail {
-                let travelled = (footprint.position - rail.origin).dot(rail.direction);
-                let remaining = (rail.distance - travelled).max(0.0);
-                push = rail.direction * push.dot(rail.direction).clamp(0.0, remaining);
-            }
+            let raw_push = normal * remaining.dot(normal).min(0.0) * transfer;
+            let push = motion.constrain(footprint.position, raw_push).delta;
             let blockers = || {
                 colliders
                     .clone()
@@ -3100,6 +3120,9 @@ impl MatchState {
     /// Advance gate springs once per authoritative simulation tick. A closing gate
     /// pushes bodies where possible and stops when a body cannot move safely.
     pub(crate) fn advance_gates(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
         for index in 0..self.pushable_walls.len() {
             let wall = &self.pushable_walls[index];
             let Some(rail) = wall.rail else { continue };
@@ -3151,16 +3174,6 @@ impl MatchState {
                 };
                 continue;
             }
-            // Probe slightly past the endpoint when extremely close. The movement
-            // solver has a small contact tolerance; a shorter probe can otherwise
-            // leave the door permanently stuck a millimeter from its closed pose.
-            // Clamp the resulting position to the rail origin below.
-            let probe_distance = if travelled < 0.02 {
-                (speed * motion_dt).min(0.02)
-            } else {
-                (speed * motion_dt).min(travelled)
-            };
-            let step = -rail.direction * probe_distance;
             let footprint = self.pushable_walls[index]
                 .collision_footprint()
                 .expect("wall footprint");
@@ -3196,6 +3209,30 @@ impl MatchState {
                                 .flatten()
                         }),
                 );
+            // When the final step reaches rail.origin, snap directly if the closed
+            // pose is overlap-free so we never probe past rail.origin and shove
+            // flush bodies standing on the closed side.
+            if travelled < 0.02
+                && travelled <= speed * motion_dt
+                && !colliders
+                    .clone()
+                    .map(|other| other.footprint)
+                    .chain(self.map.core_blockers())
+                    .any(|other| footprint.at(rail.origin).overlaps(other))
+            {
+                drop(colliders);
+                self.pushable_walls[index].bounds.center = rail.origin.to_array();
+                self.pushable_walls[index].gate_phase = if phase == GatePhase::Closing {
+                    GatePhase::Cooldown {
+                        remaining: GATE_COOLDOWN_SECONDS,
+                    }
+                } else {
+                    GatePhase::Sliding
+                };
+                continue;
+            }
+            let probe_distance = (speed * motion_dt).min(travelled);
+            let step = -rail.direction * probe_distance;
             let motion = self.map.walk_with_push_slide(
                 footprint,
                 step,
@@ -3386,7 +3423,12 @@ impl MatchState {
                 unreachable!("non-pushable body")
             }
             PushTarget::Wall(index) => {
-                self.pushable_walls[index].apply_push(end, self.time, &mut self.events);
+                crate::Movable::apply_displacement(
+                    &mut self.pushable_walls[index],
+                    end,
+                    self.time,
+                    &mut self.events,
+                );
             }
         }
     }

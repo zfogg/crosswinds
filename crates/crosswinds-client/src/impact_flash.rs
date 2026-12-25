@@ -95,7 +95,7 @@ fn apply(
     fixed: Res<Time<Fixed>>,
     time: Res<Time>,
     mut pending: ResMut<Pending>,
-    actors: Query<&Actor>,
+    actors: Query<(&Actor, Option<&Visibility>)>,
     minions: Query<&MinionModel>,
     walls: Query<&WallModel>,
     parents: Query<&ChildOf>,
@@ -127,12 +127,12 @@ fn apply(
         let mut color = None;
         while let Some(id) = ancestor {
             for &(target, friendly) in ready.iter().rev() {
-                if actors
+                if actors.get(id).is_ok_and(|(model, visibility)| {
+                    visibility.is_none_or(|visibility| *visibility != Visibility::Hidden)
+                        && model.accepts_impact(target, &game)
+                }) || minions
                     .get(id)
                     .is_ok_and(|model| model.accepts_impact(target, &game))
-                    || minions
-                        .get(id)
-                        .is_ok_and(|model| model.accepts_impact(target, &game))
                     || walls
                         .get(id)
                         .is_ok_and(|model| model.accepts_impact(target, &game))
