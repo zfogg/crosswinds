@@ -83,6 +83,8 @@ pub(crate) use ui::team_hud;
 pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
 mod delivery_banner_visual;
+mod kestral_visual;
+mod passive_effects;
 mod priority_stamp_visual;
 mod water;
 mod wind_ribbon_visual;
@@ -124,12 +126,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     let targeted = !sources.is_empty();
     let batch_arena = cfg!(debug_assertions) && args.get_flag("batch-arena");
     let batch_hero = if cfg!(debug_assertions) {
-        match args.get_one::<String>("batch-hero").map(String::as_str) {
-            Some("brann") => HeroId::Brann,
-            Some("ione") => HeroId::Ione,
-            Some("pip") => HeroId::Pip,
-            _ => HeroId::Sable,
-        }
+        args.get_one::<String>("batch-hero")
+            .and_then(|slug| HeroId::from_slug(slug))
+            .unwrap_or(HeroId::Sable)
     } else {
         HeroId::Sable
     };
@@ -291,7 +290,10 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_plugins((
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
+        kestral_visual::KestralVisual,
+        passive_effects::PassiveEffects,
         priority_stamp_visual::PriorityStampVisual,
+        ui::skill_panel::SkillPanelPlugin,
     ))
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(

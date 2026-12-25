@@ -1,6 +1,6 @@
 use crosswinds_protocol::{RoomMode, TEAM_SIZE};
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, AttackOutcome, Combatant, MatchOutcome, SimEvent,
+    ABILITY_META, AbilityId, AbilityRejection, AttackOutcome, Combatant, MatchOutcome, SimEvent,
 };
 use gotel::opentelemetry::{
     KeyValue,
@@ -8,24 +8,6 @@ use gotel::opentelemetry::{
 };
 
 const SEATS: usize = 2 * TEAM_SIZE;
-const ABILITIES: [(AbilityId, &str); 16] = [
-    (AbilityId::BrannShoulderCharge, "brann_shoulder_charge"),
-    (AbilityId::BrannGuardStance, "brann_guard_stance"),
-    (AbilityId::BrannAnchorSweep, "brann_anchor_sweep"),
-    (AbilityId::BrannShockwave, "brann_shockwave"),
-    (AbilityId::SablePiercingShot, "sable_piercing_shot"),
-    (AbilityId::SableSidestep, "sable_sidestep"),
-    (AbilityId::SableSnaringLine, "sable_snaring_line"),
-    (AbilityId::SableVolley, "sable_volley"),
-    (AbilityId::IoneArcingOrb, "ione_arcing_orb"),
-    (AbilityId::IoneGroundSlow, "ione_ground_slow"),
-    (AbilityId::IoneShield, "ione_shield"),
-    (AbilityId::IoneStormZone, "ione_storm_zone"),
-    (AbilityId::PipFoldaway, "pip_foldaway"),
-    (AbilityId::PipExpressRoute, "pip_express_route"),
-    (AbilityId::PipParcelPost, "pip_parcel_post"),
-    (AbilityId::PipGrandOpening, "pip_grand_opening"),
-];
 
 // The simulation thread only updates these fixed-size aggregates.
 // Matching seat indices never appear in exported attributes.
@@ -68,29 +50,12 @@ struct CombatStats {
 
 #[derive(Default)]
 struct RoundStats {
-    abilities: [AbilityStats; ABILITIES.len()],
+    abilities: [AbilityStats; ABILITY_META.len()],
     combat: CombatStats,
 }
 
 fn ability_index(ability: AbilityId) -> usize {
-    match ability {
-        AbilityId::BrannShoulderCharge => 0,
-        AbilityId::BrannGuardStance => 1,
-        AbilityId::BrannAnchorSweep => 2,
-        AbilityId::BrannShockwave => 3,
-        AbilityId::SablePiercingShot => 4,
-        AbilityId::SableSidestep => 5,
-        AbilityId::SableSnaringLine => 6,
-        AbilityId::SableVolley => 7,
-        AbilityId::IoneArcingOrb => 8,
-        AbilityId::IoneGroundSlow => 9,
-        AbilityId::IoneShield => 10,
-        AbilityId::IoneStormZone => 11,
-        AbilityId::PipFoldaway => 12,
-        AbilityId::PipExpressRoute => 13,
-        AbilityId::PipParcelPost => 14,
-        AbilityId::PipGrandOpening => 15,
-    }
+    ability.meta().metric_index
 }
 
 impl RoundStats {
@@ -314,7 +279,8 @@ impl Drop for RoundMetrics {
             },
         );
         let round = [mode.clone(), outcome.clone()];
-        for (&(_, name), stats) in ABILITIES.iter().zip(&self.stats.abilities) {
+        for (meta, stats) in ABILITY_META.iter().zip(&self.stats.abilities) {
+            let name = meta.metric_name;
             if stats.attempts == 0 && stats.ranked == 0 {
                 continue;
             }
@@ -405,7 +371,8 @@ mod tests {
 
     #[test]
     fn round_statistics_keep_ability_provenance_and_fold_pairs_without_double_counting() {
-        for (index, &(ability, _)) in ABILITIES.iter().enumerate() {
+        for (index, meta) in ABILITY_META.iter().enumerate() {
+            let ability = meta.id;
             assert_eq!(ability_index(ability), index);
         }
         let hero = |seat, team| Combatant::Hero {

@@ -18,6 +18,8 @@ mod commands;
 mod delivery_ricochet;
 mod delivery_streak;
 pub use delivery_streak::DeliveryTransition;
+mod deployed_zone;
+pub use deployed_zone::{DeployedZone, ZoneBehavior};
 mod foliage;
 pub use foliage::{CORE_GROVE, ConcealmentBush, HEADLAND_GROVES, concealment_bushes};
 mod folding_screen;
@@ -27,7 +29,15 @@ pub use grand_opening::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryZone, DeliveryZoneFrame,
     DeliveryZoneTransition,
 };
+mod hero_kit;
+pub use hero_kit::{ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta};
+mod kestral;
+pub use kestral::{
+    KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
+};
 mod objectives;
+mod passives;
+pub use passives::{PassiveTriggerKind, StackingPassive};
 pub mod physics;
 mod practice;
 pub use commands::MatchCommand;
@@ -49,8 +59,8 @@ pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
     CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId,
-    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, StatusEffect, TOWER_RADIUS,
-    Team, Tower, TowerLine, minion_geometry,
+    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, Slowable, StatusEffect,
+    TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
 };
 use bodies::{
     minions::Waves,
@@ -221,6 +231,12 @@ pub enum SimEvent {
     WindRibbon(WindRibbonTransition),
     ExpressDash(ExpressDashTransition),
     TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
+    Kestral(KestralTransition),
+    PassiveTriggered {
+        owner: HeroInstanceId,
+        kind: PassiveTriggerKind,
+        position: Vec3,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,9 +291,11 @@ pub struct MatchState {
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     delivery_zones: Vec<DeliveryZone>,
+    tempest_moorings: Vec<TempestMooring>,
+    wall_sparks: Vec<kestral::WallSpark>,
     bush_visibility: [Option<bool>; CAMPAIGN_TEAM_SIZE * 2],
     wind_ribbons: Vec<WindRibbon>,
-    express_dashes: Vec<physics::locomotion::ExpressDash>,
+    body_dashes: Vec<physics::locomotion::BodyDash>,
     terrain_impulses: Vec<physics::locomotion::TerrainImpulse>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
@@ -290,6 +308,22 @@ pub struct MatchState {
     next_pushable_id: u32,
 }
 
+fn damage_deployed_zone<B: ZoneBehavior>(
+    zones: &mut Vec<DeployedZone<B>>,
+    index: usize,
+    attacker: Team,
+    damage: f32,
+    events: &mut Vec<SimEvent>,
+) {
+    if Damageable::apply_damage(&mut zones[index], attacker, damage) > 0.0
+        && !zones[index].is_active()
+    {
+        let event = zones[index].behavior.destroyed_event();
+        zones.remove(index);
+        events.push(event);
+    }
+}
+
 #[derive(Clone, Copy)]
 enum BasicTarget {
     Hero(HeroInstanceId),
@@ -299,6 +333,7 @@ enum BasicTarget {
     Core,
     Screen(usize),
     Banner(usize),
+    Mooring(usize),
 }
 
 fn melee_surface_mark(
@@ -360,9 +395,11 @@ impl MatchState {
             replica_arena: None,
             zones: Vec::new(),
             delivery_zones: Vec::new(),
+            tempest_moorings: Vec::new(),
+            wall_sparks: Vec::new(),
             bush_visibility: [None; CAMPAIGN_TEAM_SIZE * 2],
             wind_ribbons: Vec::new(),
-            express_dashes: Vec::new(),
+            body_dashes: Vec::new(),
             terrain_impulses: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
@@ -589,7 +626,8 @@ impl MatchState {
         self.advance_contested_pushes();
         self.advance_gates(dt);
         self.advance_terrain_impulses(dt);
-        self.advance_express_dashes(dt);
+        self.advance_body_dashes(dt);
+        self.step_kestral(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
             let after = self.map.cover_heights().expect("moving Arena cover");
@@ -963,7 +1001,7 @@ impl MatchState {
             return;
         }
         if let Some(attack) = AttackWindup::advance(&mut actor.pending_attack, dt) {
-            let direction = if actor.definition.id == HeroId::Brann {
+            let direction = if actor.definition.id.kit().attack_style() == AttackStyle::Melee {
                 attack.direction
             } else {
                 Bolt::direction_to(actor.position, attack.point, attack.direction)
@@ -981,8 +1019,9 @@ impl MatchState {
         let range = attacker.definition.attack_range;
         let damage = attacker.definition.attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
-        let bolt =
-            (attacker.definition.id != HeroId::Brann).then(|| Bolt::basic(attacker, direction));
+        let attacker_id_kind = attacker.definition.id;
+        let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
+        let bolt = (!is_melee).then(|| Bolt::basic(attacker, direction));
         self.events.push(SimEvent::AttackReleased {
             source: killer,
             position: origin,
@@ -992,8 +1031,8 @@ impl MatchState {
                 let priority = self
                     .hero_instance_mut(id)
                     .expect("active hero")
-                    .delivery_streak
-                    .take_priority();
+                    .pip_streak_mut()
+                    .is_some_and(delivery_streak::DeliveryStreak::take_priority);
                 bolt.delivery = Some(if priority {
                     DeliveryShot::Priority
                 } else {
@@ -1007,6 +1046,33 @@ impl MatchState {
                         transition: DeliveryTransition::Fired,
                     });
                 }
+            } else if attacker_id_kind == HeroId::Ione && self.ione_in_own_zone(id) {
+                bolt.speed *= 1.35;
+            }
+            let now = self.time;
+            let twin_ready = attacker_id_kind == HeroId::Sable
+                && self
+                    .hero_instance_mut(id)
+                    .and_then(|hero| hero.sable_state_mut())
+                    .is_some_and(|state| {
+                        let ready = state.twin_shot_until >= now;
+                        state.twin_shot_until = 0.0;
+                        ready
+                    });
+            if twin_ready {
+                let mut trailing =
+                    Bolt::basic(self.hero_instance(id).expect("active hero"), direction);
+                trailing.damage *= 0.45;
+                let flat_dir = direction.with_y(0.0).normalize_or_zero();
+                let right = flat_dir.cross(Vec3::Y).normalize_or_zero();
+                // Offset forward and laterally to Sable's bow side so it never spawns behind her back.
+                trailing.position += flat_dir * 0.35 + right * 0.24;
+                self.bolts.push(trailing);
+                self.events.push(SimEvent::PassiveTriggered {
+                    owner: id,
+                    kind: PassiveTriggerKind::SableTwinRigFired,
+                    position: origin,
+                });
             }
             self.bolts.push(bolt);
             return;
@@ -1061,12 +1127,24 @@ impl MatchState {
                     Damageable::target_hurtbox(zone).position,
                 )
             });
+        let moorings = self
+            .tempest_moorings
+            .iter()
+            .enumerate()
+            .filter(|(_, zone)| Damageable::can_be_damaged_by(*zone, team))
+            .map(|(index, zone)| {
+                (
+                    BasicTarget::Mooring(index),
+                    Damageable::target_hurtbox(zone).position,
+                )
+            });
         let target = heroes
             .chain(minions)
             .chain(towers)
             .chain(barge)
             .chain(screens)
             .chain(banners)
+            .chain(moorings)
             .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
@@ -1161,6 +1239,23 @@ impl MatchState {
                         normal,
                     ))
                 }),
+                BasicTarget::Mooring(index) => unit_hit_fraction_radius(
+                    origin,
+                    position,
+                    position,
+                    position,
+                    MOORING_CAPSTAN_RADIUS,
+                    0.02,
+                )
+                .and_then(|fraction| {
+                    let center = origin.lerp(position, fraction);
+                    let normal = (center - position).try_normalize()?;
+                    Some((
+                        ImpactMarkTarget::Banner(u32::from(self.tempest_moorings[index].owner.0)),
+                        center - normal * 0.02,
+                        normal,
+                    ))
+                }),
             };
             if let Some((target, point, normal)) = mark {
                 self.events.push(SimEvent::ImpactMark {
@@ -1220,15 +1315,32 @@ impl MatchState {
                     }
                 }
                 BasicTarget::Banner(index) => {
-                    if Damageable::apply_damage(&mut self.delivery_zones[index], team, damage) > 0.0
-                        && self.delivery_zones[index].health <= 0.0
-                    {
-                        self.delivery_zones.remove(index);
-                        self.events
-                            .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
-                    }
+                    damage_deployed_zone(
+                        &mut self.delivery_zones,
+                        index,
+                        team,
+                        damage,
+                        &mut self.events,
+                    );
+                }
+                BasicTarget::Mooring(index) => {
+                    damage_deployed_zone(
+                        &mut self.tempest_moorings,
+                        index,
+                        team,
+                        damage,
+                        &mut self.events,
+                    );
                 }
             }
+            let hit_hero = match target {
+                BasicTarget::Hero(target_id) => Some(target_id),
+                _ => None,
+            };
+            if let Some(target_id) = hit_hero {
+                self.on_brann_hero_hit(id, target_id, true);
+            }
+            self.apply_kestral_melee_post_hit(id, hit_hero, direction);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
@@ -1309,17 +1421,28 @@ impl MatchState {
         damage: f32,
         reaches: impl Fn(Hurtbox) -> bool,
     ) {
+        let mut hit_heroes = Vec::new();
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
             .filter(|hero| hero.team != killer.team() && hero.is_alive() && reaches(hero.hurtbox()))
         {
             hero.receive_ability_hit(killer, damage, ability, &mut self.events);
+            hit_heroes.push(hero.instance);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
                 hero.position,
             ));
+        }
+        if let Combatant::Hero { id, hero, .. } = killer {
+            for target_id in hit_heroes {
+                match hero {
+                    HeroId::Brann => self.on_brann_hero_hit(id, target_id, false),
+                    HeroId::Ione => self.apply_ione_static(id, target_id, 1),
+                    _ => {}
+                }
+            }
         }
         for unit in
             self.waves.units.iter_mut().filter(|unit| {
@@ -1374,9 +1497,13 @@ impl MatchState {
         let bridge = self.shortcut_active();
         let terrain = self.map.clone();
         let map = &*terrain;
+        let mut zone_static_hits = Vec::new();
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
-            if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
+            if map
+                .ground_point(zone.center, bridge)
+                .is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04)
+            {
                 return false;
             }
             let active = dt.min(zone.remaining);
@@ -1388,29 +1515,68 @@ impl MatchState {
                 pulses += 1;
             }
             for _ in 0..pulses {
-                for hero in [&mut self.hero, &mut self.enemy].into_iter().chain(&mut self.other_heroes).filter(|hero| {
-                    hero.team != killer.team() && hero.is_alive() && zone.reaches(map, hero.position - Vec3::Y, bridge)
-                }) {
+                for hero in [&mut self.hero, &mut self.enemy]
+                    .into_iter()
+                    .chain(&mut self.other_heroes)
+                    .filter(|hero| {
+                        hero.team != killer.team()
+                            && hero.is_alive()
+                            && zone.reaches(map, hero.position - Vec3::Y, bridge)
+                    })
+                {
                     if zone.kind == ZoneKind::Storm {
-                        hero.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
-                    } else if !hero.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
-                        hero.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
-                        self.events.push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
+                        hero.receive_ability_hit(
+                            killer,
+                            zone.damage,
+                            AbilityId::IoneStormZone,
+                            &mut self.events,
+                        );
+                        if let Combatant::Hero {
+                            id,
+                            hero: HeroId::Ione,
+                            ..
+                        } = killer
+                        {
+                            zone_static_hits.push((id, hero.instance));
+                        }
+                    } else if hero.apply_slow(0.45, 0.6) {
+                        self.events
+                            .push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
+                        if let Combatant::Hero {
+                            id,
+                            hero: HeroId::Ione,
+                            ..
+                        } = killer
+                        {
+                            zone_static_hits.push((id, hero.instance));
+                        }
                     }
                 }
-                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != killer.team() && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
+                for unit in self.waves.units.iter_mut().filter(|unit| {
+                    unit.team != killer.team()
+                        && unit.is_alive()
+                        && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)
+                }) {
                     if zone.kind == ZoneKind::Storm {
-                        unit.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
+                        unit.receive_ability_hit(
+                            killer,
+                            zone.damage,
+                            AbilityId::IoneStormZone,
+                            &mut self.events,
+                        );
                     } else {
-                        unit.slow_remaining = unit.slow_remaining.max(0.6);
+                        unit.apply_slow(0.45, 0.6);
                     }
                 }
                 if zone.kind == ZoneKind::Storm {
                     self.delivery_zones.retain_mut(|banner| {
-                        if banner.team != killer.team() && zone.reaches(map, banner.center, bridge)
-                            && banner.damage(killer.team(), zone.damage) && banner.health <= 0.0
+                        if banner.team != killer.team()
+                            && zone.reaches(map, banner.center, bridge)
+                            && banner.damage(killer.team(), zone.damage)
+                            && banner.health <= 0.0
                         {
-                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                            self.events
+                                .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
                             return false;
                         }
                         true
@@ -1418,14 +1584,23 @@ impl MatchState {
                 }
                 if zone.kind == ZoneKind::Storm
                     && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
-                    && body.team != killer.team() && body.is_alive()
+                    && body.team != killer.team()
+                    && body.is_alive()
                     && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
                 {
-                    body.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
+                    body.receive_ability_hit(
+                        killer,
+                        zone.damage,
+                        AbilityId::IoneStormZone,
+                        &mut self.events,
+                    );
                 }
             }
             zone.remaining > 0.0
         });
+        for (ione_id, target_id) in zone_static_hits {
+            self.apply_ione_static(ione_id, target_id, 1);
+        }
     }
 
     pub fn minions(&self) -> &[Minion] {
@@ -1667,6 +1842,7 @@ impl MatchState {
             .collect::<Vec<_>>();
         let mut impulses = Vec::new();
         let mut delivery_outcomes = Vec::new();
+        let mut bolt_passive_hits = Vec::new();
         self.bolts.retain_mut(|bolt| {
             let projectile_radius = bolt.radius();
             let velocity = bolt.direction * bolt.speed;
@@ -1868,6 +2044,8 @@ impl MatchState {
                         .map(|normal| (ImpactMarkTarget::Core(target_team), normal)),
                     BasicTarget::Banner(index) => (bolt.position.lerp(end, contact) - self.delivery_zones[index].banner_center()).try_normalize()
                         .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.delivery_zones[index].owner.0)), normal)),
+                    BasicTarget::Mooring(index) => (bolt.position.lerp(end, contact) - (self.tempest_moorings[index].center + Vec3::Y * 0.75)).try_normalize()
+                        .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.tempest_moorings[index].owner.0)), normal)),
                     BasicTarget::Screen(_) => None,
                 };
                 if let Some((target, normal)) = mark {
@@ -1916,6 +2094,9 @@ impl MatchState {
                     BasicTarget::Banner(index) => Some(ImpactMarkTarget::Banner(u32::from(
                         self.delivery_zones[index].owner.0,
                     ))),
+                    BasicTarget::Mooring(index) => Some(ImpactMarkTarget::Banner(u32::from(
+                        self.tempest_moorings[index].owner.0,
+                    ))),
                 };
                 match target {
                     BasicTarget::Hero(id) => {
@@ -1937,10 +2118,7 @@ impl MatchState {
                                 continues = true;
                             }
                             BoltEffect::Snare(remaining) => {
-                                opponent.statuses.push(StatusEffect::Slowed {
-                                    multiplier: 0.45,
-                                    remaining: *remaining,
-                                });
+                                opponent.apply_slow(0.45, *remaining);
                                 if let Some(ability) = bolt.ability {
                                     self.events.push(SimEvent::AbilityControl(ability));
                                 }
@@ -1953,11 +2131,25 @@ impl MatchState {
                                     opponent.statuses.push(StatusEffect::Haste { multiplier: 1.25, remaining: (1.5 - elapsed).max(0.0) });
                                     self.events.push(SimEvent::AbilityShield { ability: AbilityId::PipParcelPost, amount });
                                 } else {
-                                    opponent.statuses.push(StatusEffect::Slowed { multiplier: 0.7, remaining: (1.5 - elapsed).max(0.0) });
+                                    opponent.apply_slow(0.7, (1.5 - elapsed).max(0.0));
                                 }
                                 self.events.push(SimEvent::AbilityControl(AbilityId::PipParcelPost));
                             }
                             BoltEffect::Stop => {}
+                        }
+                        if let Combatant::Hero {
+                            id: source_id,
+                            hero: source_hero,
+                            ..
+                        } = bolt.source
+                        {
+                            bolt_passive_hits.push((
+                                source_id,
+                                source_hero,
+                                id,
+                                opponent.is_slowed(),
+                                bolt.ability.is_none(),
+                            ));
                         }
                     }
                     BasicTarget::Minion(i) => {
@@ -1969,9 +2161,11 @@ impl MatchState {
                                 continues = true;
                             }
                             BoltEffect::Snare(remaining) => {
-                                unit.slow_remaining = unit.slow_remaining.max(*remaining);
+                                unit.apply_slow(0.45, *remaining);
                             }
-                            BoltEffect::Parcel(_) => { unit.slow_remaining = unit.slow_remaining.max(1.5); }
+                            BoltEffect::Parcel(_) => {
+                                unit.apply_slow(0.7, 1.5);
+                            }
                             BoltEffect::Stop => {}
                         }
                     }
@@ -1991,12 +2185,22 @@ impl MatchState {
                     }
                     BasicTarget::Screen(_) => unreachable!("screen contacts are resolved with terrain"),
                     BasicTarget::Banner(index) => {
-                        if Damageable::apply_damage(&mut self.delivery_zones[index], bolt.team, bolt.damage) > 0.0
-                            && self.delivery_zones[index].health <= 0.0
-                        {
-                            self.delivery_zones.remove(index);
-                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
-                        }
+                        damage_deployed_zone(
+                            &mut self.delivery_zones,
+                            index,
+                            bolt.team,
+                            bolt.damage,
+                            &mut self.events,
+                        );
+                    }
+                    BasicTarget::Mooring(index) => {
+                        damage_deployed_zone(
+                            &mut self.tempest_moorings,
+                            index,
+                            bolt.team,
+                            bolt.damage,
+                            &mut self.events,
+                        );
                     }
                 }
                 bolt.resolve_target(&mut self.events, end, contact, fraction, AttackOutcome::Hit, !continues, impact_target);
@@ -2027,18 +2231,33 @@ impl MatchState {
             true
         });
         drop(heroes);
+        for (source_id, source_hero, victim_id, target_slowed, is_basic) in bolt_passive_hits {
+            match source_hero {
+                HeroId::Sable if target_slowed => {
+                    self.on_sable_slowed_target_hit(source_id);
+                }
+                HeroId::Ione => {
+                    let stacks = if is_basic && self.ione_in_own_zone(source_id) {
+                        2
+                    } else {
+                        1
+                    };
+                    self.apply_ione_static(source_id, victim_id, stacks);
+                }
+                _ => {}
+            }
+        }
         for (id, hit_hero) in delivery_outcomes {
             let Some(hero) = self.hero_instance_mut(id).filter(|hero| hero.is_alive()) else {
                 continue;
             };
+            let Some(streak) = hero.pip_streak_mut() else {
+                continue;
+            };
             let transition = if hit_hero {
-                hero.delivery_streak
-                    .hit_enemy_hero()
-                    .then_some(DeliveryTransition::Ready)
+                streak.hit_enemy_hero().then_some(DeliveryTransition::Ready)
             } else {
-                hero.delivery_streak
-                    .reset()
-                    .then_some(DeliveryTransition::Reset)
+                streak.reset().then_some(DeliveryTransition::Reset)
             };
             let position = hero.position;
             if let Some(transition) = transition {

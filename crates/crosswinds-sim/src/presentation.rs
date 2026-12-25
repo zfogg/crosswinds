@@ -91,7 +91,7 @@ impl MatchState {
                 hero.facing = frame.facing;
             }
             hero.hidden_from_viewer = frame.hidden_in_bush;
-            hero.replica_express_dashing = frame.dashing;
+            hero.set_replica_express_dashing(frame.dashing);
             hero.health = frame.health;
             hero.mana = frame.mana;
             hero.level = frame.level;
@@ -100,8 +100,9 @@ impl MatchState {
             hero.respawn_at = (frame.health <= 0.0).then_some(self.time + frame.respawn_seconds);
             hero.attack_cooldown = frame.attack_cooldown;
             hero.attack_serial = frame.attack_serial;
-            hero.delivery_streak
-                .set_replica_ready(frame.priority_parcel_ready);
+            if let Some(streak) = hero.pip_streak_mut() {
+                streak.set_replica_ready(frame.priority_parcel_ready);
+            }
             hero.replica_attack_pose = Some(frame.attack_pose);
             for (state, view) in hero.ability_states.iter_mut().zip(frame.abilities) {
                 *state = view;

@@ -6,11 +6,23 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 28;
+const CUE_COUNT: usize = 29;
 const BARGE_ARRIVAL: usize = 12;
+const SABLE_RHYTHM: usize = 28;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
+
+impl CombatSounds {
+    pub(crate) fn play_sable_rhythm(&self, commands: &mut Commands, volume: f32) {
+        if volume > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[SABLE_RHYTHM].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
+            ));
+        }
+    }
+}
 
 #[derive(Resource)]
 pub(crate) struct PresenceSounds {
@@ -81,6 +93,7 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!(
             "../../../assets/audio/pip-priority-ready.ogg"
         )),
+        cue(include_bytes!("../../../assets/audio/sable-rhythm.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -229,24 +242,7 @@ pub(crate) fn play(
 }
 
 fn ability_cue(ability: AbilityId) -> usize {
-    13 + match ability {
-        AbilityId::BrannShoulderCharge => 0,
-        AbilityId::BrannGuardStance => 1,
-        AbilityId::BrannAnchorSweep => 2,
-        AbilityId::BrannShockwave => 3,
-        AbilityId::SablePiercingShot => 4,
-        AbilityId::SableSidestep => 5,
-        AbilityId::SableSnaringLine => 6,
-        AbilityId::SableVolley => 7,
-        AbilityId::IoneArcingOrb => 8,
-        AbilityId::IoneGroundSlow => 9,
-        AbilityId::IoneShield => 10,
-        AbilityId::IoneStormZone => 11,
-        AbilityId::PipFoldaway => 1,
-        AbilityId::PipExpressRoute => 12,
-        AbilityId::PipParcelPost => 13,
-        AbilityId::PipGrandOpening => 11,
-    }
+    13 + ability.meta().sound_cue
 }
 
 fn nearby_attack(distance: f32) -> f32 {

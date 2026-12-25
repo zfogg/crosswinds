@@ -176,9 +176,7 @@ pub(crate) fn present_actors(
                 }
             }
         }
-        if state.definition.id == crosswinds_sim::HeroId::Pip
-            && game.0.is_express_dashing(state.instance)
-        {
+        if game.0.is_body_dashing(state.instance) {
             let movement =
                 Vec3::from_array((state.position - state.previous_position()).to_array())
                     .with_y(0.0);
@@ -189,6 +187,11 @@ pub(crate) fn present_actors(
             transform.rotation *= avatar::cast_body_pose(cast.ability, cast.pose, cast.windup);
         } else if state.definition.id == crosswinds_sim::HeroId::Pip {
             transform.rotation *= avatar::pip_basic_body_pose(
+                state.attack_pose(seconds_before_tick),
+                state.attack_serial,
+            );
+        } else if state.definition.id == crosswinds_sim::HeroId::Kestral {
+            transform.rotation *= avatar::kestral_basic_body_pose(
                 state.attack_pose(seconds_before_tick),
                 state.attack_serial,
             );

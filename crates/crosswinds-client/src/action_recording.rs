@@ -69,13 +69,10 @@ impl Tape {
             (!line.is_empty()).then_some((index + 1, line))
         });
         let (_, header) = lines.next().ok_or("recording is empty")?;
-        let hero = match header {
-            "record: brann" => HeroId::Brann,
-            "record: sable" => HeroId::Sable,
-            "record: ione" => HeroId::Ione,
-            "record: pip" => HeroId::Pip,
-            _ => return Err("1: record expects brann, sable, ione, or pip".into()),
-        };
+        let hero = header
+            .strip_prefix("record: ")
+            .and_then(HeroId::from_slug)
+            .ok_or("1: record expects a valid hero name")?;
         let mut frames = Vec::new();
         let mut reading = false;
         let mut actions = Vec::new();
@@ -118,12 +115,7 @@ impl Tape {
     }
 
     fn write(&self, mut output: impl io::Write) -> io::Result<()> {
-        let hero = match self.hero {
-            HeroId::Brann => "brann",
-            HeroId::Sable => "sable",
-            HeroId::Ione => "ione",
-            HeroId::Pip => "pip",
-        };
+        let hero = self.hero.kit().slug();
         writeln!(output, "record: {hero}")?;
         for (i, RecordedFrame { actions, frame }) in self.frames.iter().enumerate() {
             writeln!(output, "tick: {}", i + 1)?;

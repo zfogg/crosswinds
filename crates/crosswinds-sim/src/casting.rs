@@ -267,7 +267,7 @@ mod folding_screen_tests {
             if server_tick {
                 game.step_campaign([]);
             } else {
-                game.advance_express_dashes(0.05);
+                game.advance_body_dashes(0.05);
             }
             let moved = (game.hero.position - before)
                 .with_y(0.0)
@@ -307,7 +307,7 @@ mod folding_screen_tests {
         assert_eq!(game.hero.position, Vec3::new(0.0, 1.0, 0.0));
         assert_eq!(game.hero.mana, mana - 45.0);
         for _ in 0..20 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(hero) {
                 break;
             }
@@ -322,7 +322,7 @@ mod folding_screen_tests {
 mod parcel_post_tests {
     use super::*;
     use crate::{
-        HeroId, MatchCommand, Team, TeamRole, TerrainBox, TerrainImpulseSource,
+        HeroId, MatchCommand, Slowable, Team, TeamRole, TerrainBox, TerrainImpulseSource,
         TerrainImpulseTransition,
     };
 
@@ -981,6 +981,17 @@ impl MatchState {
                 }
                 Some(placement.center)
             }
+            AbilityId::KestralTempestMooring => {
+                let Some(placement) = action.ground else {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                };
+                if !self.plant_tempest_mooring(id, placement.center, cast.rank.power) {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                }
+                Some(placement.center)
+            }
             AbilityId::PipExpressRoute => {
                 if !self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)) {
                     self.cancel_release(id, ability, false);
@@ -1036,6 +1047,17 @@ impl MatchState {
                     hero.ability_states[index].cooldown = 0.0;
                 }
             }
+            AbilityId::KestralBelayLine => {
+                self.cast_belay_line(id, planar(), power);
+            }
+            AbilityId::KestralCrossCut => {
+                self.cast_cross_cut(id, planar(), power);
+            }
+            AbilityId::KestralLeewardVault => {
+                self.cast_leeward_vault(id, planar());
+                self.events.push(SimEvent::Dash);
+            }
+            AbilityId::KestralTempestMooring => {}
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
                 let direction = if ability == AbilityId::SableSidestep {
@@ -1144,6 +1166,15 @@ impl MatchState {
                     .push(PlacedZone::new(kind, center, power, killer));
                 self.events.push(SimEvent::ZoneCreated);
             }
+        }
+        if matches!(
+            ability,
+            AbilityId::SablePiercingShot
+                | AbilityId::SableSidestep
+                | AbilityId::SableSnaringLine
+                | AbilityId::SableVolley
+        ) {
+            self.arm_sable_twin_shot(id);
         }
         true
     }

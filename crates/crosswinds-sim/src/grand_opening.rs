@@ -4,8 +4,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CombatBody, HeroInstanceId, MatchState, SimEvent, StatusEffect, Team,
-    TerrainImpulseSource,
+    AbilityId, CombatBody, DeployedZone, HeroInstanceId, MatchState, SimEvent, Slowable, Team,
+    TerrainImpulseSource, ZoneBehavior,
 };
 
 const RADIUS: f32 = 7.0;
@@ -25,16 +25,30 @@ pub enum DeliveryZoneTransition {
 }
 
 #[derive(Clone, Debug)]
-pub struct DeliveryZone {
-    pub owner: HeroInstanceId,
-    pub team: Team,
-    pub center: Vec3,
-    pub radius: f32,
-    pub health: f32,
-    pub remaining: f32,
+pub struct DeliveryBannerBehavior {
     gust_available: bool,
     gust: Option<DeliveryGust>,
 }
+
+impl ZoneBehavior for DeliveryBannerBehavior {
+    fn prop_center_offset(&self) -> Vec3 {
+        Vec3::Y
+    }
+
+    fn prop_radius(&self) -> f32 {
+        DELIVERY_BANNER_RADIUS
+    }
+
+    fn prop_height(&self) -> f32 {
+        2.2
+    }
+
+    fn destroyed_event(&self) -> SimEvent {
+        SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed)
+    }
+}
+
+pub type DeliveryZone = DeployedZone<DeliveryBannerBehavior>;
 
 #[derive(Clone, Debug)]
 struct DeliveryGust {
@@ -81,19 +95,22 @@ impl From<&DeliveryZone> for DeliveryZoneFrame {
 
 impl DeliveryZone {
     pub fn banner_center(&self) -> Vec3 {
-        self.center + Vec3::Y
+        self.prop_center()
     }
-    fn new(owner: HeroInstanceId, team: Team, center: Vec3) -> Self {
-        Self {
+
+    fn new_banner(owner: HeroInstanceId, team: Team, center: Vec3) -> Self {
+        DeployedZone::new(
             owner,
             team,
             center,
-            radius: RADIUS,
-            health: HEALTH,
-            remaining: DURATION,
-            gust_available: true,
-            gust: None,
-        }
+            RADIUS,
+            HEALTH,
+            DURATION,
+            DeliveryBannerBehavior {
+                gust_available: true,
+                gust: None,
+            },
+        )
     }
 
     /// The current wavefront, measured from the zone center along its direction.
@@ -103,70 +120,17 @@ impl DeliveryZone {
             .map(|gust| (gust.direction, gust.progress))
     }
 
-    pub fn contains(&self, point: Vec3) -> bool {
-        self.health > 0.0
-            && self.remaining > 0.0
-            && point.is_finite()
-            && (point.y - self.center.y).abs() <= 3.0
-            && point.with_y(0.0).distance_squared(self.center.with_y(0.0))
-                <= self.radius * self.radius
-    }
-
     pub fn gust_available(&self) -> bool {
         self.gust_available
     }
 
     /// Consume the one gust while the banner is alive.
     pub(crate) fn take_gust(&mut self) -> bool {
-        if self.health <= 0.0 || self.remaining <= 0.0 || !self.gust_available {
+        if !self.is_active() || !self.gust_available {
             return false;
         }
         self.gust_available = false;
         true
-    }
-
-    /// Only the opposing team can damage the banner.
-    pub(crate) fn damage(&mut self, attacker: Team, amount: f32) -> bool {
-        if attacker == self.team
-            || !amount.is_finite()
-            || amount <= 0.0
-            || self.health <= 0.0
-            || self.remaining <= 0.0
-        {
-            return false;
-        }
-        self.health = (self.health - amount).max(0.0);
-        true
-    }
-}
-
-impl crate::Damageable for DeliveryZone {
-    fn can_be_damaged_by(&self, attacker: Team) -> bool {
-        self.health > 0.0 && self.remaining > 0.0 && attacker != self.team
-    }
-
-    fn target_hurtbox(&self) -> crate::Hurtbox {
-        crate::Hurtbox {
-            position: self.banner_center(),
-            radius: DELIVERY_BANNER_RADIUS,
-            team: self.team,
-        }
-    }
-
-    fn visit_target_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
-        visit(crate::HitShape::Cylinder {
-            center: Vec3::ZERO,
-            radius: DELIVERY_BANNER_RADIUS,
-            height: 2.2,
-        });
-    }
-
-    fn apply_damage(&mut self, attacker: Team, amount: f32) -> f32 {
-        let before = self.health;
-        if !self.damage(attacker, amount) {
-            return 0.0;
-        }
-        (before - self.health).max(0.0)
     }
 }
 
@@ -207,21 +171,24 @@ impl MatchState {
             {
                 return false;
             }
-            zones.push(DeliveryZone {
+            zones.push(DeployedZone {
                 owner,
                 team: frame.team,
                 center,
                 radius: RADIUS,
                 health: frame.health,
+                max_health: HEALTH,
                 remaining: frame.remaining,
-                gust_available: frame.gust_available,
-                gust: frame.gust.as_ref().map(|gust| DeliveryGust {
-                    direction: Vec3::from_array(gust.direction),
-                    progress: gust.progress,
-                    heroes_hit: Vec::new(),
-                    minions_hit: Vec::new(),
-                    walls_hit: Vec::new(),
-                }),
+                behavior: DeliveryBannerBehavior {
+                    gust_available: frame.gust_available,
+                    gust: frame.gust.as_ref().map(|gust| DeliveryGust {
+                        direction: Vec3::from_array(gust.direction),
+                        progress: gust.progress,
+                        heroes_hit: Vec::new(),
+                        minions_hit: Vec::new(),
+                        walls_hit: Vec::new(),
+                    }),
+                },
             });
         }
         self.delivery_zones = zones;
@@ -247,7 +214,7 @@ impl MatchState {
                 .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Replaced));
         }
         self.delivery_zones
-            .push(DeliveryZone::new(owner, team, center));
+            .push(DeliveryZone::new_banner(owner, team, center));
         self.events
             .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Created));
         true
@@ -325,10 +292,7 @@ impl MatchState {
                             AbilityId::PipGrandOpening,
                             &mut self.events,
                         );
-                        hero.statuses.push(StatusEffect::Slowed {
-                            multiplier: 0.75,
-                            remaining: 1.0,
-                        });
+                        hero.apply_slow(0.75, 1.0);
                         self.events
                             .push(SimEvent::AbilityControl(AbilityId::PipGrandOpening));
                     }
@@ -346,7 +310,7 @@ impl MatchState {
                             AbilityId::PipGrandOpening,
                             &mut self.events,
                         );
-                        minion.slow_remaining = minion.slow_remaining.max(1.0);
+                        minion.apply_slow(0.75, 1.0);
                     }
                 }
             }
@@ -398,7 +362,7 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AbilityId, HeroId, MatchCommand, Player};
+    use crate::{AbilityId, HeroId, MatchCommand, Slowable};
 
     #[test]
     fn pip_is_in_the_roster_with_all_four_abilities() {
@@ -901,7 +865,7 @@ mod tests {
 
     #[test]
     fn banner_rejects_friendly_damage_and_allows_one_gust() {
-        let mut zone = DeliveryZone::new(HeroInstanceId(0), Team::Tide, Vec3::ZERO);
+        let mut zone = DeliveryZone::new_banner(HeroInstanceId(0), Team::Tide, Vec3::ZERO);
         assert!(!zone.damage(Team::Tide, 100.0));
         assert!(!zone.damage(Team::Gale, f32::NAN));
         assert!(zone.damage(Team::Gale, 20.0));

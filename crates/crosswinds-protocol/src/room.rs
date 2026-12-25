@@ -15,6 +15,7 @@ pub enum HeroPick {
     Sable,
     Ione,
     Pip,
+    Kestral,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

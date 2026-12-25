@@ -3,7 +3,7 @@ use std::{iter::Zip, slice, sync::LazyLock};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use super::{Team, foe::Foe, friend::Friend};
+use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
     BodyPushable, CAMPAIGN_TEAM_SIZE, CollisionFootprint, CombatBody, Combatant,
     HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, SimEvent, Terrain,
@@ -22,10 +22,17 @@ pub enum HeroId {
     Sable,
     Ione,
     Pip,
+    Kestral,
 }
 
 impl HeroId {
-    pub const ALL: [Self; 4] = [Self::Brann, Self::Sable, Self::Ione, Self::Pip];
+    pub const ALL: [Self; 5] = [
+        Self::Brann,
+        Self::Sable,
+        Self::Ione,
+        Self::Pip,
+        Self::Kestral,
+    ];
 }
 
 /// A hero's seat for the lifetime of a match, independent of its kit and team.
@@ -50,18 +57,15 @@ pub enum AbilityId {
     PipExpressRoute,
     PipParcelPost,
     PipGrandOpening,
+    KestralBelayLine,
+    KestralCrossCut,
+    KestralLeewardVault,
+    KestralTempestMooring,
 }
 
 impl AbilityId {
     pub fn uses_ground_target(self) -> bool {
-        matches!(
-            self,
-            Self::IoneArcingOrb
-                | Self::IoneGroundSlow
-                | Self::IoneStormZone
-                | Self::PipFoldaway
-                | Self::PipGrandOpening
-        )
+        self.meta().uses_ground_target
     }
 }
 
@@ -118,6 +122,31 @@ pub struct HeroStats {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum HeroPassiveState {
+    Brann(crate::passives::BrannPassiveState),
+    Sable(crate::passives::SablePassiveState),
+    Ione(crate::passives::IonePassiveState),
+    Pip {
+        streak: crate::delivery_streak::DeliveryStreak,
+    },
+    Kestral(crate::kestral::KestralState),
+}
+
+impl HeroPassiveState {
+    pub fn for_hero(id: HeroId) -> Self {
+        match id {
+            HeroId::Brann => Self::Brann(Default::default()),
+            HeroId::Sable => Self::Sable(Default::default()),
+            HeroId::Ione => Self::Ione(Default::default()),
+            HeroId::Pip => Self::Pip {
+                streak: Default::default(),
+            },
+            HeroId::Kestral => Self::Kestral(Default::default()),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct HeroState {
     pub instance: HeroInstanceId,
     pub definition: HeroDefinition,
@@ -144,11 +173,11 @@ pub struct HeroState {
     pub(crate) ability_action: Option<AbilityAction>,
     pub(crate) replica_cast: Option<CastView>,
     pub(crate) replica_attack_pose: Option<f32>,
+    pub(crate) replica_express_dashing: bool,
     pub(crate) cover_ride: Option<CoverRide>,
-    pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
+    pub(crate) passive: HeroPassiveState,
     pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
     pub(crate) movement_intent: Vec3,
-    pub(crate) replica_express_dashing: bool,
     /// Set only on a client replica when the server conceals this hero.
     pub hidden_from_viewer: bool,
 }
@@ -160,7 +189,7 @@ pub struct BasicWindupView {
 }
 
 /// Read-only player state shared by simulation, client, and server.
-pub trait Player: CombatBody + Friend {
+pub trait Player: CombatBody + Friend + Slowable {
     fn instance_id(&self) -> HeroInstanceId;
     fn definition(&self) -> &HeroDefinition;
     fn position(&self) -> Vec3;
@@ -184,12 +213,6 @@ pub trait Player: CombatBody + Friend {
                 _ => None,
             })
             .sum()
-    }
-
-    fn is_slowed(&self) -> bool {
-        self.statuses().iter().any(|status| matches!(status,
-            StatusEffect::Slowed { multiplier, remaining } if *remaining > 0.0 && *multiplier < 1.0
-        ))
     }
 
     fn xp_goal(&self) -> f32 {
@@ -239,17 +262,6 @@ pub trait Player: CombatBody + Friend {
     }
 
     fn speed_multiplier(&self) -> f32 {
-        let slow = self
-            .statuses()
-            .iter()
-            .filter_map(|status| match *status {
-                StatusEffect::Slowed {
-                    multiplier,
-                    remaining,
-                } if remaining > 0.0 => Some(multiplier),
-                _ => None,
-            })
-            .fold(1.0, f32::min);
         let haste = self
             .statuses()
             .iter()
@@ -261,7 +273,7 @@ pub trait Player: CombatBody + Friend {
                 _ => None,
             })
             .fold(1.0, f32::max);
-        slow * haste
+        self.slow_multiplier() * haste
     }
 
     fn abilities(&self) -> Zip<slice::Iter<'_, AbilityDefinition>, slice::Iter<'_, AbilityState>> {
@@ -403,7 +415,86 @@ impl HeroDefinition {
 
 impl HeroState {
     pub fn priority_parcel_ready(&self) -> bool {
-        self.definition.id == HeroId::Pip && self.delivery_streak.ready()
+        self.pip_streak()
+            .is_some_and(crate::delivery_streak::DeliveryStreak::ready)
+    }
+
+    pub(crate) fn pip_streak(&self) -> Option<&crate::delivery_streak::DeliveryStreak> {
+        match &self.passive {
+            HeroPassiveState::Pip { streak, .. } => Some(streak),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pip_streak_mut(&mut self) -> Option<&mut crate::delivery_streak::DeliveryStreak> {
+        match &mut self.passive {
+            HeroPassiveState::Pip { streak, .. } => Some(streak),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn kestral_state(&self) -> Option<&crate::kestral::KestralState> {
+        match &self.passive {
+            HeroPassiveState::Kestral(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn kestral_state_mut(&mut self) -> Option<&mut crate::kestral::KestralState> {
+        match &mut self.passive {
+            HeroPassiveState::Kestral(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn brann_state(&self) -> Option<&crate::passives::BrannPassiveState> {
+        match &self.passive {
+            HeroPassiveState::Brann(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn brann_state_mut(&mut self) -> Option<&mut crate::passives::BrannPassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Brann(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sable_state(&self) -> Option<&crate::passives::SablePassiveState> {
+        match &self.passive {
+            HeroPassiveState::Sable(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sable_state_mut(&mut self) -> Option<&mut crate::passives::SablePassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Sable(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ione_state(&self) -> Option<&crate::passives::IonePassiveState> {
+        match &self.passive {
+            HeroPassiveState::Ione(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ione_state_mut(&mut self) -> Option<&mut crate::passives::IonePassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Ione(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn replica_express_dashing(&self) -> bool {
+        self.replica_express_dashing
+    }
+
+    pub(crate) fn set_replica_express_dashing(&mut self, dashing: bool) {
+        self.replica_express_dashing = dashing;
     }
 
     pub(crate) fn at_spawn(
@@ -440,11 +531,11 @@ impl HeroState {
             ability_action: None,
             replica_cast: None,
             replica_attack_pose: None,
+            replica_express_dashing: false,
             cover_ride: None,
-            delivery_streak: Default::default(),
+            passive: HeroPassiveState::for_hero(id),
             movable_pressure: None,
             movement_intent: Vec3::ZERO,
-            replica_express_dashing: false,
             hidden_from_viewer: false,
         }
     }
@@ -496,8 +587,11 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
-        if previous > 0.0 && self.health <= 0.0 {
-            self.delivery_streak.reset();
+        if previous > 0.0
+            && self.health <= 0.0
+            && let Some(streak) = self.pip_streak_mut()
+        {
+            streak.reset();
         }
         previous - self.health
     }
@@ -557,7 +651,61 @@ fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
 
 impl BodyPushable for HeroState {
     fn push_transfer(&self) -> f32 {
-        0.32
+        if self.definition.id == HeroId::Brann && self.shield_amount() > 0.0 {
+            0.12
+        } else {
+            0.32
+        }
+    }
+}
+
+impl Slowable for HeroState {
+    fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
+        if duration <= 0.0 || multiplier >= 1.0 {
+            return false;
+        }
+        let multiplier = multiplier.clamp(0.05, 1.0);
+        if self.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::Slowed {
+                    multiplier: existing,
+                    remaining,
+                } if *existing <= multiplier && *remaining >= duration - 0.1
+            )
+        }) {
+            return false;
+        }
+        self.statuses.push(StatusEffect::Slowed {
+            multiplier,
+            remaining: duration,
+        });
+        true
+    }
+
+    fn is_slowed(&self) -> bool {
+        self.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if *remaining > 0.0 && *multiplier < 1.0
+            )
+        })
+    }
+
+    fn slow_multiplier(&self) -> f32 {
+        self.statuses
+            .iter()
+            .filter_map(|status| match *status {
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if remaining > 0.0 => Some(multiplier),
+                _ => None,
+            })
+            .fold(1.0, f32::min)
     }
 }
 
@@ -684,15 +832,15 @@ mod tests {
                 remaining: 0.5,
             },
         ]);
-        assert!((hero.speed_multiplier() - 0.7).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 0.7).abs() < 0.0001);
         assert!(hero.is_slowed());
         hero.tick_vitals(0.5, Vec3::splat(999.0));
-        assert!((hero.speed_multiplier() - 1.4).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 1.4).abs() < 0.0001);
         assert!(!hero.is_slowed());
         hero.tick_vitals(0.5, Vec3::splat(999.0));
-        assert!((hero.speed_multiplier() - 1.2).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 1.2).abs() < 0.0001);
         hero.tick_vitals(1.0, Vec3::splat(999.0));
-        assert_eq!(hero.speed_multiplier(), 1.0);
+        assert_eq!(Player::speed_multiplier(&hero), 1.0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::{
     BodyPushable, CollisionFootprint, CombatBody, Combatant, Damage, Foe, Friend, HeroInstanceId,
     HeroState, HorizontalCollider, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
     MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape, SimEvent,
-    Team, Terrain, Tower, TowerLine,
+    Slowable, Team, Terrain, Tower, TowerLine,
     physics::{collision::GroundedBody, locomotion::WalkCollider},
 };
 
@@ -144,6 +144,7 @@ fn target_roll(id: u32, strike: u32) -> u32 {
 pub struct Minion {
     pub(crate) id: u32,
     pub(crate) slow_remaining: f32,
+    pub(crate) slow_multiplier: f32,
     pub(crate) movable_pressure: Option<MovablePressure>,
     pub position: Vec3,
     pub facing: Vec3,
@@ -203,6 +204,7 @@ impl Minion {
         Self {
             id: frame.id,
             slow_remaining: if frame.slowed { 1.0 } else { 0.0 },
+            slow_multiplier: if frame.slowed { 0.45 } else { 1.0 },
             movable_pressure: None,
             position: frame.position,
             previous: frame.previous,
@@ -232,7 +234,7 @@ impl Minion {
     }
 
     pub fn is_slowed(&self) -> bool {
-        self.slow_remaining > 0.0
+        Slowable::is_slowed(self)
     }
 
     fn can_chase(&self, map: &Terrain, target: Vec3, ground_offset: f32) -> bool {
@@ -288,7 +290,7 @@ impl WaveWalk<'_, '_> {
         let Some(PhysicalShape::Grounded(mover)) = unit.physical_shape() else {
             return;
         };
-        let speed = MINION_SPEED * if unit.is_slowed() { 0.45 } else { 1.0 };
+        let speed = MINION_SPEED * Slowable::slow_multiplier(unit);
         let pursuing_hero = unit.focus.is_some();
         let team = unit.team;
         // The displaced body must also sweep against neighbors beyond the mover's reach.
@@ -844,6 +846,7 @@ fn spawn_pending_minions(
         waves.units.push(Minion {
             id: waves.next_id,
             slow_remaining: 0.0,
+            slow_multiplier: 1.0,
             movable_pressure: None,
             position,
             facing,
@@ -1261,7 +1264,9 @@ fn advance_minion(
         _ => None,
     };
     unit.slow_remaining = (unit.slow_remaining - dt).max(0.0);
-    if unit.slow_remaining <= 0.0 {}
+    if unit.slow_remaining <= 0.0 {
+        unit.slow_multiplier = 1.0;
+    }
     unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
     if unit.attack.is_some() && attack.is_none() {
         unit.attack = None;
@@ -1411,6 +1416,38 @@ fn apply_wave_attacks(
 impl BodyPushable for Minion {
     fn push_transfer(&self) -> f32 {
         0.65
+    }
+}
+
+impl Slowable for Minion {
+    fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
+        if duration <= 0.0 || multiplier >= 1.0 {
+            return false;
+        }
+        let multiplier = multiplier.clamp(0.05, 1.0);
+        if self.slow_remaining > 0.0
+            && self.slow_multiplier <= multiplier
+            && self.slow_remaining >= duration - 0.1
+        {
+            return false;
+        }
+        if self.slow_remaining <= 0.0 || multiplier < self.slow_multiplier {
+            self.slow_multiplier = multiplier;
+        }
+        self.slow_remaining = self.slow_remaining.max(duration);
+        true
+    }
+
+    fn is_slowed(&self) -> bool {
+        self.slow_remaining > 0.0 && self.slow_multiplier < 1.0
+    }
+
+    fn slow_multiplier(&self) -> f32 {
+        if self.is_slowed() {
+            self.slow_multiplier
+        } else {
+            1.0
+        }
     }
 }
 

@@ -6,9 +6,12 @@ use bevy::{
     ui::UiStack,
     ui_widgets::Button,
 };
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
+use crosswinds_sim::{HeroDefinition, HeroId};
 
-use crate::ui_style as style;
+use crate::{
+    ui::skill_panel::{self, SkillPanelFormat},
+    ui_style as style,
+};
 
 #[derive(Component)]
 #[require(Hovered)]
@@ -104,6 +107,11 @@ pub(crate) fn card(
             "Control • Protect",
         ),
         HeroId::Pip => ("heroes/pip-portrait.png", style::MINT, "Support • Waymaker"),
+        HeroId::Kestral => (
+            "heroes/kestral-portrait.png",
+            style::MINT,
+            "Skirmisher • Rig-Dancer",
+        ),
     };
     let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
     row.spawn((
@@ -186,39 +194,13 @@ pub(crate) fn card(
                     ..default()
                 },
             ));
-            for ability in &hero.abilities {
-                let level = ability.ranks.first().map_or(1, |rank| rank.level);
-                body.spawn((
-                    Text::new(format!("{} • {}", ability.name, reach(hero, ability.id))),
-                    style::heading(13.0),
-                    TextColor(style::CREAM),
-                ));
-                body.spawn((
-                    Text::new(format!("{:.0} mana · Lv {level}", ability.mana)),
-                    style::text(12.0),
-                    TextColor(style::MUTED),
-                ));
-            }
+            skill_panel::spawn_hero_select_skills(
+                body,
+                hero,
+                assets,
+                accent,
+                SkillPanelFormat::hero_select(),
+            );
         });
     });
-}
-
-fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
-    match ability {
-        AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => "3 m dash",
-        AbilityId::BrannGuardStance | AbilityId::IoneShield => "Self",
-        AbilityId::BrannAnchorSweep => "3.4 m arc",
-        AbilityId::BrannShockwave => "7.25 m radius",
-        AbilityId::SablePiercingShot | AbilityId::SableSnaringLine => {
-            return format!("{} m shot", hero.attack_range);
-        }
-        AbilityId::SableVolley => return format!("{} m fan", hero.attack_range),
-        AbilityId::IoneArcingOrb => "16.5 m lob",
-        AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
-        AbilityId::PipFoldaway => "12 m placement",
-        AbilityId::PipExpressRoute => "4.5 m dash",
-        AbilityId::PipParcelPost => return format!("{} m shot", hero.attack_range),
-        AbilityId::PipGrandOpening => "16.5 m placement",
-    }
-    .into()
 }

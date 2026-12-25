@@ -123,7 +123,7 @@ pub(crate) fn cli() -> Command {
                 Arg::new("batch-hero")
                     .long("batch-hero")
                     .value_name("HERO")
-                    .value_parser(["brann", "sable", "ione", "pip"])
+                    .value_parser(["brann", "sable", "ione", "pip", "kestral"])
                     .conflicts_with_all(["headless", "invite", "script-list-builtins"])
                     .help("Choose the local hero for a debug scripted player batch."),
             )

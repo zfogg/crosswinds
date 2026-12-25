@@ -27,10 +27,12 @@ pub enum ExpressDashTransition {
 
 impl MatchState {
     pub fn is_express_dashing(&self, owner: HeroInstanceId) -> bool {
-        self.express_dashes.iter().any(|dash| dash.owner == owner)
+        self.body_dashes
+            .iter()
+            .any(|dash| dash.owner == owner && matches!(dash.kind, BodyDashKind::ExpressRoute(_)))
             || self
                 .hero_instance(owner)
-                .is_some_and(|hero| hero.replica_express_dashing)
+                .is_some_and(|hero| hero.replica_express_dashing())
     }
 
     fn express_dash_plan(
@@ -65,16 +67,19 @@ impl MatchState {
         let Some((start, target, direction)) = self.express_dash_plan(owner, direction) else {
             return false;
         };
-        self.express_dashes.push(ExpressDash {
+        self.body_dashes.push(BodyDash {
             owner,
-            start,
-            origin: start,
-            target,
-            last_safe: start,
-            elapsed: 0.0,
-            duration: 0.65,
-            retreating: false,
-            forward: direction,
+            kind: BodyDashKind::ExpressRoute(ExpressDash {
+                owner,
+                start,
+                origin: start,
+                target,
+                last_safe: start,
+                elapsed: 0.0,
+                duration: 0.65,
+                retreating: false,
+                forward: direction,
+            }),
         });
         self.events
             .push(crate::SimEvent::ExpressDash(ExpressDashTransition::Started));
@@ -122,65 +127,63 @@ impl MatchState {
         })
     }
 
-    pub(crate) fn advance_express_dashes(&mut self, dt: f32) {
-        if !dt.is_finite() || dt <= 0.0 {
-            return;
+    pub(crate) fn step_express_dash(
+        &mut self,
+        mut dash: ExpressDash,
+        dt: f32,
+    ) -> Option<ExpressDash> {
+        let Some(hero) = self
+            .hero_instance(dash.owner)
+            .filter(|hero| hero.is_alive())
+        else {
+            self.events.push(crate::SimEvent::ExpressDash(
+                ExpressDashTransition::Cancelled,
+            ));
+            return None;
+        };
+        let before = hero.position;
+        dash.elapsed = (dash.elapsed + dt).min(dash.duration);
+        let t = dash.elapsed / dash.duration;
+        let eased = t * t * (3.0 - 2.0 * t);
+        let desired = dash.origin.lerp(dash.target, eased);
+        let end = self.express_dash_step(dash.owner, desired - before)?;
+        self.hero_instance_mut(dash.owner)
+            .expect("active dasher")
+            .position = end;
+        let inside = self.inside_owned_screen(dash.owner, end);
+        if !inside {
+            dash.last_safe = end;
         }
-        for mut dash in std::mem::take(&mut self.express_dashes) {
-            let Some(hero) = self
-                .hero_instance(dash.owner)
-                .filter(|hero| hero.is_alive())
-            else {
-                self.events.push(crate::SimEvent::ExpressDash(
-                    ExpressDashTransition::Cancelled,
-                ));
-                continue;
-            };
-            let before = hero.position;
-            dash.elapsed = (dash.elapsed + dt).min(dash.duration);
-            let t = dash.elapsed / dash.duration;
-            let eased = t * t * (3.0 - 2.0 * t);
-            let desired = dash.origin.lerp(dash.target, eased);
-            let Some(end) = self.express_dash_step(dash.owner, desired - before) else {
-                continue;
-            };
-            self.hero_instance_mut(dash.owner)
-                .expect("active dasher")
-                .position = end;
-            let inside = self.inside_owned_screen(dash.owner, end);
-            if !inside {
-                dash.last_safe = end;
+        let blocked = end.xz().distance_squared(desired.xz()) > 0.0004;
+        if inside && (blocked || dash.elapsed >= dash.duration) && !dash.retreating {
+            dash.origin = end;
+            dash.target = dash.last_safe;
+            dash.elapsed = 0.0;
+            dash.duration = 0.15;
+            dash.retreating = true;
+            Some(dash)
+        } else if dash.retreating && inside {
+            // Keep trying to leave if another body temporarily blocks the exit.
+            Some(dash)
+        } else if blocked || dash.elapsed >= dash.duration {
+            if !dash.retreating {
+                self.queue_dash_shove(dash.owner, dash.forward);
             }
-            let blocked = end.xz().distance_squared(desired.xz()) > 0.0004;
-            if inside && (blocked || dash.elapsed >= dash.duration) && !dash.retreating {
-                dash.origin = end;
-                dash.target = dash.last_safe;
-                dash.elapsed = 0.0;
-                dash.duration = 0.15;
-                dash.retreating = true;
-                self.express_dashes.push(dash);
-            } else if dash.retreating && inside {
-                // Keep trying to leave if another body temporarily blocks the exit.
-                self.express_dashes.push(dash);
-            } else if blocked || dash.elapsed >= dash.duration {
-                if !dash.retreating {
-                    self.queue_dash_shove(dash.owner, dash.forward);
-                }
-                self.leave_wind_ribbon(dash.owner, dash.start, end);
-                self.events.push(crate::SimEvent::AbilityDash {
-                    ability: crate::AbilityId::PipExpressRoute,
-                    distance: dash.start.distance(end),
-                });
-                self.events.push(crate::SimEvent::ExpressDash(
-                    if blocked || dash.retreating {
-                        ExpressDashTransition::Blocked
-                    } else {
-                        ExpressDashTransition::Completed
-                    },
-                ));
-            } else {
-                self.express_dashes.push(dash);
-            }
+            self.leave_wind_ribbon(dash.owner, dash.start, end);
+            self.events.push(crate::SimEvent::AbilityDash {
+                ability: crate::AbilityId::PipExpressRoute,
+                distance: dash.start.distance(end),
+            });
+            self.events.push(crate::SimEvent::ExpressDash(
+                if blocked || dash.retreating {
+                    ExpressDashTransition::Blocked
+                } else {
+                    ExpressDashTransition::Completed
+                },
+            ));
+            None
+        } else {
+            Some(dash)
         }
     }
 }

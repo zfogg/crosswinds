@@ -13,6 +13,7 @@ pub(crate) mod minimap;
 pub(crate) mod modal;
 pub(crate) mod scoreboard;
 pub(crate) mod settings_menu;
+pub(crate) mod skill_panel;
 pub(crate) mod team_hud;
 pub(crate) mod ui_style;
 pub(crate) mod view_transition;

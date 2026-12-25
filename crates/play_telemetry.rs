@@ -2,8 +2,8 @@ use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
     AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
-    MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition,
-    WindRibbonTransition,
+    KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition, SimEvent, Team,
+    TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -150,6 +150,56 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         operation.finish(state, None);
         return;
     }
+    if let SimEvent::PassiveTriggered { kind, .. } = event {
+        static TRIGGERS: OnceLock<Counter<u64>> = OnceLock::new();
+        let name = match kind {
+            PassiveTriggerKind::BrannBallastReady => "brann_ballast_ready",
+            PassiveTriggerKind::BrannAnchorSlam => "brann_anchor_slam",
+            PassiveTriggerKind::SableTwinRigArmed => "sable_twin_rig_armed",
+            PassiveTriggerKind::SableTwinRigFired => "sable_twin_rig_fired",
+            PassiveTriggerKind::SableTailwind => "sable_tailwind",
+            PassiveTriggerKind::IoneArcFlash => "ione_arc_flash",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            TRIGGERS
+                .get_or_init(|| meter.u64_counter("game.passive_triggers").build())
+                .add(1, &[KeyValue::new("passive.kind", name)]);
+        }
+        let operation = span("game.passive_trigger", &parent());
+        operation.attribute("passive.kind", name);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.passive_trigger", passive = name, "game.passive_trigger");
+        operation.finish(name, None);
+        return;
+    }
+    if let SimEvent::Kestral(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            KestralTransition::AmbushPrimed => "ambush_primed",
+            KestralTransition::BelayZipStarted => "belay_zip_started",
+            KestralTransition::BelayVaulted => "belay_vaulted",
+            KestralTransition::BelayYankedCover => "belay_yanked_cover",
+            KestralTransition::BelayClashed => "belay_clashed",
+            KestralTransition::CrossCutWallSpark => "cross_cut_wall_spark",
+            KestralTransition::LeewardCoverVault => "leeward_cover_vault",
+            KestralTransition::LeewardBushSlip => "leeward_bush_slip",
+            KestralTransition::MooringPlanted => "mooring_planted",
+            KestralTransition::MooringLineSnapped => "mooring_line_snapped",
+            KestralTransition::MooringTethered => "mooring_tethered",
+            KestralTransition::MooringDestroyed => "mooring_destroyed",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.kestral_transitions").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.kestral", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.kestral", state, "game.kestral");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::TerrainImpulse(transition, source) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {
@@ -167,6 +217,9 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             }
             TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipGrandOpening) => {
                 "grand_opening"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::KestralBelayLine) => {
+                "belay_line"
             }
             TerrainImpulseSource::Ability(_) => "ability",
             TerrainImpulseSource::BodyInteraction => "body_interaction",
@@ -370,24 +423,7 @@ fn record_ability(ability: AbilityId, outcome: &'static str, windup: Option<f32>
 }
 
 fn ability_name(ability: AbilityId) -> &'static str {
-    match ability {
-        AbilityId::BrannShoulderCharge => "brann_charge",
-        AbilityId::BrannGuardStance => "brann_guard",
-        AbilityId::BrannAnchorSweep => "brann_sweep",
-        AbilityId::BrannShockwave => "brann_shockwave",
-        AbilityId::SablePiercingShot => "sable_shot",
-        AbilityId::SableSidestep => "sable_step",
-        AbilityId::SableSnaringLine => "sable_snare",
-        AbilityId::SableVolley => "sable_volley",
-        AbilityId::IoneArcingOrb => "ione_orb",
-        AbilityId::IoneGroundSlow => "ione_slow",
-        AbilityId::IoneShield => "ione_shield",
-        AbilityId::IoneStormZone => "ione_storm",
-        AbilityId::PipFoldaway => "pip_foldaway",
-        AbilityId::PipExpressRoute => "pip_express_route",
-        AbilityId::PipParcelPost => "pip_parcel_post",
-        AbilityId::PipGrandOpening => "pip_grand_opening",
-    }
+    ability.meta().telemetry_name
 }
 
 pub(crate) fn result(outcome: MatchOutcome, time: f32, parent: &Context) {
