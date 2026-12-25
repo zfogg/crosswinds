@@ -12,7 +12,7 @@ use bevy_math::Dir3;
 use glam::{Quat, Vec3};
 
 use crate::{
-    CollisionFootprint, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain,
+    CollisionFootprint, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, Terrain,
 };
 
 const COVER: u32 = 1 << 0;
@@ -36,7 +36,7 @@ pub(crate) struct TerrainQueries {
     world: World,
     query: Mutex<SystemState<SpatialQuery<'static, 'static>>>,
     hero: Collider,
-    hero_lobes: [(f32, Collider); 4],
+    hero_lobes: [(f32, Collider); HeroId::ALL.len()],
     minion: Collider,
 }
 
@@ -134,8 +134,10 @@ impl TerrainQueries {
             world,
             query,
             hero: Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
-            hero_lobes: [0.20, 0.23, 0.24, 0.31]
-                .map(|radius| (radius, Collider::capsule(radius, 1.50))),
+            hero_lobes: HeroId::ALL.map(|hero| {
+                let radius = CollisionFootprint::hero_lobe_radius(hero);
+                (radius, Collider::capsule(radius, 1.50))
+            }),
             minion: Collider::sphere(MINION_RADIUS),
         }
     }

@@ -24,6 +24,10 @@ pub enum HeroId {
     Pip,
 }
 
+impl HeroId {
+    pub const ALL: [Self; 4] = [Self::Brann, Self::Sable, Self::Ione, Self::Pip];
+}
+
 /// A hero's seat for the lifetime of a match, independent of its kit and team.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct HeroInstanceId(pub u8);
