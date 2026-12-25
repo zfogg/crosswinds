@@ -124,14 +124,14 @@ impl Visibility {
                                 .map(|ground| (ground.center.to_array(), ground.radius)),
                         })
                     });
-                    HeroFrame {
+                    let mut frame = HeroFrame {
                         player: hero.instance_id().into(),
                         pick: hero.definition().id.into(),
                         team: hero.team().into(),
-                        position: if hidden_in_bush { [0.0; 3] } else { hero.position().to_array() },
-                        facing: if hidden_in_bush { [0.0, 0.0, -1.0] } else { hero.facing().to_array() },
+                        position: hero.position().to_array(),
+                        facing: hero.facing().to_array(),
                         alive: hero.is_alive(),
-                        priority_parcel_ready: !hidden_in_bush && hero.priority_parcel_ready(),
+                        priority_parcel_ready: hero.priority_parcel_ready(),
                         revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
                         hidden_in_bush,
                         vitals: viewer_team
@@ -145,16 +145,18 @@ impl Visibility {
                         level: hero.level(),
                         xp: hero.xp(),
                         skill_points: hero.skill_points(),
-                        attack_cooldown: if hidden_in_bush { 0.0 } else { hero.attack_cooldown() },
-                        attack_pose: if hidden_in_bush { 0.0 } else { hero.attack_pose(0.0) },
-                        attack_serial: if hidden_in_bush { 0 } else { hero.attack_serial },
+                        attack_cooldown: hero.attack_cooldown(),
+                        attack_pose: hero.attack_pose(0.0),
+                        attack_serial: hero.attack_serial,
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
-                        slowed: !hidden_in_bush && hero.is_slowed(),
-                        speed_multiplier: if hidden_in_bush { 1.0 } else { hero.speed_multiplier() },
-                        dashing: !hidden_in_bush && sim.is_express_dashing(hero.instance_id()),
-                        abilities: if hidden_in_bush { [AbilityFrame::default(); 4] } else { abilities },
-                        cast: if hidden_in_bush { None } else { cast },
-                    }
+                        slowed: hero.is_slowed(),
+                        speed_multiplier: hero.speed_multiplier(),
+                        dashing: sim.is_express_dashing(hero.instance_id()),
+                        abilities,
+                        cast,
+                    };
+                    frame.scrub_concealed();
+                    frame
                 })
                 .collect(),
             minions: sim
@@ -255,7 +257,9 @@ impl Visibility {
                             ..
                         } => {
                             let show = visible(*source) && visible(*victim);
-                            if show && !event_visible(*victim) {
+                            let death_pos_hidden =
+                                team_index.is_some_and(|i| !recorded.death_position_visible[i]);
+                            if show && (!event_visible(*victim) || death_pos_hidden) {
                                 *position = [0.0; 3];
                             }
                             show
@@ -2084,5 +2088,73 @@ mod tests {
                 .any(|e| matches!(e.effect, GameplayEvent::Impact { hit: true, .. })),
             "retained concealed impact must not flip visible after target moves"
         );
+        assert!(
+            !snap2.events.iter().any(|e| matches!(
+                e.effect,
+                GameplayEvent::ImpactMark { .. } | GameplayEvent::ImpactFeedback { .. }
+            )),
+            "retained concealed impact marks/feedback must not flip visible after target moves"
+        );
+    }
+
+    #[test]
+    fn concealed_hero_frame_scrubs_all_live_state_to_neutral_defaults() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Pip));
+        }
+        let mut round = LiveRound::new(MatchId(78), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.enemy.facing = glam::Vec3::X;
+        round.sim.enemy.attack_cooldown = 0.42;
+        round.sim.enemy.attack_serial = 7;
+        round.sim.hero.position = round.sim.enemy.position + glam::Vec3::X * (bush.radius + 4.0);
+        let mut inputs = [None; SEAT_COUNT];
+        inputs[5] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(78),
+            tick: 1,
+            sequence: 1,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(crosswinds_protocol::Action::RankUp(
+                crosswinds_protocol::AbilitySlot::First,
+            )),
+        });
+        round.step(1, inputs);
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.enemy.facing = glam::Vec3::X;
+        round.sim.enemy.attack_cooldown = 0.42;
+        round.sim.enemy.attack_serial = 7;
+
+        let snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        let frame = snap
+            .heroes
+            .iter()
+            .find(|h| h.player == PlayerId(5))
+            .expect("concealed enemy remains in scoreboard roster");
+        assert!(frame.hidden_in_bush);
+        assert_eq!(frame.position, [0.0; 3]);
+        assert_eq!(frame.facing, [0.0, 0.0, -1.0]);
+        assert!(!frame.priority_parcel_ready);
+        assert!(frame.vitals.is_none());
+        assert_eq!(frame.attack_cooldown, 0.0);
+        assert_eq!(frame.attack_pose, 0.0);
+        assert_eq!(frame.attack_serial, 0);
+        assert!(!frame.slowed);
+        assert_eq!(frame.speed_multiplier, 1.0);
+        assert!(!frame.dashing);
+        assert_eq!(frame.abilities, [AbilityFrame::default(); 4]);
+        assert!(frame.cast.is_none());
     }
 }

@@ -84,6 +84,28 @@ pub struct HeroFrame {
     pub cast: Option<CastFrame>,
 }
 
+impl HeroFrame {
+    /// Zero out live spatial, combat, ability, and status state when the hero
+    /// is concealed in a bush while keeping scoreboard roster fields intact.
+    pub fn scrub_concealed(&mut self) {
+        if !self.hidden_in_bush {
+            return;
+        }
+        self.position = [0.0; 3];
+        self.facing = [0.0, 0.0, -1.0];
+        self.priority_parcel_ready = false;
+        self.vitals = None;
+        self.attack_cooldown = 0.0;
+        self.attack_pose = 0.0;
+        self.attack_serial = 0;
+        self.slowed = false;
+        self.speed_multiplier = 1.0;
+        self.dashing = false;
+        self.abilities = [AbilityFrame::default(); 4];
+        self.cast = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HeroVitals {
     pub health: f32,

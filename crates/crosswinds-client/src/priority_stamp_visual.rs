@@ -71,10 +71,9 @@ fn sync(
             transform.look_at(camera, Vec3::Y);
         }
     }
-    for hero in game.0.heroes().filter(|hero| {
+    for hero in game.0.visible_heroes(game.0.hero.team).filter(|hero| {
         hero.is_alive()
             && hero.priority_parcel_ready()
-            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
             && game.0.can_scout_hero(game.0.hero.team, *hero)
     }) {
         if stamps.iter().any(|(_, stamp, _)| stamp.0 == hero.instance) {

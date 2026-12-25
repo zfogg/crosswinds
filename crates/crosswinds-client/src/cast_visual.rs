@@ -510,9 +510,10 @@ pub(crate) fn present(
     } else {
         render_hero_position(hero, alpha)
     };
-    for other in game.heroes().filter(|other| {
-        other.instance != hero.instance && !game.hero_hidden_in_bush(hero.team, other)
-    }) {
+    for other in game
+        .visible_heroes(hero.team)
+        .filter(|other| other.instance != hero.instance)
+    {
         if let Some(cast) = game
             .cast_view_for(other.instance, before_tick)
             .filter(|cast| cast.windup)

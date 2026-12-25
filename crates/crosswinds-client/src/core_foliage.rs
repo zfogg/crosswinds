@@ -181,8 +181,8 @@ pub(crate) fn animate(
     let live = screen.get().match_is_live();
     let heroes = game
         .0
-        .heroes()
-        .filter(|hero| hero.health > 0.0 && !game.0.hero_hidden_in_bush(game.0.hero.team, hero))
+        .visible_heroes(game.0.hero.team)
+        .filter(|hero| hero.health > 0.0)
         .map(|hero| {
             (
                 Vec3::from_array(hero.previous_position().to_array()),

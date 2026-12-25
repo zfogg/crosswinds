@@ -908,6 +908,12 @@ impl MatchState {
             .any(|point| self.can_scout_point(team, point, None))
     }
 
+    /// Living and dead heroes that are not currently concealed from `viewer` in a bush.
+    pub fn visible_heroes(&self, viewer: Team) -> impl Iterator<Item = &HeroState> + Clone {
+        self.heroes()
+            .filter(move |hero| !self.hero_hidden_in_bush(viewer, hero))
+    }
+
     /// True when at least one living hero on `team` has nearby unobstructed sight to `target`.
     pub fn can_scout_point_for_team(&self, team: Team, target: Vec3) -> bool {
         self.can_scout_point(team, target, None)

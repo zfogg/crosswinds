@@ -23,6 +23,8 @@ pub(crate) struct RecordedEvent {
     pub event: MatchEvent,
     /// Per-team visibility captured on the tick the event occurred (`[Tide, Gale]`).
     pub visible_to_team: [bool; 2],
+    /// For `Death` events, whether the victim's position was visible on the death tick.
+    pub death_position_visible: [bool; 2],
 }
 
 impl RecordedEvent {
@@ -30,38 +32,93 @@ impl RecordedEvent {
         Self {
             event,
             visible_to_team: [true, true],
+            death_position_visible: [true, true],
         }
     }
 }
 
-fn impact_visible_to(
+fn hero_visible_to(
     sim: &MatchState,
     team: crosswinds_sim::Team,
-    hit: &crosswinds_sim::ProjectileImpact,
+    id: crosswinds_sim::HeroInstanceId,
 ) -> bool {
-    if let crosswinds_sim::Combatant::Hero { id, .. } = hit.source
-        && sim
-            .hero_instance(id)
-            .is_some_and(|hero| sim.hero_hidden_in_bush(team, hero))
-    {
-        return false;
+    sim.hero_instance(id)
+        .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero))
+}
+
+fn combatant_visible_to(
+    sim: &MatchState,
+    team: crosswinds_sim::Team,
+    combatant: crosswinds_sim::Combatant,
+) -> bool {
+    match combatant {
+        crosswinds_sim::Combatant::Hero { id, .. } => hero_visible_to(sim, team, id),
+        _ => true,
     }
-    match hit.target {
-        Some(crosswinds_sim::ImpactMarkTarget::Body(crosswinds_sim::Combatant::Hero {
-            id,
-            ..
-        })) => sim
-            .hero_instance(id)
-            .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero)),
-        Some(crosswinds_sim::ImpactMarkTarget::Movable(id)) => sim
+}
+
+fn mark_target_visible_to(
+    sim: &MatchState,
+    team: crosswinds_sim::Team,
+    target: crosswinds_sim::ImpactMarkTarget,
+    point: glam::Vec3,
+) -> bool {
+    match target {
+        crosswinds_sim::ImpactMarkTarget::Body(combatant) => {
+            combatant_visible_to(sim, team, combatant)
+        }
+        crosswinds_sim::ImpactMarkTarget::Movable(id) => sim
             .pushable_walls()
             .iter()
             .find(|wall| wall.id() == id)
             .is_none_or(|wall| sim.can_scout_screen(team, wall)),
-        Some(crosswinds_sim::ImpactMarkTarget::Banner(_)) => {
-            sim.can_scout_point_for_team(team, hit.center)
+        crosswinds_sim::ImpactMarkTarget::Banner(_) => sim.can_scout_point_for_team(team, point),
+        crosswinds_sim::ImpactMarkTarget::Terrain(_)
+        | crosswinds_sim::ImpactMarkTarget::Core(_) => true,
+    }
+}
+
+fn sim_event_visibility(
+    sim: &MatchState,
+    team: crosswinds_sim::Team,
+    event: &SimEvent,
+) -> (bool, bool) {
+    match *event {
+        SimEvent::ProjectileImpact(hit) => {
+            let visible = combatant_visible_to(sim, team, hit.source)
+                && hit
+                    .target
+                    .is_none_or(|target| mark_target_visible_to(sim, team, target, hit.center));
+            (visible, true)
         }
-        _ => true,
+        SimEvent::AttackStarted { source, .. } => (combatant_visible_to(sim, team, source), true),
+        SimEvent::Damage(damage) => (combatant_visible_to(sim, team, damage.target), true),
+        SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
+        SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
+        SimEvent::ImpactFeedback { target, .. } => {
+            let visible = match target {
+                crosswinds_sim::ImpactFeedbackTarget::Body(combatant) => {
+                    combatant_visible_to(sim, team, combatant)
+                }
+                crosswinds_sim::ImpactFeedbackTarget::Movable(id) => sim
+                    .pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .is_none_or(|wall| sim.can_scout_screen(team, wall)),
+            };
+            (visible, true)
+        }
+        SimEvent::ImpactMark {
+            source,
+            target,
+            point,
+            ..
+        } => {
+            let visible = combatant_visible_to(sim, team, source)
+                && mark_target_visible_to(sim, team, target, point);
+            (visible, true)
+        }
+        _ => (true, true),
     }
 }
 
@@ -313,7 +370,7 @@ impl LiveRound {
             tick - recorded.event.tick
                 <= EVENT_HISTORY * previous_rate.max(self.script_rate).ceil() as u64
         });
-        let mut effects: Vec<(GameplayEvent, [bool; 2])> = Vec::new();
+        let mut effects: Vec<(GameplayEvent, [bool; 2], [bool; 2])> = Vec::new();
         for event in &self.sim.events {
             play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
@@ -324,11 +381,16 @@ impl LiveRound {
                     if let Some(hero) = self.sim.hero_instance(caster)
                         && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
                     {
+                        let vis = [
+                            hero_visible_to(&self.sim, crosswinds_sim::Team::Tide, caster),
+                            hero_visible_to(&self.sim, crosswinds_sim::Team::Gale, caster),
+                        ];
                         effects.push((
                             GameplayEvent::AbilityStarted {
                                 player: caster.into(),
                                 slot,
                             },
+                            vis,
                             [true, true],
                         ));
                     }
@@ -342,11 +404,16 @@ impl LiveRound {
                         && let Some(hero) = self.sim.hero_instance(caster)
                         && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)
                     {
+                        let vis = [
+                            hero_visible_to(&self.sim, crosswinds_sim::Team::Tide, caster),
+                            hero_visible_to(&self.sim, crosswinds_sim::Team::Gale, caster),
+                        ];
                         effects.push((
                             GameplayEvent::AbilityReleased {
                                 player: caster.into(),
                                 slot,
                             },
+                            vis,
                             [true, true],
                         ));
                     }
@@ -358,20 +425,18 @@ impl LiveRound {
                                 released,
                             },
                             [true, true],
+                            [true, true],
                         ));
                     }
                 }
                 _ => {}
             }
             if let Some(effect) = replication::event(*event) {
-                let visible_to_team = match event {
-                    SimEvent::ProjectileImpact(hit) => [
-                        impact_visible_to(&self.sim, crosswinds_sim::Team::Tide, hit),
-                        impact_visible_to(&self.sim, crosswinds_sim::Team::Gale, hit),
-                    ],
-                    _ => [true, true],
-                };
-                effects.push((effect, visible_to_team));
+                let (tide_vis, tide_death) =
+                    sim_event_visibility(&self.sim, crosswinds_sim::Team::Tide, event);
+                let (gale_vis, gale_death) =
+                    sim_event_visibility(&self.sim, crosswinds_sim::Team::Gale, event);
+                effects.push((effect, [tide_vis, gale_vis], [tide_death, gale_death]));
             }
         }
         for (id, command, accepted) in outcomes {
@@ -395,17 +460,19 @@ impl LiveRound {
                         accepted,
                     },
                     [true, true],
+                    [true, true],
                 ));
             }
         }
         self.events.extend(effects.into_iter().enumerate().map(
-            |(i, (effect, visible_to_team))| RecordedEvent {
+            |(i, (effect, visible_to_team, death_position_visible))| RecordedEvent {
                 event: MatchEvent {
                     tick,
                     ordinal: i as u16,
                     effect,
                 },
                 visible_to_team,
+                death_position_visible,
             },
         ));
         match self.sim.outcome {
