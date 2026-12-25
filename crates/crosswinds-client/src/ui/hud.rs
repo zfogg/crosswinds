@@ -1,9 +1,6 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
-use crosswinds_sim::{
-    AbilityDefinition, AbilityState, AnchorState, HeroId, MatchCommand, Player, TargetKind,
-    TowerLine,
-};
+use crosswinds_sim::{AnchorState, HeroId, MatchCommand, Player, TargetKind, TowerLine};
 
 use crate::{
     Game, MatchHud, PlayerInput,
@@ -60,6 +57,9 @@ struct RankButton(usize);
 struct AbilityCard(usize);
 
 #[derive(Component)]
+struct CombatHudRoot;
+
+#[derive(Component)]
 struct TargetPanel;
 
 #[derive(Component)]
@@ -85,6 +85,7 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
         .map_or(HeroId::Brann, |g| g.0.hero.definition.id);
     commands
         .spawn((
+            CombatHudRoot,
             MatchHud,
             Visibility::Hidden,
             BackgroundColor(PANEL),
@@ -282,10 +283,18 @@ fn tooltip_uses_the_ability_definition_and_current_rank() {
 fn refresh(
     game: Res<Game>,
     settings: Res<ClientSettings>,
+    spectator: Option<Res<crate::spectator::SpectatorState>>,
+    mut root: Query<&mut Visibility, With<CombatHudRoot>>,
     mut labels: Query<(&Readout, &mut Text)>,
     mut meters: Query<(&Meter, &mut Node)>,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
+    if spectator.is_some_and(|s| s.active) {
+        for mut visibility in &mut root {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
     let game = &game.0;
     let hero = seats
         .as_ref()

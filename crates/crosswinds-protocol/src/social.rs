@@ -4,6 +4,28 @@ use crate::matchmaking::QueueEntry;
 
 pub const FRIEND_LIMIT: usize = 256;
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpectatePolicy {
+    Live,
+    Delayed,
+    Disabled,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FriendMatch {
+    pub tag: String,
+    pub match_id: String,
+    pub mode: String,
+    pub hero: String,
+    pub started_at: i64,
+    pub policy: SpectatePolicy,
+    #[serde(default)]
+    pub delay_seconds: u32,
+    #[serde(default)]
+    pub private_room: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SocialPlayer {
     pub tag: String,
@@ -43,6 +65,9 @@ pub struct SocialState {
     /// Public tags of accepted friends with an active client presence lease.
     #[serde(default)]
     pub online_friends: Vec<String>,
+    /// Active matches for friends who are currently playing.
+    #[serde(default)]
+    pub active_matches: Vec<FriendMatch>,
     pub incoming_requests: Vec<SocialPlayer>,
     pub outgoing_requests: Vec<SocialPlayer>,
     pub invites: Vec<SocialPlayer>,

@@ -159,6 +159,26 @@ pub(crate) fn cli() -> Command {
                     .conflicts_with_all(["script-list-builtins", "script-builtin"])
                     .help("Run a script file for a teammate or opponent. SIDE is friend or foe."),
             )
+            .arg(
+                Arg::new("spectate")
+                    .long("spectate")
+                    .action(ArgAction::SetTrue)
+                    .help("Launch directly into spectator mode for a local match preview."),
+            )
+            .arg(
+                Arg::new("spectate-delay")
+                    .long("spectate-delay")
+                    .value_name("SECONDS")
+                    .value_parser(clap::value_parser!(u32))
+                    .default_value("0")
+                    .help("Simulated spectator delay in seconds (e.g. 120 for DELAY 2:00)."),
+            )
+            .arg(
+                Arg::new("demo-friends")
+                    .long("demo-friends")
+                    .action(ArgAction::SetTrue)
+                    .help("Populate sample in-match and online friends on the home screen for UI review."),
+            )
     } else {
         command
     }

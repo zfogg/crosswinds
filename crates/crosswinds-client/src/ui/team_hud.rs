@@ -170,9 +170,17 @@ fn refresh(
     game: Res<Game>,
     signals: Res<TeamSignals>,
     time: Res<Time<Real>>,
+    spectator: Option<Res<crate::spectator::SpectatorState>>,
     mut allies: Query<(&Ally, &mut Text, &mut TextColor, &mut Node), Without<SignalText>>,
     mut notice: Single<(&mut Text, &mut Node), (With<SignalText>, Without<Ally>)>,
 ) {
+    if spectator.is_some_and(|s| s.active) {
+        for (_, _, _, mut node) in &mut allies {
+            node.display = Display::None;
+        }
+        notice.1.display = Display::None;
+        return;
+    }
     for (role, mut text, mut color, mut node) in &mut allies {
         let id = role.0.hero(game.0.hero.team);
         let Some(hero) = game.0.hero_instance(id) else {

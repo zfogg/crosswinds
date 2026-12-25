@@ -3,6 +3,10 @@ use std::{collections::VecDeque, num::NonZeroU16};
 use crosswinds_protocol::{
     Action, Aim, GameplayEvent, InputFrame, MatchEvent, MatchId, PlayerId, RoomMap, RoomMode,
     RoomRoster, ServerTick, TEAM_SIZE, Team,
+    spectator::{
+        ConnectionRole, SPECTATOR_TIMELINE_CAPACITY, SpectatorEvent, SpectatorEventKey,
+        SpectatorEventKind, SpectatorTimeline,
+    },
 };
 use crosswinds_sim::{
     HeroId, MatchCommand, MatchOutcome, MatchState, Player, SimEvent, Terrain,
@@ -128,6 +132,9 @@ pub(crate) struct LiveRound {
     pub bridge_story: Option<crate::bridge_story::BridgeStory>,
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<RecordedEvent>,
+    pub spectator_timeline: SpectatorTimeline,
+    last_spectator_fight_tick: ServerTick,
+    last_spectator_tower_tick: ServerTick,
     script: Option<(PlayerId, ScriptBatch)>,
     script_run: Option<ScriptRun>,
     pub trace_parent: Context,
@@ -172,6 +179,9 @@ impl LiveRound {
             bridge_story: (roster.rules.mode == RoomMode::Campaign).then(Default::default),
             bridge_effective_tick: 0,
             events: VecDeque::new(),
+            spectator_timeline: SpectatorTimeline::new(SPECTATOR_TIMELINE_CAPACITY),
+            last_spectator_fight_tick: 0,
+            last_spectator_tower_tick: 0,
             pending_casts: [None; SEAT_COUNT],
             metrics: crate::round_metrics::RoundMetrics::new(roster.rules.mode).map(Box::new),
             script: None,
@@ -464,6 +474,7 @@ impl LiveRound {
                 ));
             }
         }
+        self.record_spectator_events(tick);
         self.events.extend(effects.into_iter().enumerate().map(
             |(i, (effect, visible_to_team, death_position_visible))| RecordedEvent {
                 event: MatchEvent {
@@ -479,6 +490,101 @@ impl LiveRound {
             MatchOutcome::InProgress => None,
             MatchOutcome::TideVictory => Some(Team::Tide),
             MatchOutcome::GaleVictory => Some(Team::Gale),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn spectator_events_for_role(
+        &self,
+        role: ConnectionRole,
+        current_tick: ServerTick,
+    ) -> Vec<&SpectatorEvent> {
+        self.spectator_timeline.visible_for_role(role, current_tick)
+    }
+
+    fn record_spectator_events(&mut self, tick: ServerTick) {
+        let mut ordinal = 0u16;
+        let sim_time = self.sim.time;
+        for event in &self.sim.events {
+            match *event {
+                SimEvent::Death(death) => {
+                    if let crosswinds_sim::Combatant::Hero { team, .. } = death.victim {
+                        self.spectator_timeline.push(SpectatorEvent {
+                            key: SpectatorEventKey { tick, ordinal },
+                            time_seconds: sim_time,
+                            kind: SpectatorEventKind::Kill,
+                            label: "Elimination".into(),
+                            location: "Lane".into(),
+                            position: death.position.to_array(),
+                            team: Some(match team {
+                                crosswinds_sim::Team::Tide => Team::Tide,
+                                crosswinds_sim::Team::Gale => Team::Gale,
+                            }),
+                        });
+                        ordinal += 1;
+                    }
+                }
+                SimEvent::Damage(damage) => {
+                    if matches!(damage.target, crosswinds_sim::Combatant::Tower { .. })
+                        && tick.saturating_sub(self.last_spectator_tower_tick) >= 180
+                    {
+                        self.last_spectator_tower_tick = tick;
+                        let pos = self
+                            .sim
+                            .towers()
+                            .iter()
+                            .find(|_tower| {
+                                matches!(damage.target, crosswinds_sim::Combatant::Tower { .. })
+                            })
+                            .map_or([0.0; 3], |tower| tower.position.to_array());
+                        self.spectator_timeline.push(SpectatorEvent {
+                            key: SpectatorEventKey { tick, ordinal },
+                            time_seconds: sim_time,
+                            kind: SpectatorEventKind::TowerAttack,
+                            label: "Tower under attack".into(),
+                            location: "Mid Tower".into(),
+                            position: pos,
+                            team: None,
+                        });
+                        ordinal += 1;
+                    } else if matches!(damage.source, crosswinds_sim::Combatant::Hero { .. })
+                        && matches!(damage.target, crosswinds_sim::Combatant::Hero { .. })
+                        && tick.saturating_sub(self.last_spectator_fight_tick) >= 240
+                    {
+                        self.last_spectator_fight_tick = tick;
+                        let pos = match damage.target {
+                            crosswinds_sim::Combatant::Hero { id, .. } => self
+                                .sim
+                                .hero_instance(id)
+                                .map_or([0.0; 3], |hero| hero.position.to_array()),
+                            _ => [0.0; 3],
+                        };
+                        self.spectator_timeline.push(SpectatorEvent {
+                            key: SpectatorEventKey { tick, ordinal },
+                            time_seconds: sim_time,
+                            kind: SpectatorEventKind::Fight,
+                            label: "Skirmish".into(),
+                            location: "Bridge".into(),
+                            position: pos,
+                            team: None,
+                        });
+                        ordinal += 1;
+                    }
+                }
+                SimEvent::AnchorOpened => {
+                    self.spectator_timeline.push(SpectatorEvent {
+                        key: SpectatorEventKey { tick, ordinal },
+                        time_seconds: sim_time,
+                        kind: SpectatorEventKind::Objective,
+                        label: "Anchor opened".into(),
+                        location: "Center".into(),
+                        position: [0.0, 0.0, 0.0],
+                        team: None,
+                    });
+                    ordinal += 1;
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -612,5 +718,51 @@ mod tests {
             }
         }
         panic!("accepted cast did not publish its release event");
+    }
+
+    #[test]
+    fn spectator_timeline_retains_events_beyond_replication_window_and_enforces_delay() {
+        let id = MatchId(7);
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(id, lobby.roster(), None);
+        round.spectator_timeline.push(SpectatorEvent {
+            key: SpectatorEventKey {
+                tick: 5,
+                ordinal: 0,
+            },
+            time_seconds: 5.0 / 60.0,
+            kind: SpectatorEventKind::Fight,
+            label: "Skirmish".into(),
+            location: "Bridge".into(),
+            position: [0.0, 0.0, 0.0],
+            team: None,
+        });
+        for tick in 1..=200 {
+            round.step(tick, [None; SEAT_COUNT]);
+        }
+        assert!(round.events.iter().all(|e| e.event.tick > 180));
+        let live = round.spectator_events_for_role(
+            ConnectionRole::Spectator {
+                policy: crosswinds_protocol::social::SpectatePolicy::Live,
+                delay_ticks: 0,
+            },
+            200,
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].key.tick, 5);
+
+        let delayed = round.spectator_events_for_role(
+            ConnectionRole::Spectator {
+                policy: crosswinds_protocol::social::SpectatePolicy::Delayed,
+                delay_ticks: 198,
+            },
+            200,
+        );
+        assert!(delayed.is_empty());
     }
 }

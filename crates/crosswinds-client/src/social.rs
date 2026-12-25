@@ -25,6 +25,9 @@ use crate::{
     ui_style as style,
 };
 
+#[derive(Resource)]
+pub(crate) struct DemoFriends;
+
 pub(crate) struct FriendsParty;
 
 impl Plugin for FriendsParty {
@@ -37,9 +40,14 @@ impl Plugin for FriendsParty {
             .add_systems(
                 Update,
                 (
+                    presence::seed_demo_friends.run_if(resource_exists::<DemoFriends>),
                     presence::render_home.run_if(in_state(Screen::Title)),
+                    #[cfg(debug_assertions)]
+                    presence::capture_home_demo.run_if(in_state(Screen::Title)),
+                    presence::handle_watch.run_if(in_state(Screen::Title)),
                     presence::toasts,
                 )
+                    .chain()
                     .after(update),
             )
             .add_systems(
@@ -74,6 +82,7 @@ pub(crate) struct Social {
     cap: u16,
     redraw: bool,
     presence_changes: Vec<(String, String, bool)>,
+    match_started_toast: Option<String>,
 }
 
 impl Social {
@@ -225,6 +234,7 @@ fn request(token: &str, mut action: Option<SocialAction>) -> Reply {
 
 fn update(
     mut social: ResMut<Social>,
+    demo: Option<Res<DemoFriends>>,
     identity: Option<Res<Identity>>,
     time: Res<Time<Real>>,
     screen: Res<State<Screen>>,
@@ -233,6 +243,9 @@ fn update(
     mut next: ResMut<NextState<Screen>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
+    if demo.is_some() {
+        return;
+    }
     let identity = identity.as_deref();
     let viewer = identity
         .and_then(Identity::profile)

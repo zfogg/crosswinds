@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crosswinds_protocol::social::{FriendMatch, SpectatePolicy};
 
 use super::*;
 use crate::{settings::ClientSettings, sound::PresenceSounds};
@@ -9,13 +11,103 @@ const SECOND_CHIME_DELAY: f32 = 0.54;
 #[derive(Component)]
 pub(super) struct HomeFriends;
 
+#[derive(Component)]
+pub(super) struct WatchButton(FriendMatch);
+
+pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bool>) {
+    if *seeded {
+        return;
+    }
+    *seeded = true;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let friend = |tag: &str, handle: &str| SocialPlayer {
+        tag: tag.into(),
+        handle: handle.into(),
+    };
+    social.viewer = Some("demo".into());
+    social.state = Some(SocialState {
+        friends: vec![
+            friend("4821", "Maya#4821"),
+            friend("1904", "Tomas#1904"),
+            friend("7732", "Hana#7732"),
+            friend("3110", "Devon#3110"),
+            friend("5509", "Kira#5509"),
+        ],
+        online_friends: vec!["4821", "1904", "7732", "3110", "5509"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        active_matches: vec![
+            FriendMatch {
+                tag: "4821".into(),
+                match_id: "demo-1".into(),
+                mode: "Gale Reach".into(),
+                hero: "Brann".into(),
+                started_at: now - 760,
+                policy: SpectatePolicy::Delayed,
+                delay_seconds: 120,
+                private_room: false,
+            },
+            FriendMatch {
+                tag: "1904".into(),
+                match_id: "demo-2".into(),
+                mode: "Arena".into(),
+                hero: "Sable".into(),
+                started_at: now - 255,
+                policy: SpectatePolicy::Live,
+                delay_seconds: 0,
+                private_room: false,
+            },
+            FriendMatch {
+                tag: "7732".into(),
+                match_id: "demo-3".into(),
+                mode: "Private room".into(),
+                hero: "Ione".into(),
+                started_at: now - 482,
+                policy: SpectatePolicy::Live,
+                delay_seconds: 0,
+                private_room: true,
+            },
+        ],
+        ..default()
+    });
+    social.match_started_toast = Some("Maya#4821".into());
+}
+
+pub(super) fn handle_watch(
+    buttons: Query<(&WatchButton, Option<Ref<Pressed>>), With<Button>>,
+    mut spectator: ResMut<crate::spectator::SpectatorState>,
+    mut next: ResMut<NextState<Screen>>,
+) {
+    for (watch, pressed) in &buttons {
+        if !pressed.is_some_and(|state| state.is_added()) {
+            continue;
+        }
+        if watch.0.policy == SpectatePolicy::Disabled {
+            continue;
+        }
+        let span = Span::start("social.spectate_watch");
+        span.attribute(
+            "spectator.policy",
+            crate::spectator::policy_label(watch.0.policy),
+        );
+        span.finish("ok", None);
+        spectator.pending_friend_match = Some(watch.0.clone());
+        spectator.enter(watch.0.policy, watch.0.delay_seconds);
+        spectator.seed_demo_timeline();
+        next.set_if_different(Screen::Playing);
+    }
+}
+
 pub(crate) fn home_friends(root: &mut ChildSpawnerCommands) {
     root.spawn((
         HomeFriends,
         BackgroundColor(style::PANEL),
         Node {
             width: Val::Percent(40.0),
-            max_width: Val::Px(304.0),
+            max_width: Val::Px(340.0),
             max_height: Val::Percent(100.0),
             ..style::card()
         },
@@ -42,7 +134,10 @@ pub(super) enum HomePresence {
     SignedOut,
     Loading,
     Unavailable,
-    Ready(Vec<SocialPlayer>),
+    Ready {
+        in_match: Vec<(SocialPlayer, FriendMatch)>,
+        online: Vec<SocialPlayer>,
+    },
 }
 
 pub(super) fn render_home(
@@ -58,15 +153,22 @@ pub(super) fn render_home(
         return;
     }
     let next = if let Some(state) = social.state.as_ref() {
-        let online: HashSet<_> = state.online_friends.iter().collect();
-        HomePresence::Ready(
-            state
-                .friends
-                .iter()
-                .filter(|friend| online.contains(&friend.tag))
-                .cloned()
-                .collect(),
-        )
+        let online_set: HashSet<_> = state.online_friends.iter().collect();
+        let match_map: HashMap<_, _> = state
+            .active_matches
+            .iter()
+            .map(|m| (m.tag.as_str(), m.clone()))
+            .collect();
+        let mut in_match = Vec::new();
+        let mut online = Vec::new();
+        for friend in &state.friends {
+            if let Some(active) = match_map.get(friend.tag.as_str()) {
+                in_match.push((friend.clone(), active.clone()));
+            } else if online_set.contains(&friend.tag) {
+                online.push(friend.clone());
+            }
+        }
+        HomePresence::Ready { in_match, online }
     } else if social.viewer.is_none() {
         HomePresence::SignedOut
     } else if social.message.is_some() {
@@ -80,9 +182,14 @@ pub(super) fn render_home(
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     commands.entity(slot).with_children(|card| {
         let heading = match &next {
-            HomePresence::Ready(friends) => format!("Online friends · {}", friends.len()),
+            HomePresence::Ready { in_match, online } => {
+                format!("Friends · {} online", in_match.len() + online.len())
+            }
             _ => "Online friends".into(),
         };
         card.spawn((
@@ -102,24 +209,169 @@ pub(super) fn render_home(
                 "Friend status is temporarily unavailable.",
                 style::MUTED,
             ),
-            HomePresence::Ready(friends) if friends.is_empty() => {
+            HomePresence::Ready { in_match, online }
+                if in_match.is_empty() && online.is_empty() =>
+            {
                 text(card, "No friends online", style::MUTED)
             }
-            HomePresence::Ready(friends) => {
+            HomePresence::Ready { in_match, online } => {
                 style::scroll_panel(
                     card,
                     Node {
                         width: Val::Percent(100.0),
-                        max_height: Val::Vh(45.0),
+                        max_height: Val::Vh(56.0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(4.0),
+                        row_gap: Val::Px(6.0),
                         ..default()
                     },
                     (),
                     |rows| {
-                        for friend in friends {
-                            friend_row(rows, friend, |_, _| {});
+                        if !in_match.is_empty() {
+                            rows.spawn((
+                                Text::new(format!("IN MATCH · {}", in_match.len())),
+                                style::heading(11.0),
+                                TextColor(style::MUTED),
+                            ));
+                            for (friend, active) in in_match {
+                                let elapsed = now.saturating_sub(active.started_at).max(0);
+                                let clock = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
+                                let (badge, badge_bg) = match active.policy {
+                                    SpectatePolicy::Live => ("LIVE".into(), style::MINT),
+                                    SpectatePolicy::Delayed => (
+                                        format!("{}m delay", (active.delay_seconds / 60).max(1)),
+                                        style::PEACH,
+                                    ),
+                                    SpectatePolicy::Disabled => ("LOCKED".into(), style::SURFACE),
+                                };
+                                rows.spawn((
+                                    BackgroundColor(style::CARD),
+                                    BorderColor::all(style::RULE),
+                                    Node {
+                                        width: Val::Percent(100.0),
+                                        padding: UiRect::all(Val::Px(9.0)),
+                                        justify_content: JustifyContent::SpaceBetween,
+                                        align_items: AlignItems::Center,
+                                        column_gap: Val::Px(8.0),
+                                        border: UiRect::all(Val::Px(1.0)),
+                                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                                        ..default()
+                                    },
+                                ))
+                                .with_children(|item| {
+                                    item.spawn(Node {
+                                        flex_direction: FlexDirection::Column,
+                                        row_gap: Val::Px(2.0),
+                                        min_width: Val::Px(0.0),
+                                        flex_grow: 1.0,
+                                        ..default()
+                                    })
+                                    .with_children(|info| {
+                                        info.spawn(Node {
+                                            align_items: AlignItems::Center,
+                                            column_gap: Val::Px(6.0),
+                                            ..default()
+                                        })
+                                        .with_children(
+                                            |top| {
+                                                top.spawn((
+                                                    Text::new(friend.handle.clone()),
+                                                    style::heading(13.5),
+                                                    TextColor(style::CREAM),
+                                                ));
+                                                top.spawn((
+                                                    BackgroundColor(style::MINT),
+                                                    Node {
+                                                        width: Val::Px(7.0),
+                                                        height: Val::Px(7.0),
+                                                        border_radius: BorderRadius::all(Val::Px(
+                                                            3.5,
+                                                        )),
+                                                        ..default()
+                                                    },
+                                                ));
+                                                top.spawn((
+                                                    BackgroundColor(badge_bg),
+                                                    Node {
+                                                        padding: UiRect::axes(
+                                                            Val::Px(6.0),
+                                                            Val::Px(1.5),
+                                                        ),
+                                                        border_radius: BorderRadius::all(Val::Px(
+                                                            4.0,
+                                                        )),
+                                                        ..default()
+                                                    },
+                                                ))
+                                                .with_children(|pill| {
+                                                    pill.spawn((
+                                                        Text::new(badge),
+                                                        style::heading(9.5),
+                                                        TextColor(style::INK),
+                                                    ));
+                                                });
+                                            },
+                                        );
+                                        info.spawn((
+                                            Text::new(format!(
+                                                "{} · {} · {clock}",
+                                                active.hero, active.mode
+                                            )),
+                                            style::text(11.5),
+                                            TextColor(style::MUTED),
+                                        ));
+                                    });
+                                    let watch_enabled = active.policy != SpectatePolicy::Disabled;
+                                    item.spawn((
+                                        Button,
+                                        style::HoverMotion::button(watch_enabled),
+                                        WatchButton(active.clone()),
+                                        BackgroundColor(if watch_enabled {
+                                            style::PINK
+                                        } else {
+                                            style::SURFACE
+                                        }),
+                                        Node {
+                                            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                            border_radius: BorderRadius::all(Val::Px(7.0)),
+                                            flex_shrink: 0.0,
+                                            ..default()
+                                        },
+                                    ))
+                                    .with_children(|btn| {
+                                        btn.spawn((
+                                            Text::new(if watch_enabled { "Watch" } else { "Off" }),
+                                            style::heading(11.5),
+                                            TextColor(if watch_enabled {
+                                                style::INK
+                                            } else {
+                                                style::MUTED
+                                            }),
+                                        ));
+                                    });
+                                });
+                            }
+                        }
+                        if !in_match.is_empty() && !online.is_empty() {
+                            rows.spawn((
+                                BackgroundColor(style::RULE),
+                                Node {
+                                    width: Val::Percent(100.0),
+                                    height: Val::Px(1.0),
+                                    margin: UiRect::vertical(Val::Px(3.0)),
+                                    ..default()
+                                },
+                            ));
+                        }
+                        if !online.is_empty() {
+                            rows.spawn((
+                                Text::new(format!("ONLINE · {}", online.len())),
+                                style::heading(11.0),
+                                TextColor(style::MUTED),
+                            ));
+                            for friend in online {
+                                friend_row(rows, friend, |_, _| {});
+                            }
                         }
                     },
                 );
@@ -127,6 +379,28 @@ pub(super) fn render_home(
         }
     });
     *snapshot = Some(next);
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn capture_home_demo(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut elapsed_on_title: Local<f32>,
+    mut taken: Local<bool>,
+) {
+    if *taken {
+        return;
+    }
+    *elapsed_on_title += time.delta_secs();
+    if *elapsed_on_title < 2.5 {
+        return;
+    }
+    if let Ok(path) = std::env::var("CROSSWINDS_HOME_SCREENSHOT") {
+        *taken = true;
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(path));
+    }
 }
 
 #[derive(Component)]
@@ -160,7 +434,51 @@ pub(super) fn toasts(
             }
         }
     }
-    if showing || social.presence_changes.is_empty() {
+    if showing {
+        return;
+    }
+    if let Some(handle) = social.match_started_toast.take() {
+        let viewer = social.viewer.clone().unwrap_or_default();
+        commands
+            .spawn((
+                PresenceToast {
+                    lifetime: Timer::from_seconds(10.0, TimerMode::Once),
+                    viewer,
+                    offline_chime: None,
+                },
+                bevy::picking::Pickable::IGNORE,
+                GlobalZIndex(40),
+                BackgroundColor(style::PANEL),
+                BorderColor::all(style::RULE),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(20.0),
+                    top: Val::Px(20.0),
+                    padding: UiRect::axes(Val::Px(14.0), Val::Px(10.0)),
+                    column_gap: Val::Px(6.0),
+                    align_items: AlignItems::Center,
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|toast| {
+                toast.spawn((
+                    Text::new(format!("{handle} started a match · ")),
+                    style::text(14.0),
+                    TextColor(style::CREAM),
+                    bevy::picking::Pickable::IGNORE,
+                ));
+                toast.spawn((
+                    Text::new("Watch"),
+                    style::heading(14.0),
+                    TextColor(style::PINK),
+                    bevy::picking::Pickable::IGNORE,
+                ));
+            });
+        return;
+    }
+    if social.presence_changes.is_empty() {
         return;
     }
     let Some(viewer) = social.viewer.clone() else {
