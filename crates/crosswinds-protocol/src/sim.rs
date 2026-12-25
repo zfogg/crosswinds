@@ -29,6 +29,7 @@ impl From<sim::HeroId> for HeroPick {
             sim::HeroId::Sable => Self::Sable,
             sim::HeroId::Ione => Self::Ione,
             sim::HeroId::Pip => Self::Pip,
+            sim::HeroId::Kestral => Self::Kestral,
         }
     }
 }
@@ -40,6 +41,7 @@ impl From<HeroPick> for sim::HeroId {
             HeroPick::Sable => Self::Sable,
             HeroPick::Ione => Self::Ione,
             HeroPick::Pip => Self::Pip,
+            HeroPick::Kestral => Self::Kestral,
         }
     }
 }

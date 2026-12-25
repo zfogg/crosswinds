@@ -63,5 +63,21 @@
             (id: PipGrandOpening, name: "Grand Opening", mana: 110.0, windup: 0.50, recovery: 0.30, ranks: [(level: 6, power: 1.00, cooldown: 30.0), (level: 9, power: 1.00, cooldown: 28.0), (level: 12, power: 1.00, cooldown: 26.0)]),
         ],
     ),
+    (
+        id: Kestral,
+        name: "Kestral, the Rig-Dancer",
+        silhouette: (width: 0.57, helmet_y: 0.85, depth: 0.40),
+        health: 580.0,
+        mana: 320.0,
+        attack_range: 3.1,
+        attack_damage: 50.0,
+        attack_windup: 0.16,
+        abilities: [
+            (id: KestralBelayLine, name: "Belay Line", mana: 45.0, windup: 0.14, recovery: 0.16, ranks: [(level: 1, power: 1.00, cooldown: 9.0), (level: 2, power: 1.25, cooldown: 8.0), (level: 4, power: 1.50, cooldown: 7.0)]),
+            (id: KestralCrossCut, name: "Cross-Cut", mana: 40.0, windup: 0.12, recovery: 0.16, ranks: [(level: 1, power: 1.00, cooldown: 6.0), (level: 2, power: 1.25, cooldown: 5.5), (level: 4, power: 1.50, cooldown: 5.0)]),
+            (id: KestralLeewardVault, name: "Leeward Vault", mana: 35.0, windup: 0.06, recovery: 0.14, ranks: [(level: 1, power: 1.00, cooldown: 7.5), (level: 2, power: 1.25, cooldown: 7.0), (level: 4, power: 1.50, cooldown: 6.5)]),
+            (id: KestralTempestMooring, name: "Tempest Mooring", mana: 100.0, windup: 0.40, recovery: 0.25, ranks: [(level: 6, power: 1.00, cooldown: 28.0), (level: 9, power: 1.25, cooldown: 26.0), (level: 12, power: 1.50, cooldown: 24.0)]),
+        ],
+    ),
 ]
 

@@ -30,10 +30,15 @@ pub trait HorizontalCollider {
     fn collision_footprint(&self) -> Option<CollisionFootprint>;
 }
 
-/// A body that can be displaced by another body walking into it.
+/// A body that can be displaced by another body walking into it or pulling it.
 pub trait BodyPushable: HorizontalCollider {
     /// Fraction of the mover's unused normal displacement transferred on contact.
     fn push_transfer(&self) -> f32;
+
+    /// Fraction of a pull displacement applied to this body.
+    fn pull_transfer(&self) -> f32 {
+        1.0
+    }
 }
 
 /// Fixed geometry that blocks motion and never receives a push.
@@ -367,7 +372,7 @@ pub(crate) fn box_footprint(bounds: &TerrainBox) -> CollisionFootprint {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PushTarget {
+pub(crate) enum PushTarget {
     Combatant(Combatant),
     Wall(usize),
 }
@@ -385,6 +390,7 @@ impl CollisionFootprint {
             HeroId::Sable => (0.49, 0.23),
             HeroId::Ione => (0.50, 0.24),
             HeroId::Pip => (0.43, 0.20),
+            HeroId::Kestral => (0.50, 0.24),
         }
     }
 
@@ -2861,7 +2867,9 @@ impl MatchState {
         true
     }
 
-    fn blockers(&self) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
+    pub(crate) fn blockers(
+        &self,
+    ) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
         self.heroes()
             .map(|hero| hero as &dyn CombatBody)
             .chain(self.waves.units.iter().map(|unit| unit as &dyn CombatBody))
@@ -2911,6 +2919,96 @@ impl MatchState {
             GroundedBody::Hero,
             interaction,
             self.blockers_except(hero.combatant()),
+        )
+    }
+
+    /// Displace a `BodyPushable` hero toward `anchor` up to `distance`, stopping at obstacles.
+    pub(crate) fn pull_hero(&mut self, id: HeroInstanceId, anchor: Vec3, distance: f32) -> bool {
+        let Some(hero) = self.hero_instance(id).filter(|hero| hero.is_alive()) else {
+            return false;
+        };
+        let to_anchor = (anchor - hero.position).with_y(0.0);
+        let len = to_anchor.length();
+        if len <= 0.05 || distance <= 0.0 {
+            return false;
+        }
+        let step_len = (distance * hero.pull_transfer()).min((len - 0.1).max(0.0));
+        if step_len <= 0.001 {
+            return false;
+        }
+        let step = (to_anchor / len) * step_len;
+        let next = self.hero_motion(hero, step, false, BodyInteraction::Block);
+        let moved = next.distance_squared(hero.position) > 0.0001;
+        if moved {
+            if let Some(hero) = self.hero_instance_mut(id) {
+                hero.position = next;
+            }
+        }
+        moved
+    }
+
+    /// Displace a `BodyPushable` minion toward `anchor` up to `distance`, stopping at obstacles.
+    #[allow(dead_code)]
+    pub(crate) fn pull_minion(&mut self, minion_id: u32, anchor: Vec3, distance: f32) -> bool {
+        let Some(index) = self
+            .waves
+            .units
+            .iter()
+            .position(|unit| unit.id == minion_id && unit.is_alive())
+        else {
+            return false;
+        };
+        let unit = &self.waves.units[index];
+        let to_anchor = (anchor - unit.position).with_y(0.0);
+        let len = to_anchor.length();
+        if len <= 0.05 || distance <= 0.0 {
+            return false;
+        }
+        let step_len = (distance * unit.pull_transfer()).min((len - 0.1).max(0.0));
+        if step_len <= 0.001 {
+            return false;
+        }
+        let step = (to_anchor / len) * step_len;
+        let next = self.map.move_with_bodies(
+            CollisionFootprint::minion(unit.position),
+            step,
+            false,
+            self.anchor.is_open(),
+            GroundedBody::Minion,
+            BodyInteraction::Block,
+            self.blockers_except(unit.combatant()),
+        );
+        let moved = next.distance_squared(unit.position) > 0.0001;
+        if moved {
+            self.waves.units[index].position = next;
+        }
+        moved
+    }
+
+    /// Displace a `BodyPushable` movable scenery piece toward `anchor`.
+    pub(crate) fn pull_movable(
+        &mut self,
+        wall_id: u32,
+        anchor: Vec3,
+        team: Option<crate::Team>,
+        source: TerrainImpulseSource,
+        distance: f32,
+    ) -> bool {
+        let Some(wall) = self.pushable_walls.iter().find(|w| w.id == wall_id) else {
+            return false;
+        };
+        let Some(direction) = (anchor - Vec3::from_array(wall.bounds.center))
+            .with_y(0.0)
+            .try_normalize()
+        else {
+            return false;
+        };
+        self.request_movable_impulse(
+            wall_id,
+            direction,
+            team,
+            source,
+            distance * wall.pull_transfer(),
         )
     }
 

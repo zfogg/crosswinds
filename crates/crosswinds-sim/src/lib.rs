@@ -27,6 +27,10 @@ pub use grand_opening::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryZone, DeliveryZoneFrame,
     DeliveryZoneTransition,
 };
+mod kestral;
+pub use kestral::{
+    KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
+};
 mod objectives;
 pub mod physics;
 mod practice;
@@ -221,6 +225,7 @@ pub enum SimEvent {
     WindRibbon(WindRibbonTransition),
     ExpressDash(ExpressDashTransition),
     TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
+    Kestral(KestralTransition),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,6 +280,9 @@ pub struct MatchState {
     objective_log: objectives::ObjectiveLog,
     zones: Vec<PlacedZone>,
     delivery_zones: Vec<DeliveryZone>,
+    tempest_moorings: Vec<TempestMooring>,
+    belay_zips: Vec<kestral::BelayZip>,
+    wall_sparks: Vec<kestral::WallSpark>,
     bush_visibility: [Option<bool>; CAMPAIGN_TEAM_SIZE * 2],
     wind_ribbons: Vec<WindRibbon>,
     express_dashes: Vec<physics::locomotion::ExpressDash>,
@@ -299,6 +307,7 @@ enum BasicTarget {
     Core,
     Screen(usize),
     Banner(usize),
+    Mooring(usize),
 }
 
 fn melee_surface_mark(
@@ -360,6 +369,9 @@ impl MatchState {
             replica_arena: None,
             zones: Vec::new(),
             delivery_zones: Vec::new(),
+            tempest_moorings: Vec::new(),
+            belay_zips: Vec::new(),
+            wall_sparks: Vec::new(),
             bush_visibility: [None; CAMPAIGN_TEAM_SIZE * 2],
             wind_ribbons: Vec::new(),
             express_dashes: Vec::new(),
@@ -590,6 +602,7 @@ impl MatchState {
         self.advance_gates(dt);
         self.advance_terrain_impulses(dt);
         self.advance_express_dashes(dt);
+        self.step_kestral(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
             let after = self.map.cover_heights().expect("moving Arena cover");
@@ -963,7 +976,7 @@ impl MatchState {
             return;
         }
         if let Some(attack) = AttackWindup::advance(&mut actor.pending_attack, dt) {
-            let direction = if actor.definition.id == HeroId::Brann {
+            let direction = if matches!(actor.definition.id, HeroId::Brann | HeroId::Kestral) {
                 attack.direction
             } else {
                 Bolt::direction_to(actor.position, attack.point, attack.direction)
@@ -981,8 +994,8 @@ impl MatchState {
         let range = attacker.definition.attack_range;
         let damage = attacker.definition.attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
-        let bolt =
-            (attacker.definition.id != HeroId::Brann).then(|| Bolt::basic(attacker, direction));
+        let is_melee = matches!(attacker.definition.id, HeroId::Brann | HeroId::Kestral);
+        let bolt = (!is_melee).then(|| Bolt::basic(attacker, direction));
         self.events.push(SimEvent::AttackReleased {
             source: killer,
             position: origin,
@@ -1061,12 +1074,24 @@ impl MatchState {
                     Damageable::target_hurtbox(zone).position,
                 )
             });
+        let moorings = self
+            .tempest_moorings
+            .iter()
+            .enumerate()
+            .filter(|(_, zone)| Damageable::can_be_damaged_by(*zone, team))
+            .map(|(index, zone)| {
+                (
+                    BasicTarget::Mooring(index),
+                    Damageable::target_hurtbox(zone).position,
+                )
+            });
         let target = heroes
             .chain(minions)
             .chain(towers)
             .chain(barge)
             .chain(screens)
             .chain(banners)
+            .chain(moorings)
             .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
@@ -1161,6 +1186,23 @@ impl MatchState {
                         normal,
                     ))
                 }),
+                BasicTarget::Mooring(index) => unit_hit_fraction_radius(
+                    origin,
+                    position,
+                    position,
+                    position,
+                    MOORING_CAPSTAN_RADIUS,
+                    0.02,
+                )
+                .and_then(|fraction| {
+                    let center = origin.lerp(position, fraction);
+                    let normal = (center - position).try_normalize()?;
+                    Some((
+                        ImpactMarkTarget::Banner(u32::from(self.tempest_moorings[index].owner.0)),
+                        center - normal * 0.02,
+                        normal,
+                    ))
+                }),
             };
             if let Some((target, point, normal)) = mark {
                 self.events.push(SimEvent::ImpactMark {
@@ -1228,7 +1270,22 @@ impl MatchState {
                             .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
                     }
                 }
+                BasicTarget::Mooring(index) => {
+                    if Damageable::apply_damage(&mut self.tempest_moorings[index], team, damage)
+                        > 0.0
+                        && self.tempest_moorings[index].health <= 0.0
+                    {
+                        self.tempest_moorings.remove(index);
+                        self.events
+                            .push(SimEvent::Kestral(KestralTransition::MooringDestroyed));
+                    }
+                }
             }
+            let hit_hero = match target {
+                BasicTarget::Hero(target_id) => Some(target_id),
+                _ => None,
+            };
+            self.apply_kestral_melee_post_hit(id, hit_hero, direction);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
@@ -1900,6 +1957,8 @@ impl MatchState {
                         .map(|normal| (ImpactMarkTarget::Core(target_team), normal)),
                     BasicTarget::Banner(index) => (bolt.position.lerp(end, contact) - self.delivery_zones[index].banner_center()).try_normalize()
                         .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.delivery_zones[index].owner.0)), normal)),
+                    BasicTarget::Mooring(index) => (bolt.position.lerp(end, contact) - (self.tempest_moorings[index].center + Vec3::Y * 0.75)).try_normalize()
+                        .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.tempest_moorings[index].owner.0)), normal)),
                     BasicTarget::Screen(_) => None,
                 };
                 if let Some((target, normal)) = mark {
@@ -1947,6 +2006,9 @@ impl MatchState {
                     BasicTarget::Screen(_) => None,
                     BasicTarget::Banner(index) => Some(ImpactMarkTarget::Banner(u32::from(
                         self.delivery_zones[index].owner.0,
+                    ))),
+                    BasicTarget::Mooring(index) => Some(ImpactMarkTarget::Banner(u32::from(
+                        self.tempest_moorings[index].owner.0,
                     ))),
                 };
                 match target {
@@ -2027,6 +2089,14 @@ impl MatchState {
                         {
                             self.delivery_zones.remove(index);
                             self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                        }
+                    }
+                    BasicTarget::Mooring(index) => {
+                        if Damageable::apply_damage(&mut self.tempest_moorings[index], bolt.team, bolt.damage) > 0.0
+                            && self.tempest_moorings[index].health <= 0.0
+                        {
+                            self.tempest_moorings.remove(index);
+                            self.events.push(SimEvent::Kestral(KestralTransition::MooringDestroyed));
                         }
                     }
                 }

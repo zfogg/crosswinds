@@ -322,7 +322,7 @@ mod folding_screen_tests {
 mod parcel_post_tests {
     use super::*;
     use crate::{
-        HeroId, MatchCommand, Team, TeamRole, TerrainBox, TerrainImpulseSource,
+        HeroId, MatchCommand, Slowable, Team, TeamRole, TerrainBox, TerrainImpulseSource,
         TerrainImpulseTransition,
     };
 
@@ -981,6 +981,17 @@ impl MatchState {
                 }
                 Some(placement.center)
             }
+            AbilityId::KestralTempestMooring => {
+                let Some(placement) = action.ground else {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                };
+                if !self.plant_tempest_mooring(id, placement.center, cast.rank.power) {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                }
+                Some(placement.center)
+            }
             AbilityId::PipExpressRoute => {
                 if !self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)) {
                     self.cancel_release(id, ability, false);
@@ -1036,6 +1047,17 @@ impl MatchState {
                     hero.ability_states[index].cooldown = 0.0;
                 }
             }
+            AbilityId::KestralBelayLine => {
+                self.cast_belay_line(id, planar(), power);
+            }
+            AbilityId::KestralCrossCut => {
+                self.cast_cross_cut(id, planar(), power);
+            }
+            AbilityId::KestralLeewardVault => {
+                self.cast_leeward_vault(id, planar());
+                self.events.push(SimEvent::Dash);
+            }
+            AbilityId::KestralTempestMooring => {}
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
                 let forward = planar();
                 let direction = if ability == AbilityId::SableSidestep {

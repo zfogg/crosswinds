@@ -22,10 +22,17 @@ pub enum HeroId {
     Sable,
     Ione,
     Pip,
+    Kestral,
 }
 
 impl HeroId {
-    pub const ALL: [Self; 4] = [Self::Brann, Self::Sable, Self::Ione, Self::Pip];
+    pub const ALL: [Self; 5] = [
+        Self::Brann,
+        Self::Sable,
+        Self::Ione,
+        Self::Pip,
+        Self::Kestral,
+    ];
 }
 
 /// A hero's seat for the lifetime of a match, independent of its kit and team.
@@ -50,6 +57,10 @@ pub enum AbilityId {
     PipExpressRoute,
     PipParcelPost,
     PipGrandOpening,
+    KestralBelayLine,
+    KestralCrossCut,
+    KestralLeewardVault,
+    KestralTempestMooring,
 }
 
 impl AbilityId {
@@ -61,6 +72,7 @@ impl AbilityId {
                 | Self::IoneStormZone
                 | Self::PipFoldaway
                 | Self::PipGrandOpening
+                | Self::KestralTempestMooring
         )
     }
 }
@@ -146,6 +158,7 @@ pub struct HeroState {
     pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
     pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
+    pub(crate) kestral: crate::kestral::KestralState,
     pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
     pub(crate) movement_intent: Vec3,
     pub(crate) replica_express_dashing: bool,
@@ -425,6 +438,7 @@ impl HeroState {
             replica_attack_pose: None,
             cover_ride: None,
             delivery_streak: Default::default(),
+            kestral: Default::default(),
             movable_pressure: None,
             movement_intent: Vec3::ZERO,
             replica_express_dashing: false,
