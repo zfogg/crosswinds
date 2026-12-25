@@ -6,9 +6,12 @@ use bevy::{
     ui::UiStack,
     ui_widgets::Button,
 };
-use crosswinds_sim::{AbilityId, HeroDefinition, HeroId};
+use crosswinds_sim::{HeroDefinition, HeroId};
 
-use crate::ui_style as style;
+use crate::{
+    ui::skill_panel::{self, SkillPanelFormat},
+    ui_style as style,
+};
 
 #[derive(Component)]
 #[require(Hovered)]
@@ -191,28 +194,13 @@ pub(crate) fn card(
                     ..default()
                 },
             ));
-            for ability in &hero.abilities {
-                let level = ability.ranks.first().map_or(1, |rank| rank.level);
-                body.spawn((
-                    Text::new(format!("{} • {}", ability.name, reach(hero, ability.id))),
-                    style::heading(13.0),
-                    TextColor(style::CREAM),
-                ));
-                body.spawn((
-                    Text::new(format!("{:.0} mana · Lv {level}", ability.mana)),
-                    style::text(12.0),
-                    TextColor(style::MUTED),
-                ));
-            }
+            skill_panel::spawn_hero_select_skills(
+                body,
+                hero,
+                assets,
+                accent,
+                SkillPanelFormat::hero_select(),
+            );
         });
     });
-}
-
-fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
-    match ability.meta().reach {
-        crosswinds_sim::AbilityReach::Fixed(label) => label.into(),
-        crosswinds_sim::AbilityReach::AttackRange(kind) => {
-            format!("{} m {kind}", hero.attack_range)
-        }
-    }
 }

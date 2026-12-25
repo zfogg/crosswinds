@@ -2,6 +2,16 @@
 
 use crate::{AbilityId, HERO_CAPSULE_RADIUS, HeroId};
 
+#[allow(dead_code)]
+pub const MAX_DESCRIPTION_CHARS: usize = 150;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PassiveMeta {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub icon_slug: &'static str,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttackStyle {
     Melee,
@@ -14,6 +24,7 @@ pub trait HeroKit: Sync {
     fn slug(&self) -> &'static str;
     fn attack_style(&self) -> AttackStyle;
     fn collision_radii(&self) -> (f32, f32);
+    fn passive(&self) -> &'static PassiveMeta;
 
     fn capsule_top(&self) -> f32 {
         1.22
@@ -34,6 +45,36 @@ pub struct IoneKit;
 pub struct PipKit;
 pub struct KestralKit;
 
+static BRANN_PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Deadweight Momentum",
+    description: "Iron weighs the tide: 3 hits arm Anchor Slam (+20 dmg, 35% slow 1s, -1s Guard CD). Steadfast halves knockback while shielded.",
+    icon_slug: "brann-passive",
+};
+
+static SABLE_PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Rigging Rhythm",
+    description: "Every cast tunes the bowstring: next basic fires a 45% twin bolt within 3s. Hitting slowed foes grants 20% Tailwind haste for 0.8s.",
+    icon_slug: "sable-passive",
+};
+
+static IONE_PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Static Charge",
+    description: "Storms remember every spark: 3 hits trigger Arc Flash (+35 dmg, 20 chain dmg within 4.5m, +15 mana). Own zones speed bolts 1.35x.",
+    icon_slug: "ione-passive",
+};
+
+static PIP_PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Priority Parcel",
+    description: "Every route leaves a stamp: every 4th basic or dashed attack deals +30% bonus damage and briefly reveals the struck target.",
+    icon_slug: "pip-passive",
+};
+
+static KESTRAL_PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Ambush Lash",
+    description: "Out of sight, first to strike: leaving bush or vaulting primes your next melee hit for +25 bonus damage and a 25% slow for 1.2s.",
+    icon_slug: "kestral-passive",
+};
+
 impl HeroKit for BrannKit {
     fn id(&self) -> HeroId {
         HeroId::Brann
@@ -46,6 +87,9 @@ impl HeroKit for BrannKit {
     }
     fn collision_radii(&self) -> (f32, f32) {
         (HERO_CAPSULE_RADIUS, 0.31)
+    }
+    fn passive(&self) -> &'static PassiveMeta {
+        &BRANN_PASSIVE
     }
     fn shoulder_armor_width(&self) -> f32 {
         0.39
@@ -65,6 +109,9 @@ impl HeroKit for SableKit {
     fn collision_radii(&self) -> (f32, f32) {
         (0.49, 0.23)
     }
+    fn passive(&self) -> &'static PassiveMeta {
+        &SABLE_PASSIVE
+    }
 }
 
 impl HeroKit for IoneKit {
@@ -80,6 +127,9 @@ impl HeroKit for IoneKit {
     fn collision_radii(&self) -> (f32, f32) {
         (0.50, 0.24)
     }
+    fn passive(&self) -> &'static PassiveMeta {
+        &IONE_PASSIVE
+    }
 }
 
 impl HeroKit for PipKit {
@@ -94,6 +144,9 @@ impl HeroKit for PipKit {
     }
     fn collision_radii(&self) -> (f32, f32) {
         (0.43, 0.20)
+    }
+    fn passive(&self) -> &'static PassiveMeta {
+        &PIP_PASSIVE
     }
     fn capsule_top(&self) -> f32 {
         0.75
@@ -115,6 +168,9 @@ impl HeroKit for KestralKit {
     }
     fn collision_radii(&self) -> (f32, f32) {
         (0.50, 0.24)
+    }
+    fn passive(&self) -> &'static PassiveMeta {
+        &KESTRAL_PASSIVE
     }
 }
 
@@ -166,7 +222,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 0,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("3 m dash"),
-        tooltip: "Charge forward, damaging enemies in your path.",
+        tooltip: "Surge like a breaking prow, dashing 3m forward to slam enemies in your lane for heavy physical impact.",
         sound_cue: 0,
     },
     AbilityMeta {
@@ -176,7 +232,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 1,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("Self"),
-        tooltip: "Gain a temporary shield that absorbs damage.",
+        tooltip: "Brace behind hull-plate resolve, raising a temporary shield that absorbs incoming strikes.",
         sound_cue: 1,
     },
     AbilityMeta {
@@ -186,7 +242,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 2,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("3.4 m arc"),
-        tooltip: "Strike enemies in an arc in front of you.",
+        tooltip: "Swing your heavy iron in a 3.4m arc, cleaving nearby foes and driving back the frontline.",
         sound_cue: 2,
     },
     AbilityMeta {
@@ -196,7 +252,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 3,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("7.25 m radius"),
-        tooltip: "Send a damaging shockwave outward from your position.",
+        tooltip: "Drive the anchor into stone, unleashing a 7.25m seismic ring that batters every foe in reach.",
         sound_cue: 3,
     },
     AbilityMeta {
@@ -206,7 +262,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 4,
         uses_ground_target: false,
         reach: AbilityReach::AttackRange("shot"),
-        tooltip: "Fire a bolt that pierces enemies in its path.",
+        tooltip: "Loose a high-tension bolt that punches straight through every enemy lined in its path.",
         sound_cue: 4,
     },
     AbilityMeta {
@@ -216,7 +272,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 5,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("3 m dash"),
-        tooltip: "Dash sideways to your right.",
+        tooltip: "Vault lightly off the leeward rail, dashing 3m to your right to slip incoming fire.",
         sound_cue: 5,
     },
     AbilityMeta {
@@ -226,7 +282,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 6,
         uses_ground_target: false,
         reach: AbilityReach::AttackRange("shot"),
-        tooltip: "Fire a bolt that damages and slows the enemy it hits.",
+        tooltip: "Thread a weighted line downrange, dealing damage and slowing the first enemy it binds.",
         sound_cue: 6,
     },
     AbilityMeta {
@@ -236,7 +292,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 7,
         uses_ground_target: false,
         reach: AbilityReach::AttackRange("fan"),
-        tooltip: "Fire five bolts in a spread.",
+        tooltip: "Fan five feathered bolts across the wind, raking a wide cone with rapid piercing fire.",
         sound_cue: 7,
     },
     AbilityMeta {
@@ -246,7 +302,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 8,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m lob"),
-        tooltip: "Lob a damaging orb at a ground target.",
+        tooltip: "Arc a condensed thunderhead 16.5m to a target point, detonating in crackling lightning on impact.",
         sound_cue: 8,
     },
     AbilityMeta {
@@ -256,7 +312,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 9,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m placement"),
-        tooltip: "Place a zone that slows enemies on the ground.",
+        tooltip: "Call down a slick squall at 16.5m range, dragging at enemy footing while accelerating your bolts.",
         sound_cue: 9,
     },
     AbilityMeta {
@@ -266,7 +322,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 10,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("Self"),
-        tooltip: "Gain a temporary shield that absorbs damage.",
+        tooltip: "Wrap yourself in a humming gale-ward, absorbing incoming damage behind crackling air.",
         sound_cue: 10,
     },
     AbilityMeta {
@@ -276,7 +332,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 11,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m placement"),
-        tooltip: "Place a damaging storm at a ground target.",
+        tooltip: "Anchor a raging tempest within 16.5m, shocking enemies over time and supercharging your attacks.",
         sound_cue: 11,
     },
     AbilityMeta {
@@ -286,7 +342,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 12,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("12 m placement"),
-        tooltip: "Unfold a movable screen; aim at it and cast again to recall it.",
+        tooltip: "Unfold a portable mail screen up to 12m away; aim at the frame and cast again to snap it home.",
         sound_cue: 1,
     },
     AbilityMeta {
@@ -296,7 +352,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 13,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("4.5 m dash"),
-        tooltip: "Dash through your screen or shove scenery, leaving a route for an ally.",
+        tooltip: "Jet 4.5m forward, threading your screen or shoving scenery to leave a haste-lined courier path.",
         sound_cue: 12,
     },
     AbilityMeta {
@@ -306,7 +362,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 14,
         uses_ground_target: false,
         reach: AbilityReach::AttackRange("shot"),
-        tooltip: "Throw a parcel to shield an ally, slow a foe or shove scenery.",
+        tooltip: "Hurl a sealed parcel downrange to shield an ally, slow a foe, or shove heavy cover aside.",
         sound_cue: 13,
     },
     AbilityMeta {
@@ -316,7 +372,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 15,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m placement"),
-        tooltip: "Plant a banner to empower your team's pushes.",
+        tooltip: "Plant a bright guild banner up to 16.5m away, empowering allied pushes with steady windward vigor.",
         sound_cue: 11,
     },
     AbilityMeta {
@@ -326,7 +382,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 16,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("16 m line"),
-        tooltip: "Fire a belay line to zip off walls, yank cover, or clash with a foe.",
+        tooltip: "Snap a taut 16m line to zip off walls, yank loose cover, or clash blades-first into a foe.",
         sound_cue: 6,
     },
     AbilityMeta {
@@ -336,7 +392,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 17,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("3.8 m arc"),
-        tooltip: "Reset your melee attack and slash; rebounds off walls and cover.",
+        tooltip: "Reset your swing and carve a 3.8m crescent; blade sparks rebound cleanly off walls and cover.",
         sound_cue: 2,
     },
     AbilityMeta {
@@ -346,7 +402,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 18,
         uses_ground_target: false,
         reach: AbilityReach::Fixed("7.5 m vault"),
-        tooltip: "Tumble forward, vaulting over low cover or slipping into bushes.",
+        tooltip: "Tumble 7.5m through the gale, vaulting low cover or slipping unseen into coastal brush.",
         sound_cue: 5,
     },
     AbilityMeta {
@@ -356,7 +412,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         metric_index: 19,
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m placement"),
-        tooltip: "Plant a capstan ring whose taut lines snap on crossing.",
+        tooltip: "Plant a capstan ring within 16.5m; foes crossing its taut mooring lines snap them for burst damage.",
         sound_cue: 11,
     },
 ];
@@ -386,5 +442,36 @@ impl AbilityId {
             Self::KestralTempestMooring => 19,
         };
         &ABILITY_META[index]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_descriptions_fit_within_character_limit() {
+        for hero in HeroId::ALL {
+            let passive = hero.kit().passive();
+            let len = passive.description.chars().count();
+            assert!(
+                len <= MAX_DESCRIPTION_CHARS,
+                "Passive '{}' for {:?} is {} chars (limit {})",
+                passive.name,
+                hero,
+                len,
+                MAX_DESCRIPTION_CHARS
+            );
+        }
+        for meta in ABILITY_META {
+            let len = meta.tooltip.chars().count();
+            assert!(
+                len <= MAX_DESCRIPTION_CHARS,
+                "Ability '{:?}' tooltip is {} chars (limit {})",
+                meta.id,
+                len,
+                MAX_DESCRIPTION_CHARS
+            );
+        }
     }
 }

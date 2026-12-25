@@ -1,17 +1,18 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
-use bevy::{prelude::*, text::FontSize, ui::UiGlobalTransform, window::PrimaryWindow};
+use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
 use crosswinds_sim::{
-    AbilityDefinition, AbilityState, AnchorState, MatchCommand, Player, TargetKind, TowerLine,
+    AbilityDefinition, AbilityState, AnchorState, HeroId, MatchCommand, Player, TargetKind,
+    TowerLine,
 };
 
 use crate::{
     Game, MatchHud, PlayerInput,
     bindings::Control,
-    hud_input::{self, CursorMode, HudPointer},
+    hud_input::CursorMode,
     menu::{LiveMatch, Screen},
     settings::ClientSettings,
     shoulder::ShoulderLook,
-    ui_style as style,
+    ui::skill_panel::{self, SkillPanelFormat},
 };
 
 mod ability_feedback;
@@ -30,8 +31,7 @@ impl Plugin for CombatHud {
             )
             .add_systems(
                 Update,
-                (refresh, rank_buttons, target_health, ability_tooltip)
-                    .run_if(in_state(Screen::Playing)),
+                (refresh, rank_buttons, target_health).run_if(in_state(Screen::Playing)),
             )
             .add_systems(OnExit(Screen::Playing), hide_target)
             .add_systems(OnExit(LiveMatch), ability_feedback::clear);
@@ -60,9 +60,6 @@ struct RankButton(usize);
 struct AbilityCard(usize);
 
 #[derive(Component)]
-struct AbilityTooltip;
-
-#[derive(Component)]
 struct TargetPanel;
 
 #[derive(Component)]
@@ -82,7 +79,10 @@ fn font(size: f32) -> TextFont {
     }
 }
 
-fn spawn(mut commands: Commands) {
+fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<AssetServer>>) {
+    let initial_hero = game
+        .as_ref()
+        .map_or(HeroId::Brann, |g| g.0.hero.definition.id);
     commands
         .spawn((
             MatchHud,
@@ -137,92 +137,46 @@ fn spawn(mut commands: Commands) {
                 font(12.0),
                 TextColor(TEXT),
             ));
-            panel
-                .spawn(Node {
-                    column_gap: Val::Px(6.0),
-                    row_gap: Val::Px(5.0),
-                    flex_wrap: FlexWrap::Wrap,
-                    ..default()
-                })
-                .with_children(|row| {
-                    for index in 0..4 {
-                        row.spawn((
-                            AbilityCard(index),
-                            AbilityFeedback::default(),
-                            BackgroundColor(CARD),
-                            BorderColor::all(Color::NONE),
-                            Node {
-                                flex_basis: Val::Percent(22.5),
-                                flex_grow: 1.0,
-                                min_width: Val::Px(78.0),
-                                flex_direction: FlexDirection::Column,
-                                padding: UiRect::all(Val::Px(4.0)),
-                                border: UiRect::all(Val::Px(1.0)),
-                                row_gap: Val::Px(4.0),
-                                ..default()
-                            },
-                        ))
-                        .with_children(|card| {
-                            card.spawn((
-                                Readout::Ability(index),
-                                Text::default(),
-                                font(12.0),
-                                TextColor(TEXT),
-                            ));
-                            card.spawn((
-                                Button,
-                                Hovered::default(),
-                                RankButton(index),
-                                BackgroundColor(PANEL),
-                                Node {
-                                    display: Display::None,
-                                    justify_content: JustifyContent::Center,
-                                    padding: UiRect::vertical(Val::Px(2.0)),
-                                    ..default()
-                                },
-                            ))
-                            .with_children(|button| {
-                                button.spawn((
-                                    Readout::RankBinding(index),
-                                    Text::default(),
-                                    font(11.0),
-                                    TextColor(TEXT),
-                                ));
-                            });
-                        });
-                    }
-                });
-            panel
-                .spawn((
-                    AbilityTooltip,
-                    Pickable::IGNORE,
-                    Visibility::Hidden,
-                    BackgroundColor(style::PANEL),
-                    BorderColor::all(style::RULE),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        bottom: Val::Percent(100.0),
-                        margin: UiRect::bottom(Val::Px(6.0)),
-                        left: Val::ZERO,
-                        width: Val::Px(284.0),
-                        max_width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Column,
-                        padding: UiRect::all(Val::Px(10.0)),
-                        border: UiRect::all(Val::Px(1.0)),
-                        border_radius: BorderRadius::all(Val::Px(8.0)),
-                        row_gap: Val::Px(4.0),
-                        ..default()
-                    },
-                ))
-                .with_children(|tooltip| {
-                    for (font, color) in [
-                        (style::heading(15.0), style::CREAM),
-                        (style::text(13.0), style::CREAM),
-                        (style::text(12.0), style::MUTED),
-                    ] {
-                        tooltip.spawn((Pickable::IGNORE, Text::default(), font, TextColor(color)));
-                    }
-                });
+            skill_panel::spawn_combat_hud_strip(
+                panel,
+                initial_hero,
+                assets.as_deref(),
+                SkillPanelFormat::combat_hud(),
+                CARD,
+                PANEL,
+                TEXT,
+                |card, index| {
+                    card.insert((AbilityCard(index), AbilityFeedback::default()));
+                },
+                |card, index| {
+                    card.spawn((
+                        Readout::Ability(index),
+                        Text::default(),
+                        font(12.0),
+                        TextColor(TEXT),
+                    ));
+                    card.spawn((
+                        Button,
+                        Hovered::default(),
+                        RankButton(index),
+                        BackgroundColor(PANEL),
+                        Node {
+                            display: Display::None,
+                            justify_content: JustifyContent::Center,
+                            padding: UiRect::vertical(Val::Px(2.0)),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|button| {
+                        button.spawn((
+                            Readout::RankBinding(index),
+                            Text::default(),
+                            font(11.0),
+                            TextColor(TEXT),
+                        ));
+                    });
+                },
+            );
         });
     commands
         .spawn((
@@ -272,44 +226,9 @@ fn spawn(mut commands: Commands) {
         });
 }
 
-fn ability_tooltip(
-    game: Res<Game>,
-    look: Res<ShoulderLook>,
-    pointer: HudPointer,
-    cards: Query<(&AbilityCard, &ComputedNode, &UiGlobalTransform)>,
-    mut tooltip: Single<(&mut Visibility, &Children), With<AbilityTooltip>>,
-    mut text: Query<&mut Text>,
-    seats: Option<Res<crate::script::ScriptSeats>>,
-) {
-    let hovered = if look.cursor_mode == CursorMode::CombatHud {
-        pointer.position().and_then(|point| {
-            cards
-                .iter()
-                .find(|(_, node, transform)| {
-                    hud_input::hit(point, node, transform).is_some_and(hud_input::inside)
-                })
-                .map(|(card, _, _)| card.0)
-        })
-    } else {
-        None
-    };
-    let hero = seats
-        .as_ref()
-        .map_or(&game.0.hero, |seats| seats.controlled(&game.0));
-    let Some((ability, state)) = hovered.and_then(|slot| hero.abilities().nth(slot)) else {
-        tooltip.0.set_if_neq(Visibility::Hidden);
-        return;
-    };
-    tooltip.0.set_if_neq(Visibility::Inherited);
-    for (entity, line) in tooltip.1.iter().zip(tooltip_lines(ability, state)) {
-        if let Ok(mut text) = text.get_mut(entity) {
-            text.set_if_neq(Text::new(line));
-        }
-    }
-}
-
 use crosswinds_sim::Slowable;
 
+#[cfg(test)]
 fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 3] {
     let description = ability.id.meta().tooltip;
     let rank = ability.ranks.get(state.rank.saturating_sub(1));
@@ -345,7 +264,10 @@ fn tooltip_uses_the_ability_definition_and_current_rank() {
         },
     );
     assert_eq!(locked[0], "Volley");
-    assert_eq!(locked[1], "Fire five bolts in a spread.");
+    assert_eq!(
+        locked[1],
+        "Fan five feathered bolts across the wind, raking a wide cone with rapid piercing fire."
+    );
     assert_eq!(locked[2], "100 mana · 20.0s cooldown\nUnlocks at level 6");
     let casting = tooltip_lines(
         ability,
