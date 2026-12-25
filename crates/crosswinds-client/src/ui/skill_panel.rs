@@ -9,7 +9,9 @@ use crosswinds_sim::{
 
 use crate::{
     Game, ShoulderLook,
+    bindings::Control,
     menu::LiveMatch,
+    settings::ClientSettings,
     ui::hud_input::{self, CursorMode, HudPointer},
     ui_style as style,
 };
@@ -95,11 +97,12 @@ pub(crate) struct AbilityDescriptor<'a> {
     pub(crate) definition: &'a AbilityDefinition,
     pub(crate) state: Option<&'a AbilityState>,
     pub(crate) reach: String,
+    pub(crate) keybind: String,
 }
 
 impl SkillSlotDescriptor for AbilityDescriptor<'_> {
     fn title(&self) -> String {
-        self.definition.name.clone()
+        format!("[{}] {}", self.keybind, self.definition.name)
     }
 
     fn description(&self) -> &'static str {
@@ -630,6 +633,7 @@ fn update_skill_tooltips(
     keys: Res<ButtonInput<KeyCode>>,
     stack: Res<UiStack>,
     pointer: HudPointer,
+    settings: Option<Res<ClientSettings>>,
     game: Option<Res<Game>>,
     look: Option<Res<ShoulderLook>>,
     seats: Option<Res<crate::script::ScriptSeats>>,
@@ -692,7 +696,7 @@ fn update_skill_tooltips(
         if card.require_alt && !alt_active {
             return None;
         }
-        build_entry(hero_id, card.kind, tooltip_game)
+        build_entry(hero_id, card.kind, tooltip_game, settings.as_deref())
     });
 
     let show_all = question_mark_held(&keys);
@@ -712,7 +716,7 @@ fn update_skill_tooltips(
         .unwrap_or(HeroId::Brann);
         if show_all && !cards.is_empty() {
             overlay_vis.set_if_neq(Visibility::Inherited);
-            let entries = all_entries_for_hero(target_hero, tooltip_game);
+            let entries = all_entries_for_hero(target_hero, tooltip_game, settings.as_deref());
             for (slot, children) in &all_cards {
                 if let Some(entry) = entries.get(slot.0) {
                     apply_entry_to_children(children, entry, 1.0, &mut texts);
@@ -757,6 +761,7 @@ pub(crate) fn build_entry(
     hero_id: HeroId,
     kind: SkillSlotKind,
     live_game: Option<&MatchState>,
+    settings: Option<&ClientSettings>,
 ) -> Option<SkillTooltipEntry> {
     let def = HeroDefinition::roster()
         .iter()
@@ -781,23 +786,34 @@ pub(crate) fn build_entry(
         SkillSlotKind::Ability(slot) => {
             let ability = def.abilities.get(slot)?;
             let state = live_hero.and_then(|h| h.abilities().nth(slot).map(|(_, s)| s));
+            let keybind = settings.map_or_else(
+                || format!("{}", slot + 1),
+                |s| s.bindings().get(Control::Ability(slot)).label().to_owned(),
+            );
             let desc = AbilityDescriptor {
                 definition: ability,
                 state,
                 reach: reach_label(&def, ability.id),
+                keybind,
             };
             Some(SkillTooltipEntry::from_descriptor(&desc))
         }
     }
 }
 
-fn all_entries_for_hero(hero_id: HeroId, live_game: Option<&MatchState>) -> Vec<SkillTooltipEntry> {
+fn all_entries_for_hero(
+    hero_id: HeroId,
+    live_game: Option<&MatchState>,
+    settings: Option<&ClientSettings>,
+) -> Vec<SkillTooltipEntry> {
     let mut out = Vec::with_capacity(5);
-    if let Some(passive) = build_entry(hero_id, SkillSlotKind::Passive, live_game) {
+    if let Some(passive) = build_entry(hero_id, SkillSlotKind::Passive, live_game, settings) {
         out.push(passive);
     }
     for slot in 0..4 {
-        if let Some(ability) = build_entry(hero_id, SkillSlotKind::Ability(slot), live_game) {
+        if let Some(ability) =
+            build_entry(hero_id, SkillSlotKind::Ability(slot), live_game, settings)
+        {
             out.push(ability);
         }
     }
@@ -956,12 +972,14 @@ mod tests {
     #[test]
     fn all_heroes_have_five_skill_entries() {
         for hero in HeroId::ALL {
-            let entries = all_entries_for_hero(hero, None);
+            let entries = all_entries_for_hero(hero, None, None);
             assert_eq!(
                 entries.len(),
                 5,
                 "expected 1 passive + 4 abilities for {hero:?}"
             );
+            assert!(entries[1].title.starts_with("[1] "));
+            assert!(entries[4].title.starts_with("[4] "));
         }
     }
 }

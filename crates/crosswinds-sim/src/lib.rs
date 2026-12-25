@@ -1063,7 +1063,10 @@ impl MatchState {
                 let mut trailing =
                     Bolt::basic(self.hero_instance(id).expect("active hero"), direction);
                 trailing.damage *= 0.45;
-                trailing.position -= direction.with_y(0.0).normalize_or_zero() * 0.9;
+                let flat_dir = direction.with_y(0.0).normalize_or_zero();
+                let right = flat_dir.cross(Vec3::Y).normalize_or_zero();
+                // Offset forward and laterally to Sable's bow side so it never spawns behind her back.
+                trailing.position += flat_dir * 0.35 + right * 0.24;
                 self.bolts.push(trailing);
                 self.events.push(SimEvent::PassiveTriggered {
                     owner: id,
