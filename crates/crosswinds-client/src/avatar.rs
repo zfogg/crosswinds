@@ -309,31 +309,32 @@ pub(crate) fn animate_joints(
         } else if state.definition.id == HeroId::Kestral && cast.is_none() && attack > 0.0 {
             let beat = state.attack_serial % 3;
             let (yaw_dir, pitch_boost) = match beat {
-                0 => (0.85, 1.45),
-                1 => (-0.85, 1.35),
-                _ => (1.05, 1.85),
+                0 => (0.75, 0.92),
+                1 => (-0.75, 0.85),
+                _ => (0.95, 1.08),
             };
             match joint.kind {
                 Motion::Leg => {
-                    Quat::from_rotation_z(joint.side * attack * 0.22)
+                    Quat::from_rotation_z(joint.side * attack * 0.20)
                         * Quat::from_rotation_x(
-                            stride * (1.0 - attack * 0.6) + joint.side * attack * 0.28,
+                            stride * (1.0 - attack * 0.6) + joint.side * attack * 0.24,
                         )
                 }
                 Motion::Arm => {
                     if joint.side > 0.0 {
-                        // Positive X rotates hanging -Y arms forward (-Z, away from camera).
-                        Quat::from_rotation_y(yaw_dir * attack * 0.85)
-                            * Quat::from_rotation_z(-yaw_dir * attack * 0.35)
+                        // Keep pitch <= ~62 deg so the -Z scimitar stays forward/up and never clips into the cloak.
+                        Quat::from_rotation_y(yaw_dir * attack * 0.70)
+                            * Quat::from_rotation_z(-yaw_dir * attack * 0.28)
                             * Quat::from_rotation_x(attack * pitch_boost)
                     } else {
-                        Quat::from_rotation_y(-yaw_dir * attack * 0.45)
-                            * Quat::from_rotation_x(attack * 0.55)
+                        Quat::from_rotation_y(-yaw_dir * attack * 0.40)
+                            * Quat::from_rotation_x(attack * 0.48)
                     }
                 }
                 Motion::Mantle => {
-                    Quat::from_rotation_x(attack * 0.45 + stride.abs() * 0.18)
-                        * Quat::from_rotation_y(yaw_dir * attack * 0.24)
+                    // Negative X rotates hanging -Y cloak backward (+Z), billowing away from legs.
+                    Quat::from_rotation_x(-attack * 0.45 - stride.abs() * 0.18)
+                        * Quat::from_rotation_y(yaw_dir * attack * 0.20)
                 }
             }
         } else if state.definition.id == HeroId::Pip && cast.is_none() && attack > 0.0 {
@@ -406,16 +407,16 @@ pub(crate) fn animate_joints(
                                 (1.8, -0.5 * joint.side, 0.3 * joint.side)
                             }
                             AbilityId::KestralBelayLine => {
-                                (-1.45, -0.55 * joint.side, 0.35 * joint.side)
+                                (-0.95, -0.50 * joint.side, 0.30 * joint.side)
                             }
                             AbilityId::KestralCrossCut => {
-                                (-1.25, 1.35 * joint.side, 0.45 * joint.side)
+                                (-0.90, 1.05 * joint.side, 0.35 * joint.side)
                             }
                             AbilityId::KestralLeewardVault => {
-                                (-1.10, 0.35 * joint.side, -0.55 * joint.side)
+                                (-0.85, 0.30 * joint.side, -0.45 * joint.side)
                             }
                             AbilityId::KestralTempestMooring => {
-                                (-1.85, 0.60 * joint.side, -0.45 * joint.side)
+                                (-1.05, 0.50 * joint.side, -0.35 * joint.side)
                             }
                         };
                         let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
@@ -443,8 +444,13 @@ pub(crate) fn animate_joints(
                 }
                 Motion::Mantle => {
                     let exertion = cast.map_or(attack, |cast| cast.pose);
+                    let sign = if state.definition.id == HeroId::Kestral {
+                        -1.0
+                    } else {
+                        1.0
+                    };
                     Quat::from_rotation_x(
-                        stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16,
+                        sign * (stride.abs() * 0.38 + (phase * 2.4).sin() * 0.11 + exertion * 0.16),
                     )
                 }
             }
