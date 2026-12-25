@@ -284,9 +284,21 @@ impl Visibility {
                         | GameplayEvent::CastEnded { player: caster, .. } => *caster == player,
                         GameplayEvent::AbilityStarted { player: caster, .. }
                         | GameplayEvent::AbilityReleased { player: caster, .. }
-                        | GameplayEvent::PriorityParcelReady { player: caster, .. }
-                        | GameplayEvent::PassiveTriggered { player: caster, .. } => {
+                        | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
                             event_visible(NetEntityId::Hero(*caster))
+                        }
+                        GameplayEvent::PassiveTriggered {
+                            player: caster,
+                            position,
+                            ..
+                        } => {
+                            event_visible(NetEntityId::Hero(*caster))
+                                && viewer_team.is_none_or(|team| {
+                                    sim.can_scout_point_for_team(
+                                        team,
+                                        glam::Vec3::from_array(*position),
+                                    )
+                                })
                         }
                         GameplayEvent::ImpactFeedback { target, .. } => match *target {
                             ImpactFeedbackRecipient::Body { id, .. } => event_visible(id),
@@ -2262,7 +2274,7 @@ mod tests {
         let passive_event = event(SimEvent::PassiveTriggered {
             owner: crosswinds_sim::HeroInstanceId(5),
             kind: crosswinds_sim::PassiveTriggerKind::BrannAnchorSlam,
-            position: bush.center,
+            position: bush.center + glam::Vec3::Y,
         })
         .expect("PassiveTriggered maps to GameplayEvent");
         assert!(matches!(
@@ -2310,6 +2322,118 @@ mod tests {
                 .filter(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn passive_event_visibility_is_captured_at_event_tick_including_position() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(
+                player,
+                if i == 5 {
+                    HeroPick::Sable
+                } else {
+                    HeroPick::Brann
+                }
+            ));
+        }
+        let mut round = LiveRound::new(MatchId(80), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+
+        // Conceal Gale Sable (seat 5) inside a bush; Tide (seat 0) is outside.
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+
+        // Rank up and cast Sable's Sidestep inside the bush, triggering SableTwinRigArmed on tick 1.
+        let mut rank_inputs = [None; SEAT_COUNT];
+        rank_inputs[5] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(80),
+            tick: 1,
+            sequence: 1,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(crosswinds_protocol::Action::RankUp(
+                crosswinds_protocol::AbilitySlot::Second,
+            )),
+        });
+        round.step(1, rank_inputs);
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        let mut cast_inputs = [None; SEAT_COUNT];
+        cast_inputs[5] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(80),
+            tick: 2,
+            sequence: 2,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(crosswinds_protocol::Action::Cast(
+                crosswinds_protocol::AbilitySlot::Second,
+            )),
+        });
+        round.step(2, cast_inputs);
+        for tick in 3..=20 {
+            round.sim.enemy.position = bush.center + glam::Vec3::Y;
+            round.step(tick, [None; SEAT_COUNT]);
+            if round
+                .events
+                .iter()
+                .any(|rec| matches!(rec.event.effect, GameplayEvent::PassiveTriggered { .. }))
+            {
+                break;
+            }
+        }
+        assert!(
+            round
+                .events
+                .iter()
+                .any(|rec| matches!(rec.event.effect, GameplayEvent::PassiveTriggered { .. })),
+            "expected SableTwinRigArmed passive event to be recorded"
+        );
+
+        // Now move Gale Sable OUT of the bush into plain sight of Tide.
+        round.sim.enemy.position = round.sim.hero.position + glam::Vec3::Z * 3.0;
+        let after_reveal = Visibility::default().snapshot(&round, PlayerId(0), 21, None);
+        assert!(
+            !after_reveal
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
+            "retained passive event from a concealed tick must not flip visible after caster leaves bush"
+        );
+
+        // Also verify an event whose caster is visible outside a bush but whose position is inside
+        // an unscouted bush is hidden from the viewer.
+        round.events.clear();
+        round
+            .events
+            .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+                tick: 22,
+                ordinal: 0,
+                effect: GameplayEvent::PassiveTriggered {
+                    player: PlayerId(5),
+                    kind: crosswinds_sim::PassiveTriggerKind::IoneArcFlash,
+                    position: (bush.center + glam::Vec3::Y).to_array(),
+                },
+            }));
+        let pos_hidden = Visibility::default().snapshot(&round, PlayerId(0), 22, None);
+        assert!(
+            !pos_hidden
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
+            "passive event at an unscouted bush position must stay hidden even when caster is visible"
         );
     }
 }
