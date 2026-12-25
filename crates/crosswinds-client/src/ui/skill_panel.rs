@@ -283,9 +283,7 @@ pub(crate) fn passive_icon_image(
     slug: &str,
 ) -> Option<Handle<Image>> {
     let server = assets?;
-    let rel = format!("ui/passives/{slug}.png");
-    let full = std::path::Path::new("assets").join(&rel);
-    full.exists().then(|| server.load(rel))
+    Some(server.load(format!("embedded://ui/passives/{slug}.png")))
 }
 
 /// Spawns a compact Passive badge/card for Character Select (`hero_picker.rs`).
