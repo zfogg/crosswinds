@@ -84,6 +84,7 @@ pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
 mod delivery_banner_visual;
 mod kestral_visual;
+mod passive_effects;
 mod priority_stamp_visual;
 mod water;
 mod wind_ribbon_visual;
@@ -290,7 +291,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
         kestral_visual::KestralVisual,
+        passive_effects::PassiveEffects,
         priority_stamp_visual::PriorityStampVisual,
+        ui::skill_panel::SkillPanelPlugin,
     ))
     .add_plugins(bevy::feathers::FeathersPlugins)
     .insert_resource(bevy::feathers::theme::UiTheme(

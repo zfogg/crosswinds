@@ -123,12 +123,11 @@ pub struct HeroStats {
 
 #[derive(Clone, Debug)]
 pub(crate) enum HeroPassiveState {
-    Brann,
-    Sable,
-    Ione,
+    Brann(crate::passives::BrannPassiveState),
+    Sable(crate::passives::SablePassiveState),
+    Ione(crate::passives::IonePassiveState),
     Pip {
         streak: crate::delivery_streak::DeliveryStreak,
-        replica_express_dashing: bool,
     },
     Kestral(crate::kestral::KestralState),
 }
@@ -136,12 +135,11 @@ pub(crate) enum HeroPassiveState {
 impl HeroPassiveState {
     pub fn for_hero(id: HeroId) -> Self {
         match id {
-            HeroId::Brann => Self::Brann,
-            HeroId::Sable => Self::Sable,
-            HeroId::Ione => Self::Ione,
+            HeroId::Brann => Self::Brann(Default::default()),
+            HeroId::Sable => Self::Sable(Default::default()),
+            HeroId::Ione => Self::Ione(Default::default()),
             HeroId::Pip => Self::Pip {
                 streak: Default::default(),
-                replica_express_dashing: false,
             },
             HeroId::Kestral => Self::Kestral(Default::default()),
         }
@@ -175,6 +173,7 @@ pub struct HeroState {
     pub(crate) ability_action: Option<AbilityAction>,
     pub(crate) replica_cast: Option<CastView>,
     pub(crate) replica_attack_pose: Option<f32>,
+    pub(crate) replica_express_dashing: bool,
     pub(crate) cover_ride: Option<CoverRide>,
     pub(crate) passive: HeroPassiveState,
     pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
@@ -448,24 +447,54 @@ impl HeroState {
         }
     }
 
+    pub(crate) fn brann_state(&self) -> Option<&crate::passives::BrannPassiveState> {
+        match &self.passive {
+            HeroPassiveState::Brann(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn brann_state_mut(&mut self) -> Option<&mut crate::passives::BrannPassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Brann(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sable_state(&self) -> Option<&crate::passives::SablePassiveState> {
+        match &self.passive {
+            HeroPassiveState::Sable(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sable_state_mut(&mut self) -> Option<&mut crate::passives::SablePassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Sable(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ione_state(&self) -> Option<&crate::passives::IonePassiveState> {
+        match &self.passive {
+            HeroPassiveState::Ione(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn ione_state_mut(&mut self) -> Option<&mut crate::passives::IonePassiveState> {
+        match &mut self.passive {
+            HeroPassiveState::Ione(state) => Some(state),
+            _ => None,
+        }
+    }
+
     pub(crate) fn replica_express_dashing(&self) -> bool {
-        matches!(
-            self.passive,
-            HeroPassiveState::Pip {
-                replica_express_dashing: true,
-                ..
-            }
-        )
+        self.replica_express_dashing
     }
 
     pub(crate) fn set_replica_express_dashing(&mut self, dashing: bool) {
-        if let HeroPassiveState::Pip {
-            replica_express_dashing,
-            ..
-        } = &mut self.passive
-        {
-            *replica_express_dashing = dashing;
-        }
+        self.replica_express_dashing = dashing;
     }
 
     pub(crate) fn at_spawn(
@@ -502,6 +531,7 @@ impl HeroState {
             ability_action: None,
             replica_cast: None,
             replica_attack_pose: None,
+            replica_express_dashing: false,
             cover_ride: None,
             passive: HeroPassiveState::for_hero(id),
             movable_pressure: None,
@@ -621,7 +651,11 @@ fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
 
 impl BodyPushable for HeroState {
     fn push_transfer(&self) -> f32 {
-        0.32
+        if self.definition.id == HeroId::Brann && self.shield_amount() > 0.0 {
+            0.12
+        } else {
+            0.32
+        }
     }
 }
 

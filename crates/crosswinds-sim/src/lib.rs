@@ -30,12 +30,14 @@ pub use grand_opening::{
     DeliveryZoneTransition,
 };
 mod hero_kit;
-pub use hero_kit::{ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit};
+pub use hero_kit::{ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta};
 mod kestral;
 pub use kestral::{
     KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
 };
 mod objectives;
+mod passives;
+pub use passives::{PassiveTriggerKind, StackingPassive};
 pub mod physics;
 mod practice;
 pub use commands::MatchCommand;
@@ -230,6 +232,11 @@ pub enum SimEvent {
     ExpressDash(ExpressDashTransition),
     TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
     Kestral(KestralTransition),
+    PassiveTriggered {
+        owner: HeroInstanceId,
+        kind: PassiveTriggerKind,
+        position: Vec3,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1012,6 +1019,7 @@ impl MatchState {
         let range = attacker.definition.attack_range;
         let damage = attacker.definition.attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
+        let attacker_id_kind = attacker.definition.id;
         let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
         let bolt = (!is_melee).then(|| Bolt::basic(attacker, direction));
         self.events.push(SimEvent::AttackReleased {
@@ -1038,6 +1046,30 @@ impl MatchState {
                         transition: DeliveryTransition::Fired,
                     });
                 }
+            } else if attacker_id_kind == HeroId::Ione && self.ione_in_own_zone(id) {
+                bolt.speed *= 1.35;
+            }
+            let now = self.time;
+            let twin_ready = attacker_id_kind == HeroId::Sable
+                && self
+                    .hero_instance_mut(id)
+                    .and_then(|hero| hero.sable_state_mut())
+                    .is_some_and(|state| {
+                        let ready = state.twin_shot_until >= now;
+                        state.twin_shot_until = 0.0;
+                        ready
+                    });
+            if twin_ready {
+                let mut trailing =
+                    Bolt::basic(self.hero_instance(id).expect("active hero"), direction);
+                trailing.damage *= 0.45;
+                trailing.position -= direction.with_y(0.0).normalize_or_zero() * 0.9;
+                self.bolts.push(trailing);
+                self.events.push(SimEvent::PassiveTriggered {
+                    owner: id,
+                    kind: PassiveTriggerKind::SableTwinRigFired,
+                    position: origin,
+                });
             }
             self.bolts.push(bolt);
             return;
@@ -1302,6 +1334,9 @@ impl MatchState {
                 BasicTarget::Hero(target_id) => Some(target_id),
                 _ => None,
             };
+            if let Some(target_id) = hit_hero {
+                self.on_brann_hero_hit(id, target_id, true);
+            }
             self.apply_kestral_melee_post_hit(id, hit_hero, direction);
             self.events.push(AttackResolution::event(
                 killer,
@@ -1383,17 +1418,28 @@ impl MatchState {
         damage: f32,
         reaches: impl Fn(Hurtbox) -> bool,
     ) {
+        let mut hit_heroes = Vec::new();
         for hero in [&mut self.hero, &mut self.enemy]
             .into_iter()
             .chain(&mut self.other_heroes)
             .filter(|hero| hero.team != killer.team() && hero.is_alive() && reaches(hero.hurtbox()))
         {
             hero.receive_ability_hit(killer, damage, ability, &mut self.events);
+            hit_heroes.push(hero.instance);
             self.events.push(AttackResolution::event(
                 killer,
                 AttackOutcome::Hit,
                 hero.position,
             ));
+        }
+        if let Combatant::Hero { id, hero, .. } = killer {
+            for target_id in hit_heroes {
+                match hero {
+                    HeroId::Brann => self.on_brann_hero_hit(id, target_id, false),
+                    HeroId::Ione => self.apply_ione_static(id, target_id, 1),
+                    _ => {}
+                }
+            }
         }
         for unit in
             self.waves.units.iter_mut().filter(|unit| {
@@ -1448,6 +1494,7 @@ impl MatchState {
         let bridge = self.shortcut_active();
         let terrain = self.map.clone();
         let map = &*terrain;
+        let mut zone_static_hits = Vec::new();
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
             if map
@@ -1481,9 +1528,25 @@ impl MatchState {
                             AbilityId::IoneStormZone,
                             &mut self.events,
                         );
+                        if let Combatant::Hero {
+                            id,
+                            hero: HeroId::Ione,
+                            ..
+                        } = killer
+                        {
+                            zone_static_hits.push((id, hero.instance));
+                        }
                     } else if hero.apply_slow(0.45, 0.6) {
                         self.events
                             .push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
+                        if let Combatant::Hero {
+                            id,
+                            hero: HeroId::Ione,
+                            ..
+                        } = killer
+                        {
+                            zone_static_hits.push((id, hero.instance));
+                        }
                     }
                 }
                 for unit in self.waves.units.iter_mut().filter(|unit| {
@@ -1532,6 +1595,9 @@ impl MatchState {
             }
             zone.remaining > 0.0
         });
+        for (ione_id, target_id) in zone_static_hits {
+            self.apply_ione_static(ione_id, target_id, 1);
+        }
     }
 
     pub fn minions(&self) -> &[Minion] {
@@ -1773,6 +1839,7 @@ impl MatchState {
             .collect::<Vec<_>>();
         let mut impulses = Vec::new();
         let mut delivery_outcomes = Vec::new();
+        let mut bolt_passive_hits = Vec::new();
         self.bolts.retain_mut(|bolt| {
             let projectile_radius = bolt.radius();
             let velocity = bolt.direction * bolt.speed;
@@ -2067,6 +2134,20 @@ impl MatchState {
                             }
                             BoltEffect::Stop => {}
                         }
+                        if let Combatant::Hero {
+                            id: source_id,
+                            hero: source_hero,
+                            ..
+                        } = bolt.source
+                        {
+                            bolt_passive_hits.push((
+                                source_id,
+                                source_hero,
+                                id,
+                                opponent.is_slowed(),
+                                bolt.ability.is_none(),
+                            ));
+                        }
                     }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
@@ -2147,6 +2228,22 @@ impl MatchState {
             true
         });
         drop(heroes);
+        for (source_id, source_hero, victim_id, target_slowed, is_basic) in bolt_passive_hits {
+            match source_hero {
+                HeroId::Sable if target_slowed => {
+                    self.on_sable_slowed_target_hit(source_id);
+                }
+                HeroId::Ione => {
+                    let stacks = if is_basic && self.ione_in_own_zone(source_id) {
+                        2
+                    } else {
+                        1
+                    };
+                    self.apply_ione_static(source_id, victim_id, stacks);
+                }
+                _ => {}
+            }
+        }
         for (id, hit_hero) in delivery_outcomes {
             let Some(hero) = self.hero_instance_mut(id).filter(|hero| hero.is_alive()) else {
                 continue;

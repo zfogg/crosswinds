@@ -1167,6 +1167,15 @@ impl MatchState {
                 self.events.push(SimEvent::ZoneCreated);
             }
         }
+        if matches!(
+            ability,
+            AbilityId::SablePiercingShot
+                | AbilityId::SableSidestep
+                | AbilityId::SableSnaringLine
+                | AbilityId::SableVolley
+        ) {
+            self.arm_sable_twin_shot(id);
+        }
         true
     }
 }

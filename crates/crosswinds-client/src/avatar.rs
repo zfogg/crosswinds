@@ -254,6 +254,7 @@ pub(crate) fn animate_joints(
     game: Res<Game>,
     fixed: Res<Time<Fixed>>,
     previous: Res<PreviousPositions>,
+    slams: Option<Res<crate::passive_effects::BrannSlamPoses>>,
     avatars: Query<&Actor, With<Avatar>>,
     mut joints: Query<(&Joint, &mut Transform), Without<Avatar>>,
 ) {
@@ -287,13 +288,32 @@ pub(crate) fn animate_joints(
         let cast = game.0.cast_view_for(state.instance, seconds_before_tick);
         let attack = state.attack_pose(seconds_before_tick);
         let dashing = game.0.is_body_dashing(state.instance);
+        let slam_pose = slams
+            .as_ref()
+            .and_then(|map| map.0.get(&state.instance).copied())
+            .unwrap_or(0.0);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let attack_side = if state.attack_serial.is_multiple_of(2) {
             1.0
         } else {
             -1.0
         };
-        let turn = if dashing {
+        let turn = if slam_pose > 0.0 && state.definition.id == HeroId::Brann {
+            // Overhead windup into a heavy two-handed Anchor Slam impact.
+            let arc = (slam_pose * std::f32::consts::PI).sin();
+            let strike = (1.0 - slam_pose).clamp(0.0, 1.0);
+            match joint.kind {
+                Motion::Leg => {
+                    Quat::from_rotation_x(joint.side * 0.28 * arc)
+                        * Quat::from_rotation_z(joint.side * 0.14)
+                }
+                Motion::Arm => {
+                    let pitch = -2.25 * arc + 1.05 * strike;
+                    Quat::from_rotation_x(pitch) * Quat::from_rotation_z(-joint.side * 0.22 * arc)
+                }
+                Motion::Mantle => Quat::from_rotation_x(0.42 * arc + 0.16),
+            }
+        } else if dashing {
             match joint.kind {
                 Motion::Leg => {
                     Quat::from_rotation_x(if joint.side > 0.0 { -0.85 } else { 0.55 })

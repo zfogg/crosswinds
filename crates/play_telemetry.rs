@@ -2,8 +2,8 @@ use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
     AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
-    KestralTransition, MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource,
-    TerrainImpulseTransition, WindRibbonTransition,
+    KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition, SimEvent, Team,
+    TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -148,6 +148,28 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         let _guard = operation.context().attach();
         bevy_log::info!(name: "game.delivery_zone", state, "game.delivery_zone");
         operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::PassiveTriggered { kind, .. } = event {
+        static TRIGGERS: OnceLock<Counter<u64>> = OnceLock::new();
+        let name = match kind {
+            PassiveTriggerKind::BrannBallastReady => "brann_ballast_ready",
+            PassiveTriggerKind::BrannAnchorSlam => "brann_anchor_slam",
+            PassiveTriggerKind::SableTwinRigArmed => "sable_twin_rig_armed",
+            PassiveTriggerKind::SableTwinRigFired => "sable_twin_rig_fired",
+            PassiveTriggerKind::SableTailwind => "sable_tailwind",
+            PassiveTriggerKind::IoneArcFlash => "ione_arc_flash",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            TRIGGERS
+                .get_or_init(|| meter.u64_counter("game.passive_triggers").build())
+                .add(1, &[KeyValue::new("passive.kind", name)]);
+        }
+        let operation = span("game.passive_trigger", &parent());
+        operation.attribute("passive.kind", name);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.passive_trigger", passive = name, "game.passive_trigger");
+        operation.finish(name, None);
         return;
     }
     if let SimEvent::Kestral(transition) = event {
