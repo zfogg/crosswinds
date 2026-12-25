@@ -11,7 +11,7 @@ use crate::{Game, menu::LiveMatch};
 pub(crate) struct MovableTerrain;
 
 #[derive(Component)]
-struct TrackModel;
+struct TrackModel(u32);
 
 #[derive(Component)]
 struct SlideDust {
@@ -20,7 +20,7 @@ struct SlideDust {
 
 #[derive(Component)]
 struct ScreenHinge {
-    index: usize,
+    wall_id: u32,
     side: f32,
     base_yaw: f32,
     height: f32,
@@ -28,7 +28,7 @@ struct ScreenHinge {
 
 #[derive(Component)]
 struct ScreenCenter {
-    index: usize,
+    wall_id: u32,
     size: Vec3,
 }
 
@@ -198,6 +198,34 @@ fn spawn(
     mut sounds: ResMut<Assets<AudioSource>>,
     textures: Option<Res<crate::art_textures::PropTextures>>,
 ) {
+    spawn_walls(
+        &mut commands,
+        &game,
+        &mut meshes,
+        &mut materials,
+        &mut sounds,
+        textures.as_deref(),
+        &std::collections::HashSet::new(),
+    );
+}
+
+fn spawn_walls(
+    commands: &mut Commands,
+    game: &Game,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    sounds: &mut Assets<AudioSource>,
+    textures: Option<&crate::art_textures::PropTextures>,
+    skip_ids: &std::collections::HashSet<u32>,
+) {
+    if game
+        .0
+        .pushable_walls()
+        .iter()
+        .all(|wall| skip_ids.contains(&wall.id()))
+    {
+        return;
+    }
     let cube = meshes.add(Cuboid::from_size(Vec3::ONE));
     let round = meshes.add(Sphere::new(0.5).mesh().uv(12, 8));
     let wheel = meshes.add(Cylinder::new(0.5, 0.16).mesh().resolution(16));
@@ -226,7 +254,7 @@ fn spawn(
     });
     let stone = StandardMaterial {
         base_color: Color::srgb(0.66, 0.80, 0.94),
-        base_color_texture: textures.as_ref().map(|textures| textures.stone.clone()),
+        base_color_texture: textures.map(|textures| textures.stone.clone()),
         perceptual_roughness: 0.8,
         ..default()
     };
@@ -237,6 +265,9 @@ fn spawn(
     });
     let dynamic_ids: Vec<_> = game.0.dynamic_pushables().map(|frame| frame.id).collect();
     for (index, wall) in game.0.pushable_walls().iter().enumerate() {
+        if skip_ids.contains(&wall.id()) {
+            continue;
+        }
         let bounds = wall.bounds();
         let size = Vec3::from_array(bounds.size);
         let (color, emissive) = gate_colors(wall.is_latched(), wall.is_cooling_down(), false);
@@ -261,7 +292,7 @@ fn spawn(
         let body = materials.add(body_material);
         let trim = materials.add(StandardMaterial {
             base_color: color,
-            base_color_texture: textures.as_ref().map(|textures| textures.brass.clone()),
+            base_color_texture: textures.map(|textures| textures.brass.clone()),
             emissive,
             metallic: 0.45,
             ..default()
@@ -275,7 +306,7 @@ fn spawn(
             commands
                 .spawn((
                     Name::new("Gate guide rails"),
-                    TrackModel,
+                    TrackModel(wall.id()),
                     Transform::from_translation(
                         origin + direction * (distance * 0.5) - Vec3::Y * (size.y * 0.5 - 0.05),
                     )
@@ -340,7 +371,7 @@ fn spawn(
                     parent
                         .spawn((
                             ScreenCenter {
-                                index,
+                                wall_id: wall.id(),
                                 size: Vec3::new(width / 3.0, size.y, depth),
                             },
                             Mesh3d(cube.clone()),
@@ -378,7 +409,7 @@ fn spawn(
                         parent
                             .spawn((
                                 ScreenHinge {
-                                    index,
+                                    wall_id: wall.id(),
                                     side,
                                     base_yaw: yaw,
                                     height: size.y,
@@ -567,12 +598,12 @@ fn present(
 ) {
     for (mut model, mut transform, sink, mut visibility) in &mut models {
         if let Some(wall) = game.0.pushable_walls().get(model.index) {
-            *visibility = if wall.folding_screen().is_some()
-                && !game.0.can_scout_screen(game.0.hero.team, wall)
-            {
-                Visibility::Hidden
-            } else {
+            let visible =
+                wall.folding_screen().is_none() || game.0.can_scout_screen(game.0.hero.team, wall);
+            *visibility = if visible {
                 Visibility::Inherited
+            } else {
+                Visibility::Hidden
             };
             let target = Vec3::from_array(wall.bounds().center);
             if target.distance_squared(model.actual) > 0.000001 {
@@ -604,9 +635,10 @@ fn present(
             if latch_changed {
                 record_latch(latched);
             }
-            if (latch_changed && latched)
-                || (screen_changed
-                    && matches!(screen_phase, Some(ScreenPhase::Open | ScreenPhase::Folding)))
+            if visible
+                && ((latch_changed && latched)
+                    || (screen_changed
+                        && matches!(screen_phase, Some(ScreenPhase::Open | ScreenPhase::Folding))))
             {
                 let gain = settings.as_ref().map_or(0.0, |settings| {
                     let values = settings.values();
@@ -661,7 +693,7 @@ fn present(
                     }
                 });
                 let distance = target.distance(game.0.hero.position);
-                let target_volume = if lit {
+                let target_volume = if visible && lit {
                     gain * 0.30 * (1.0 - distance / 30.0).clamp(0.0, 1.0)
                 } else {
                     0.0
@@ -712,7 +744,7 @@ fn animate_screen_hinges(
     for (hinge, mut transform) in &mut hinges {
         let Some(model) = models
             .iter()
-            .find(|model| model.index == hinge.index && model.screen_phase.is_some())
+            .find(|model| model.id == hinge.wall_id && model.screen_phase.is_some())
         else {
             continue;
         };
@@ -726,7 +758,7 @@ fn animate_screen_hinges(
     for (center, mut transform) in &mut centers {
         let Some(model) = models
             .iter()
-            .find(|model| model.index == center.index && model.screen_phase.is_some())
+            .find(|model| model.id == center.wall_id && model.screen_phase.is_some())
         else {
             continue;
         };
@@ -741,17 +773,18 @@ fn animate_screen_hinges(
     }
 }
 
-// OnlineLoading can begin before the baseline replaces the local map. Rebuild
-// the meshes when that baseline changes the number or dimensions of walls.
+// OnlineLoading can begin before the baseline replaces the local map, and
+// dynamic screens can spawn or fold mid-match. Reconcile incrementally by wall
+// id so surviving walls preserve their cooldown/slide state, audio, and decals.
 fn reconcile(
     mut commands: Commands,
     game: Res<Game>,
-    meshes: ResMut<Assets<Mesh>>,
-    materials: ResMut<Assets<StandardMaterial>>,
-    sounds: ResMut<Assets<AudioSource>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut sounds: ResMut<Assets<AudioSource>>,
     textures: Option<Res<crate::art_textures::PropTextures>>,
-    models: Query<(Entity, &WallModel)>,
-    tracks: Query<Entity, With<TrackModel>>,
+    mut models: Query<(Entity, &mut WallModel)>,
+    tracks: Query<(Entity, &TrackModel)>,
 ) {
     let walls = game.0.pushable_walls();
     if models.iter().count() == walls.len()
@@ -768,26 +801,52 @@ fn reconcile(
     {
         return;
     }
+    let mut surviving = std::collections::HashSet::new();
+    let mut removed_ids = std::collections::HashSet::new();
+    for (entity, mut model) in &mut models {
+        let matching = walls.iter().enumerate().find(|(_, wall)| {
+            wall.id() == model.id
+                && wall.kind() == model.kind
+                && wall.surface() == model.surface
+                && wall.opening_rail() == model.rail
+                && (wall.kind() == PushableKind::FoldingScreen || wall.bounds().size == model.size)
+        });
+        if let Some((index, _)) = matching {
+            model.index = index;
+            surviving.insert(model.id);
+        } else {
+            if model.dynamic && !walls.iter().any(|wall| wall.id() == model.id) {
+                record_dynamic_cover("removed");
+            }
+            if model.cooling {
+                record_cooldown("cancelled");
+            }
+            if model.lit {
+                record_slide(model.surface, model.kind, false);
+            }
+            removed_ids.insert(model.id);
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, track) in &tracks {
+        if removed_ids.contains(&track.0) {
+            commands.entity(entity).despawn();
+        }
+    }
     for frame in game.0.dynamic_pushables() {
-        if !models.iter().any(|(_, model)| model.id == frame.id) {
+        if !surviving.contains(&frame.id) {
             record_dynamic_cover("created");
         }
     }
-    for (_, model) in &models {
-        if model.dynamic && !walls.iter().any(|wall| wall.id() == model.id) {
-            record_dynamic_cover("removed");
-        }
-    }
-    for (entity, model) in &models {
-        if model.cooling {
-            record_cooldown("cancelled");
-        }
-        commands.entity(entity).despawn();
-    }
-    for entity in &tracks {
-        commands.entity(entity).despawn();
-    }
-    spawn(commands, game, meshes, materials, sounds, textures);
+    spawn_walls(
+        &mut commands,
+        &game,
+        &mut meshes,
+        &mut materials,
+        &mut sounds,
+        textures.as_deref(),
+        &surviving,
+    );
 }
 
 fn despawn(

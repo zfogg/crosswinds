@@ -407,7 +407,7 @@ impl Playback {
             let blockers = newest
                 .heroes
                 .iter()
-                .filter(|frame| frame.player != self.player && frame.alive)
+                .filter(|frame| frame.player != self.player && frame.alive && !frame.hidden_in_bush)
                 .map(|frame| {
                     CollisionFootprint::hero(
                         frame.pick.into(),

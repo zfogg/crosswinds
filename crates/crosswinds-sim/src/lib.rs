@@ -1196,10 +1196,10 @@ impl MatchState {
                     *health = (*health - damage).max(0.0);
                 }
                 BasicTarget::Screen(index) => {
-                    self.pushable_walls[index].damage_screen(damage);
-                    if self.pushable_walls[index]
-                        .folding_screen()
-                        .is_some_and(|screen| screen.health == 0.0)
+                    if self.pushable_walls[index].damage_screen(damage)
+                        && self.pushable_walls[index]
+                            .folding_screen()
+                            .is_some_and(|screen| screen.health == 0.0)
                     {
                         self.events
                             .push(SimEvent::FoldingScreen(ScreenTransition::Destroyed));

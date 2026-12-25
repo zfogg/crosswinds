@@ -2050,6 +2050,18 @@ impl Terrain {
         bridge_open: bool,
         colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
     ) -> WalkMotion<K> {
+        self.walk_with_push_slide(mover, step, body, bridge_open, true, colliders)
+    }
+
+    pub(crate) fn walk_with_push_slide<K: Copy + Eq>(
+        &self,
+        mover: CollisionFootprint,
+        step: Vec3,
+        body: GroundedBody,
+        bridge_open: bool,
+        slide: bool,
+        colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
+    ) -> WalkMotion<K> {
         let footprints = || colliders.clone().map(|other| other.footprint);
         let distance = step.with_y(0.0).length();
         let contact = self.move_with_bodies(
@@ -2147,7 +2159,19 @@ impl Terrain {
                     _ => other.footprint,
                 })
         };
-        let end = self.slide_walking_body(mover, step, bridge_open, body, footprints());
+        let end = if slide {
+            self.slide_walking_body(mover, step, bridge_open, body, footprints())
+        } else {
+            self.move_with_bodies(
+                mover,
+                step,
+                false,
+                bridge_open,
+                body,
+                BodyInteraction::Block,
+                footprints(),
+            )
+        };
         let position = if clear(mover.at(end), &mut footprints()) {
             end
         } else {
@@ -2308,13 +2332,13 @@ impl MatchState {
             .with_y(0.0)
             .try_normalize()
             .unwrap_or(hero.facing);
-        let ground = self.map.ground_point(aim, self.anchor.is_open())?;
+        let ground = self.map.ground_point(aim, self.shortcut_active())?;
         let size = if direction.x.abs() > direction.z.abs() {
             [0.28, 2.2, 2.4]
         } else {
             [2.4, 2.2, 0.28]
         };
-        let bounds = TerrainBox {
+        let mut bounds = TerrainBox {
             center: (ground + Vec3::Y * 1.1).to_array(),
             size,
         };
@@ -2322,8 +2346,10 @@ impl MatchState {
             return None;
         }
         let footprint = box_footprint(&bounds);
+        let floor = self.map.wall_floor(footprint)?;
+        bounds.center[1] = floor - footprint.bottom;
+        let footprint = box_footprint(&bounds);
         if self.next_pushable_id == u32::MAX
-            || self.map.wall_floor(footprint).is_none()
             || self.map.wall_overlaps_cover(footprint)
             || self
                 .blockers()
@@ -2965,7 +2991,7 @@ impl MatchState {
             if !inside {
                 dash.last_safe = end;
             }
-            let blocked = end.distance_squared(desired) > 0.0004;
+            let blocked = end.xz().distance_squared(desired.xz()) > 0.0004;
             if inside && (blocked || dash.elapsed >= dash.duration) && !dash.retreating {
                 dash.origin = end;
                 dash.target = dash.last_safe;
@@ -3097,19 +3123,23 @@ impl MatchState {
                                 .flatten()
                         }),
                 );
-            let motion = self.map.walk_with_push(
+            let motion = self.map.walk_with_push_slide(
                 footprint,
                 step,
                 GroundedBody::Wall,
                 self.anchor.is_open(),
+                false,
                 colliders,
             );
             if let Some((target, position)) = motion.displaced {
                 self.set_pushed_position(target, position);
             }
-            let end = motion.position;
+            let travelled = (motion.position - rail.origin)
+                .dot(rail.direction)
+                .clamp(0.0, rail.distance);
+            let end = rail.origin + rail.direction * travelled;
             self.pushable_walls[index].bounds.center = end.to_array();
-            if (end - rail.origin).dot(rail.direction) <= 0.0001 {
+            if travelled <= 0.0001 {
                 self.pushable_walls[index].bounds.center = rail.origin.to_array();
                 self.pushable_walls[index].gate_phase = if phase == GatePhase::Closing {
                     GatePhase::Cooldown {
@@ -3223,7 +3253,9 @@ impl MatchState {
                 false
             }
         });
-        if let Some((target, position)) = motion.displaced {
+        if let Some((target, position)) = motion.displaced
+            && !(was_blocked && matches!(target, PushTarget::Wall(_)))
+        {
             self.set_pushed_position(target, position);
         }
         let hero = self.hero_instance_mut(id).expect("active seat");

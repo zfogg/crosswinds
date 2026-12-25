@@ -36,7 +36,7 @@ pub(crate) struct TerrainQueries {
     world: World,
     query: Mutex<SystemState<SpatialQuery<'static, 'static>>>,
     hero: Collider,
-    hero_lobes: [(f32, Collider); 3],
+    hero_lobes: [(f32, Collider); 4],
     minion: Collider,
 }
 
@@ -134,7 +134,8 @@ impl TerrainQueries {
             world,
             query,
             hero: Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
-            hero_lobes: [0.23, 0.24, 0.31].map(|radius| (radius, Collider::capsule(radius, 1.50))),
+            hero_lobes: [0.20, 0.23, 0.24, 0.31]
+                .map(|radius| (radius, Collider::capsule(radius, 1.50))),
             minion: Collider::sphere(MINION_RADIUS),
         }
     }
@@ -230,10 +231,14 @@ impl TerrainQueries {
     }
 
     fn hero_lobe(&self, radius: f32) -> &Collider {
-        self.hero_lobes
-            .iter()
-            .find(|(known, _)| *known == radius)
-            .map_or(&self.hero, |(_, shape)| shape)
+        if let Some((_, shape)) = self.hero_lobes.iter().find(|(known, _)| *known == radius) {
+            return shape;
+        }
+        debug_assert!(
+            radius == HERO_CAPSULE_RADIUS,
+            "missing hero lobe collider for radius {radius}"
+        );
+        &self.hero
     }
 
     fn overlaps_cover(&self, shape: &Collider, position: Vec3) -> bool {

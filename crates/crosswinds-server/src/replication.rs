@@ -55,6 +55,33 @@ impl Visibility {
             .dynamic_pushables()
             .filter(|frame| walls.iter().any(|wall| wall.id() == frame.id))
             .collect();
+        let delivery_zones: Vec<_> = sim
+            .delivery_zones()
+            .iter()
+            .filter(|zone| viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone)))
+            .map(Into::into)
+            .collect();
+        let impact_hits_concealed = |position: [f32; 3]| {
+            let Some(team) = viewer_team else {
+                return false;
+            };
+            let point = glam::Vec3::from_array(position);
+            let hidden_hero = sim.heroes().any(|hero| {
+                sim.hero_hidden_in_bush(team, hero)
+                    && hero.position().distance_squared(point) <= 2.25_f32.powi(2)
+            });
+            let hidden_screen = sim.pushable_walls().iter().any(|wall| {
+                wall.folding_screen().is_some()
+                    && !sim.can_scout_screen(team, wall)
+                    && glam::Vec3::from_array(wall.bounds().center).distance_squared(point)
+                        <= 2.5_f32.powi(2)
+            });
+            let hidden_banner = sim.delivery_zones().iter().any(|zone| {
+                !sim.can_scout_delivery_zone(team, zone)
+                    && zone.banner_center().distance_squared(point) <= 1.5_f32.powi(2)
+            });
+            hidden_hero || hidden_screen || hidden_banner
+        };
         Snapshot {
             match_id: round.id,
             tick,
@@ -72,14 +99,7 @@ impl Visibility {
                 })
                 .map(Into::into)
                 .collect(),
-            delivery_zones: sim
-                .delivery_zones()
-                .iter()
-                .filter(|zone| {
-                    viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone))
-                })
-                .map(Into::into)
-                .collect(),
+            delivery_zones: delivery_zones.clone(),
             pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
             pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
@@ -128,7 +148,7 @@ impl Visibility {
                         position: if hidden_in_bush { [0.0; 3] } else { hero.position().to_array() },
                         facing: if hidden_in_bush { [0.0, 0.0, -1.0] } else { hero.facing().to_array() },
                         alive: hero.is_alive(),
-                        priority_parcel_ready: hero.priority_parcel_ready(),
+                        priority_parcel_ready: !hidden_in_bush && hero.priority_parcel_ready(),
                         revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
                         hidden_in_bush,
                         vitals: viewer_team
@@ -142,14 +162,14 @@ impl Visibility {
                         level: hero.level(),
                         xp: hero.xp(),
                         skill_points: hero.skill_points(),
-                        attack_cooldown: hero.attack_cooldown(),
-                        attack_pose: hero.attack_pose(0.0),
-                        attack_serial: hero.attack_serial,
+                        attack_cooldown: if hidden_in_bush { 0.0 } else { hero.attack_cooldown() },
+                        attack_pose: if hidden_in_bush { 0.0 } else { hero.attack_pose(0.0) },
+                        attack_serial: if hidden_in_bush { 0 } else { hero.attack_serial },
                         respawn_seconds: hero.respawn_time_remaining(sim.time),
-                        slowed: hero.is_slowed(),
-                        speed_multiplier: hero.speed_multiplier(),
-                        dashing: sim.is_express_dashing(hero.instance_id()),
-                        abilities,
+                        slowed: !hidden_in_bush && hero.is_slowed(),
+                        speed_multiplier: if hidden_in_bush { 1.0 } else { hero.speed_multiplier() },
+                        dashing: !hidden_in_bush && sim.is_express_dashing(hero.instance_id()),
+                        abilities: if hidden_in_bush { [AbilityFrame::default(); 4] } else { abilities },
                         cast: if hidden_in_bush { None } else { cast },
                     }
                 })
@@ -237,38 +257,68 @@ impl Visibility {
             events: round
                 .events
                 .iter()
-                .filter(|event| match event.effect {
-                    GameplayEvent::Attack { source, .. } | GameplayEvent::Impact { source, .. } => {
-                        event_visible(source)
-                    }
-                    GameplayEvent::Death { source, victim, .. } => {
-                        visible(source) && visible(victim)
-                    }
-                    GameplayEvent::Damage { source, target, .. } => {
-                        visible(source) && event_visible(target)
-                    }
-                    GameplayEvent::CastRequest { player: caster, .. }
-                    | GameplayEvent::CastEnded { player: caster, .. } => caster == player,
-                    GameplayEvent::AbilityStarted { player: caster, .. }
-                    | GameplayEvent::AbilityReleased { player: caster, .. }
-                    | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
-                        event_visible(NetEntityId::Hero(caster))
-                    }
-                    GameplayEvent::ImpactFeedback { target, .. } => match target {
-                        ImpactFeedbackRecipient::Body { id, .. } => event_visible(id),
-                        ImpactFeedbackRecipient::Movable(id) => walls.iter().any(|wall| wall.id() == id),
-                    },
-                    GameplayEvent::ImpactMark { source, target, .. } => {
-                        event_visible(source) && match target {
-                            ImpactMarkRecipient::Body { id, .. } => event_visible(id),
-                            ImpactMarkRecipient::Movable(id) => walls.iter().any(|wall| wall.id() == id),
-                            _ => true,
+                .filter_map(|event| {
+                    let mut event = event.clone();
+                    let keep = match &mut event.effect {
+                        GameplayEvent::Attack { source, .. } => event_visible(*source),
+                        GameplayEvent::Impact {
+                            source,
+                            position,
+                            hit,
+                            blocked,
+                            ..
+                        } => {
+                            event_visible(*source)
+                                && !((*hit || *blocked) && impact_hits_concealed(*position))
                         }
-                    }
-                    GameplayEvent::Bridge { .. } => true,
-                    GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(id)),
+                        GameplayEvent::Death {
+                            source,
+                            victim,
+                            position,
+                            ..
+                        } => {
+                            let show = visible(*source) && visible(*victim);
+                            if show && !event_visible(*victim) {
+                                *position = [0.0; 3];
+                            }
+                            show
+                        }
+                        GameplayEvent::Damage { source, target, .. } => {
+                            visible(*source) && event_visible(*target)
+                        }
+                        GameplayEvent::CastRequest { player: caster, .. }
+                        | GameplayEvent::CastEnded { player: caster, .. } => *caster == player,
+                        GameplayEvent::AbilityStarted { player: caster, .. }
+                        | GameplayEvent::AbilityReleased { player: caster, .. }
+                        | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
+                            event_visible(NetEntityId::Hero(*caster))
+                        }
+                        GameplayEvent::ImpactFeedback { target, .. } => match *target {
+                            ImpactFeedbackRecipient::Body { id, .. } => event_visible(id),
+                            ImpactFeedbackRecipient::Movable(id) => {
+                                walls.iter().any(|wall| wall.id() == id)
+                            }
+                        },
+                        GameplayEvent::ImpactMark { source, target, .. } => {
+                            event_visible(*source)
+                                && match *target {
+                                    ImpactMarkRecipient::Body { id, .. } => event_visible(id),
+                                    ImpactMarkRecipient::Movable(id) => {
+                                        walls.iter().any(|wall| wall.id() == id)
+                                    }
+                                    ImpactMarkRecipient::Banner(id) => {
+                                        delivery_zones.iter().any(|zone| u32::from(zone.owner) == id)
+                                    }
+                                    ImpactMarkRecipient::StaticTerrain { .. }
+                                    | ImpactMarkRecipient::ArenaCover(_)
+                                    | ImpactMarkRecipient::Core(_) => true,
+                                }
+                        }
+                        GameplayEvent::Bridge { .. } => true,
+                        GameplayEvent::MinionStrike { id, .. } => visible(NetEntityId::Minion(*id)),
+                    };
+                    keep.then_some(event)
                 })
-                .cloned()
                 .collect(),
         }
     }

@@ -784,6 +784,14 @@ impl MatchState {
             if cast.delivery_gust {
                 let success = self.release_delivery_gust(id, action.direction);
                 if success {
+                    let now = self.time;
+                    let recovery = self
+                        .hero_instance(id)
+                        .expect("active caster")
+                        .definition
+                        .abilities[cast.index]
+                        .recovery;
+                    action.ready_at = now + recovery;
                     self.events.push(SimEvent::AbilityReleased(ability));
                     self.events.push(SimEvent::AbilityCost {
                         ability,
@@ -798,7 +806,7 @@ impl MatchState {
                     ability,
                     released: success,
                 });
-                if self.time < action.ready_at {
+                if success && self.time < action.ready_at {
                     self.hero_instance_mut(id)
                         .expect("active caster")
                         .ability_action = Some(action);
@@ -828,7 +836,7 @@ impl MatchState {
                     ability,
                     released: success,
                 });
-                if self.time < action.ready_at {
+                if success && self.time < action.ready_at {
                     self.hero_instance_mut(id)
                         .expect("active caster")
                         .ability_action = Some(action);
@@ -911,9 +919,9 @@ impl MatchState {
         });
         match ability {
             AbilityId::PipFoldaway => {
-                let point = action.ground.expect("screen has a ground target").center;
-                self.deploy_folding_screen(id, point)
-                    .expect("screen placement was checked at release");
+                if let Some(placement) = action.ground {
+                    let _ = self.deploy_folding_screen(id, placement.center);
+                }
             }
             AbilityId::PipExpressRoute => {
                 assert!(

@@ -490,7 +490,9 @@ pub(crate) fn present(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    if let Some(windup) = game.basic_windup(game.enemy.team, before_tick) {
+    if !game.hero_hidden_in_bush(game.hero.team, &game.enemy)
+        && let Some(windup) = game.basic_windup(game.enemy.team, before_tick)
+    {
         let origin = previous.enemy.lerp(
             Vec3::from_array(game.enemy.position.to_array()),
             fixed.overstep_fraction(),
@@ -508,10 +510,9 @@ pub(crate) fn present(
     } else {
         render_hero_position(hero, alpha)
     };
-    for other in game
-        .heroes()
-        .filter(|other| other.instance != hero.instance)
-    {
+    for other in game.heroes().filter(|other| {
+        other.instance != hero.instance && !game.hero_hidden_in_bush(hero.team, other)
+    }) {
         if let Some(cast) = game
             .cast_view_for(other.instance, before_tick)
             .filter(|cast| cast.windup)

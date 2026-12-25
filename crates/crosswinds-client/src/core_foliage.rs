@@ -182,7 +182,7 @@ pub(crate) fn animate(
     let heroes = game
         .0
         .heroes()
-        .filter(|hero| hero.health > 0.0)
+        .filter(|hero| hero.health > 0.0 && !game.0.hero_hidden_in_bush(game.0.hero.team, hero))
         .map(|hero| {
             (
                 Vec3::from_array(hero.previous_position().to_array()),
