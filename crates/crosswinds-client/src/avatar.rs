@@ -309,9 +309,9 @@ pub(crate) fn animate_joints(
         } else if state.definition.id == HeroId::Kestral && cast.is_none() && attack > 0.0 {
             let beat = state.attack_serial % 3;
             let (yaw_dir, pitch_boost) = match beat {
-                0 => (1.0, 1.35),
-                1 => (-1.0, 1.25),
-                _ => (1.2, 1.65),
+                0 => (0.85, 1.45),
+                1 => (-0.85, 1.35),
+                _ => (1.05, 1.85),
             };
             match joint.kind {
                 Motion::Leg => {
@@ -322,13 +322,13 @@ pub(crate) fn animate_joints(
                 }
                 Motion::Arm => {
                     if joint.side > 0.0 {
-                        // Scimitar arm sweeps across on beats 0/1 and thrusts/spins on beat 2.
-                        Quat::from_rotation_y(yaw_dir * attack * 1.15)
-                            * Quat::from_rotation_z(attack * 0.55 * yaw_dir)
-                            * Quat::from_rotation_x(-attack * pitch_boost)
+                        // Positive X rotates hanging -Y arms forward (-Z, away from camera).
+                        Quat::from_rotation_y(yaw_dir * attack * 0.85)
+                            * Quat::from_rotation_z(-yaw_dir * attack * 0.35)
+                            * Quat::from_rotation_x(attack * pitch_boost)
                     } else {
-                        Quat::from_rotation_y(-yaw_dir * attack * 0.40)
-                            * Quat::from_rotation_x(-attack * 0.45)
+                        Quat::from_rotation_y(-yaw_dir * attack * 0.45)
+                            * Quat::from_rotation_x(attack * 0.55)
                     }
                 }
                 Motion::Mantle => {
@@ -406,16 +406,16 @@ pub(crate) fn animate_joints(
                                 (1.8, -0.5 * joint.side, 0.3 * joint.side)
                             }
                             AbilityId::KestralBelayLine => {
-                                (1.35, -0.55 * joint.side, 0.35 * joint.side)
+                                (-1.45, -0.55 * joint.side, 0.35 * joint.side)
                             }
                             AbilityId::KestralCrossCut => {
-                                (0.85 * joint.side, 1.45, 0.70 * joint.side)
+                                (-1.25, 1.35 * joint.side, 0.45 * joint.side)
                             }
                             AbilityId::KestralLeewardVault => {
-                                (1.10, 0.35 * joint.side, -0.55 * joint.side)
+                                (-1.10, 0.35 * joint.side, -0.55 * joint.side)
                             }
                             AbilityId::KestralTempestMooring => {
-                                (1.85, 0.60 * joint.side, -0.45 * joint.side)
+                                (-1.85, 0.60 * joint.side, -0.45 * joint.side)
                             }
                         };
                         let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
