@@ -458,10 +458,11 @@ fn spawn(mut commands: Commands, assets: Option<Res<AssetServer>>, game: Option<
                 Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: Val::Px(64.0),
+                    bottom: Val::Px(16.0),
                     left: Val::Px(14.0),
+                    max_width: Val::Px(296.0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(6.0),
+                    row_gap: Val::Px(5.0),
                     ..default()
                 },
             ))
@@ -501,13 +502,63 @@ fn spawn(mut commands: Commands, assets: Option<Res<AssetServer>>, game: Option<
                             style::text(12.0),
                             TextColor(style::CREAM),
                         ));
+                        chip.spawn((
+                            Text::new(if slot == 0 { "F" } else { "G" }),
+                            style::heading(11.0),
+                            TextColor(style::PINK),
+                        ));
                     });
                 }
                 left.spawn((
-                    Text::new("WASD pan · R-drag orbit · Q/E height · F/G events · H hide UI"),
-                    style::text(10.5),
-                    TextColor(style::CREAM.with_alpha(0.75)),
-                ));
+                    BackgroundColor(style::PANEL.with_alpha(0.82)),
+                    Node {
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(8.0),
+                        row_gap: Val::Px(2.0),
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                ))
+                .with_children(|hints| {
+                    for (key, desc) in [
+                        ("WASD/Arrows", "pan"),
+                        ("M-drag", "pan"),
+                        ("R-drag", "orbit"),
+                        ("Wheel", "zoom"),
+                        ("Shift", "boost"),
+                        ("1-5/F1-F5", "Tide"),
+                        ("6-0", "Gale"),
+                        ("V", "chase"),
+                        ("Space", "lock"),
+                        ("C", "auto"),
+                        ("F/G/,/.", "events"),
+                        ("-/=", "speed"),
+                        ("L", "live"),
+                        ("H/U", "UI"),
+                    ] {
+                        hints
+                            .spawn(Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(3.0),
+                                ..default()
+                            })
+                            .with_children(|pair| {
+                                pair.spawn((
+                                    Text::new(key),
+                                    style::heading(10.0),
+                                    TextColor(style::PINK),
+                                ));
+                                pair.spawn((
+                                    Text::new(desc),
+                                    style::text(10.0),
+                                    TextColor(style::CREAM.with_alpha(0.78)),
+                                ));
+                            });
+                    }
+                });
             });
 
             // Bottom-center transport & timeline dock
@@ -1073,11 +1124,7 @@ fn refresh_transport_and_events(
     }
     for (text_slot, mut text) in &mut event_texts {
         if let Some(event) = alert_events.get(text_slot.0) {
-            let key = if text_slot.0 == 0 { "F" } else { "G" };
-            text.set_if_neq(Text::new(format!(
-                "{} · {} [{key}]",
-                event.label, event.location
-            )));
+            text.set_if_neq(Text::new(format!("{} · {}", event.label, event.location)));
         }
     }
 

@@ -230,6 +230,9 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
 use crosswinds_sim::Slowable;
 
 #[cfg(test)]
+use crosswinds_sim::{AbilityDefinition, AbilityState};
+
+#[cfg(test)]
 fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 3] {
     let description = ability.id.meta().tooltip;
     let rank = ability.ranks.get(state.rank.saturating_sub(1));

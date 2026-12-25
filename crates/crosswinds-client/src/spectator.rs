@@ -16,6 +16,12 @@ use gotel::process::Span;
 
 use crate::{CameraRig, Game, ShoulderLook, menu::Screen, present_camera, shoulder};
 
+const MIN_DISTANCE: f32 = 8.0;
+const MAX_DISTANCE: f32 = 95.0;
+const MIN_PITCH: f32 = -1.42;
+const MAX_PITCH: f32 = -0.14;
+const SPEED_STEPS: [f32; 4] = [0.5, 1.0, 2.0, 4.0];
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum SpectatorCameraMode {
     #[default]
@@ -30,6 +36,30 @@ impl SpectatorCameraMode {
             Self::Free => "free",
             Self::Follow(_) => "follow",
             Self::Auto => "auto",
+        }
+    }
+}
+
+/// Follow camera framing style: LoL top-down/tactical vs Smite/Smite 2 behind-the-shoulder chase.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum FollowStyle {
+    #[default]
+    Tactical,
+    Chase,
+}
+
+impl FollowStyle {
+    pub(crate) const fn toggle(self) -> Self {
+        match self {
+            Self::Tactical => Self::Chase,
+            Self::Chase => Self::Tactical,
+        }
+    }
+
+    pub(crate) const fn telemetry_name(self) -> &'static str {
+        match self {
+            Self::Tactical => "tactical",
+            Self::Chase => "chase",
         }
     }
 }
@@ -67,10 +97,19 @@ pub(crate) struct SpectatorState {
     pub(crate) delay_seconds: u32,
     pub(crate) fog_view: FogView,
     pub(crate) camera_mode: SpectatorCameraMode,
+    pub(crate) follow_style: FollowStyle,
+    pub(crate) last_followed: HeroInstanceId,
+    // Current smoothed camera pose
     pub(crate) focus_point: Vec3,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     pub(crate) distance: f32,
+    // Target camera pose for LoL/Smite-style exponential damping
+    pub(crate) target_focus: Vec3,
+    pub(crate) target_yaw: f32,
+    pub(crate) target_pitch: f32,
+    pub(crate) target_distance: f32,
+    pub(crate) manual_pitch: bool,
     pub(crate) paused: bool,
     pub(crate) speed: f32,
     pub(crate) scrub_fraction: f32,
@@ -86,16 +125,27 @@ pub(crate) struct SpectatorState {
 
 impl Default for SpectatorState {
     fn default() -> Self {
+        let default_focus = Vec3::new(0.0, 2.0, 0.0);
+        let default_yaw = 0.72;
+        let default_pitch = -0.62;
+        let default_distance = 38.0;
         Self {
             active: false,
             policy: SpectatePolicy::Live,
             delay_seconds: 0,
             fog_view: FogView::Both,
             camera_mode: SpectatorCameraMode::Free,
-            focus_point: Vec3::new(0.0, 2.0, 0.0),
-            yaw: 0.72,
-            pitch: -0.62,
-            distance: 38.0,
+            follow_style: FollowStyle::Tactical,
+            last_followed: TeamRole::ALL[0].hero(crosswinds_sim::Team::Tide),
+            focus_point: default_focus,
+            yaw: default_yaw,
+            pitch: default_pitch,
+            distance: default_distance,
+            target_focus: default_focus,
+            target_yaw: default_yaw,
+            target_pitch: default_pitch,
+            target_distance: default_distance,
+            manual_pitch: false,
             paused: false,
             speed: 1.0,
             scrub_fraction: 1.0,
@@ -116,13 +166,12 @@ impl SpectatorState {
         self.active = true;
         self.policy = policy;
         self.delay_seconds = delay_seconds;
-        self.camera_mode =
-            SpectatorCameraMode::Follow(TeamRole::ALL[1].hero(crosswinds_sim::Team::Tide));
-        self.fog_view = if policy == SpectatePolicy::Delayed {
-            FogView::Both
-        } else {
-            FogView::Both
-        };
+        let initial_hero = TeamRole::ALL[0].hero(crosswinds_sim::Team::Tide);
+        self.last_followed = initial_hero;
+        self.camera_mode = SpectatorCameraMode::Follow(initial_hero);
+        self.follow_style = FollowStyle::Tactical;
+        self.fog_view = FogView::Both;
+        self.manual_pitch = false;
         self.paused = false;
         self.speed = 1.0;
         self.scrub_fraction = 1.0;
@@ -147,6 +196,9 @@ impl SpectatorState {
     }
 
     pub(crate) fn set_mode(&mut self, mode: SpectatorCameraMode) {
+        if let SpectatorCameraMode::Follow(id) = mode {
+            self.last_followed = id;
+        }
         if self.camera_mode == mode {
             return;
         }
@@ -156,17 +208,58 @@ impl SpectatorState {
         span.finish("ok", None);
     }
 
+    pub(crate) fn toggle_follow_style(&mut self) {
+        self.follow_style = self.follow_style.toggle();
+        self.manual_pitch = false;
+        match self.follow_style {
+            FollowStyle::Chase => {
+                self.target_distance = 11.5;
+                self.target_pitch = -0.24;
+            }
+            FollowStyle::Tactical => {
+                self.target_distance = 32.0;
+                self.target_pitch = pitch_for_distance(32.0);
+            }
+        }
+        let span = Span::start("spectator.follow_style");
+        span.attribute("spectator.follow_style", self.follow_style.telemetry_name());
+        span.finish("ok", None);
+    }
+
     pub(crate) fn jump_to(&mut self, event: SpectatorEvent, sim_time: f32) {
-        self.focus_point = Vec3::from_array(event.position);
+        self.target_focus = Vec3::from_array(event.position);
         self.camera_mode = SpectatorCameraMode::Free;
-        self.distance = 30.0;
+        self.target_distance = 30.0;
+        if !self.manual_pitch {
+            self.target_pitch = pitch_for_distance(30.0);
+        }
         self.last_jump_key = Some(event.key);
+        self.hovered_event = Some(event.clone());
         if sim_time > 0.0 {
             self.scrub_fraction = (event.time_seconds / sim_time).clamp(0.0, 1.0);
         }
         let span = Span::start("spectator.jump");
         span.attribute("spectator.jump_kind", event.kind.telemetry_name());
         span.finish("ok", None);
+    }
+
+    pub(crate) fn step_speed(&mut self, faster: bool) {
+        let idx = SPEED_STEPS
+            .iter()
+            .position(|&s| (s - self.speed).abs() < 0.01)
+            .unwrap_or(1);
+        let next = if faster {
+            (idx + 1).min(SPEED_STEPS.len() - 1)
+        } else {
+            idx.saturating_sub(1)
+        };
+        self.speed = SPEED_STEPS[next];
+    }
+
+    pub(crate) fn go_live(&mut self) {
+        self.scrub_fraction = 1.0;
+        self.paused = false;
+        self.speed = 1.0;
     }
 
     pub(crate) fn seed_demo_timeline(&mut self) {
@@ -254,6 +347,19 @@ impl SpectatorState {
     }
 }
 
+/// Auto-tilt curve matching LoL/Smite feel: closer zoom looks flatter, far zoom looks top-down.
+fn pitch_for_distance(distance: f32) -> f32 {
+    let t = ((distance - MIN_DISTANCE) / (MAX_DISTANCE - MIN_DISTANCE)).clamp(0.0, 1.0);
+    -0.28 - t * 0.78
+}
+
+/// Shortest signed angular delta so yaw damping never spins the long way around.
+fn lerp_angle(current: f32, target: f32, alpha: f32) -> f32 {
+    let diff = (target - current + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    current + diff * alpha
+}
+
 pub(crate) const fn policy_label(policy: SpectatePolicy) -> &'static str {
     match policy {
         SpectatePolicy::Live => "live",
@@ -279,10 +385,15 @@ impl Plugin for SpectatorPlugin {
             state.enter(policy, self.delay_seconds);
             state.seed_demo_timeline();
             state.camera_mode = SpectatorCameraMode::Free;
-            state.focus_point = Vec3::new(-45.0, 2.0, 8.0);
+            let focus = Vec3::new(-45.0, 2.0, 8.0);
+            state.focus_point = focus;
+            state.target_focus = focus;
             state.yaw = -0.65;
+            state.target_yaw = -0.65;
             state.pitch = -0.52;
+            state.target_pitch = -0.52;
             state.distance = 32.0;
+            state.target_distance = 32.0;
             state.auto_enter = true;
         }
         app.insert_resource(state)
@@ -331,6 +442,13 @@ const TIDE_KEYS: [KeyCode; 5] = [
     KeyCode::F4,
     KeyCode::F5,
 ];
+const TIDE_DIGIT_KEYS: [KeyCode; 5] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+];
 const GALE_KEYS: [KeyCode; 5] = [
     KeyCode::Digit6,
     KeyCode::Digit7,
@@ -352,33 +470,58 @@ fn spectator_controls(
         return;
     }
     let dt = time.delta_secs();
-    if keys.just_pressed(KeyCode::KeyH) {
+    let sim_time = game.0.time.max(862.0);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+
+    // HUD / playback / mode hotkeys (LoL + Smite + Smite 2)
+    if keys.just_pressed(KeyCode::KeyH) || keys.just_pressed(KeyCode::KeyU) {
         spectator.hud_hidden = !spectator.hud_hidden;
     }
     if keys.just_pressed(KeyCode::KeyP) {
         spectator.paused = !spectator.paused;
     }
+    if keys.just_pressed(KeyCode::Minus) {
+        spectator.step_speed(false);
+    }
+    if keys.just_pressed(KeyCode::Equal) {
+        spectator.step_speed(true);
+    }
+    if keys.just_pressed(KeyCode::KeyL) {
+        spectator.go_live();
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        let next = if spectator.camera_mode == SpectatorCameraMode::Auto {
+            SpectatorCameraMode::Free
+        } else {
+            SpectatorCameraMode::Auto
+        };
+        spectator.set_mode(next);
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        spectator.toggle_follow_style();
+    }
     if keys.just_pressed(KeyCode::Space) {
         let next = match spectator.camera_mode {
-            SpectatorCameraMode::Free => {
-                SpectatorCameraMode::Follow(TeamRole::ALL[1].hero(crosswinds_sim::Team::Tide))
-            }
+            SpectatorCameraMode::Free => SpectatorCameraMode::Follow(spectator.last_followed),
             _ => SpectatorCameraMode::Free,
         };
         spectator.set_mode(next);
     }
-    for (idx, key) in TIDE_KEYS.into_iter().enumerate() {
-        if keys.just_pressed(key) {
+
+    // Hero follow: F1–F5 or 1–5 for Tide, 6–0 (or Shift+1–5) for Gale
+    for idx in 0..5 {
+        if keys.just_pressed(TIDE_KEYS[idx]) || (!shift && keys.just_pressed(TIDE_DIGIT_KEYS[idx]))
+        {
             let hero = TeamRole::ALL[idx].hero(crosswinds_sim::Team::Tide);
             spectator.set_mode(SpectatorCameraMode::Follow(hero));
         }
-    }
-    for (idx, key) in GALE_KEYS.into_iter().enumerate() {
-        if keys.just_pressed(key) {
+        if keys.just_pressed(GALE_KEYS[idx]) || (shift && keys.just_pressed(TIDE_DIGIT_KEYS[idx])) {
             let hero = TeamRole::ALL[idx].hero(crosswinds_sim::Team::Gale);
             spectator.set_mode(SpectatorCameraMode::Follow(hero));
         }
     }
+
+    // Event jumping: F tower, G fight, comma/period step timeline events
     if keys.just_pressed(KeyCode::KeyF)
         && let Some(event) = spectator
             .timeline
@@ -388,7 +531,7 @@ fn spectator_controls(
             ])
             .cloned()
     {
-        spectator.jump_to(event, game.0.time.max(862.0));
+        spectator.jump_to(event, sim_time);
     }
     if keys.just_pressed(KeyCode::KeyG)
         && let Some(event) = spectator
@@ -396,53 +539,100 @@ fn spectator_controls(
             .latest_of_kind(&[SpectatorEventKind::Fight, SpectatorEventKind::Kill])
             .cloned()
     {
-        spectator.jump_to(event, game.0.time.max(862.0));
+        spectator.jump_to(event, sim_time);
+    }
+    if keys.just_pressed(KeyCode::Comma)
+        && let Some(event) = spectator
+            .timeline
+            .prev_before(spectator.last_jump_key)
+            .cloned()
+    {
+        spectator.jump_to(event, sim_time);
+    }
+    if keys.just_pressed(KeyCode::Period)
+        && let Some(event) = spectator
+            .timeline
+            .next_after(spectator.last_jump_key)
+            .cloned()
+    {
+        spectator.jump_to(event, sim_time);
     }
 
+    // Camera-relative horizontal pan (Smite WASD + LoL Arrow keys + Shift sprint)
     let mut pan = Vec3::ZERO;
-    let forward = Vec3::new(-spectator.yaw.sin(), 0.0, -spectator.yaw.cos()).normalize_or_zero();
+    let forward = Vec3::new(
+        -spectator.target_yaw.sin(),
+        0.0,
+        -spectator.target_yaw.cos(),
+    )
+    .normalize_or_zero();
     let right = Vec3::new(forward.z, 0.0, -forward.x).normalize_or_zero();
-    if keys.pressed(KeyCode::KeyW) {
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         pan += forward;
     }
-    if keys.pressed(KeyCode::KeyS) {
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
         pan -= forward;
     }
-    if keys.pressed(KeyCode::KeyD) {
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
         pan += right;
     }
-    if keys.pressed(KeyCode::KeyA) {
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
         pan -= right;
     }
     if keys.pressed(KeyCode::KeyE) {
-        pan.y += 0.7;
+        pan.y += 0.72;
     }
     if keys.pressed(KeyCode::KeyQ) {
-        pan.y -= 0.7;
+        pan.y -= 0.72;
     }
     if pan.length_squared() > 0.0 {
-        let speed = (spectator.distance * 0.95).clamp(14.0, 58.0);
-        spectator.focus_point += pan.normalize() * speed * dt;
-        spectator.focus_point.y = spectator.focus_point.y.clamp(0.5, 42.0);
+        let boost = if shift { 2.2 } else { 1.0 };
+        let base_speed = (spectator.target_distance * 1.05).clamp(14.0, 68.0) * boost;
+        spectator.target_focus += pan.normalize() * base_speed * dt;
+        spectator.target_focus.y = spectator.target_focus.y.clamp(0.5, 48.0);
         if spectator.camera_mode != SpectatorCameraMode::Free {
             spectator.set_mode(SpectatorCameraMode::Free);
         }
     }
 
+    // Right-mouse drag: smooth orbit (yaw + pitch)
     if mouse.pressed(MouseButton::Right) {
         let delta = motion.delta;
-        spectator.yaw -= delta.x * 0.0055;
-        spectator.pitch = (spectator.pitch - delta.y * 0.0045).clamp(-1.35, -0.18);
+        if delta.length_squared() > 0.0 {
+            spectator.target_yaw -= delta.x * 0.0055;
+            spectator.target_pitch =
+                (spectator.target_pitch - delta.y * 0.0045).clamp(MIN_PITCH, MAX_PITCH);
+            spectator.manual_pitch = true;
+        }
     }
 
+    // Middle-mouse drag: LoL ground-plane pan
+    if mouse.pressed(MouseButton::Middle) {
+        let delta = motion.delta;
+        if delta.length_squared() > 0.0 {
+            let drag_scale = (spectator.target_distance * 0.0022).clamp(0.02, 0.22);
+            spectator.target_focus += (-right * delta.x + forward * delta.y) * drag_scale;
+            if spectator.camera_mode != SpectatorCameraMode::Free {
+                spectator.set_mode(SpectatorCameraMode::Free);
+            }
+        }
+    }
+
+    // Wheel zoom: smooth exponential zoom with automatic LoL/Smite tilt curve
     for ev in wheel.read() {
         let lines = match ev.unit {
             MouseScrollUnit::Line => ev.y,
             MouseScrollUnit::Pixel => ev.y / 40.0,
         };
-        spectator.distance = (spectator.distance - lines * 3.0).clamp(10.0, 95.0);
+        let zoom_factor = (1.0 - lines * 0.12).clamp(0.65, 1.45);
+        spectator.target_distance =
+            (spectator.target_distance * zoom_factor).clamp(MIN_DISTANCE, MAX_DISTANCE);
+        if !spectator.manual_pitch {
+            spectator.target_pitch = pitch_for_distance(spectator.target_distance);
+        }
     }
 
+    // Auto / Directed camera: tracks active fights & objectives with dwell cooldown
     if spectator.camera_mode == SpectatorCameraMode::Auto
         && time.elapsed_secs_f64() >= spectator.auto_switch_at
         && let Some(event) = spectator
@@ -455,10 +645,12 @@ fn spectator_controls(
             ])
             .cloned()
     {
-        spectator.focus_point = spectator
-            .focus_point
-            .lerp(Vec3::from_array(event.position), (dt * 2.4).clamp(0.0, 1.0));
-        spectator.auto_switch_at = time.elapsed_secs_f64() + 4.0;
+        spectator.target_focus = Vec3::from_array(event.position);
+        spectator.target_distance = 28.0;
+        if !spectator.manual_pitch {
+            spectator.target_pitch = pitch_for_distance(28.0);
+        }
+        spectator.auto_switch_at = time.elapsed_secs_f64() + 4.5;
     }
 }
 
@@ -490,7 +682,7 @@ fn record_local_events(game: Res<Game>, mut spectator: ResMut<SpectatorState>) {
     }
 }
 
-fn apply_spectator_camera(
+pub(crate) fn apply_spectator_camera(
     game: Res<Game>,
     mut spectator: ResMut<SpectatorState>,
     time: Res<Time<Real>>,
@@ -499,15 +691,37 @@ fn apply_spectator_camera(
     if !spectator.active {
         return;
     }
-    let dt = time.delta_secs();
+    let dt = time.delta_secs().min(0.1);
     if let SpectatorCameraMode::Follow(hero_id) = spectator.camera_mode
         && let Some(hero) = game.0.hero_instance(hero_id)
     {
-        let target = Vec3::from_array(hero.position().to_array()) + Vec3::Y * 1.5;
-        spectator.focus_point = spectator
-            .focus_point
-            .lerp(target, (dt * 6.0).clamp(0.0, 1.0));
+        let focus_height = match spectator.follow_style {
+            FollowStyle::Chase => 2.2,
+            FollowStyle::Tactical => 1.5,
+        };
+        spectator.target_focus =
+            Vec3::from_array(hero.position().to_array()) + Vec3::Y * focus_height;
+        if spectator.follow_style == FollowStyle::Chase && !spectator.manual_pitch {
+            let facing = hero.facing.to_array();
+            spectator.target_yaw = (-facing[0]).atan2(-facing[2]);
+            spectator.target_pitch = -0.24;
+            spectator.target_distance = 11.5;
+        }
     }
+
+    // Exponential damping for silky LoL / Smite 2 camera feel
+    let pos_alpha = 1.0 - (-9.5 * dt).exp();
+    let angle_alpha = 1.0 - (-12.0 * dt).exp();
+    let zoom_alpha = 1.0 - (-11.0 * dt).exp();
+
+    spectator.focus_point = spectator
+        .focus_point
+        .lerp(spectator.target_focus, pos_alpha);
+    spectator.yaw = lerp_angle(spectator.yaw, spectator.target_yaw, angle_alpha);
+    spectator.pitch = spectator.pitch + (spectator.target_pitch - spectator.pitch) * angle_alpha;
+    spectator.distance =
+        spectator.distance + (spectator.target_distance - spectator.distance) * zoom_alpha;
+
     let horiz = spectator.distance * spectator.pitch.cos();
     let offset = Vec3::new(
         spectator.yaw.sin() * horiz,
@@ -536,5 +750,41 @@ mod tests {
         assert_eq!(state.policy_badge(), ("LIVE".into(), true));
         state.exit();
         assert!(!state.active);
+    }
+
+    #[test]
+    fn follow_style_and_speed_steps_match_lol_smite_controls() {
+        let mut state = SpectatorState::default();
+        assert_eq!(state.follow_style, FollowStyle::Tactical);
+        state.toggle_follow_style();
+        assert_eq!(state.follow_style, FollowStyle::Chase);
+        assert!(state.target_distance < 15.0);
+        state.toggle_follow_style();
+        assert_eq!(state.follow_style, FollowStyle::Tactical);
+        assert!(state.target_distance > 25.0);
+
+        state.step_speed(true);
+        assert_eq!(state.speed, 2.0);
+        state.step_speed(true);
+        assert_eq!(state.speed, 4.0);
+        state.step_speed(true);
+        assert_eq!(state.speed, 4.0); // clamped
+        state.step_speed(false);
+        state.step_speed(false);
+        assert_eq!(state.speed, 1.0);
+        state.step_speed(false);
+        assert_eq!(state.speed, 0.5);
+        state.go_live();
+        assert_eq!(state.speed, 1.0);
+        assert_eq!(state.scrub_fraction, 1.0);
+    }
+
+    #[test]
+    fn pitch_curve_tilts_top_down_as_camera_zooms_out() {
+        let close = pitch_for_distance(MIN_DISTANCE);
+        let far = pitch_for_distance(MAX_DISTANCE);
+        assert!(far < close, "far zoom should look steeper downward");
+        assert!(close > -0.4);
+        assert!(far < -0.9);
     }
 }
