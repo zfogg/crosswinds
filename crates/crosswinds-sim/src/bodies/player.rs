@@ -123,7 +123,9 @@ pub struct HeroStats {
 
 #[derive(Clone, Debug)]
 pub(crate) enum HeroPassiveState {
-    None,
+    Brann,
+    Sable,
+    Ione,
     Pip {
         streak: crate::delivery_streak::DeliveryStreak,
         replica_express_dashing: bool,
@@ -134,12 +136,14 @@ pub(crate) enum HeroPassiveState {
 impl HeroPassiveState {
     pub fn for_hero(id: HeroId) -> Self {
         match id {
+            HeroId::Brann => Self::Brann,
+            HeroId::Sable => Self::Sable,
+            HeroId::Ione => Self::Ione,
             HeroId::Pip => Self::Pip {
                 streak: Default::default(),
                 replica_express_dashing: false,
             },
             HeroId::Kestral => Self::Kestral(Default::default()),
-            HeroId::Brann | HeroId::Sable | HeroId::Ione => Self::None,
         }
     }
 }
