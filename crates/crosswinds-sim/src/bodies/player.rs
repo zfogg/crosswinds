@@ -3,7 +3,7 @@ use std::{iter::Zip, slice, sync::LazyLock};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use super::{Team, foe::Foe, friend::Friend};
+use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
     BodyPushable, CAMPAIGN_TEAM_SIZE, CollisionFootprint, CombatBody, Combatant,
     HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, SimEvent, Terrain,
@@ -160,7 +160,7 @@ pub struct BasicWindupView {
 }
 
 /// Read-only player state shared by simulation, client, and server.
-pub trait Player: CombatBody + Friend {
+pub trait Player: CombatBody + Friend + Slowable {
     fn instance_id(&self) -> HeroInstanceId;
     fn definition(&self) -> &HeroDefinition;
     fn position(&self) -> Vec3;
@@ -184,12 +184,6 @@ pub trait Player: CombatBody + Friend {
                 _ => None,
             })
             .sum()
-    }
-
-    fn is_slowed(&self) -> bool {
-        self.statuses().iter().any(|status| matches!(status,
-            StatusEffect::Slowed { multiplier, remaining } if *remaining > 0.0 && *multiplier < 1.0
-        ))
     }
 
     fn xp_goal(&self) -> f32 {
@@ -239,17 +233,6 @@ pub trait Player: CombatBody + Friend {
     }
 
     fn speed_multiplier(&self) -> f32 {
-        let slow = self
-            .statuses()
-            .iter()
-            .filter_map(|status| match *status {
-                StatusEffect::Slowed {
-                    multiplier,
-                    remaining,
-                } if remaining > 0.0 => Some(multiplier),
-                _ => None,
-            })
-            .fold(1.0, f32::min);
         let haste = self
             .statuses()
             .iter()
@@ -261,7 +244,7 @@ pub trait Player: CombatBody + Friend {
                 _ => None,
             })
             .fold(1.0, f32::max);
-        slow * haste
+        self.slow_multiplier() * haste
     }
 
     fn abilities(&self) -> Zip<slice::Iter<'_, AbilityDefinition>, slice::Iter<'_, AbilityState>> {
@@ -561,6 +544,56 @@ impl BodyPushable for HeroState {
     }
 }
 
+impl Slowable for HeroState {
+    fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
+        if duration <= 0.0 || multiplier >= 1.0 {
+            return false;
+        }
+        let multiplier = multiplier.clamp(0.05, 1.0);
+        if self.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::Slowed {
+                    multiplier: existing,
+                    remaining,
+                } if *existing <= multiplier && *remaining >= duration - 0.1
+            )
+        }) {
+            return false;
+        }
+        self.statuses.push(StatusEffect::Slowed {
+            multiplier,
+            remaining: duration,
+        });
+        true
+    }
+
+    fn is_slowed(&self) -> bool {
+        self.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if *remaining > 0.0 && *multiplier < 1.0
+            )
+        })
+    }
+
+    fn slow_multiplier(&self) -> f32 {
+        self.statuses
+            .iter()
+            .filter_map(|status| match *status {
+                StatusEffect::Slowed {
+                    multiplier,
+                    remaining,
+                } if remaining > 0.0 => Some(multiplier),
+                _ => None,
+            })
+            .fold(1.0, f32::min)
+    }
+}
+
 impl HorizontalCollider for HeroState {
     fn collision_footprint(&self) -> Option<CollisionFootprint> {
         self.is_alive()
@@ -684,15 +717,15 @@ mod tests {
                 remaining: 0.5,
             },
         ]);
-        assert!((hero.speed_multiplier() - 0.7).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 0.7).abs() < 0.0001);
         assert!(hero.is_slowed());
         hero.tick_vitals(0.5, Vec3::splat(999.0));
-        assert!((hero.speed_multiplier() - 1.4).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 1.4).abs() < 0.0001);
         assert!(!hero.is_slowed());
         hero.tick_vitals(0.5, Vec3::splat(999.0));
-        assert!((hero.speed_multiplier() - 1.2).abs() < 0.0001);
+        assert!((Player::speed_multiplier(&hero) - 1.2).abs() < 0.0001);
         hero.tick_vitals(1.0, Vec3::splat(999.0));
-        assert_eq!(hero.speed_multiplier(), 1.0);
+        assert_eq!(Player::speed_multiplier(&hero), 1.0);
     }
 
     #[test]

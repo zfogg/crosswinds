@@ -49,8 +49,8 @@ pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
     CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId,
-    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, StatusEffect, TOWER_RADIUS,
-    Team, Tower, TowerLine, minion_geometry,
+    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, Slowable, StatusEffect,
+    TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
 };
 use bodies::{
     minions::Waves,
@@ -676,7 +676,7 @@ impl MatchState {
             self.award_passive_xp(site.passive_xp_per_second * dt);
         }
         self.record_hero_stats();
-        self.defend_attacked_heroes(0);
+        self.resolve_wave_retaliation(0);
         let mut gate_scores = Vec::new();
         self.waves.units.retain(|unit| {
             if !unit.is_alive() {
@@ -1376,7 +1376,10 @@ impl MatchState {
         let map = &*terrain;
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
-            if map.ground_point(zone.center, bridge).is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04) {
+            if map
+                .ground_point(zone.center, bridge)
+                .is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04)
+            {
                 return false;
             }
             let active = dt.min(zone.remaining);
@@ -1388,29 +1391,52 @@ impl MatchState {
                 pulses += 1;
             }
             for _ in 0..pulses {
-                for hero in [&mut self.hero, &mut self.enemy].into_iter().chain(&mut self.other_heroes).filter(|hero| {
-                    hero.team != killer.team() && hero.is_alive() && zone.reaches(map, hero.position - Vec3::Y, bridge)
-                }) {
+                for hero in [&mut self.hero, &mut self.enemy]
+                    .into_iter()
+                    .chain(&mut self.other_heroes)
+                    .filter(|hero| {
+                        hero.team != killer.team()
+                            && hero.is_alive()
+                            && zone.reaches(map, hero.position - Vec3::Y, bridge)
+                    })
+                {
                     if zone.kind == ZoneKind::Storm {
-                        hero.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
-                    } else if !hero.statuses.iter().any(|status| matches!(status, StatusEffect::Slowed { multiplier, remaining } if *multiplier <= 0.45 && *remaining >= 0.5)) {
-                        hero.statuses.push(StatusEffect::Slowed { multiplier: 0.45, remaining: 0.6 });
-                        self.events.push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
+                        hero.receive_ability_hit(
+                            killer,
+                            zone.damage,
+                            AbilityId::IoneStormZone,
+                            &mut self.events,
+                        );
+                    } else if hero.apply_slow(0.45, 0.6) {
+                        self.events
+                            .push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
                     }
                 }
-                for unit in self.waves.units.iter_mut().filter(|unit| unit.team != killer.team() && unit.is_alive() && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)) {
+                for unit in self.waves.units.iter_mut().filter(|unit| {
+                    unit.team != killer.team()
+                        && unit.is_alive()
+                        && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)
+                }) {
                     if zone.kind == ZoneKind::Storm {
-                        unit.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
+                        unit.receive_ability_hit(
+                            killer,
+                            zone.damage,
+                            AbilityId::IoneStormZone,
+                            &mut self.events,
+                        );
                     } else {
-                        unit.slow_remaining = unit.slow_remaining.max(0.6);
+                        unit.apply_slow(0.45, 0.6);
                     }
                 }
                 if zone.kind == ZoneKind::Storm {
                     self.delivery_zones.retain_mut(|banner| {
-                        if banner.team != killer.team() && zone.reaches(map, banner.center, bridge)
-                            && banner.damage(killer.team(), zone.damage) && banner.health <= 0.0
+                        if banner.team != killer.team()
+                            && zone.reaches(map, banner.center, bridge)
+                            && banner.damage(killer.team(), zone.damage)
+                            && banner.health <= 0.0
                         {
-                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
+                            self.events
+                                .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
                             return false;
                         }
                         true
@@ -1418,10 +1444,16 @@ impl MatchState {
                 }
                 if zone.kind == ZoneKind::Storm
                     && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
-                    && body.team != killer.team() && body.is_alive()
+                    && body.team != killer.team()
+                    && body.is_alive()
                     && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
                 {
-                    body.receive_ability_hit(killer, zone.damage, AbilityId::IoneStormZone, &mut self.events);
+                    body.receive_ability_hit(
+                        killer,
+                        zone.damage,
+                        AbilityId::IoneStormZone,
+                        &mut self.events,
+                    );
                 }
             }
             zone.remaining > 0.0
@@ -1937,10 +1969,7 @@ impl MatchState {
                                 continues = true;
                             }
                             BoltEffect::Snare(remaining) => {
-                                opponent.statuses.push(StatusEffect::Slowed {
-                                    multiplier: 0.45,
-                                    remaining: *remaining,
-                                });
+                                opponent.apply_slow(0.45, *remaining);
                                 if let Some(ability) = bolt.ability {
                                     self.events.push(SimEvent::AbilityControl(ability));
                                 }
@@ -1953,7 +1982,7 @@ impl MatchState {
                                     opponent.statuses.push(StatusEffect::Haste { multiplier: 1.25, remaining: (1.5 - elapsed).max(0.0) });
                                     self.events.push(SimEvent::AbilityShield { ability: AbilityId::PipParcelPost, amount });
                                 } else {
-                                    opponent.statuses.push(StatusEffect::Slowed { multiplier: 0.7, remaining: (1.5 - elapsed).max(0.0) });
+                                    opponent.apply_slow(0.7, (1.5 - elapsed).max(0.0));
                                 }
                                 self.events.push(SimEvent::AbilityControl(AbilityId::PipParcelPost));
                             }
@@ -1969,9 +1998,11 @@ impl MatchState {
                                 continues = true;
                             }
                             BoltEffect::Snare(remaining) => {
-                                unit.slow_remaining = unit.slow_remaining.max(*remaining);
+                                unit.apply_slow(0.45, *remaining);
                             }
-                            BoltEffect::Parcel(_) => { unit.slow_remaining = unit.slow_remaining.max(1.5); }
+                            BoltEffect::Parcel(_) => {
+                                unit.apply_slow(0.7, 1.5);
+                            }
                             BoltEffect::Stop => {}
                         }
                     }
@@ -2071,7 +2102,7 @@ impl MatchState {
         true
     }
 
-    fn defend_attacked_heroes(&mut self, first_event: usize) {
+    fn resolve_wave_retaliation(&mut self, first_event: usize) {
         for event in &self.events[first_event..] {
             if let SimEvent::Damage(damage) = *event
                 && let Combatant::Hero { id, .. } = damage.source
@@ -2080,7 +2111,7 @@ impl MatchState {
                     .filter(|hero| hero.is_alive())
                     .map(|hero| hero.position)
             {
-                self.waves.defend_hero(&self.map, damage, position);
+                self.waves.retaliate(&self.map, damage, position);
             }
         }
     }

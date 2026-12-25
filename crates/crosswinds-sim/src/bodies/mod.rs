@@ -21,6 +21,15 @@ pub use player::{
 pub use relationships::*;
 pub use towers::{TOWER_RADIUS, Tower, TowerLine};
 
+/// A body whose movement speed can be temporarily reduced.
+pub trait Slowable {
+    /// Apply a slow (`multiplier` in `(0.0, 1.0)`) for `duration` seconds.
+    /// Returns `true` if a new or stronger slow was applied.
+    fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool;
+    fn is_slowed(&self) -> bool;
+    fn slow_multiplier(&self) -> f32;
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Team {
     Tide,

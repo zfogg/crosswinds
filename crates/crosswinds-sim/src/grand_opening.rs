@@ -4,7 +4,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CombatBody, HeroInstanceId, MatchState, SimEvent, StatusEffect, Team,
+    AbilityId, CombatBody, HeroInstanceId, MatchState, SimEvent, Slowable, Team,
     TerrainImpulseSource,
 };
 
@@ -325,10 +325,7 @@ impl MatchState {
                             AbilityId::PipGrandOpening,
                             &mut self.events,
                         );
-                        hero.statuses.push(StatusEffect::Slowed {
-                            multiplier: 0.75,
-                            remaining: 1.0,
-                        });
+                        hero.apply_slow(0.75, 1.0);
                         self.events
                             .push(SimEvent::AbilityControl(AbilityId::PipGrandOpening));
                     }
@@ -346,7 +343,7 @@ impl MatchState {
                             AbilityId::PipGrandOpening,
                             &mut self.events,
                         );
-                        minion.slow_remaining = minion.slow_remaining.max(1.0);
+                        minion.apply_slow(0.75, 1.0);
                     }
                 }
             }
@@ -398,7 +395,7 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AbilityId, HeroId, MatchCommand, Player};
+    use crate::{AbilityId, HeroId, MatchCommand, Slowable};
 
     #[test]
     fn pip_is_in_the_roster_with_all_four_abilities() {
