@@ -322,7 +322,7 @@ mod folding_screen_tests {
 mod parcel_post_tests {
     use super::*;
     use crate::{
-        HeroId, MatchCommand, Slowable, Team, TeamRole, TerrainBox, TerrainImpulseSource,
+        HeroId, MatchCommand, Team, TeamRole, TerrainBox, TerrainImpulseSource,
         TerrainImpulseTransition,
     };
 
