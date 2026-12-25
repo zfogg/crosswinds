@@ -1,4 +1,4 @@
-use crate::{AnchorState, HeroId, MATCH_TICK_HZ, MatchState, test_arena};
+use crate::{AnchorState, HeroId, HorizontalFoeBoundary, MATCH_TICK_HZ, MatchState, test_arena};
 
 use super::*;
 
@@ -173,7 +173,7 @@ fn full_waves_alternate_three_warrior_and_two_ranged_layouts_per_lane() {
     let dt = 1.0 / 60.0;
     for (wave, expected) in [(0, [3, 2, 1]), (1, [3, 1, 2])] {
         let first_id = waves.next_id;
-        for _ in 0..780 {
+        for _ in 0..(WAVE_INTERVAL as usize + 2) * 60 {
             waves.tick(dt, map, &mut [], &mut events, &mut [], &[]);
             if waves.next_id == first_id + 36 {
                 break;
@@ -225,8 +225,8 @@ fn ranged_minions_fire_at_a_distance_and_back_away_from_close_targets() {
     }
     assert_eq!(waves.units[0].position, starting_positions[0]);
     assert_eq!(waves.units[1].position, starting_positions[1]);
-    assert_eq!(waves.units[0].health, 64.5);
-    assert_eq!(waves.units[1].health, 60.0);
+    assert_eq!(waves.units[0].health, 83.625);
+    assert_eq!(waves.units[1].health, 82.5);
 
     waves.units[0].position.x = -0.6;
     waves.units[1].position.x = 0.6;
@@ -472,7 +472,7 @@ fn gale_reach_deploys_spaced_rows_on_a_shared_cadence() {
     let map = Terrain::gale_reach();
     let mut game = MatchState::new(HeroId::Sable);
     let dt = 1.0 / 60.0;
-    for (ticks, count) in [(144, 18), (60, 36), (630, 36), (24, 54)] {
+    for (ticks, count) in [(144, 18), (60, 36), (1830, 36), (24, 54)] {
         for _ in 0..ticks {
             game.tick(dt);
         }
@@ -569,7 +569,7 @@ fn marching_reinforcements_wait_for_space_instead_of_stacking() {
 }
 
 #[test]
-fn hitting_a_minion_does_not_pull_an_engaged_wave_off_its_target() {
+fn hitting_a_minion_ahead_of_cover_does_not_pull_an_engaged_wave() {
     let map = test_arena();
     let mut state = MatchState::on_map(HeroId::Brann, map);
     let mut waves = Waves::default();
@@ -582,13 +582,14 @@ fn hitting_a_minion_does_not_pull_an_engaged_wave_off_its_target() {
     waves.units[1].receive_hit(state.hero.combatant(), 10.0, &mut events);
     for event in &events {
         if let SimEvent::Damage(damage) = *event {
-            waves.defend_hero(map, damage, state.hero.position);
+            waves.retaliate(map, damage, state.hero.position);
         }
     }
     waves.tick(0.02, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
     assert_eq!(waves.units[1].focused_hero(), None);
-    assert!(matches!(waves.units[1].attack,
-        Some((WaveTarget::Minion(id), _)) if id == waves.units[0].id));
+    assert!(
+        matches!(waves.units[1].attack, Some((WaveTarget::Minion(id), _)) if id == waves.units[0].id)
+    );
 }
 
 #[test]
@@ -662,7 +663,31 @@ fn hero_hit(attacker: &HeroState, victim: &HeroState) -> Damage {
 }
 
 #[test]
-fn hero_hits_draw_aggro_only_past_the_front_minion_from_either_base() {
+fn last_hits_do_not_draw_aggro_on_either_side_of_the_wave() {
+    let map = test_arena();
+    let game = MatchState::on_map(HeroId::Sable, map);
+    for (hero, direction) in [(&game.hero, 1.0), (&game.enemy, -1.0)] {
+        for x in [-3.0, -1.0, 1.0] {
+            let mut waves = territorial_wave(hero.team);
+            let victim = waves
+                .units
+                .iter_mut()
+                .find(|u| u.team != hero.team && u.position.x == 0.0)
+                .unwrap();
+            let hit = Damage {
+                target: victim.combatant(),
+                position: victim.position,
+                ..hero_hit(hero, &game.enemy)
+            };
+            victim.health = 0.0;
+            waves.retaliate(map, hit, Vec3::new(x * direction, 1.0, 0.0));
+            assert!(waves.units.iter().all(|unit| unit.focused_hero().is_none()));
+        }
+    }
+}
+
+#[test]
+fn hero_hits_draw_aggro_on_either_side_from_either_base() {
     let map = test_arena();
     let mut game = MatchState::on_map(HeroId::Sable, map);
     for direction in [1.0, -1.0] {
@@ -673,12 +698,12 @@ fn hero_hits_draw_aggro_only_past_the_front_minion_from_either_base() {
         };
         victim.position = Vec3::new(2.4 * direction, 1.0, 0.4);
         let hit = hero_hit(attacker, victim);
-        for (x, should_retaliate) in [(-2.4, false), (-0.2, false), (0.0, false), (0.8, true)] {
+        for x in [-3.0, -0.2, 0.0, 0.8] {
             let mut waves = territorial_wave(attacker.team);
             attacker.position = Vec3::new(x * direction, 1.0, -0.4);
-            waves.defend_hero(map, hit, attacker.position);
+            waves.retaliate(map, hit, attacker.position);
             for unit in &waves.units {
-                let eligible = should_retaliate && unit.team == victim.team && unit.lane == 1;
+                let eligible = unit.team == victim.team && unit.lane == 1;
                 assert_eq!(
                     unit.focused_hero(),
                     eligible.then_some(attacker.team),
@@ -851,7 +876,7 @@ fn crossing_the_foe_front_and_hitting_the_hero_reforms_the_defending_wave() {
 }
 
 #[test]
-fn overlapping_waves_protect_a_hero_behind_the_friendly_front() {
+fn hero_retaliation_survives_cover_and_expires() {
     let mut game = MatchState::on_map(HeroId::Sable, test_arena());
     let mut waves = territorial_wave(Team::Tide);
     let friendly = waves
@@ -862,16 +887,39 @@ fn overlapping_waves_protect_a_hero_behind_the_friendly_front() {
     friendly.position.x = 1.5;
     game.hero.position = Vec3::new(0.8, 1.0, -0.4);
     game.enemy.position = Vec3::new(2.4, 1.0, 0.4);
-    waves.defend_hero(
+    waves.retaliate(
         test_arena(),
         hero_hit(&game.hero, &game.enemy),
         game.hero.position,
+    );
+    let mut events = Vec::new();
+    waves.tick(
+        0.02,
+        test_arena(),
+        &mut [&mut game.hero],
+        &mut events,
+        &mut [],
+        &[],
+    );
+    assert!(
+        waves
+            .units
+            .iter()
+            .any(|unit| unit.focused_hero() == Some(Team::Tide))
+    );
+    waves.tick(
+        AGGRO_SECONDS,
+        test_arena(),
+        &mut [&mut game.hero],
+        &mut events,
+        &mut [],
+        &[],
     );
     assert!(waves.units.iter().all(|unit| unit.focused_hero().is_none()));
 }
 
 #[test]
-fn crossing_the_friendly_front_near_a_minion_cancels_a_hero_attack_and_retargets() {
+fn crossing_the_front_does_not_drop_hero_priority_before_two_seconds() {
     let map = test_arena();
     let mut game = MatchState::on_map(HeroId::Sable, map);
     let mut waves = territorial_wave(Team::Tide);
@@ -893,7 +941,7 @@ fn crossing_the_friendly_front_near_a_minion_cancels_a_hero_attack_and_retargets
         .id;
     game.hero.position = Vec3::new(0.8, 1.0, -0.4);
     game.enemy.position = Vec3::new(2.0, 1.0, 0.4);
-    waves.defend_hero(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
+    waves.retaliate(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
     let mut events = Vec::new();
     for x in [0.8, -0.2, -0.7] {
         game.hero.position.x = x;
@@ -903,28 +951,18 @@ fn crossing_the_friendly_front_near_a_minion_cancels_a_hero_attack_and_retargets
         assert!(matches!(foe.attack, Some((WaveTarget::Hero(_), _))));
     }
     game.hero.position.x = -0.9;
-    waves.tick(0.02, map, &mut [&mut game.hero], &mut events, &mut [], &[]);
+    for _ in 0..95 {
+        waves.tick(0.02, map, &mut [&mut game.hero], &mut events, &mut [], &[]);
+    }
+    let foe = waves.units.iter().find(|unit| unit.id == foe_id).unwrap();
+    assert_eq!(foe.focused_hero(), Some(Team::Tide));
+    for _ in 0..4 {
+        waves.tick(0.02, map, &mut [&mut game.hero], &mut events, &mut [], &[]);
+    }
     let foe = waves.units.iter().find(|unit| unit.id == foe_id).unwrap();
     assert_eq!(foe.focused_hero(), None);
-    assert!(matches!(foe.attack, Some((WaveTarget::Minion(id), _)) if id == ally_id));
-    waves.tick(
-        ATTACK_WINDUP,
-        map,
-        &mut [&mut game.hero],
-        &mut events,
-        &mut [],
-        &[],
-    );
-    assert_eq!(game.hero.health, game.hero.definition.health);
-    assert!(
-        waves
-            .units
-            .iter()
-            .find(|unit| unit.id == ally_id)
-            .unwrap()
-            .health
-            < map.minion_health
-    );
+    assert!(!matches!(foe.attack, Some((WaveTarget::Hero(_), _))));
+    assert!(waves.units.iter().any(|u| u.id == ally_id));
 }
 
 #[test]
@@ -937,7 +975,7 @@ fn crossing_the_friendly_line_far_from_the_wave_does_not_clear_aggro() {
         .retain(|unit| unit.team == Team::Tide || unit.position.x == 0.0);
     game.hero.position = Vec3::new(0.8, 1.0, -0.4);
     game.enemy.position = Vec3::new(2.0, 1.0, 0.4);
-    waves.defend_hero(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
+    waves.retaliate(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
     let friendly = waves
         .units
         .iter_mut()
@@ -981,13 +1019,13 @@ fn hero_fights_in_another_lane_or_between_waves_do_not_share_aggro() {
             other.lane = 1;
             other.wave += 1;
         }
-        waves.defend_hero(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
+        waves.retaliate(map, hero_hit(&game.hero, &game.enemy), game.hero.position);
         assert!(waves.units.iter().all(|unit| unit.focused_hero().is_none()));
     }
 }
 
 #[test]
-fn alone_past_the_line_a_hero_takes_natural_fire_without_retaliation() {
+fn alone_a_hero_draws_retaliation_without_allied_minions() {
     let map = test_arena();
     let mut game = MatchState::on_map(HeroId::Sable, map);
     game.hero.position = Vec3::new(0.85, 1.0, 0.0);
@@ -997,29 +1035,12 @@ fn alone_past_the_line_a_hero_takes_natural_fire_without_retaliation() {
     waves
         .units
         .retain(|unit| unit.team == Team::Gale && unit.position.x == 0.0);
-    // Even a nearby friendly from a different lane does not enable retaliation.
-    let mut cross_lane = territorial_wave(Team::Tide);
-    let friendly = cross_lane
-        .units
-        .iter_mut()
-        .find(|unit| unit.team == Team::Tide)
-        .unwrap();
-    friendly.lane = 2;
-    cross_lane.defend_hero(map, hit, game.hero.position);
-    assert!(
-        cross_lane
-            .units
-            .iter()
-            .all(|unit| unit.focused_hero().is_none())
-    );
-
-    waves.defend_hero(map, hit, game.hero.position);
-    assert_eq!(waves.units[0].focused_hero(), None);
+    waves.retaliate(map, hit, game.hero.position);
     let mut events = Vec::new();
     waves.tick(0.02, map, &mut [&mut game.hero], &mut events, &mut [], &[]);
     assert!(matches!(
         waves.units[0].attack,
-        Some((WaveTarget::NearbyHero(_), _))
+        Some((WaveTarget::Hero(_), _))
     ));
     waves.tick(
         ATTACK_WINDUP,
@@ -1030,7 +1051,7 @@ fn alone_past_the_line_a_hero_takes_natural_fire_without_retaliation() {
         &[],
     );
     assert!(game.hero.health < game.hero.definition.health);
-    assert_eq!(waves.units[0].focused_hero(), None);
+    assert_eq!(waves.units[0].focused_hero(), Some(Team::Tide));
 }
 
 #[test]
@@ -1055,11 +1076,11 @@ fn retaliating_minions_return_to_the_wave_when_the_last_hero_hit_expires() {
         position: state.enemy.position,
         tick_fraction: 1.0,
     };
-    waves.defend_hero(map, hit, state.hero.position);
+    waves.retaliate(map, hit, state.hero.position);
     let ticks = (AGGRO_SECONDS * 60.0) as usize;
     for tick in 0..ticks + 90 {
         if tick == 30 {
-            waves.defend_hero(map, hit, state.hero.position);
+            waves.retaliate(map, hit, state.hero.position);
         }
         waves.tick(
             1.0 / 60.0,
@@ -1071,6 +1092,13 @@ fn retaliating_minions_return_to_the_wave_when_the_last_hero_hit_expires() {
         );
         if tick == ticks {
             assert_eq!(waves.units[1].focused_hero(), Some(Team::Tide));
+            // Hitting a minion must not restart the hero timer.
+            let minion_hit = Damage {
+                target: waves.units[1].combatant(),
+                position: waves.units[1].position,
+                ..hit
+            };
+            waves.retaliate(map, minion_hit, state.hero.position);
         }
     }
     assert_eq!(waves.units[1].focused_hero(), None);
@@ -1108,7 +1136,7 @@ fn minion_windups_do_not_deal_damage_until_release_and_trades_are_simultaneous()
         waves
             .units
             .iter()
-            .all(|unit| unit.health == 52.5 && unit.attack_pose(ATTACK_WINDUP) > 0.98)
+            .all(|unit| unit.health == 80.625 && unit.attack_pose(ATTACK_WINDUP) > 0.98)
     );
     for unit in &waves.units {
         assert!(events.iter().any(|event| matches!(event,
@@ -1179,7 +1207,7 @@ fn defending_a_hero_overrides_minion_targets_until_the_aggressor_leaves() {
         waves.units[g].attack,
         Some((WaveTarget::Minion(_), _))
     ));
-    waves.defend_hero(
+    waves.retaliate(
         map,
         Damage {
             ability: None,
@@ -1244,11 +1272,11 @@ fn defending_minions_hold_briefly_when_an_aggressor_breaks_sight() {
         amount: 20.0,
         tick_fraction: 1.0,
     };
-    waves.defend_hero(map, hit, Vec3::new(-12.0, 1.0, 2.6));
+    waves.retaliate(map, hit, Vec3::new(-12.0, 1.0, 2.6));
     assert_eq!(waves.units[1].focused_hero(), None);
 
     state.hero.position = Vec3::new(3.0, 1.0, -2.0);
-    waves.defend_hero(map, hit, state.hero.position);
+    waves.retaliate(map, hit, state.hero.position);
     assert_eq!(waves.units[1].focused_hero(), Some(Team::Tide));
     state.hero.position = Vec3::new(5.5, 1.0, 2.6);
     waves.tick(0.20, map, &mut [&mut state.hero], &mut events, &mut [], &[]);
@@ -1298,7 +1326,7 @@ fn defending_minions_do_not_aggro_across_an_open_gap() {
         map.sphere_cast(unit.position.to_array(), across.to_array(), 0.03)
             .is_none()
     );
-    waves.defend_hero(map, damage, across);
+    waves.retaliate(map, damage, across);
     let focus = |waves: &Waves| {
         waves
             .units
@@ -1309,8 +1337,99 @@ fn defending_minions_do_not_aggro_across_an_open_gap() {
     };
     assert_eq!(focus(&waves), None);
     waves.units[0].position = Vec3::new(-4.5, MINION_RADIUS, 0.0);
-    waves.defend_hero(map, damage, Vec3::new(-1.55, 1.0, 0.0));
+    waves.retaliate(map, damage, Vec3::new(-1.55, 1.0, 0.0));
     assert_eq!(focus(&waves), Some(Team::Tide));
     waves.tick(0.02, map, &mut [], &mut Vec::new(), &mut [], &[]);
     assert_eq!(focus(&waves), None);
+}
+
+#[test]
+fn unassisted_gale_reach_waves_clear_before_reinforcements() {
+    check_wave_timing(Terrain::gale_reach());
+}
+
+#[test]
+fn unassisted_bellring_waves_clear_before_reinforcements() {
+    check_wave_timing(Terrain::the_bellring());
+}
+
+fn check_wave_timing(map: &'static Terrain) {
+    let mut game = MatchState::on_map(HeroId::Sable, map);
+    game.enemy.health = 0.0;
+    game.enemy.respawn_at = Some(f32::INFINITY);
+    let mut starts = vec![vec![None; map.lanes.len()]; 3];
+    let mut finished = vec![vec![false; map.lanes.len()]; 3];
+    for tick in 1..=MATCH_TICK_HZ * 265 {
+        game.step([]);
+        for event in &game.events {
+            if let SimEvent::Damage(hit) = event
+                && let Combatant::Minion { id, .. } = hit.source
+                && matches!(hit.target, Combatant::Minion { .. })
+                && let Some(unit) = game.minion(id)
+                && unit.wave < 3
+            {
+                if unit.wave > 0 {
+                    assert!(
+                        finished[unit.wave as usize - 1][unit.lane],
+                        "wave {} joined an unfinished fight in lane {}",
+                        unit.wave,
+                        unit.lane
+                    );
+                }
+                starts[unit.wave as usize][unit.lane].get_or_insert(tick);
+            }
+        }
+        for (wave, lanes) in starts.iter().enumerate() {
+            for (lane, start) in lanes.iter().enumerate() {
+                let Some(start) = start else { continue };
+                if finished[wave][lane] {
+                    continue;
+                }
+                let seconds = (tick - start) as f32 / MATCH_TICK_HZ as f32;
+                assert!(
+                    seconds <= 25.0,
+                    "wave {wave} lane {lane} still fighting after {seconds}s"
+                );
+                if game
+                    .minions()
+                    .iter()
+                    .all(|u| u.wave as usize != wave || u.lane != lane)
+                {
+                    assert!(
+                        seconds >= 18.0,
+                        "wave {wave} lane {lane} cleared in {seconds}s"
+                    );
+                    finished[wave][lane] = true;
+                }
+            }
+        }
+        if finished.iter().flatten().all(|done| *done) {
+            return;
+        }
+    }
+    panic!("unresolved fights {finished:?}");
+}
+
+#[test]
+#[ignore = "sixteen minutes of lane traffic at match tick rate"]
+fn sustained_gale_reach_traffic_keeps_friendly_waves_separate() {
+    let mut game = MatchState::new(HeroId::Sable);
+    game.enemy.health = 0.0;
+    game.enemy.respawn_at = Some(f32::INFINITY);
+    for tick in 1..=MATCH_TICK_HZ * 960 {
+        game.step([]);
+        if tick % MATCH_TICK_HZ == 0 {
+            for unit in game.minions() {
+                assert!(
+                    !game.minions().iter().any(|other| other.team == unit.team
+                        && other.lane == unit.lane
+                        && other.wave != unit.wave
+                        && other.position.distance_squared(unit.position) < 12.0_f32.powi(2)),
+                    "friendly waves bunched in lane {} at tick {tick}",
+                    unit.lane
+                );
+            }
+        }
+    }
+    assert!(game.time > 959.0);
 }

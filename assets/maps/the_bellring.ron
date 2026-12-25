@@ -62,7 +62,7 @@
         tow_point: (0.0, 0.0, 0.0),
         gates: ((-34.0, 0.0, 0.0), (34.0, 0.0, 0.0)),
         gate_radius: 1.85,
-        wave_interval: 12.0,
+        wave_interval: 32.0,
         respawn_interval: 8.0,
         minimum_respawn_wait: 2.0,
         starting_level: 5,

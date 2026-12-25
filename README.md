@@ -50,7 +50,7 @@ Move with WASD relative to the shoulder camera. Left-click or press Space to sta
 
 Use the minimap to find the marked junctions between High Road, Stormway, and Low Docks. Cliffs and gaps separate the lanes between junctions. The storm anchor sits just off the central bell court. Stand inside its ring for two seconds without an enemy hero to open the crossing from High Road to Low Docks for 34 seconds. The crossing flashes amber in its final three seconds. Heroes already crossing can finish when it closes. The anchor takes 12 seconds to recharge.
 
-Minions march their permanent lanes and trade blows with enemy waves. Damage an enemy hero near their wave and those minions turn on you. Leave their chase range and they return to the lane.
+Minion waves leave each base every 32 seconds. Hitting minions alone won't pull an engaged wave off its targets. Damage an enemy hero near their wave and the minions prioritize you for two seconds after the latest hit, even behind your own minions. Leaving chase range ends pursuit early.
 
 Mana regenerates while you’re alive. Return to your team’s core to recover health.
 

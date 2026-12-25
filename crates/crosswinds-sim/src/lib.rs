@@ -676,7 +676,7 @@ impl MatchState {
             self.award_passive_xp(site.passive_xp_per_second * dt);
         }
         self.record_hero_stats();
-        self.defend_attacked_heroes(0);
+        self.resolve_wave_retaliation(0);
         let mut gate_scores = Vec::new();
         self.waves.units.retain(|unit| {
             if !unit.is_alive() {
@@ -2071,7 +2071,7 @@ impl MatchState {
         true
     }
 
-    fn defend_attacked_heroes(&mut self, first_event: usize) {
+    fn resolve_wave_retaliation(&mut self, first_event: usize) {
         for event in &self.events[first_event..] {
             if let SimEvent::Damage(damage) = *event
                 && let Combatant::Hero { id, .. } = damage.source
@@ -2080,7 +2080,7 @@ impl MatchState {
                     .filter(|hero| hero.is_alive())
                     .map(|hero| hero.position)
             {
-                self.waves.defend_hero(&self.map, damage, position);
+                self.waves.retaliate(&self.map, damage, position);
             }
         }
     }

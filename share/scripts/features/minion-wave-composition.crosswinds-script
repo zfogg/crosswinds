@@ -16,7 +16,7 @@ scroll: x=0 y=-6
 mouse delta: x=0 y=130
 sleep: 3
 screenshot
-wait: minion=ally/id=68: kind: archer timeout=13
+wait: minion=ally/id=68: kind: archer timeout=33
 assert: minion=ally/id=38: kind: warrior
 assert: minion=ally/id=44: kind: warrior
 assert: minion=ally/id=50: kind: warrior

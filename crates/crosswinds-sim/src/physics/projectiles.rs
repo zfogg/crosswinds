@@ -308,6 +308,44 @@ mod tests {
     };
 
     #[test]
+    fn shoulder_reticle_hits_stationary_heroes_at_close_and_long_range() {
+        use crate::script::{CAMERA_FOCUS_HEIGHT, LookAngles, shoulder_offset};
+        for distance in [1.2_f32, 2.0, 5.0, 8.0] {
+            let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+            game.hero.position = Vec3::new(-6.0, 1.0, 0.0);
+            game.enemy.position =
+                game.hero.position + Vec3::new(distance, 0.0, shoulder_offset(0.0));
+            game.enemy.previous_position = game.enemy.position;
+            let pose = LookAngles::new(
+                -std::f32::consts::FRAC_PI_2,
+                -CAMERA_FOCUS_HEIGHT.atan2(distance),
+            )
+            .aim_pose(game.terrain(), game.hero.position, false, 0.0);
+            let contact = game.aim_contact(
+                pose.translation.to_array(),
+                (pose.translation + pose.forward() * 55.0).to_array(),
+            );
+            assert!(
+                matches!(
+                    contact.target.map(|t| t.kind),
+                    Some(crate::TargetKind::Hero(_))
+                ),
+                "{distance}"
+            );
+            let hp = game.enemy.health;
+            assert!(game.apply_command(MatchCommand::AimAt {
+                point: contact.point.to_array()
+            }));
+            assert!(game.apply_command(MatchCommand::BasicAttack));
+            for _ in 0..60 {
+                game.advance_basic_attack(game.hero.instance, 1.0 / 60.0);
+                game.advance_bolts(1.0 / 60.0);
+            }
+            assert!(game.enemy.health < hp, "miss at {distance}");
+        }
+    }
+
+    #[test]
     fn piercing_shot_uses_the_latest_aim_from_the_release_position() {
         let mut game = MatchState::on_map(HeroId::Sable, test_arena());
         let ability = AbilityId::SablePiercingShot;
