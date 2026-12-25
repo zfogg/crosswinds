@@ -2,8 +2,8 @@ use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
     AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
-    MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition,
-    WindRibbonTransition,
+    KestralTransition, MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource,
+    TerrainImpulseTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -150,6 +150,34 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         operation.finish(state, None);
         return;
     }
+    if let SimEvent::Kestral(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            KestralTransition::AmbushPrimed => "ambush_primed",
+            KestralTransition::BelayZipStarted => "belay_zip_started",
+            KestralTransition::BelayVaulted => "belay_vaulted",
+            KestralTransition::BelayYankedCover => "belay_yanked_cover",
+            KestralTransition::BelayClashed => "belay_clashed",
+            KestralTransition::CrossCutWallSpark => "cross_cut_wall_spark",
+            KestralTransition::LeewardCoverVault => "leeward_cover_vault",
+            KestralTransition::LeewardBushSlip => "leeward_bush_slip",
+            KestralTransition::MooringPlanted => "mooring_planted",
+            KestralTransition::MooringLineSnapped => "mooring_line_snapped",
+            KestralTransition::MooringTethered => "mooring_tethered",
+            KestralTransition::MooringDestroyed => "mooring_destroyed",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.kestral_transitions").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.kestral", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.kestral", state, "game.kestral");
+        operation.finish(state, None);
+        return;
+    }
     if let SimEvent::TerrainImpulse(transition, source) = event {
         static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
         let state = match transition {
@@ -167,6 +195,9 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             }
             TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipGrandOpening) => {
                 "grand_opening"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::KestralBelayLine) => {
+                "belay_line"
             }
             TerrainImpulseSource::Ability(_) => "ability",
             TerrainImpulseSource::BodyInteraction => "body_interaction",
@@ -387,6 +418,10 @@ fn ability_name(ability: AbilityId) -> &'static str {
         AbilityId::PipExpressRoute => "pip_express_route",
         AbilityId::PipParcelPost => "pip_parcel_post",
         AbilityId::PipGrandOpening => "pip_grand_opening",
+        AbilityId::KestralBelayLine => "kestral_belay_line",
+        AbilityId::KestralCrossCut => "kestral_cross_cut",
+        AbilityId::KestralLeewardVault => "kestral_leeward_vault",
+        AbilityId::KestralTempestMooring => "kestral_tempest_mooring",
     }
 }
 

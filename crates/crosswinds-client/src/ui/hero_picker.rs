@@ -104,6 +104,11 @@ pub(crate) fn card(
             "Control • Protect",
         ),
         HeroId::Pip => ("heroes/pip-portrait.png", style::MINT, "Support • Waymaker"),
+        HeroId::Kestral => (
+            "heroes/kestral-portrait.png",
+            style::MINT,
+            "Skirmisher • Rig-Dancer",
+        ),
     };
     let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
     row.spawn((
@@ -219,6 +224,10 @@ fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
         AbilityId::PipExpressRoute => "4.5 m dash",
         AbilityId::PipParcelPost => return format!("{} m shot", hero.attack_range),
         AbilityId::PipGrandOpening => "16.5 m placement",
+        AbilityId::KestralBelayLine => "16 m line",
+        AbilityId::KestralCrossCut => "3.8 m arc",
+        AbilityId::KestralLeewardVault => "7.5 m vault",
+        AbilityId::KestralTempestMooring => "16.5 m placement",
     }
     .into()
 }

@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) struct HeroArt;
 
-const MODELS: [(HeroId, &str, &[u8]); 4] = [
+const MODELS: [(HeroId, &str, &[u8]); 5] = [
     (
         HeroId::Brann,
         "heroes/brann.glb",
@@ -36,6 +36,11 @@ const MODELS: [(HeroId, &str, &[u8]); 4] = [
         HeroId::Pip,
         "heroes/pip.glb",
         include_bytes!("../../../assets/heroes/pip.glb"),
+    ),
+    (
+        HeroId::Kestral,
+        "heroes/kestral.glb",
+        include_bytes!("../../../assets/heroes/kestral.glb"),
     ),
 ];
 
@@ -281,8 +286,9 @@ pub(crate) fn animate_joints(
         };
         let cast = game.0.cast_view_for(state.instance, seconds_before_tick);
         let attack = state.attack_pose(seconds_before_tick);
-        let dashing =
-            state.definition.id == HeroId::Pip && game.0.is_express_dashing(state.instance);
+        let dashing = (state.definition.id == HeroId::Pip
+            && game.0.is_express_dashing(state.instance))
+            || (state.definition.id == HeroId::Kestral && game.0.is_belay_zipping(state.instance));
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let attack_side = if state.attack_serial.is_multiple_of(2) {
             1.0
@@ -299,6 +305,36 @@ pub(crate) fn animate_joints(
                     Quat::from_rotation_x(-1.05) * Quat::from_rotation_z(joint.side * 0.48)
                 }
                 Motion::Mantle => Quat::from_rotation_x(0.65 + 0.10 * (phase * 14.0).sin()),
+            }
+        } else if state.definition.id == HeroId::Kestral && cast.is_none() && attack > 0.0 {
+            let beat = state.attack_serial % 3;
+            let (yaw_dir, pitch_boost) = match beat {
+                0 => (1.0, 1.35),
+                1 => (-1.0, 1.25),
+                _ => (1.2, 1.65),
+            };
+            match joint.kind {
+                Motion::Leg => {
+                    Quat::from_rotation_z(joint.side * attack * 0.22)
+                        * Quat::from_rotation_x(
+                            stride * (1.0 - attack * 0.6) + joint.side * attack * 0.28,
+                        )
+                }
+                Motion::Arm => {
+                    if joint.side > 0.0 {
+                        // Scimitar arm sweeps across on beats 0/1 and thrusts/spins on beat 2.
+                        Quat::from_rotation_y(yaw_dir * attack * 1.15)
+                            * Quat::from_rotation_z(attack * 0.55 * yaw_dir)
+                            * Quat::from_rotation_x(-attack * pitch_boost)
+                    } else {
+                        Quat::from_rotation_y(-yaw_dir * attack * 0.40)
+                            * Quat::from_rotation_x(-attack * 0.45)
+                    }
+                }
+                Motion::Mantle => {
+                    Quat::from_rotation_x(attack * 0.45 + stride.abs() * 0.18)
+                        * Quat::from_rotation_y(yaw_dir * attack * 0.24)
+                }
             }
         } else if state.definition.id == HeroId::Pip && cast.is_none() && attack > 0.0 {
             match joint.kind {
@@ -369,6 +405,18 @@ pub(crate) fn animate_joints(
                             AbilityId::PipGrandOpening => {
                                 (1.8, -0.5 * joint.side, 0.3 * joint.side)
                             }
+                            AbilityId::KestralBelayLine => {
+                                (1.35, -0.55 * joint.side, 0.35 * joint.side)
+                            }
+                            AbilityId::KestralCrossCut => {
+                                (0.85 * joint.side, 1.45, 0.70 * joint.side)
+                            }
+                            AbilityId::KestralLeewardVault => {
+                                (1.10, 0.35 * joint.side, -0.55 * joint.side)
+                            }
+                            AbilityId::KestralTempestMooring => {
+                                (1.85, 0.60 * joint.side, -0.45 * joint.side)
+                            }
                         };
                         let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
                         let emphasis = if matches!(
@@ -376,6 +424,7 @@ pub(crate) fn animate_joints(
                             AbilityId::BrannShockwave
                                 | AbilityId::SableVolley
                                 | AbilityId::IoneStormZone
+                                | AbilityId::KestralTempestMooring
                         ) {
                             1.28
                         } else {
@@ -413,6 +462,19 @@ pub(crate) fn pip_basic_body_pose(pose: f32, serial: u32) -> Quat {
         * Quat::from_rotation_x(-pose * 0.20)
 }
 
+/// Kestral's 3-beat scimitar choreography: forehand cut, backhand sweep, and riptide twist.
+pub(crate) fn kestral_basic_body_pose(pose: f32, serial: u32) -> Quat {
+    let pose = pose.clamp(0.0, 1.0);
+    let (yaw, roll, pitch) = match serial % 3 {
+        0 => (0.48, 0.18, -0.24),
+        1 => (-0.52, -0.20, -0.22),
+        _ => (0.85, 0.24, -0.34),
+    };
+    Quat::from_rotation_y(yaw * pose)
+        * Quat::from_rotation_z(roll * pose)
+        * Quat::from_rotation_x(pitch * pose)
+}
+
 fn recovery_arc(windup: bool, pose: f32) -> f32 {
     if windup {
         0.0
@@ -444,6 +506,10 @@ pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Qua
         AbilityId::PipExpressRoute => (0.38, -0.12, -0.22),
         AbilityId::PipParcelPost => (-0.16, 0.34, 0.10),
         AbilityId::PipGrandOpening => (-0.34, 0.30, -0.12),
+        AbilityId::KestralBelayLine => (-0.18, 0.42, -0.18),
+        AbilityId::KestralCrossCut => (0.18, 0.68, 0.24),
+        AbilityId::KestralLeewardVault => (0.42, -0.16, -0.26),
+        AbilityId::KestralTempestMooring => (-0.36, 0.34, -0.14),
     };
     Quat::from_rotation_y(twist * ease - twist * release * 0.45)
         * Quat::from_rotation_z(roll * ease - roll * release * 0.35)

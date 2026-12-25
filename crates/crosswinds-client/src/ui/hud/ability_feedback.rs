@@ -58,6 +58,16 @@ impl SustainedSkill for AbilityId {
                         .any(|zone| zone.owner == hero.instance_id()),
                 );
             }
+            Self::KestralBelayLine | Self::KestralCrossCut | Self::KestralLeewardVault => {
+                return None;
+            }
+            Self::KestralTempestMooring => {
+                return Some(
+                    game.tempest_moorings()
+                        .iter()
+                        .any(|zone| zone.owner == hero.instance_id() && zone.is_active()),
+                );
+            }
         };
         Some(game.zones().iter().any(|zone| {
             zone.kind == kind

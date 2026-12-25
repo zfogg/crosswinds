@@ -5,7 +5,8 @@ use crosswinds_protocol::{
     sim::ability_slot,
 };
 use crosswinds_sim::{
-    AttackOutcome, CombatBody, Combatant, Friend, MatchOutcome, Player, SimEvent, Team, ZoneKind,
+    AttackOutcome, CombatBody, Combatant, Friend, MatchOutcome, Player, SimEvent, Slowable, Team,
+    ZoneKind,
 };
 
 use crate::match_host::LiveRound;

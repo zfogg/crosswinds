@@ -309,6 +309,8 @@ fn ability_tooltip(
     }
 }
 
+use crosswinds_sim::Slowable;
+
 fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 3] {
     use AbilityId::*;
     let description = match ability.id {
@@ -329,6 +331,10 @@ fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 
         }
         PipParcelPost => "Throw a parcel to shield an ally, slow a foe or shove scenery.",
         PipGrandOpening => "Plant a banner to empower your team's pushes.",
+        KestralBelayLine => "Fire a belay line to zip off walls, yank cover, or clash with a foe.",
+        KestralCrossCut => "Reset your melee attack and slash; rebounds off walls and cover.",
+        KestralLeewardVault => "Tumble forward, vaulting over low cover or slipping into bushes.",
+        KestralTempestMooring => "Plant a capstan ring whose taut lines snap on crossing.",
     };
     let rank = ability.ranks.get(state.rank.saturating_sub(1));
     let stats = rank.map_or_else(

@@ -83,6 +83,7 @@ pub(crate) use ui::team_hud;
 pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
 mod delivery_banner_visual;
+mod kestral_visual;
 mod priority_stamp_visual;
 mod water;
 mod wind_ribbon_visual;
@@ -128,6 +129,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             Some("brann") => HeroId::Brann,
             Some("ione") => HeroId::Ione,
             Some("pip") => HeroId::Pip,
+            Some("kestral") => HeroId::Kestral,
             _ => HeroId::Sable,
         }
     } else {
@@ -291,6 +293,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_plugins((
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
+        kestral_visual::KestralVisual,
         priority_stamp_visual::PriorityStampVisual,
     ))
     .add_plugins(bevy::feathers::FeathersPlugins)

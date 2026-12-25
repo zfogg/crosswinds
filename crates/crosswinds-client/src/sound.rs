@@ -246,6 +246,10 @@ fn ability_cue(ability: AbilityId) -> usize {
         AbilityId::PipExpressRoute => 12,
         AbilityId::PipParcelPost => 13,
         AbilityId::PipGrandOpening => 11,
+        AbilityId::KestralBelayLine => 6,
+        AbilityId::KestralCrossCut => 2,
+        AbilityId::KestralLeewardVault => 5,
+        AbilityId::KestralTempestMooring => 11,
     }
 }
 
