@@ -141,7 +141,10 @@ impl Visibility {
                         position: hero.position().to_array(),
                         facing: hero.facing().to_array(),
                         alive: hero.is_alive(),
-                        priority_parcel_ready: hero.priority_parcel_ready(),
+                        priority_parcel_ready: hero.skill_is_ready(
+                            crosswinds_sim::SkillId::PipPriorityParcel,
+                            crosswinds_sim::SkillType::SkillPassive,
+                        ),
                         revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
                         hidden_in_bush,
                         vitals: viewer_team

@@ -5,7 +5,7 @@ use bevy::{picking::hover::Hovered, prelude::*, ui::UiStack, ui_widgets::Button}
 use crosswinds_sim::{
     AbilityDefinition, AbilityId, AbilityReach, AbilityState, DeliveryTransition, HeroDefinition,
     HeroId, HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player,
-    SimEvent,
+    SimEvent, SkillId, SkillType,
 };
 
 use crate::{
@@ -838,36 +838,36 @@ fn all_entries_for_hero(
 fn passive_status_line(game: &MatchState, hero: &HeroState) -> String {
     match hero.definition.id {
         HeroId::Brann => {
-            let stacks = game.brann_ballast_stacks(hero.instance);
-            if stacks >= 3 {
+            if hero.skill_is_ready(SkillId::BrannDeadweightMomentum, SkillType::SkillPassive) {
                 "Anchor Slam READY (3/3 Ballast)".to_owned()
             } else {
+                let stacks = game.brann_ballast_stacks(hero.instance);
                 format!("Ballast stacks: {stacks}/3")
             }
         }
         HeroId::Sable => {
-            if game.sable_twin_shot_ready(hero.instance) {
+            if hero.skill_is_ready(SkillId::SableRiggingRhythm, SkillType::SkillPassive) {
                 "Twin-Rig Shot ARMED".to_owned()
             } else {
                 "Cast an ability to arm Twin-Rig".to_owned()
             }
         }
         HeroId::Ione => {
-            if game.ione_in_own_zone(hero.instance) {
+            if hero.is_in_own_zone(game, SkillId::IoneStaticCharge) {
                 "Zone Empowered · 1.35x Bolt Speed".to_owned()
             } else {
                 "3 hits trigger Arc Flash".to_owned()
             }
         }
         HeroId::Pip => {
-            if hero.priority_parcel_ready() {
+            if hero.skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive) {
                 "Priority Parcel READY".to_owned()
             } else {
                 "2 hero hits prime Priority Parcel".to_owned()
             }
         }
         HeroId::Kestral => {
-            if hero.ambush_lash_ready() {
+            if hero.skill_is_ready(SkillId::KestralAmbushLash, SkillType::SkillPassive) {
                 "Ambush Lash READY".to_owned()
             } else {
                 "Bush, drop, or vault primes Ambush Lash".to_owned()
@@ -908,49 +908,45 @@ fn animate_passive_cards(
             ..
         } => *who == hero.instance,
         SimEvent::Kestral(KestralTransition::AmbushPrimed) => {
-            hero.definition.id == HeroId::Kestral && hero.ambush_lash_ready()
+            hero.skill_is_ready(SkillId::KestralAmbushLash, SkillType::SkillPassive)
         }
         _ => false,
     });
-    let ready = match hero.definition.id {
-        HeroId::Brann => game.0.brann_ballast_stacks(hero.instance) >= 3,
-        HeroId::Sable => game.0.sable_twin_shot_ready(hero.instance),
-        HeroId::Ione => game.0.ione_in_own_zone(hero.instance),
-        HeroId::Pip => hero.priority_parcel_ready(),
-        HeroId::Kestral => hero.ambush_lash_ready(),
-    };
+    let ready = hero.skill_is_ready(
+        hero.definition.id.kit().passive_skill(),
+        SkillType::SkillPassive,
+    ) || hero.is_in_own_zone(&game.0, SkillId::IoneStaticCharge);
     let short_status = match hero.definition.id {
         HeroId::Brann => {
-            let s = game.0.brann_ballast_stacks(hero.instance);
-            if s >= 3 {
+            if hero.skill_is_ready(SkillId::BrannDeadweightMomentum, SkillType::SkillPassive) {
                 "Slam!".into()
             } else {
-                format!("{s}/3")
+                format!("{}/3", game.0.brann_ballast_stacks(hero.instance))
             }
         }
         HeroId::Sable => {
-            if game.0.sable_twin_shot_ready(hero.instance) {
+            if hero.skill_is_ready(SkillId::SableRiggingRhythm, SkillType::SkillPassive) {
                 "Twin!".into()
             } else {
                 "Passive".into()
             }
         }
         HeroId::Ione => {
-            if game.0.ione_in_own_zone(hero.instance) {
+            if hero.is_in_own_zone(&game.0, SkillId::IoneStaticCharge) {
                 "1.35x".into()
             } else {
                 "Static".into()
             }
         }
         HeroId::Pip => {
-            if hero.priority_parcel_ready() {
+            if hero.skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive) {
                 "Ready!".into()
             } else {
                 "Parcel".into()
             }
         }
         HeroId::Kestral => {
-            if hero.ambush_lash_ready() {
+            if hero.skill_is_ready(SkillId::KestralAmbushLash, SkillType::SkillPassive) {
                 "Lash!".into()
             } else {
                 "Ambush".into()
@@ -1045,7 +1041,10 @@ mod tests {
             .expect("campaign bush");
         game.hero.position = bush.center.with_y(bush.center.y + 1.0);
         game.step_campaign([]);
-        assert!(game.hero.ambush_lash_ready());
+        assert!(
+            game.hero
+                .skill_is_ready(SkillId::KestralAmbushLash, SkillType::SkillPassive)
+        );
         let kestral_ready = build_entry(
             HeroId::Kestral,
             SkillSlotKind::Passive,

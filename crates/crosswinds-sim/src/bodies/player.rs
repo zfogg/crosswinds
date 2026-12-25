@@ -414,14 +414,102 @@ impl HeroDefinition {
 }
 
 impl HeroState {
-    pub fn priority_parcel_ready(&self) -> bool {
-        self.pip_streak()
-            .is_some_and(crate::delivery_streak::DeliveryStreak::ready)
+    /// Returns whether `skill` of arity `skill_type` is currently ready on this hero.
+    pub fn skill_is_ready(&self, skill: crate::SkillId, skill_type: crate::SkillType) -> bool {
+        if skill.skill_type() != skill_type || skill.hero() != self.definition.id {
+            return false;
+        }
+        match skill_type {
+            crate::SkillType::SkillPassive => match skill {
+                crate::SkillId::BrannDeadweightMomentum => {
+                    use crate::StackingPassive;
+                    self.brann_state()
+                        .is_some_and(|state| state.ballast.stacks() >= 3)
+                }
+                crate::SkillId::SableRiggingRhythm => self
+                    .sable_state()
+                    .is_some_and(|state| state.twin_shot_until > 0.0),
+                crate::SkillId::IoneStaticCharge => {
+                    use crate::StackingPassive;
+                    self.ione_state().is_some_and(|state| {
+                        state
+                            .charges
+                            .iter()
+                            .any(|(_, counter)| counter.stacks() >= 3)
+                    })
+                }
+                crate::SkillId::PipPriorityParcel => self
+                    .pip_streak()
+                    .is_some_and(crate::delivery_streak::DeliveryStreak::ready),
+                crate::SkillId::KestralAmbushLash => self
+                    .kestral_state()
+                    .is_some_and(|kestral| kestral.ambush_lash_ready),
+                _ => false,
+            },
+            crate::SkillType::SkillPrimary
+            | crate::SkillType::SkillSecondary
+            | crate::SkillType::SkillTertiary
+            | crate::SkillType::SkillUlt => {
+                if !self.is_alive() {
+                    return false;
+                }
+                let Some(slot) = skill_type.ability_slot_index() else {
+                    return false;
+                };
+                let Some(ability_id) = skill.ability() else {
+                    return false;
+                };
+                let Some(def) = self.definition.abilities.get(slot) else {
+                    return false;
+                };
+                let Some(state) = self.ability_states.get(slot) else {
+                    return false;
+                };
+                def.id == ability_id
+                    && state.rank > 0
+                    && state.cooldown <= 0.0
+                    && self.mana >= def.mana
+            }
+        }
     }
 
-    pub fn ambush_lash_ready(&self) -> bool {
-        self.kestral_state()
-            .is_some_and(|kestral| kestral.ambush_lash_ready)
+    /// Returns whether this hero is standing inside an active zone it deployed via `skill`.
+    pub fn is_in_own_zone(&self, game: &crate::MatchState, skill: crate::SkillId) -> bool {
+        if skill.hero() != self.definition.id {
+            return false;
+        }
+        let owner = self.instance;
+        match skill {
+            crate::SkillId::IoneGroundSlow => {
+                let bridge = game.shortcut_active();
+                game.zones().iter().any(|zone| {
+                    matches!(zone.owner, Combatant::Hero { id, .. } if id == owner)
+                        && zone.kind == crate::ZoneKind::GroundSlow
+                        && zone.remaining > 0.0
+                        && zone.reaches(game.terrain(), self.position - Vec3::Y, bridge)
+                })
+            }
+            crate::SkillId::IoneStormZone => {
+                let bridge = game.shortcut_active();
+                game.zones().iter().any(|zone| {
+                    matches!(zone.owner, Combatant::Hero { id, .. } if id == owner)
+                        && zone.kind == crate::ZoneKind::Storm
+                        && zone.remaining > 0.0
+                        && zone.reaches(game.terrain(), self.position - Vec3::Y, bridge)
+                })
+            }
+            crate::SkillId::IoneStaticCharge => {
+                self.is_in_own_zone(game, crate::SkillId::IoneGroundSlow)
+                    || self.is_in_own_zone(game, crate::SkillId::IoneStormZone)
+            }
+            crate::SkillId::PipGrandOpening => game.delivery_zones().iter().any(|zone| {
+                zone.owner == owner && zone.is_active() && zone.contains(self.position)
+            }),
+            crate::SkillId::KestralTempestMooring => game.tempest_moorings().iter().any(|zone| {
+                zone.owner == owner && zone.is_active() && zone.contains(self.position)
+            }),
+            _ => false,
+        }
     }
 
     pub(crate) fn pip_streak(&self) -> Option<&crate::delivery_streak::DeliveryStreak> {
