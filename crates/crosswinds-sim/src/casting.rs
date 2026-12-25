@@ -929,6 +929,20 @@ impl MatchState {
         }
     }
 
+    fn cancel_release(&mut self, id: HeroInstanceId, ability: AbilityId, invalid_placement: bool) {
+        if invalid_placement {
+            self.events.push(SimEvent::InvalidPlacement(ability));
+        }
+        self.events.push(SimEvent::AbilityCanceled(ability));
+        self.events.push(SimEvent::CastEnded {
+            caster: id,
+            ability,
+            released: false,
+        });
+    }
+
+    /// Two-phase ability release: validate and commit fallible placement/dash
+    /// effects before spending mana, starting cooldown, or emitting release events.
     fn release_cast(
         &mut self,
         id: HeroInstanceId,
@@ -936,65 +950,60 @@ impl MatchState {
         cast: QueuedCast,
     ) -> bool {
         let ability = action.id;
-        let deployed_grand_opening = match ability {
+        let (origin, facing, killer) = {
+            let hero = self.hero_instance(id).expect("active caster");
+            (hero.position, hero.facing, hero.combatant())
+        };
+        let direction = action.direction;
+        let planar = || direction.with_y(0.0).try_normalize().unwrap_or(facing);
+
+        // Phase 1: pre-commit checks and fallible world effects.
+        let ground_center = match ability {
             AbilityId::PipFoldaway => {
                 let Some(placement) = action.ground else {
-                    self.events.push(SimEvent::InvalidPlacement(ability));
-                    self.events.push(SimEvent::AbilityCanceled(ability));
-                    self.events.push(SimEvent::CastEnded {
-                        caster: id,
-                        ability,
-                        released: false,
-                    });
+                    self.cancel_release(id, ability, true);
                     return false;
                 };
                 if self.deploy_folding_screen(id, placement.center).is_none() {
-                    self.events.push(SimEvent::InvalidPlacement(ability));
-                    self.events.push(SimEvent::AbilityCanceled(ability));
-                    self.events.push(SimEvent::CastEnded {
-                        caster: id,
-                        ability,
-                        released: false,
-                    });
+                    self.cancel_release(id, ability, true);
                     return false;
                 }
-                false
+                Some(placement.center)
             }
             AbilityId::PipGrandOpening => {
                 let Some(placement) = action.ground else {
-                    self.events.push(SimEvent::InvalidPlacement(ability));
-                    self.events.push(SimEvent::AbilityCanceled(ability));
-                    self.events.push(SimEvent::CastEnded {
-                        caster: id,
-                        ability,
-                        released: false,
-                    });
+                    self.cancel_release(id, ability, true);
                     return false;
                 };
                 if !self.plant_delivery_zone(id, placement.center) {
-                    self.events.push(SimEvent::InvalidPlacement(ability));
-                    self.events.push(SimEvent::AbilityCanceled(ability));
-                    self.events.push(SimEvent::CastEnded {
-                        caster: id,
-                        ability,
-                        released: false,
-                    });
+                    self.cancel_release(id, ability, true);
                     return false;
                 }
-                true
+                Some(placement.center)
             }
-            _ => false,
+            AbilityId::PipExpressRoute => {
+                if !self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)) {
+                    self.cancel_release(id, ability, false);
+                    return false;
+                }
+                None
+            }
+            AbilityId::IoneArcingOrb | AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
+                let Some(placement) = action.ground else {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                };
+                Some(placement.center)
+            }
+            _ => None,
         };
+
+        // Phase 2: commit resource cost, cooldown, and release events.
         let hero = self.hero_instance_mut(id).expect("active caster");
         let mana = hero.definition.abilities[cast.index].mana;
         hero.mana -= mana;
         hero.ability_states[cast.index].cooldown = cast.rank.cooldown;
-        let origin = hero.position;
-        let facing = hero.facing;
-        let killer = hero.combatant();
         let power = cast.rank.power;
-        let direction = action.direction;
-        let planar = || direction.with_y(0.0).try_normalize().unwrap_or(facing);
         self.events.push(SimEvent::AbilityReleased(ability));
         self.events.push(SimEvent::AbilityCost {
             ability,
@@ -1009,10 +1018,6 @@ impl MatchState {
         match ability {
             AbilityId::PipFoldaway => {}
             AbilityId::PipExpressRoute => {
-                assert!(
-                    self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)),
-                    "dash was checked at release"
-                );
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::PipParcelPost => {
@@ -1026,11 +1031,9 @@ impl MatchState {
                 self.bolts.push(bolt);
             }
             AbilityId::PipGrandOpening => {
-                if deployed_grand_opening {
-                    let hero = self.hero_instance_mut(id).expect("active caster");
-                    if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
-                        hero.ability_states[index].cooldown = 0.0;
-                    }
+                let hero = self.hero_instance_mut(id).expect("active caster");
+                if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
+                    hero.ability_states[index].cooldown = 0.0;
                 }
             }
             AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
@@ -1123,7 +1126,7 @@ impl MatchState {
                 }
             }
             AbilityId::IoneArcingOrb => {
-                let center = action.ground.expect("the orb has a ground target").center;
+                let center = ground_center.expect("validated ground target");
                 let arc = OrbArc::new(origin, center);
                 let mut bolt =
                     Bolt::arcing_orb(self.hero_instance(id).expect("active caster"), arc, power);
@@ -1131,7 +1134,7 @@ impl MatchState {
                 self.bolts.push(bolt);
             }
             AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
-                let center = action.ground.expect("the zone has a ground target").center;
+                let center = ground_center.expect("validated ground target");
                 let kind = if ability == AbilityId::IoneStormZone {
                     ZoneKind::Storm
                 } else {
