@@ -103,7 +103,7 @@ fn make_app_with_console(script: Script, sources: super::batch::Sources, console
         .add_plugins((
             script,
             ActionRecording,
-            super::batch::LocalScriptPlugin(sources, false),
+            super::batch::LocalScriptPlugin(sources, false, crosswinds_sim::HeroId::Sable, false),
         ))
         .add_systems(OnEnter(Screen::Playing), shoulder::capture_cursor)
         .add_systems(

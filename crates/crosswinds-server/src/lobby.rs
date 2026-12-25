@@ -72,7 +72,8 @@ impl Lobby {
         for (index, seat) in self.roster.seats.iter_mut().enumerate() {
             if bots[index] {
                 seat.bot = true;
-                seat.hero = Some([HeroPick::Brann, HeroPick::Sable, HeroPick::Ione][index % 3]);
+                let roster = crosswinds_sim::HeroDefinition::roster();
+                seat.hero = Some(roster[index % roster.len()].id.into());
             }
         }
         self

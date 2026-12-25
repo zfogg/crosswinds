@@ -21,6 +21,11 @@ pub enum HeroId {
     Brann,
     Sable,
     Ione,
+    Pip,
+}
+
+impl HeroId {
+    pub const ALL: [Self; 4] = [Self::Brann, Self::Sable, Self::Ione, Self::Pip];
 }
 
 /// A hero's seat for the lifetime of a match, independent of its kit and team.
@@ -41,13 +46,21 @@ pub enum AbilityId {
     IoneGroundSlow,
     IoneShield,
     IoneStormZone,
+    PipFoldaway,
+    PipExpressRoute,
+    PipParcelPost,
+    PipGrandOpening,
 }
 
 impl AbilityId {
     pub fn uses_ground_target(self) -> bool {
         matches!(
             self,
-            Self::IoneArcingOrb | Self::IoneGroundSlow | Self::IoneStormZone
+            Self::IoneArcingOrb
+                | Self::IoneGroundSlow
+                | Self::IoneStormZone
+                | Self::PipFoldaway
+                | Self::PipGrandOpening
         )
     }
 }
@@ -55,7 +68,9 @@ impl AbilityId {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StatusEffect {
     Slowed { multiplier: f32, remaining: f32 },
+    Haste { multiplier: f32, remaining: f32 },
     Shield { amount: f32, remaining: f32 },
+    Revealed { to: Team, remaining: f32 },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -119,6 +134,7 @@ pub struct HeroState {
     pub xp: f32,
     pub skill_points: u32,
     pub attack_cooldown: f32,
+    pub attack_serial: u32,
     pub(crate) ability_states: Vec<AbilityState>,
     pub statuses: Vec<StatusEffect>,
     pub(crate) respawn_at: Option<f32>,
@@ -129,6 +145,12 @@ pub struct HeroState {
     pub(crate) replica_cast: Option<CastView>,
     pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
+    pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
+    pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
+    pub(crate) movement_intent: Vec3,
+    pub(crate) replica_express_dashing: bool,
+    /// Set only on a client replica when the server conceals this hero.
+    pub hidden_from_viewer: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +187,9 @@ pub trait Player: CombatBody + Friend {
     }
 
     fn is_slowed(&self) -> bool {
-        self.speed_multiplier() < 1.0
+        self.statuses().iter().any(|status| matches!(status,
+            StatusEffect::Slowed { multiplier, remaining } if *remaining > 0.0 && *multiplier < 1.0
+        ))
     }
 
     fn xp_goal(&self) -> f32 {
@@ -215,7 +239,8 @@ pub trait Player: CombatBody + Friend {
     }
 
     fn speed_multiplier(&self) -> f32 {
-        self.statuses()
+        let slow = self
+            .statuses()
             .iter()
             .filter_map(|status| match *status {
                 StatusEffect::Slowed {
@@ -224,7 +249,19 @@ pub trait Player: CombatBody + Friend {
                 } if remaining > 0.0 => Some(multiplier),
                 _ => None,
             })
-            .fold(1.0, f32::min)
+            .fold(1.0, f32::min);
+        let haste = self
+            .statuses()
+            .iter()
+            .filter_map(|status| match *status {
+                StatusEffect::Haste {
+                    multiplier,
+                    remaining,
+                } if remaining > 0.0 => Some(multiplier),
+                _ => None,
+            })
+            .fold(1.0, f32::max);
+        slow * haste
     }
 
     fn abilities(&self) -> Zip<slice::Iter<'_, AbilityDefinition>, slice::Iter<'_, AbilityState>> {
@@ -365,6 +402,10 @@ impl HeroDefinition {
 }
 
 impl HeroState {
+    pub fn priority_parcel_ready(&self) -> bool {
+        self.definition.id == HeroId::Pip && self.delivery_streak.ready()
+    }
+
     pub(crate) fn at_spawn(
         instance: HeroInstanceId,
         id: HeroId,
@@ -390,6 +431,7 @@ impl HeroState {
             xp: 0.0,
             skill_points: 0,
             attack_cooldown: 0.0,
+            attack_serial: 0,
             statuses: Vec::new(),
             respawn_at: None,
             aim_direction: map.spawn_heading(team),
@@ -399,6 +441,11 @@ impl HeroState {
             replica_cast: None,
             replica_attack_pose: None,
             cover_ride: None,
+            delivery_streak: Default::default(),
+            movable_pressure: None,
+            movement_intent: Vec3::ZERO,
+            replica_express_dashing: false,
+            hidden_from_viewer: false,
         }
     }
 }
@@ -449,6 +496,9 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
+        if previous > 0.0 && self.health <= 0.0 {
+            self.delivery_streak.reset();
+        }
         previous - self.health
     }
 }
@@ -537,7 +587,10 @@ impl HeroState {
             state.cooldown = (state.cooldown - dt).max(0.0);
         }
         self.statuses.retain_mut(|status| match status {
-            StatusEffect::Slowed { remaining, .. } | StatusEffect::Shield { remaining, .. } => {
+            StatusEffect::Slowed { remaining, .. }
+            | StatusEffect::Haste { remaining, .. }
+            | StatusEffect::Shield { remaining, .. }
+            | StatusEffect::Revealed { remaining, .. } => {
                 *remaining -= dt;
                 *remaining > 0.0
             }
@@ -607,5 +660,60 @@ mod tests {
         assert!(player.is_foe_of(Team::Gale));
         assert!(!player.is_foe_of(Team::Tide));
         assert!(!player.is_friend_of(Team::Gale));
+    }
+
+    #[test]
+    fn strongest_haste_and_slow_combine_and_expire_on_ticks() {
+        let mut hero = HeroState::at_spawn(
+            HeroInstanceId(0),
+            HeroId::Sable,
+            Team::Tide,
+            crate::test_arena(),
+        );
+        hero.statuses.extend([
+            StatusEffect::Haste {
+                multiplier: 1.2,
+                remaining: 2.0,
+            },
+            StatusEffect::Haste {
+                multiplier: 1.4,
+                remaining: 1.0,
+            },
+            StatusEffect::Slowed {
+                multiplier: 0.5,
+                remaining: 0.5,
+            },
+        ]);
+        assert!((hero.speed_multiplier() - 0.7).abs() < 0.0001);
+        assert!(hero.is_slowed());
+        hero.tick_vitals(0.5, Vec3::splat(999.0));
+        assert!((hero.speed_multiplier() - 1.4).abs() < 0.0001);
+        assert!(!hero.is_slowed());
+        hero.tick_vitals(0.5, Vec3::splat(999.0));
+        assert!((hero.speed_multiplier() - 1.2).abs() < 0.0001);
+        hero.tick_vitals(1.0, Vec3::splat(999.0));
+        assert_eq!(hero.speed_multiplier(), 1.0);
+    }
+
+    #[test]
+    fn haste_changes_authoritative_movement_without_changing_input() {
+        let mut game = crate::MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let start = Vec3::new(0.0, 1.0, 0.0);
+        game.hero.position = start;
+        let id = game.hero.instance;
+        let command = crate::MatchCommand::Move {
+            direction: [1.0, 0.0, 0.0],
+        };
+        assert!(game.apply_hero_command(id, command, 1.0, false));
+        let normal = game.hero.position.distance(start);
+        game.hero.position = start;
+        game.hero.statuses.push(StatusEffect::Haste {
+            multiplier: 1.4,
+            remaining: 1.0,
+        });
+        assert!(game.apply_hero_command(id, command, 1.0, false));
+        let boosted = game.hero.position.distance(start);
+        assert!((normal - 1.0).abs() < 0.001);
+        assert!((boosted - 1.4).abs() < 0.001);
     }
 }

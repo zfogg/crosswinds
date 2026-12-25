@@ -515,68 +515,72 @@ struct WaitState {
 
 impl Plugin for Script {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ScriptInput {
+        let mut input = ScriptInput {
             exit_on_failure: true,
             ..ScriptInput::with_commands(self.0.clone(), self.2.clone())
-        })
-        .init_resource::<ScriptSeats>()
-        .init_resource::<ScriptDevice>()
-        .add_systems(
-            First,
-            (
-                speed::configure
-                    .after(console::RouteInput)
-                    .before(bevy::time::TimeSystems),
-                flush_picking_input
-                    .after(console::RouteInput)
-                    .before(bevy::picking::PickingSystems::Input),
-            ),
-        )
-        .add_systems(
-            RunFixedMainLoop,
-            speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
-        )
-        .add_systems(
-            PreUpdate,
-            (
-                reset_device_mode,
-                flush_fixed_input,
-                play_script::<false>.run_if(frame_commands),
-                play_script::<true>.run_if(console::frame_commands),
+        };
+        if app.world().contains_resource::<DirectorMode>() && input.active {
+            input.waiting_for_screen = Some(Screen::Playing);
+        }
+        app.insert_resource(input)
+            .init_resource::<ScriptSeats>()
+            .init_resource::<ScriptDevice>()
+            .add_systems(
+                First,
+                (
+                    speed::configure
+                        .after(console::RouteInput)
+                        .before(bevy::time::TimeSystems),
+                    flush_picking_input
+                        .after(console::RouteInput)
+                        .before(bevy::picking::PickingSystems::Input),
+                ),
             )
-                .chain()
-                .in_set(console::FramePlayback)
-                .before(InputSystems),
-        )
-        .add_systems(
-            FixedPreUpdate,
-            (
-                begin_script_tick,
-                play_script::<false>.run_if(tick_commands),
-                play_script::<true>.run_if(console::tick_commands),
-                (crate::shoulder::update_look, crate::sample_input)
+            .add_systems(
+                RunFixedMainLoop,
+                speed::supply_batch.in_set(RunFixedMainLoopSystems::BeforeFixedMainLoop),
+            )
+            .add_systems(
+                PreUpdate,
+                (
+                    reset_device_mode,
+                    flush_fixed_input,
+                    play_script::<false>.run_if(frame_commands),
+                    play_script::<true>.run_if(console::frame_commands),
+                )
                     .chain()
-                    .run_if(device_on_tick)
-                    .run_if(can_tick)
-                    .run_if(crate::view_transition::accepts_input),
+                    .in_set(console::FramePlayback)
+                    .before(InputSystems),
             )
-                .chain()
-                .run_if(crate::loading::match_frame_ready),
-        )
-        .add_systems(
-            FixedUpdate,
-            scenario::drive_objective
-                .before(crate::tick)
-                .run_if(can_tick)
-                .run_if(in_state(Screen::Playing)),
-        )
-        .add_systems(FixedPostUpdate, speed::finish_batch_at_results)
-        .add_systems(
-            FixedUpdate,
-            (remember_checks::<false>, remember_checks::<true>)
-                .chain()
-                .after(crate::tick),
-        );
+            .add_systems(
+                FixedPreUpdate,
+                (
+                    begin_script_tick,
+                    play_script::<false>.run_if(tick_commands),
+                    play_script::<true>.run_if(console::tick_commands),
+                    (crate::shoulder::update_look, crate::sample_input)
+                        .chain()
+                        .run_if(device_on_tick)
+                        .run_if(can_tick)
+                        .run_if(crate::view_transition::accepts_input),
+                )
+                    .chain()
+                    .run_if(crate::loading::match_frame_ready),
+            )
+            .add_systems(
+                FixedUpdate,
+                scenario::drive_objective
+                    .before(crate::tick)
+                    .run_if(can_tick)
+                    .run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(FixedPostUpdate, speed::finish_batch_at_results)
+            .add_systems(
+                FixedUpdate,
+                (remember_checks::<false>, remember_checks::<true>)
+                    .chain()
+                    .after(crate::tick),
+            );
         if let Some(tape) = self.1.clone() {
             app.init_resource::<crate::action_recording::History>();
             app.world_mut()
@@ -1612,6 +1616,17 @@ mod tests {
         ] {
             assert!(Script::director(command).is_err(), "{command}");
         }
+    }
+
+    #[test]
+    fn director_waits_for_the_match_before_starting() {
+        let mut app = App::new();
+        app.insert_resource(DirectorMode);
+        app.add_plugins(Script::director("sleep: 1|screenshot").unwrap());
+        assert_eq!(
+            app.world().resource::<ScriptInput>().waiting_for_screen,
+            Some(Screen::Playing)
+        );
     }
 
     #[test]

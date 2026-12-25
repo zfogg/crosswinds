@@ -12,7 +12,7 @@ use bevy_math::Dir3;
 use glam::{Quat, Vec3};
 
 use crate::{
-    CollisionFootprint, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, MINION_RADIUS, Terrain,
+    CollisionFootprint, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, HeroId, MINION_RADIUS, Terrain,
 };
 
 const COVER: u32 = 1 << 0;
@@ -36,7 +36,7 @@ pub(crate) struct TerrainQueries {
     world: World,
     query: Mutex<SystemState<SpatialQuery<'static, 'static>>>,
     hero: Collider,
-    hero_lobes: [(f32, Collider); 3],
+    hero_lobes: [(f32, Collider); HeroId::ALL.len()],
     minion: Collider,
 }
 
@@ -134,7 +134,10 @@ impl TerrainQueries {
             world,
             query,
             hero: Collider::capsule(HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT),
-            hero_lobes: [0.23, 0.24, 0.31].map(|radius| (radius, Collider::capsule(radius, 1.50))),
+            hero_lobes: HeroId::ALL.map(|hero| {
+                let radius = CollisionFootprint::hero_lobe_radius(hero);
+                (radius, Collider::capsule(radius, 1.50))
+            }),
             minion: Collider::sphere(MINION_RADIUS),
         }
     }
@@ -166,6 +169,34 @@ impl TerrainQueries {
         }
         self.sweep(&sphere, start, step, mask)
             .map(|hit| hit.fraction)
+    }
+
+    /// Return the actual terrain contact for an effect that needs a surface.
+    pub fn sphere_surface(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        radius: f32,
+        include_shortcut: bool,
+    ) -> Option<(f32, Vec3, Vec3, u64)> {
+        let mask = COVER | DECK | if include_shortcut { SHORTCUT } else { 0 };
+        let (direction, distance) = Dir3::new_and_length(step).ok()?;
+        let hit = self.with_query(|query| {
+            query.cast_shape(
+                &Collider::sphere(radius),
+                start,
+                Quat::IDENTITY,
+                direction,
+                &ShapeCastConfig::from_max_distance(distance.next_up()),
+                &SpatialQueryFilter::from_mask(mask),
+            )
+        })?;
+        Some((
+            hit.distance / distance,
+            hit.point1,
+            hit.normal1,
+            hit.entity.to_bits(),
+        ))
     }
 
     pub fn sweep_motion(
@@ -202,10 +233,14 @@ impl TerrainQueries {
     }
 
     fn hero_lobe(&self, radius: f32) -> &Collider {
-        self.hero_lobes
-            .iter()
-            .find(|(known, _)| *known == radius)
-            .map_or(&self.hero, |(_, shape)| shape)
+        if let Some((_, shape)) = self.hero_lobes.iter().find(|(known, _)| *known == radius) {
+            return shape;
+        }
+        debug_assert!(
+            radius == HERO_CAPSULE_RADIUS,
+            "missing hero lobe collider for radius {radius}"
+        );
+        &self.hero
     }
 
     fn overlaps_cover(&self, shape: &Collider, position: Vec3) -> bool {

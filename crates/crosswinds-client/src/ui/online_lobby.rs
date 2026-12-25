@@ -153,10 +153,20 @@ pub(super) fn update(
     }
     let allow_input = !transition.blocks_input();
     let mut leave = allow_input && keys.just_pressed(KeyCode::Escape);
-    let hero_key = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
-        .into_iter()
-        .zip(HeroDefinition::roster())
-        .find_map(|(key, hero)| keys.just_pressed(key).then_some(HeroPick::from(hero.id)));
+    let hero_key = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .into_iter()
+    .zip(HeroDefinition::roster())
+    .find_map(|(key, hero)| keys.just_pressed(key).then_some(HeroPick::from(hero.id)));
     for (&control, pressed, mut motion, mut node, border) in &mut controls {
         let shown = match control {
             Control::Paste => can_join,
@@ -412,7 +422,11 @@ fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
                             }
                         });
                     panel.spawn(hero_picker::list()).with_children(|cards| {
-                        for (hero, key) in HeroDefinition::roster().iter().zip(["1", "2", "3"]) {
+                        for (index, hero) in HeroDefinition::roster().iter().enumerate() {
+                            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                                .get(index)
+                                .copied()
+                                .unwrap_or("");
                             hero_picker::card(
                                 cards,
                                 hero,

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 34;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Compatibility {
@@ -21,6 +21,7 @@ impl Compatibility {
             content_hash(&[
                 include_str!("../../../assets/maps/gale_reach.ron"),
                 include_str!("../../../assets/maps/the_bellring.ron"),
+                include_str!("../../../assets/maps/bellring_push_event.ron"),
                 include_str!("../../../assets/heroes/roster.ron"),
             ])
         });

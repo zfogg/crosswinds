@@ -101,6 +101,10 @@ impl Plugin for InterfaceStyle {
                     "heroes/ione-portrait.png",
                     include_bytes!("../../../../assets/heroes/ione-portrait.png").as_slice(),
                 ),
+                (
+                    "heroes/pip-portrait.png",
+                    include_bytes!("../../../../assets/heroes/pip-portrait.png").as_slice(),
+                ),
             ] {
                 registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
             }

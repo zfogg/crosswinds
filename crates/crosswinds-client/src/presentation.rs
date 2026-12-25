@@ -32,6 +32,7 @@ pub(crate) fn present_actors(
     look: Res<ShoulderLook>,
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
     online: Option<Res<net::Online>>,
+    director: Option<Res<script::DirectorMode>>,
     view: role_camera::CameraView,
     mut actors: Query<(
         &Actor,
@@ -80,6 +81,7 @@ pub(crate) fn present_actors(
             }
         };
         let hide_avatar = avatar.0 != state.definition.id
+            || game.0.hero_hidden_in_bush(game.0.hero.team, state)
             || (close_to_hero && viewed.instance_id() == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden
@@ -110,15 +112,29 @@ pub(crate) fn present_actors(
                     .as_ref()
                     .map(|seats| seats.look_for(&game.0, state, &look));
                 let look = local_look.as_ref().unwrap_or(&look);
+                let heading = if director.is_some() {
+                    Transform::IDENTITY
+                        .looking_to(Vec3::from_array(state.facing.to_array()), Vec3::Y)
+                        .rotation
+                } else {
+                    look.heading()
+                };
                 let windup = state.attack_pose(seconds_before_tick);
                 let (heading, lean) = game.0.cast_view(seconds_before_tick).map_or(
-                    (look.heading(), windup * 0.35),
+                    (
+                        heading,
+                        if state.definition.id == crosswinds_sim::HeroId::Pip {
+                            0.0
+                        } else {
+                            windup * 0.35
+                        },
+                    ),
                     |cast| {
                         let aim = Vec3::from_array(cast.direction.to_array()).with_y(0.0);
-                        let heading = aim.try_normalize().map_or(look.heading(), |aim| {
+                        let aim_heading = aim.try_normalize().map_or(heading, |aim| {
                             Transform::IDENTITY.looking_to(aim, Vec3::Y).rotation
                         });
-                        (look.heading().slerp(heading, cast.pose), 0.24 * cast.pose)
+                        (heading.slerp(aim_heading, cast.pose), 0.24 * cast.pose)
                     },
                 );
                 transform.rotation = heading * Quat::from_rotation_z(-lean);
@@ -133,7 +149,9 @@ pub(crate) fn present_actors(
                     let aim = Vec3::from_array(windup.direction.to_array()).with_y(0.0);
                     let heading = aim.try_normalize().unwrap_or(facing);
                     transform.look_to(heading, Vec3::Y);
-                    transform.rotate_local_z(-0.25 * windup.progress);
+                    if state.definition.id != crosswinds_sim::HeroId::Pip {
+                        transform.rotate_local_z(-0.25 * windup.progress);
+                    }
                 } else {
                     transform.look_to(facing, Vec3::Y);
                 }
@@ -147,17 +165,33 @@ pub(crate) fn present_actors(
                         .normalize_or(facing)
                 });
                 transform.look_to(direction, Vec3::Y);
-                transform.rotate_local_z(
-                    -0.25
-                        * cast.map_or_else(
-                            || state.attack_pose(seconds_before_tick),
-                            |cast| cast.pose,
-                        ),
-                );
+                if state.definition.id != crosswinds_sim::HeroId::Pip || cast.is_some() {
+                    transform.rotate_local_z(
+                        -0.25
+                            * cast.map_or_else(
+                                || state.attack_pose(seconds_before_tick),
+                                |cast| cast.pose,
+                            ),
+                    );
+                }
             }
         }
-        if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
+        if state.definition.id == crosswinds_sim::HeroId::Pip
+            && game.0.is_express_dashing(state.instance)
+        {
+            let movement =
+                Vec3::from_array((state.position - state.previous_position()).to_array())
+                    .with_y(0.0);
+            let facing = Vec3::from_array(state.facing.to_array());
+            transform.look_to(movement.try_normalize().unwrap_or(facing), Vec3::Y);
+            transform.rotation *= Quat::from_rotation_x(0.28);
+        } else if let Some(cast) = game.0.cast_view_for(state.instance, seconds_before_tick) {
             transform.rotation *= avatar::cast_body_pose(cast.ability, cast.pose, cast.windup);
+        } else if state.definition.id == crosswinds_sim::HeroId::Pip {
+            transform.rotation *= avatar::pip_basic_body_pose(
+                state.attack_pose(seconds_before_tick),
+                state.attack_serial,
+            );
         }
         standing_rotations.insert(actor, transform.rotation);
     }

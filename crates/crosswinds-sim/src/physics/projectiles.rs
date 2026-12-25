@@ -1,5 +1,6 @@
 use glam::Vec3;
 use parry3d::shape::Ball;
+use serde::{Deserialize, Serialize};
 
 use super::cast_fraction;
 
@@ -56,6 +57,14 @@ pub(crate) struct Bolt {
     pub damage: f32,
     pub ability: Option<AbilityId>,
     pub effect: BoltEffect,
+    pub delivery: Option<DeliveryShot>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DeliveryShot {
+    Basic,
+    Priority,
+    Ricochet,
 }
 
 #[derive(Default, Debug)]
@@ -67,6 +76,7 @@ pub(crate) enum BoltEffect {
         hit_minions: Vec<u32>,
     },
     Snare(f32),
+    Parcel(f32),
 }
 
 impl BoltEffect {
@@ -79,6 +89,14 @@ impl BoltEffect {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ProjectileKind {
+    Fireball,
+    Parcel,
+    PriorityParcel,
+    ParcelPost,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ProjectileFrame {
     pub id: u32,
@@ -86,6 +104,7 @@ pub struct ProjectileFrame {
     pub position: [f32; 3],
     pub direction: [f32; 3],
     pub team: Team,
+    pub kind: ProjectileKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,13 +117,37 @@ pub struct ProjectileImpact {
     pub tick_fraction: f32,
     pub stopped: bool,
     pub outcome: AttackOutcome,
+    pub kind: ProjectileKind,
+    pub target: Option<crate::ImpactMarkTarget>,
 }
 
 impl Bolt {
+    pub(crate) fn kind(&self) -> ProjectileKind {
+        if matches!(
+            self.delivery,
+            Some(DeliveryShot::Priority | DeliveryShot::Ricochet)
+        ) {
+            ProjectileKind::PriorityParcel
+        } else if matches!(self.effect, BoltEffect::Parcel(_)) {
+            ProjectileKind::ParcelPost
+        } else if self.delivery.is_some() {
+            ProjectileKind::Parcel
+        } else {
+            ProjectileKind::Fireball
+        }
+    }
     pub(crate) fn direction_to(origin: Vec3, point: Option<Vec3>, fallback: Vec3) -> Vec3 {
         point
             .and_then(|point| (point - origin).try_normalize())
             .unwrap_or(fallback)
+    }
+
+    pub(crate) fn radius(&self) -> f32 {
+        if matches!(self.effect, BoltEffect::Parcel(_)) {
+            0.18
+        } else {
+            BOLT_RADIUS
+        }
     }
 
     pub(crate) fn resolve(
@@ -116,6 +159,19 @@ impl Bolt {
         outcome: AttackOutcome,
         stopped: bool,
     ) {
+        self.resolve_target(events, end, contact, step_fraction, outcome, stopped, None);
+    }
+
+    pub(crate) fn resolve_target(
+        &self,
+        events: &mut Vec<SimEvent>,
+        end: Vec3,
+        contact: f32,
+        step_fraction: f32,
+        outcome: AttackOutcome,
+        stopped: bool,
+        target: Option<crate::ImpactMarkTarget>,
+    ) {
         let center = self.position.lerp(end, contact);
         events.push(SimEvent::ProjectileImpact(ProjectileImpact {
             source: self.source,
@@ -126,6 +182,8 @@ impl Bolt {
             tick_fraction: contact * step_fraction,
             stopped,
             outcome,
+            kind: self.kind(),
+            target,
         }));
         events.push(AttackResolution::event(self.source, outcome, center));
     }
@@ -145,6 +203,7 @@ impl Bolt {
             damage: hero.definition().attack_damage,
             ability: None,
             effect: BoltEffect::Stop,
+            delivery: None,
         }
     }
 
@@ -221,10 +280,21 @@ pub(crate) fn unit_hit_fraction(
     unit_to: Vec3,
     radius: f32,
 ) -> Option<f32> {
+    unit_hit_fraction_radius(from, to, unit_from, unit_to, radius, BOLT_RADIUS)
+}
+
+pub(crate) fn unit_hit_fraction_radius(
+    from: Vec3,
+    to: Vec3,
+    unit_from: Vec3,
+    unit_to: Vec3,
+    radius: f32,
+    projectile_radius: f32,
+) -> Option<f32> {
     cast_fraction(
         from - unit_from,
         (to - from) - (unit_to - unit_from),
-        &Ball::new(BOLT_RADIUS),
+        &Ball::new(projectile_radius),
         Vec3::ZERO,
         &Ball::new(radius),
     )
@@ -301,6 +371,77 @@ mod tests {
         assert!((0.5..1.0).contains(&hit.tick_fraction));
         assert_eq!(run(0.22, None).unwrap().outcome, AttackOutcome::Hit);
         assert!(run(0.22, movement(Vec3::Z)).is_none());
+    }
+
+    #[test]
+    fn hero_basic_projectile_emits_a_surface_mark_on_a_body() {
+        let mut game = MatchState::on_map(HeroId::Ione, test_arena());
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let mut bolt = Bolt::basic(&game.enemy, Vec3::X);
+        bolt.position = Vec3::new(-0.62, 1.2, 0.0);
+        game.bolts.push(bolt);
+        game.step([]);
+        let hit = game
+            .events
+            .iter()
+            .find_map(|event| match *event {
+                SimEvent::ImpactMark {
+                    target: crate::ImpactMarkTarget::Body(Combatant::Hero { id, .. }),
+                    point,
+                    normal,
+                    ..
+                } if id == game.hero.instance => Some((point, normal)),
+                _ => None,
+            })
+            .expect("a hero projectile hitting a body emits an attached mark");
+        assert!(hit.0.is_finite());
+        assert!(hit.1.dot(Vec3::NEG_X) > 0.7, "surface normal: {:?}", hit.1);
+    }
+
+    #[test]
+    fn hero_basic_projectiles_mark_ground_and_movable_cover() {
+        for hero in [HeroId::Sable, HeroId::Ione, HeroId::Pip] {
+            let mut ground = MatchState::on_map(hero, test_arena());
+            let mut bolt = Bolt::basic(&ground.hero, Vec3::NEG_Y);
+            bolt.position = Vec3::new(0.0, 1.0, 0.0);
+            ground.bolts.push(bolt);
+            ground.advance_bolts(0.15);
+            assert!(ground.events.iter().any(|event| matches!(event,
+                SimEvent::ImpactMark { target: crate::ImpactMarkTarget::Terrain(_), normal, .. } if normal.dot(Vec3::Y) > 0.9
+            )), "{hero:?} should mark the ground");
+
+            let mut cover = MatchState::on_map(hero, test_arena());
+            let wall = cover
+                .add_pushable_wall(
+                    crate::TerrainBox {
+                        center: [0.0, 1.0, 5.0],
+                        size: [2.0, 2.0, 0.5],
+                    },
+                    0.2,
+                )
+                .unwrap();
+            let wall_id = cover.pushable_walls()[wall].id();
+            let mut bolt = Bolt::basic(&cover.hero, Vec3::Z);
+            bolt.position = Vec3::new(0.0, 1.0, 3.0);
+            cover.bolts.push(bolt);
+            cover.advance_bolts(0.15);
+            assert!(cover.events.iter().any(|event| matches!(event,
+                SimEvent::ImpactMark { target: crate::ImpactMarkTarget::Movable(id), normal, .. } if *id == wall_id && normal.dot(Vec3::NEG_Z) > 0.9
+            )), "{hero:?} should mark movable cover");
+        }
+    }
+
+    #[test]
+    fn melee_basic_attack_marks_the_struck_body() {
+        let mut game = MatchState::on_map(HeroId::Brann, test_arena());
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(1.5, 1.0, 0.0);
+        let target = game.enemy.instance;
+        game.release_attack(game.hero.instance, Vec3::X);
+        assert!(game.events.iter().any(|event| matches!(event,
+            SimEvent::ImpactMark { target: crate::ImpactMarkTarget::Body(Combatant::Hero { id, .. }), normal, .. }
+                if *id == target && normal.dot(Vec3::NEG_X) > 0.7
+        )));
     }
 
     #[test]

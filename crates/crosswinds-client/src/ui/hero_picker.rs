@@ -103,6 +103,7 @@ pub(crate) fn card(
             style::PEACH,
             "Control • Protect",
         ),
+        HeroId::Pip => ("heroes/pip-portrait.png", style::MINT, "Support • Waymaker"),
     };
     let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
     row.spawn((
@@ -214,6 +215,10 @@ fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
         AbilityId::SableVolley => return format!("{} m fan", hero.attack_range),
         AbilityId::IoneArcingOrb => "16.5 m lob",
         AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
+        AbilityId::PipFoldaway => "12 m placement",
+        AbilityId::PipExpressRoute => "4.5 m dash",
+        AbilityId::PipParcelPost => return format!("{} m shot", hero.attack_range),
+        AbilityId::PipGrandOpening => "16.5 m placement",
     }
     .into()
 }

@@ -110,7 +110,11 @@ fn sync_shields(
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
-        if !in_match || hero.health <= 0.0 || hero.shield_amount() <= 0.0 {
+        if !in_match
+            || hero.health <= 0.0
+            || hero.shield_amount() <= 0.0
+            || game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+        {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
@@ -145,7 +149,10 @@ fn draw_slows(
     let blend = fixed.overstep_fraction();
     let phase = game.0.time * 1.8;
     for (index, hero) in game.0.heroes().enumerate() {
-        if hero.health > 0.0 && hero.is_slowed() {
+        if hero.health > 0.0
+            && hero.is_slowed()
+            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+        {
             let before = match index {
                 0 => previous.hero,
                 1 => previous.enemy,

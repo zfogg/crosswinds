@@ -75,6 +75,8 @@ impl Barge {
     }
 }
 
+impl crate::BodyUnpushable for Barge {}
+
 impl HorizontalCollider for Barge {
     fn collision_footprint(&self) -> Option<CollisionFootprint> {
         // The barge follows its tow route and only participates in hit queries.

@@ -2,8 +2,9 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use crosswinds_protocol::{
-    AbilitySlot, Action, Aim, GameplayEvent, HeroFrame, InputChannel, InputFrame, MatchEvent,
-    MatchId, NetEntityId, PlayerId, RoomPhase, Snapshot, Team,
+    AbilitySlot, Action, Aim, GameplayEvent, HeroFrame, ImpactFeedbackRecipient,
+    ImpactMarkRecipient, InputChannel, InputFrame, MatchEvent, MatchId, NetEntityId, PlayerId,
+    RoomPhase, Snapshot, Team,
 };
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
@@ -22,6 +23,77 @@ const DISPLAY_DELAY: f64 = 7.0;
 const INPUT_LEAD: u64 = 5;
 const INPUT_HISTORY: usize = 96;
 
+fn record_rejected_wall_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| meter.u64_counter("terrain.snapshot_rejections").build())
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "terrain.snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "terrain.snapshot_rejected", reason = "invalid_snapshot", "terrain.snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
+fn record_rejected_ribbon_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.wind_ribbon_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.wind_ribbon_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.wind_ribbon_snapshot_rejected", reason = "invalid_snapshot", "game.wind_ribbon_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
+fn record_rejected_delivery_zone_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.delivery_zone_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.delivery_zone_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.delivery_zone_snapshot_rejected", reason = "invalid_snapshot", "game.delivery_zone_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -35,6 +107,7 @@ pub(crate) struct Playback {
     last_event: Option<(u64, u16)>,
     predicted_cast: Option<(u32, AbilitySlot, u64)>,
     presented_tick: f64,
+    wall_snapshot_tick: Option<u64>,
 }
 
 impl Playback {
@@ -58,6 +131,7 @@ impl Playback {
             pending_events: VecDeque::new(),
             predicted_cast: None,
             presented_tick: 0.0,
+            wall_snapshot_tick: None,
         }
     }
 
@@ -248,6 +322,23 @@ impl Playback {
 
     pub(super) fn present(&mut self, game: &mut MatchState, now: f64) {
         let newest = self.snapshots.back().expect("baseline");
+        if self.wall_snapshot_tick != Some(newest.tick) {
+            self.wall_snapshot_tick = Some(newest.tick);
+            if !game.set_replica_pushable_snapshot(
+                &newest.dynamic_pushables,
+                &newest.pushable_walls,
+                &newest.pushable_latched,
+                &newest.pushable_cooldowns,
+            ) {
+                record_rejected_wall_snapshot();
+            }
+            if !game.set_replica_wind_ribbons(&newest.wind_ribbons) {
+                record_rejected_ribbon_snapshot();
+            }
+            if !game.set_replica_delivery_zones(&newest.delivery_zones) {
+                record_rejected_delivery_zone_snapshot();
+            }
+        }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
             game.set_replica_objectives(&newest.objectives);
         }
@@ -296,6 +387,11 @@ impl Playback {
             let spacing = (newest.tick - previous.tick) as f64;
             let ahead = (self.estimated_server_tick(now) - newest.tick as f64).clamp(0.0, 3.0);
             let fraction = (ahead / spacing) as f32;
+            if local.dashing && older.dashing {
+                hero.position += (Vec3::from_array(local.position)
+                    - Vec3::from_array(older.position))
+                    * fraction;
+            }
             hero.attack_pose = (local.attack_pose
                 + (local.attack_pose - older.attack_pose) * fraction)
                 .clamp(0.0, 1.0);
@@ -306,12 +402,12 @@ impl Playback {
                 cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
             }
         }
-        if hero.health > 0.0 {
+        if hero.health > 0.0 && !local.dashing {
             let map = game.terrain();
             let blockers = newest
                 .heroes
                 .iter()
-                .filter(|frame| frame.player != self.player && frame.alive)
+                .filter(|frame| frame.player != self.player && frame.alive && !frame.hidden_in_bush)
                 .map(|frame| {
                     CollisionFootprint::hero(
                         frame.pick.into(),
@@ -388,6 +484,8 @@ impl Playback {
                 if let Some(next) = after.heroes.iter().find(|hero| hero.player == frame.player)
                     && frame.alive
                     && next.alive
+                    && !frame.hidden_in_bush
+                    && !next.hidden_in_bush
                     && (Vec3::from_array(frame.position) - Vec3::from_array(next.position))
                         .length_squared()
                         < 9.0
@@ -479,6 +577,7 @@ impl Playback {
                         .lerp(Vec3::from_array(next.position), blend)
                         .to_array(),
                     direction: frame.direction,
+                    kind: frame.kind,
                 }
             }),
             before.zones.iter().filter_map(|zone| {
@@ -601,6 +700,11 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         respawn_seconds: frame.respawn_seconds,
         attack_cooldown: frame.attack_cooldown,
         attack_pose: frame.attack_pose,
+        attack_serial: frame.attack_serial,
+        priority_parcel_ready: frame.priority_parcel_ready,
+        revealed_to_viewer: frame.revealed_to_viewer,
+        hidden_in_bush: frame.hidden_in_bush,
+        dashing: frame.dashing,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -649,6 +753,58 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
         _ => None,
     };
     match *event {
+        GameplayEvent::ImpactMark {
+            source,
+            source_team,
+            target,
+            point,
+            normal,
+            tick_fraction,
+        } => Some(SimEvent::ImpactMark {
+            source: actor(source, source_team)?,
+            target: match target {
+                ImpactMarkRecipient::Body { id, team } => {
+                    crosswinds_sim::ImpactMarkTarget::Body(actor(id, team)?)
+                }
+                ImpactMarkRecipient::Movable(id) => crosswinds_sim::ImpactMarkTarget::Movable(id),
+                ImpactMarkRecipient::StaticTerrain(id) => {
+                    crosswinds_sim::ImpactMarkTarget::Terrain(
+                        crosswinds_sim::TerrainSurface::Static(id),
+                    )
+                }
+                ImpactMarkRecipient::ArenaCover(id) => crosswinds_sim::ImpactMarkTarget::Terrain(
+                    crosswinds_sim::TerrainSurface::ArenaCover(id),
+                ),
+                ImpactMarkRecipient::Core(team) => {
+                    crosswinds_sim::ImpactMarkTarget::Core(team.into())
+                }
+                ImpactMarkRecipient::Banner(id) => crosswinds_sim::ImpactMarkTarget::Banner(id),
+            },
+            point: point.into(),
+            normal: normal.into(),
+            tick_fraction,
+        }),
+        GameplayEvent::ImpactFeedback {
+            target,
+            friendly,
+            tick_fraction,
+        } => Some(SimEvent::ImpactFeedback {
+            target: match target {
+                ImpactFeedbackRecipient::Body { id, team } => {
+                    crosswinds_sim::ImpactFeedbackTarget::Body(actor(id, team)?)
+                }
+                ImpactFeedbackRecipient::Movable(id) => {
+                    crosswinds_sim::ImpactFeedbackTarget::Movable(id)
+                }
+            },
+            friendly,
+            tick_fraction,
+        }),
+        GameplayEvent::PriorityParcelReady { player, position } => Some(SimEvent::PriorityParcel {
+            owner: player.into(),
+            position: position.into(),
+            transition: crosswinds_sim::DeliveryTransition::Ready,
+        }),
         GameplayEvent::Attack {
             source,
             team,
@@ -688,6 +844,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             position,
             direction,
             team,
+            kind,
             hit,
             blocked,
             stopped,
@@ -709,6 +866,8 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 tick_fraction,
                 stopped,
                 outcome,
+                kind,
+                target: None,
             }))
         }
         GameplayEvent::AbilityStarted { player, slot }
@@ -806,6 +965,12 @@ pub(super) fn advance(
     {
         previous.hero = Vec3::from_array(game.0.hero.position.to_array());
     }
+    let enemy_pos = Vec3::from_array(game.0.enemy.position.to_array());
+    if crosswinds_sim::Player::previous_position(&game.0.enemy) == game.0.enemy.position
+        || previous.enemy.distance_squared(enemy_pos) > 9.0
+    {
+        previous.enemy = enemy_pos;
+    }
 }
 
 #[cfg(test)]
@@ -816,6 +981,215 @@ pub(in crate::net) mod tests {
     use crosswinds_sim::Terrain;
 
     use super::*;
+
+    #[test]
+    fn movable_cover_follows_the_latest_authoritative_snapshot() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let start = game.pushable_walls()[0].bounds().center;
+        let mut baseline = world(120);
+        baseline.pushable_walls = vec![start];
+        baseline.pushable_latched = vec![false];
+        baseline.pushable_cooldowns = vec![false];
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut update = world(121);
+        let mut moved = start;
+        moved[0] -= 1.0;
+        update.pushable_walls = vec![moved];
+        update.pushable_latched = vec![true];
+        update.pushable_cooldowns = vec![false];
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.pushable_walls()[0].bounds().center, moved);
+        assert!(game.pushable_walls()[0].is_latched());
+        let mut cooling = world(122);
+        cooling.pushable_walls = vec![start];
+        cooling.pushable_latched = vec![false];
+        cooling.pushable_cooldowns = vec![true];
+        assert!(playback.push(cooling, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert!(!game.pushable_walls()[0].is_latched());
+    }
+
+    #[test]
+    fn dynamic_cover_appears_and_disappears_from_authoritative_snapshots() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+            crate::logging::init();
+            telemetry
+        });
+        let mut authority = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut baseline = world(120);
+        baseline.pushable_walls = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        baseline.pushable_latched = vec![false; baseline.pushable_walls.len()];
+        baseline.pushable_cooldowns = vec![false; baseline.pushable_walls.len()];
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let index = authority
+            .add_pushable_wall(
+                crosswinds_sim::TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update.dynamic_pushables = authority.dynamic_pushables().collect();
+        update.pushable_walls = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        update.pushable_latched = vec![false; update.pushable_walls.len()];
+        update.pushable_cooldowns = vec![false; update.pushable_walls.len()];
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(
+            replica.pushable_walls()[index].id(),
+            authority.pushable_walls()[index].id()
+        );
+        update.tick = 122;
+        update.dynamic_pushables[0].bounds.size[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(
+            replica.pushable_walls()[index].id(),
+            authority.pushable_walls()[index].id()
+        );
+        playback.present(&mut replica, 0.1);
+        baseline.tick = 123;
+        assert!(playback.push(baseline, 0.0));
+        playback.present(&mut replica, 0.0);
+        assert_eq!(replica.pushable_walls().len(), index);
+    }
+
+    #[test]
+    fn attack_sequence_and_dash_state_follow_the_snapshot() {
+        let mut snapshot = world(120);
+        snapshot.heroes[0].attack_serial = 17;
+        snapshot.heroes[0].dashing = true;
+        let mut game = MatchState::new(HeroId::Sable);
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert_eq!(game.hero.attack_serial, 17);
+        assert!(game.is_express_dashing(game.hero.instance));
+        snapshot.heroes[0].dashing = false;
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(!game.is_express_dashing(game.hero.instance));
+    }
+
+    #[test]
+    fn concealed_replica_keeps_its_last_position_and_does_not_interpolate_on_reveal() {
+        use crosswinds_sim::Player;
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut snapshot = world(120);
+        let last_known = game.enemy.position;
+        snapshot.heroes[1].position = [0.0; 3];
+        snapshot.heroes[1].hidden_in_bush = true;
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(game.enemy.hidden_from_viewer);
+        assert_eq!(game.enemy.position, last_known);
+        snapshot.heroes[1].hidden_in_bush = false;
+        snapshot.heroes[1].position = [3.0, 1.0, 4.0];
+        game.replace_hero_views(
+            hero_view(&snapshot.heroes[0]),
+            [hero_view(&snapshot.heroes[1])],
+        );
+        assert!(!game.enemy.hidden_from_viewer);
+        assert_eq!(
+            game.enemy.position,
+            crosswinds_sim::presentation::Position::new(3.0, 1.0, 4.0)
+        );
+        assert_eq!(game.enemy.previous_position(), game.enemy.position);
+    }
+
+    #[test]
+    fn delivery_zones_follow_snapshots_and_reject_invalid_updates() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let baseline = world(120);
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update
+            .delivery_zones
+            .push(crosswinds_sim::DeliveryZoneFrame {
+                owner: 0,
+                team: crosswinds_sim::Team::Tide,
+                center: [0.0, 0.0, 5.0],
+                health: 100.0,
+                remaining: 5.0,
+                gust_available: true,
+                gust: None,
+            });
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.delivery_zones().len(), 1);
+        update.tick = 122;
+        update.delivery_zones[0].center[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.delivery_zones()[0].center.x, 0.0);
+        let mut clear = baseline;
+        clear.tick = 123;
+        assert!(playback.push(clear, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.delivery_zones().is_empty());
+    }
+
+    #[test]
+    fn wind_ribbons_follow_snapshots_and_reject_invalid_updates() {
+        let _telemetry = std::env::var_os("CROSSWINDS_TEST_TELEMETRY").map(|_| {
+            let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
+            crate::logging::init();
+            telemetry
+        });
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let mut baseline = world(120);
+        baseline.pushable_walls = game
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        baseline.pushable_latched = vec![false; baseline.pushable_walls.len()];
+        baseline.pushable_cooldowns = vec![false; baseline.pushable_walls.len()];
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut update = baseline.clone();
+        update.tick = 121;
+        update.wind_ribbons.push(crosswinds_sim::WindRibbonFrame {
+            id: 33,
+            owner: 0,
+            team: crosswinds_sim::Team::Tide,
+            start: [0.0, 1.0, 0.0],
+            end: [6.0, 1.0, 0.0],
+            remaining: 1.5,
+        });
+        assert!(playback.push(update.clone(), 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.wind_ribbons().len(), 1);
+        update.tick = 122;
+        update.wind_ribbons[0].end[0] = f32::NAN;
+        assert!(playback.push(update, 0.0));
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.wind_ribbons()[0].end.x, 6.0);
+        baseline.tick = 123;
+        assert!(playback.push(baseline, 0.0));
+        playback.present(&mut game, 0.0);
+        assert!(game.wind_ribbons().is_empty());
+    }
 
     #[test]
     fn replicated_release_uses_the_casters_ability_slot() {
@@ -840,6 +1214,73 @@ pub(in crate::net) mod tests {
         };
         assert!(matches!(convert_event(&start, &snapshot),
             Some(SimEvent::CastStarted { caster, ability: actual }) if actual == expected && caster == hero.player.into()));
+    }
+
+    #[test]
+    fn parcel_kind_survives_snapshot_and_impact_playback() {
+        let mut baseline = world(120);
+        baseline
+            .projectiles
+            .push(crosswinds_protocol::ProjectileFrame {
+                id: 42,
+                team: Team::Tide,
+                position: [0.0, 1.0, 1.0],
+                direction: [0.0, 0.0, 1.0],
+                kind: crosswinds_sim::ProjectileKind::Parcel,
+            });
+        let impact = GameplayEvent::Impact {
+            source: NetEntityId::Hero(PlayerId(0)),
+            from: [0.0, 1.0, 1.0],
+            position: [0.0, 1.0, 2.0],
+            direction: [0.0, 0.0, 1.0],
+            team: Team::Tide,
+            kind: crosswinds_sim::ProjectileKind::Parcel,
+            hit: true,
+            blocked: false,
+            stopped: true,
+            tick_fraction: 0.5,
+        };
+        assert!(
+            matches!(convert_event(&impact, &baseline), Some(SimEvent::ProjectileImpact(hit)) if hit.kind == crosswinds_sim::ProjectileKind::Parcel)
+        );
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.0);
+        assert_eq!(
+            game.projectile_frames().next().unwrap().kind,
+            crosswinds_sim::ProjectileKind::Parcel
+        );
+    }
+
+    #[test]
+    fn projectile_mark_and_flash_decode_with_their_target_and_timing() {
+        let snapshot = world(120);
+        let mark = GameplayEvent::ImpactMark {
+            source: NetEntityId::Hero(snapshot.heroes[0].player),
+            source_team: snapshot.heroes[0].team,
+            target: ImpactMarkRecipient::Body {
+                id: NetEntityId::Minion(7),
+                team: Team::Gale,
+            },
+            point: [1.0, 2.0, 3.0],
+            normal: [0.0, 1.0, 0.0],
+            tick_fraction: 0.25,
+        };
+        assert!(matches!(convert_event(&mark, &snapshot),
+            Some(SimEvent::ImpactMark { target: crosswinds_sim::ImpactMarkTarget::Body(Combatant::Minion { id: 7, .. }), point, tick_fraction: 0.25, .. }) if point == crosswinds_sim::presentation::Position::from([1.0, 2.0, 3.0])));
+        let flash = GameplayEvent::ImpactFeedback {
+            target: ImpactFeedbackRecipient::Movable(9),
+            friendly: false,
+            tick_fraction: 0.5,
+        };
+        assert!(matches!(
+            convert_event(&flash, &snapshot),
+            Some(SimEvent::ImpactFeedback {
+                target: crosswinds_sim::ImpactFeedbackTarget::Movable(9),
+                friendly: false,
+                tick_fraction: 0.5
+            })
+        ));
     }
 
     #[test]
@@ -964,6 +1405,7 @@ pub(in crate::net) mod tests {
         };
         baseline.arena = Some(ArenaFrame {
             cover_seed: 17,
+            push_event: false,
             tickets,
             barge: Some(barge),
             winner: None,
@@ -979,6 +1421,7 @@ pub(in crate::net) mod tests {
         baseline.tick += 3;
         baseline.arena = Some(ArenaFrame {
             cover_seed: 17,
+            push_event: false,
             tickets: ArenaTickets { gale: 0, ..tickets },
             barge: Some(BargeStatus::Waiting { remaining: 35.0 }),
             winner: Some(Team::Tide),
@@ -1027,6 +1470,9 @@ pub(in crate::net) mod tests {
             position: map.hero_spawn(team).to_array(),
             facing: [1.0, 0.0, 0.0],
             alive: true,
+            priority_parcel_ready: false,
+            revealed_to_viewer: false,
+            hidden_in_bush: false,
             vitals: Some(HeroVitals {
                 health: 480.0,
                 mana: 340.0,
@@ -1038,9 +1484,11 @@ pub(in crate::net) mod tests {
             skill_points: 0,
             attack_cooldown: 0.0,
             attack_pose: 0.0,
+            attack_serial: 0,
             respawn_seconds: 0.0,
             slowed: false,
             speed_multiplier: 1.0,
+            dashing: false,
             abilities: [AbilityFrame {
                 rank: 1,
                 cooldown: 0.0,
@@ -1062,6 +1510,12 @@ pub(in crate::net) mod tests {
             ],
             minions: Vec::new(),
             towers: Vec::new(),
+            pushable_walls: Vec::new(),
+            dynamic_pushables: Vec::new(),
+            wind_ribbons: Vec::new(),
+            delivery_zones: Vec::new(),
+            pushable_latched: Vec::new(),
+            pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
                 team,
                 health: crosswinds_sim::CORE_MAX_HEALTH,
@@ -1149,6 +1603,25 @@ pub(in crate::net) mod tests {
             map.predict_hero_movement(authority, movement, MATCH_TICK_SECONDS, 1.0, false)
         );
         assert_eq!(playback.submitted.len(), 1);
+    }
+
+    #[test]
+    fn authoritative_dash_does_not_replay_regular_movement_prediction() {
+        let mut baseline = world(100);
+        baseline.heroes[0].dashing = true;
+        let authority = Vec3::from_array(baseline.heroes[0].position);
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            ..default()
+        };
+        playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.hero.position, authority);
     }
 
     #[test]

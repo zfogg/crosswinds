@@ -6,10 +6,11 @@ pub(crate) mod decks;
 pub(crate) mod hit_geometry;
 pub(crate) mod horizontal_boundary;
 pub(crate) mod locomotion;
+mod movable;
 pub(crate) mod projectiles;
 
 pub use combat_body::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Damageable, Death, Hurtbox,
 };
 pub use decks::Deck;
 pub use hit_geometry::{
@@ -17,9 +18,17 @@ pub use hit_geometry::{
 };
 pub use horizontal_boundary::{HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine};
 pub use locomotion::{
-    BodyPushable, BodyUnpushable, CollisionFootprint, HorizontalCollider, PushableWall,
+    BodyPushable, BodyUnpushable, CollisionFootprint, DynamicPushableFrame, HorizontalCollider,
+    PushableWall,
 };
-pub use projectiles::{BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact};
+pub use movable::{
+    ConstrainedMove, FreeHorizontal, MotionConstraint, MotionRule, Movable, MovableContact,
+    MovableContext, MovableInteraction, MovablePressure, MovableResponse, OneWayRail, PhysicalBody,
+    PhysicalShape, contested_push_ratio,
+};
+pub use projectiles::{
+    BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,
+};
 
 use glam::Vec3;
 use parry3d::{

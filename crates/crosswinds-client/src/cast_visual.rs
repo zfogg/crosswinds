@@ -111,6 +111,10 @@ pub(crate) fn present_ultimate_lights(
             *visibility = Visibility::Hidden;
             continue;
         };
+        if game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let Some(cast) = game
             .0
             .cast_view_for(hero.instance, before_tick)
@@ -161,6 +165,10 @@ pub(crate) fn present_glows(
             *visibility = Visibility::Hidden;
             continue;
         };
+        if game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let Some(cast) = game
             .0
             .cast_view_for(hero.instance, before_tick)
@@ -177,6 +185,7 @@ pub(crate) fn present_glows(
             HeroId::Brann => 0,
             HeroId::Sable => 1,
             HeroId::Ione => 2,
+            HeroId::Pip => 1,
         };
         if material.0 != materials.0[tint] {
             material.0 = materials.0[tint].clone();
@@ -481,7 +490,9 @@ pub(crate) fn present(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    if let Some(windup) = game.basic_windup(game.enemy.team, before_tick) {
+    if !game.hero_hidden_in_bush(game.hero.team, &game.enemy)
+        && let Some(windup) = game.basic_windup(game.enemy.team, before_tick)
+    {
         let origin = previous.enemy.lerp(
             Vec3::from_array(game.enemy.position.to_array()),
             fixed.overstep_fraction(),
@@ -500,7 +511,7 @@ pub(crate) fn present(
         render_hero_position(hero, alpha)
     };
     for other in game
-        .heroes()
+        .visible_heroes(hero.team)
         .filter(|other| other.instance != hero.instance)
     {
         if let Some(cast) = game
@@ -696,6 +707,7 @@ fn draw_charge(
         HeroId::Brann => [1.0, 0.62, 0.30],
         HeroId::Sable => [0.58, 1.0, 0.67],
         HeroId::Ione => [0.77, 0.55, 1.0],
+        HeroId::Pip => [0.35, 1.0, 0.78],
     };
     let color = Color::srgba(red, green, blue, 0.42 + 0.58 * cast.pose);
     let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);

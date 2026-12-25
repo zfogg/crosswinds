@@ -20,6 +20,7 @@ pub struct Shockwave {
     hit_heroes: Vec<HeroInstanceId>,
     hit_minions: Vec<u32>,
     hit_barge: Option<u32>,
+    hit_banners: Vec<HeroInstanceId>,
 }
 
 impl Shockwave {
@@ -34,6 +35,7 @@ impl Shockwave {
             hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
             hit_barge: None,
+            hit_banners: Vec::new(),
         }
     }
 
@@ -51,6 +53,7 @@ impl Shockwave {
         towers: &[Tower],
         walls: &[crate::PushableWall],
         barge: Option<&mut Barge>,
+        banners: &mut Vec<crate::DeliveryZone>,
         events: &mut Vec<SimEvent>,
     ) {
         let previous = self.radius;
@@ -148,6 +151,31 @@ impl Shockwave {
                 ));
             }
         }
+        banners.retain_mut(|banner| {
+            let position = banner.banner_center();
+            if !self.hit_banners.contains(&banner.owner)
+                && can_reach(Hurtbox {
+                    position,
+                    radius: crate::DELIVERY_BANNER_RADIUS,
+                    team: banner.team,
+                })
+                && banner.damage(self.caster.team(), 90.0 * self.power)
+            {
+                self.hit_banners.push(banner.owner);
+                events.push(AttackResolution::event(
+                    self.caster,
+                    AttackOutcome::Hit,
+                    position,
+                ));
+                if banner.health <= 0.0 {
+                    events.push(SimEvent::DeliveryZone(
+                        crate::DeliveryZoneTransition::Destroyed,
+                    ));
+                    return false;
+                }
+            }
+            true
+        });
         if let Some(body) = barge
             && body.is_alive()
             && self.hit_barge != Some(body.id)
@@ -226,6 +254,7 @@ mod tests {
             &[],
             &[],
             None,
+            &mut Vec::new(),
             &mut game.events,
         );
         let mut minions = game

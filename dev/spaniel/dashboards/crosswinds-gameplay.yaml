@@ -140,3 +140,260 @@ panels:
       w: 6
       h: 1
     position: 3
+  - title: Movable terrain pushes
+    display_type: table
+    query: |
+      SELECT service_name, json_extract_string(attributes, '$."terrain.kind"') AS kind,
+             count(*) AS pushes
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.terrain_push'
+      GROUP BY 1, 2
+      ORDER BY pushes DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 3
+      w: 6
+      h: 1
+    position: 4
+  - title: Terrain slide presentation
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."terrain.surface"') AS surface,
+             json_extract_string(attributes, '$."terrain.kind"') AS kind,
+             json_extract_string(attributes, '$."outcome"') AS outcome,
+             count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.slide_presentation'
+      GROUP BY 1, 2, 3
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 3
+      w: 6
+      h: 1
+    position: 5
+  - title: Gate latch changes
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.gate_latch'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 4
+      w: 6
+      h: 1
+    position: 6
+  - title: Gate cooldown changes
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.gate_cooldown'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 4
+      w: 6
+      h: 1
+    position: 7
+  - title: Dynamic cover changes
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'terrain.dynamic_cover'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 6
+      h: 1
+    position: 8
+  - title: Rejected terrain and ribbon snapshots
+    display_type: table
+    query: |
+      SELECT name, json_extract_string(attributes, '$."reason"') AS reason, count(*) AS rejections
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name IN ('terrain.snapshot_rejected', 'game.wind_ribbon_snapshot_rejected', 'game.delivery_zone_snapshot_rejected')
+      GROUP BY 1, 2
+      ORDER BY rejections DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 5
+      w: 6
+      h: 1
+    position: 9
+  - title: Folding screen transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.folding_screen'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 6
+      w: 6
+      h: 1
+    position: 10
+  - title: Wind ribbon transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.wind_ribbon'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 6
+      w: 6
+      h: 1
+    position: 11
+  - title: Express dash transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.express_dash'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 7
+      w: 6
+      h: 1
+    position: 12
+  - title: Terrain impulse transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."source"') AS source, json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.terrain_impulse'
+      GROUP BY 1, 2
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 7
+      w: 6
+      h: 1
+    position: 13
+  - title: Delivery zone and visual transitions
+    display_type: table
+    query: |
+      SELECT name, json_extract_string(attributes, '$."state"') AS state,
+        json_extract_string(attributes, '$."relation"') AS relation, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name IN ('game.delivery_zone', 'game.delivery_zone_visual')
+      GROUP BY 1, 2, 3
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 8
+      w: 6
+      h: 1
+    position: 14
+  - title: Minion movable mode changes
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.minion_movable_mode'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 8
+      w: 6
+      h: 1
+    position: 15
+  - title: Priority parcel transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.priority_parcel'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 9
+      w: 6
+      h: 1
+    position: 16
+  - title: Bush visibility transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.bush_visibility'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 9
+      w: 6
+      h: 1
+    position: 17
+  - title: Contested push transitions
+    display_type: table
+    query: |
+      SELECT json_extract_string(attributes, '$."state"') AS state, count(*) AS transitions
+      FROM telemetry_spans
+      WHERE session_id = $session_id AND name = 'game.contested_push'
+      GROUP BY 1
+      ORDER BY transitions DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 10
+      w: 6
+      h: 1
+    position: 18
+  - title: Projectile mark and impact feedback
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes, service_name
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND name IN ('game.impact_marks', 'game.impact_feedback')
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT service_name, name,
+             coalesce(json_extract_string(attributes, '$."target.kind"'),
+                      json_extract_string(attributes, '$.relation')) AS category,
+             sum(value) AS events
+      FROM points
+      GROUP BY 1, 2, 3
+      ORDER BY service_name, name, category
+    settings: {}
+    layout:
+      x: 7
+      y: 10
+      w: 6
+      h: 1
+    position: 19

@@ -53,23 +53,27 @@ fn seat(side: &str, name: &str) -> Result<i8, &'static str> {
     Ok(side * role.number() as i8)
 }
 
-pub(crate) fn validate_local(sources: &Sources, arena: bool) -> Result<(), clap::Error> {
-    let game = local_game(arena);
+pub(crate) fn validate_local(
+    sources: &Sources,
+    arena: bool,
+    hero: HeroId,
+) -> Result<(), clap::Error> {
+    let game = local_game(arena, hero);
     ScriptBatch::compile(&game, game.hero.instance, sources, [1280, 720], false)
         .map(|_| ())
         .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))
 }
 
-fn local_game(arena: bool) -> MatchState {
+fn local_game(arena: bool, hero: HeroId) -> MatchState {
     if arena {
         // Scripted batches need the same cover layout on every replay.
-        MatchState::arena_practice_with_seed(HeroId::Sable, 0)
+        MatchState::arena_practice_with_seed(hero, 0)
     } else {
-        MatchState::squad_practice(HeroId::Sable)
+        MatchState::squad_practice(hero)
     }
 }
 
-pub(crate) struct LocalScriptPlugin(pub Sources, pub bool);
+pub(crate) struct LocalScriptPlugin(pub Sources, pub bool, pub HeroId, pub bool);
 
 impl Plugin for LocalScriptPlugin {
     fn build(&self, app: &mut App) {
@@ -84,6 +88,8 @@ impl Plugin for LocalScriptPlugin {
             failure: None,
             suspended_bots: Vec::new(),
             arena: self.1,
+            hero: self.2,
+            director: self.3,
         })
         .add_systems(OnEnter(Screen::Title), start);
     }
@@ -98,6 +104,8 @@ pub(crate) struct LocalScripts {
     pub failure: Option<String>,
     suspended_bots: Vec<HeroInstanceId>,
     arena: bool,
+    hero: HeroId,
+    director: bool,
 }
 
 fn start(
@@ -122,7 +130,7 @@ fn start(
         "client_batch",
         &gotel::opentelemetry::Context::current(),
     );
-    let new_game = local_game(scripts.arena);
+    let new_game = local_game(scripts.arena, scripts.hero);
     let viewport = crate::net::script_viewport(window.single().ok());
     match ScriptBatch::compile(&new_game, new_game.hero.instance, &sources, viewport, false) {
         Ok(batch) => {
@@ -190,7 +198,9 @@ impl LocalScripts {
         let primary = game.hero.instance;
         let controlled = !batch.paused() && batch.controls(primary);
         let mut step = batch.step(game);
-        if let (Some(look), Some((view, zoom))) = (look, batch.view_for(primary)) {
+        if !self.director
+            && let (Some(look), Some((view, zoom))) = (look, batch.view_for(primary))
+        {
             look.set_script_view(view, zoom);
         }
         if let Some(speed) = step.speed {
@@ -288,9 +298,19 @@ mod tests {
         if !cfg!(debug_assertions) {
             return;
         }
+        let defaults = screenshots::cli()
+            .try_get_matches_from(["crosswinds"])
+            .unwrap();
+        assert!(!defaults.contains_id("batch-hero"));
         let matches = screenshots::cli()
             .try_get_matches_from([
                 "crosswinds",
+                "--batch-hero",
+                "pip",
+                "--script",
+                "sleep: 1",
+                "--director-script",
+                "sleep: 1|screenshot",
                 "--script-for-player",
                 "friend",
                 "mid",
@@ -303,13 +323,33 @@ mod tests {
             .unwrap();
         let parsed = sources(&matches).unwrap();
         assert_eq!(
+            crate::script::primary_source(&matches).unwrap().as_deref(),
+            Some("sleep: 1")
+        );
+        assert!(
+            crate::script::Script::director(matches.get_one::<String>("director-script").unwrap())
+                .is_ok()
+        );
+        assert_eq!(
+            matches.get_one::<String>("batch-hero").map(String::as_str),
+            Some("pip")
+        );
+        assert_eq!(
             parsed.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
             [3, -5]
         );
-        assert!(validate_local(&parsed, false).is_ok());
-        assert!(validate_local(&parsed, true).is_ok());
+        assert!(validate_local(&parsed, false, HeroId::Pip).is_ok());
+        assert!(validate_local(&parsed, true, HeroId::Pip).is_ok());
+        assert_eq!(
+            local_game(false, HeroId::Pip).hero.definition.id,
+            HeroId::Pip
+        );
+        assert_eq!(
+            local_game(true, HeroId::Pip).hero.definition.id,
+            HeroId::Pip
+        );
         assert!(
-            validate_local(&vec![(1, "sleep: 1".into())], false)
+            validate_local(&vec![(1, "sleep: 1".into())], false, HeroId::Pip)
                 .unwrap_err()
                 .to_string()
                 .contains("--script")
@@ -317,9 +357,42 @@ mod tests {
     }
 
     #[test]
+    fn director_keeps_its_orbit_while_the_primary_player_is_scripted() {
+        let mut game = local_game(true, HeroId::Pip);
+        let sources = vec![(0, "sleep: 1".to_owned()), (3, "sleep: 1".to_owned())];
+        let batch =
+            ScriptBatch::compile(&game, game.hero.instance, &sources, [960, 600], false).unwrap();
+        let mut scripts = LocalScripts {
+            pending: None,
+            batch: Some(batch),
+            run: None,
+            speed: Speed::default(),
+            failure: None,
+            suspended_bots: Vec::new(),
+            arena: true,
+            hero: HeroId::Pip,
+            director: true,
+        };
+        let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
+        look.set_test_orbit(true);
+        let mut input = PlayerInput::default();
+        scripts.step(&mut game, &mut input, true, Some(&mut look), None, None);
+        assert!(
+            look.orbiting(),
+            "the player's script must not reset the director camera"
+        );
+        scripts.director = false;
+        scripts.step(&mut game, &mut input, true, Some(&mut look), None, None);
+        assert!(
+            !look.orbiting(),
+            "without a director, the player script owns its view"
+        );
+    }
+
+    #[test]
     fn arena_batch_can_rank_and_cast_a_teammate_ultimate() {
         use crosswinds_sim::{AbilityId, MatchCommand, SimEvent, Team};
-        let mut game = local_game(true);
+        let mut game = local_game(true, HeroId::Sable);
         assert_eq!(game.arena_cover_seed(), Some(0));
         let actor = TeamRole::Support.hero(Team::Tide);
         assert_eq!(

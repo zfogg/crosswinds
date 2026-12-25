@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use crosswinds_sim::{Player, Team, Terrain};
+use crosswinds_sim::{CORE_GROVE, HEADLAND_GROVES, Player, Team, Terrain};
 use gotel::{
     opentelemetry::{Context, trace::SpanKind},
     process::Span,
@@ -19,63 +19,6 @@ use gotel::{
 
 use crate::{Game, art_textures::build_mips, menu::Screen, scenery::MapLayer};
 
-// Offsets from Tide's core. Gale's headland faces the opposite direction.
-const CORE_GROVE: [(f32, f32, f32, bool); 8] = [
-    (-16.5, -7.4, 1.08, true),
-    (-10.5, 13.8, 0.94, true),
-    (9.6, 17.2, 1.02, true),
-    (7.2, -15.6, 0.86, true),
-    (-10.7, -4.1, 1.10, false),
-    (-4.8, 8.5, 0.93, false),
-    (10.1, 12.1, 1.16, false),
-    (13.1, -8.1, 1.00, false),
-];
-const HEADLAND_GROVES: [(f32, f32, f32, bool); 40] = [
-    // Outer shore and the clear ground behind the core.
-    (-30.0, -19.0, 1.19, true),
-    (-28.0, -11.0, 1.04, false),
-    (-30.0, -2.0, 0.96, true),
-    (-23.0, 5.0, 0.82, false),
-    (-31.0, 12.0, 1.10, false),
-    (-26.0, 20.0, 1.17, true),
-    (-31.0, 31.0, 0.97, true),
-    (-25.0, 37.0, 1.14, false),
-    (-19.0, 26.0, 0.97, false),
-    (-16.0, 42.0, 1.09, true),
-    // High Road verge, from the basalt outcrops to the ramp.
-    (-9.0, -36.0, 1.16, true),
-    (-7.0, -26.0, 0.92, false),
-    (1.0, -42.0, 1.14, false),
-    (5.0, -34.0, 1.24, true),
-    (10.0, -38.0, 0.96, false),
-    (14.0, -28.0, 0.92, true),
-    (18.0, -44.0, 1.08, true),
-    (24.0, -37.0, 1.12, false),
-    (30.0, -40.0, 1.18, true),
-    (40.0, -44.0, 0.84, false),
-    // Between the High Road and Stormway approaches.
-    (17.0, -22.0, 0.94, false),
-    (24.0, -13.0, 1.13, true),
-    (23.0, -3.0, 0.89, false),
-    (31.0, -17.0, 1.18, false),
-    (36.0, -11.0, 1.24, true),
-    (42.0, -19.0, 0.97, true),
-    (41.0, -5.0, 1.02, false),
-    (34.0, 3.0, 1.15, true),
-    (42.0, 7.0, 0.84, false),
-    (42.0, 15.0, 1.09, false),
-    // Low Docks side of the headland, ending at the shoreline and lane split.
-    (-9.0, 22.0, 1.12, false),
-    (-6.0, 31.0, 1.13, true),
-    (-5.0, 42.0, 1.02, false),
-    (3.0, 36.0, 1.23, true),
-    (6.0, 27.0, 1.16, false),
-    (12.0, 42.0, 0.96, true),
-    (17.0, 32.0, 1.18, true),
-    (22.0, 39.0, 0.91, false),
-    (30.0, 25.0, 0.92, true),
-    (39.0, 34.0, 1.08, true),
-];
 const WIND_DIRECTION: Vec2 = Vec2::new(0.8, 0.6);
 const PREPARE: &str = "foliage.prepare";
 
@@ -238,7 +181,7 @@ pub(crate) fn animate(
     let live = screen.get().match_is_live();
     let heroes = game
         .0
-        .heroes()
+        .visible_heroes(game.0.hero.team)
         .filter(|hero| hero.health > 0.0)
         .map(|hero| {
             (

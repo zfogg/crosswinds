@@ -323,6 +323,12 @@ fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 
         IoneArcingOrb => "Lob a damaging orb at a ground target.",
         IoneGroundSlow => "Place a zone that slows enemies on the ground.",
         IoneStormZone => "Place a damaging storm at a ground target.",
+        PipFoldaway => "Unfold a movable screen; aim at it and cast again to recall it.",
+        PipExpressRoute => {
+            "Dash through your screen or shove scenery, leaving a route for an ally."
+        }
+        PipParcelPost => "Throw a parcel to shield an ally, slow a foe or shove scenery.",
+        PipGrandOpening => "Plant a banner to empower your team's pushes.",
     };
     let rank = ability.ranks.get(state.rank.saturating_sub(1));
     let stats = rank.map_or_else(

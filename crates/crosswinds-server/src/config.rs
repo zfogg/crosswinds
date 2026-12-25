@@ -38,7 +38,7 @@ pub struct RoomOptions {
     /// Ruleset for this room: campaign, arena, or managed co-op.
     #[arg(long, default_value = "campaign", value_parser = parse_mode)]
     mode: RoomMode,
-    /// Override the default map with gale-reach or the-bellring.
+    /// Override the default map with gale-reach, the-bellring, or bellring-push-event.
     #[arg(long, value_parser = parse_map)]
     map: Option<RoomMap>,
     /// Starting tickets per team in a private Arena room.
@@ -61,7 +61,7 @@ impl Config {
         if !rules.is_valid() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Campaign requires Gale Reach and Arena requires The Bellring",
+                "Campaign requires Gale Reach; Arena requires a Bellring map",
             ));
         }
         if rules.mode == RoomMode::Coop && self.managed_room.is_none() {
@@ -87,7 +87,8 @@ fn parse_map(value: &str) -> Result<RoomMap, &'static str> {
     match value {
         "gale-reach" => Ok(RoomMap::GaleReach),
         "the-bellring" => Ok(RoomMap::TheBellring),
-        _ => Err("expected gale-reach or the-bellring"),
+        "bellring-push-event" => Ok(RoomMap::BellringPushEvent),
+        _ => Err("expected gale-reach, the-bellring, or bellring-push-event"),
     }
 }
 
@@ -107,6 +108,13 @@ mod tests {
 
     #[test]
     fn room_creation_selects_a_supported_map_and_validates_its_mode() {
+        assert_eq!(
+            rules(&["--mode", "arena", "--map", "bellring-push-event"])
+                .unwrap()
+                .map,
+            RoomMap::BellringPushEvent
+        );
+        assert!(rules(&["--mode", "campaign", "--map", "bellring-push-event"]).is_err());
         assert_eq!(rules(&[]).unwrap(), RoomRules::default());
         assert_eq!(
             rules(&["--mode", "arena"]).unwrap(),

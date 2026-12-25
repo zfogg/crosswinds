@@ -16,6 +16,12 @@ pub struct Snapshot {
     pub heroes: Vec<HeroFrame>,
     pub minions: Vec<MinionFrame>,
     pub towers: Vec<TowerFrame>,
+    pub pushable_walls: Vec<[f32; 3]>,
+    pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
+    pub wind_ribbons: Vec<crosswinds_sim::WindRibbonFrame>,
+    pub delivery_zones: Vec<crosswinds_sim::DeliveryZoneFrame>,
+    pub pushable_latched: Vec<bool>,
+    pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],
     pub arena: Option<ArenaFrame>,
     pub anchor: AnchorFrame,
@@ -30,6 +36,7 @@ pub struct Snapshot {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ArenaFrame {
     pub cover_seed: u64,
+    pub push_event: bool,
     pub tickets: crosswinds_sim::modes::arena::ArenaTickets,
     pub barge: Option<crosswinds_sim::modes::arena::BargeStatus>,
     pub winner: Option<Team>,
@@ -58,6 +65,9 @@ pub struct HeroFrame {
     pub position: [f32; 3],
     pub facing: [f32; 3],
     pub alive: bool,
+    pub priority_parcel_ready: bool,
+    pub revealed_to_viewer: bool,
+    pub hidden_in_bush: bool,
     pub vitals: Option<HeroVitals>,
     pub stats: crosswinds_sim::HeroStats,
     pub level: u32,
@@ -65,11 +75,35 @@ pub struct HeroFrame {
     pub skill_points: u32,
     pub attack_cooldown: f32,
     pub attack_pose: f32,
+    pub attack_serial: u32,
     pub respawn_seconds: f32,
     pub slowed: bool,
     pub speed_multiplier: f32,
+    pub dashing: bool,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
+}
+
+impl HeroFrame {
+    /// Zero out live spatial, combat, ability, and status state when the hero
+    /// is concealed in a bush while keeping scoreboard roster fields intact.
+    pub fn scrub_concealed(&mut self) {
+        if !self.hidden_in_bush {
+            return;
+        }
+        self.position = [0.0; 3];
+        self.facing = [0.0, 0.0, -1.0];
+        self.priority_parcel_ready = false;
+        self.vitals = None;
+        self.attack_cooldown = 0.0;
+        self.attack_pose = 0.0;
+        self.attack_serial = 0;
+        self.slowed = false;
+        self.speed_multiplier = 1.0;
+        self.dashing = false;
+        self.abilities = [AbilityFrame::default(); 4];
+        self.cast = None;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -120,6 +154,7 @@ pub struct ProjectileFrame {
     pub team: Team,
     pub position: [f32; 3],
     pub direction: [f32; 3],
+    pub kind: crosswinds_sim::ProjectileKind,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -148,8 +183,41 @@ pub struct MatchEvent {
     pub effect: GameplayEvent,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ImpactFeedbackRecipient {
+    Body { id: NetEntityId, team: Team },
+    Movable(u32),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ImpactMarkRecipient {
+    Body { id: NetEntityId, team: Team },
+    Movable(u32),
+    StaticTerrain(u64),
+    ArenaCover(u32),
+    Core(Team),
+    Banner(u32),
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum GameplayEvent {
+    ImpactMark {
+        source: NetEntityId,
+        source_team: Team,
+        target: ImpactMarkRecipient,
+        point: [f32; 3],
+        normal: [f32; 3],
+        tick_fraction: f32,
+    },
+    ImpactFeedback {
+        target: ImpactFeedbackRecipient,
+        friendly: bool,
+        tick_fraction: f32,
+    },
+    PriorityParcelReady {
+        player: PlayerId,
+        position: [f32; 3],
+    },
     Attack {
         source: NetEntityId,
         team: Team,
@@ -175,6 +243,7 @@ pub enum GameplayEvent {
         position: [f32; 3],
         direction: [f32; 3],
         team: Team,
+        kind: crosswinds_sim::ProjectileKind,
         hit: bool,
         blocked: bool,
         stopped: bool,

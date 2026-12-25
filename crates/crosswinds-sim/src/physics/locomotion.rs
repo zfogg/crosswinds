@@ -1,9 +1,21 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
+mod contested;
+mod express_dash;
+mod gates;
+mod terrain_impulse;
+
+pub use contested::ContestedPushTransition;
+pub use express_dash::ExpressDashTransition;
+pub(crate) use express_dash::{EXPRESS_DASH_DISTANCE, ExpressDash};
+use gates::{GATE_LATCH_SECONDS, GatePhase};
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
     shape::{Ball, Cuboid, Shape},
 };
+use serde::{Deserialize, Serialize};
+pub(crate) use terrain_impulse::TerrainImpulse;
+pub use terrain_impulse::{TerrainImpulseSource, TerrainImpulseTransition};
 
 use super::collision::{GroundedBody, SweepHit};
 
@@ -49,16 +61,270 @@ pub struct CollisionFootprint {
     phaseable: bool,
 }
 
+/// Mutually exclusive movable archetype stored inside a `PushableWall`.
+#[derive(Clone, Debug)]
+enum MovablePiece {
+    Cover,
+    Gate {
+        rail: crate::OneWayRail,
+        phase: GatePhase,
+    },
+    Screen {
+        screen: crate::FoldingScreen,
+        last_push_attempt: [Option<f32>; 2],
+    },
+}
+
 /// A wall with the same box geometry as map cover and a resistance to shoving.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PushableWall {
+    id: u32,
     bounds: TerrainBox,
     transfer: f32,
+    last_push: Option<f32>,
+    contest: Option<(f32, bool)>,
+    surface: crate::PushSurface,
+    kind: crate::PushableKind,
+    piece: MovablePiece,
+}
+
+/// The immutable identity and shape of a wall created during a match.
+/// Positions and gate states are carried alongside this metadata in snapshots.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DynamicPushableFrame {
+    pub id: u32,
+    pub bounds: TerrainBox,
+    pub transfer: f32,
+    pub surface: crate::PushSurface,
+    pub kind: crate::PushableKind,
+    pub screen: Option<crate::FoldingScreen>,
+    pub rail: Option<([f32; 3], [f32; 3], f32)>,
 }
 
 impl PushableWall {
+    pub(crate) fn is_sliding(&self) -> bool {
+        match self.piece {
+            MovablePiece::Cover | MovablePiece::Screen { .. } => true,
+            MovablePiece::Gate { phase, .. } => matches!(phase, GatePhase::Sliding),
+        }
+    }
+
+    fn set_gate_phase(&mut self, next: GatePhase) {
+        if let MovablePiece::Gate { phase, .. } = &mut self.piece {
+            *phase = next;
+        }
+    }
+
+    pub(crate) fn record_push_attempt(&mut self, team: crate::Team, time: f32) {
+        if let MovablePiece::Screen {
+            last_push_attempt, ..
+        } = &mut self.piece
+        {
+            let index = match team {
+                crate::Team::Tide => 0,
+                crate::Team::Gale => 1,
+            };
+            last_push_attempt[index] = Some(time);
+        }
+    }
+
+    pub(crate) fn apply_push(&mut self, end: Vec3, time: f32, events: &mut Vec<crate::SimEvent>) {
+        let one_way = matches!(self.piece, MovablePiece::Gate { .. });
+        if self.last_push.is_none_or(|last| time - last > 0.3) {
+            events.push(crate::SimEvent::TerrainPushStarted { one_way });
+        }
+        self.last_push = Some(time);
+        self.bounds.center = end.to_array();
+        if let MovablePiece::Gate { rail, phase } = &mut self.piece
+            && (end - rail.origin).dot(rail.direction) >= rail.distance - 0.001
+            && matches!(*phase, GatePhase::Sliding)
+        {
+            self.bounds.center = (rail.origin + rail.direction * rail.distance).to_array();
+            *phase = GatePhase::Latched {
+                remaining: GATE_LATCH_SECONDS,
+            };
+        }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
     pub fn bounds(&self) -> &TerrainBox {
         &self.bounds
+    }
+
+    pub fn opening_direction(&self) -> Option<[f32; 3]> {
+        match self.piece {
+            MovablePiece::Gate { rail, .. } => Some(rail.direction.to_array()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_surface(&mut self, surface: crate::PushSurface) {
+        self.surface = surface;
+    }
+
+    pub(crate) fn set_kind(&mut self, kind: crate::PushableKind) {
+        self.kind = kind;
+    }
+
+    pub fn kind(&self) -> crate::PushableKind {
+        self.kind
+    }
+
+    pub fn folding_screen(&self) -> Option<&crate::FoldingScreen> {
+        match &self.piece {
+            MovablePiece::Screen { screen, .. } => Some(screen),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn folding_screen_mut(&mut self) -> Option<&mut crate::FoldingScreen> {
+        match &mut self.piece {
+            MovablePiece::Screen { screen, .. } => Some(screen),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn damage_screen(&mut self, damage: f32) -> bool {
+        self.folding_screen_mut()
+            .is_some_and(|screen| screen.damage(damage))
+    }
+
+    pub fn is_latched(&self) -> bool {
+        matches!(
+            self.piece,
+            MovablePiece::Gate {
+                phase: GatePhase::Latched { .. },
+                ..
+            }
+        )
+    }
+
+    /// True only during the lockout following a fully opened gate's return.
+    pub fn is_cooling_down(&self) -> bool {
+        matches!(
+            self.piece,
+            MovablePiece::Gate {
+                phase: GatePhase::Cooldown { .. },
+                ..
+            }
+        )
+    }
+
+    pub fn surface(&self) -> crate::PushSurface {
+        self.surface
+    }
+
+    pub fn opening_rail(&self) -> Option<([f32; 3], [f32; 3], f32)> {
+        match self.piece {
+            MovablePiece::Gate { rail, .. } => Some((
+                rail.origin.to_array(),
+                rail.direction.to_array(),
+                rail.distance,
+            )),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sphere_cast(&self, from: Vec3, to: Vec3, radius: f32) -> Option<f32> {
+        self.sphere_contact(from, to, radius)
+            .map(|(fraction, _)| fraction)
+    }
+
+    pub(crate) fn sphere_contact(&self, from: Vec3, to: Vec3, radius: f32) -> Option<(f32, Vec3)> {
+        use crate::{PhysicalBody, PhysicalShape};
+        let hit = PhysicalShape::Sphere {
+            center: from,
+            radius,
+        }
+        .sweep_against(self.physical_shape()?, to - from)?;
+        Some((hit.fraction, hit.normal))
+    }
+
+    pub fn motion_rule(&self) -> crate::MotionRule {
+        match self.piece {
+            MovablePiece::Gate { rail, .. } => crate::MotionRule::OneWay(rail),
+            MovablePiece::Cover | MovablePiece::Screen { .. } => {
+                crate::MotionRule::Free(crate::FreeHorizontal)
+            }
+        }
+    }
+}
+
+impl crate::Movable for PushableWall {
+    fn movable_id(&self) -> u32 {
+        self.id
+    }
+
+    fn push_transfer(&self) -> f32 {
+        self.transfer
+    }
+
+    fn surface(&self) -> crate::PushSurface {
+        self.surface
+    }
+
+    fn owner(&self) -> Option<(crate::Team, HeroInstanceId)> {
+        self.folding_screen()
+            .map(|screen| (screen.team, HeroInstanceId(screen.owner)))
+    }
+
+    fn allows_push(&self, pusher: Vec3, direction: Vec3) -> bool {
+        use crate::MotionConstraint;
+        self.is_sliding()
+            && self.folding_screen().is_none_or(|screen| screen.is_solid())
+            && self.motion_rule().allows_push(
+                Vec3::from_array(self.bounds.center),
+                pusher,
+                direction,
+            )
+    }
+
+    fn constrain_move(&self, delta: Vec3) -> crate::ConstrainedMove {
+        use crate::MotionConstraint;
+        self.motion_rule()
+            .constrain(Vec3::from_array(self.bounds.center), delta)
+    }
+
+    fn apply_displacement(&mut self, end: Vec3, time: f32, events: &mut Vec<crate::SimEvent>) {
+        self.apply_push(end, time, events);
+    }
+}
+
+impl crate::Damageable for PushableWall {
+    fn can_be_damaged_by(&self, _: crate::Team) -> bool {
+        // Folding screens can be destroyed by either team.
+        self.folding_screen()
+            .is_some_and(|screen| screen.is_solid())
+    }
+
+    fn target_hurtbox(&self) -> crate::Hurtbox {
+        let size = Vec3::from_array(self.bounds.size);
+        crate::Hurtbox {
+            position: Vec3::from_array(self.bounds.center),
+            radius: size.x.max(size.z) * 0.5,
+            team: self
+                .folding_screen()
+                .map_or(crate::Team::Tide, |screen| screen.team),
+        }
+    }
+
+    fn visit_target_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
+        visit(crate::HitShape::Box {
+            center: Vec3::ZERO,
+            rotation: glam::Quat::IDENTITY,
+            size: Vec3::from_array(self.bounds.size),
+        });
+    }
+
+    fn apply_damage(&mut self, _: crate::Team, amount: f32) -> f32 {
+        let before = self.folding_screen().map_or(0.0, |screen| screen.health);
+        if !self.damage_screen(amount) {
+            return 0.0;
+        }
+        let after = self.folding_screen().map_or(0.0, |screen| screen.health);
+        (before - after).max(0.0)
     }
 }
 
@@ -70,17 +336,33 @@ impl BodyPushable for PushableWall {
 
 impl HorizontalCollider for PushableWall {
     fn collision_footprint(&self) -> Option<CollisionFootprint> {
-        let half = Vec3::from_array(self.bounds.size) * 0.5;
-        Some(CollisionFootprint {
-            position: self.bounds.center.into(),
-            radius: half.xz().length(),
-            bottom: -half.y,
-            top: half.y,
-            axis: Vec3::ZERO,
-            lobe_radius: 0.0,
-            wall_half: Some(half.xz()),
-            phaseable: false,
-        })
+        if self
+            .folding_screen()
+            .is_some_and(|screen| !screen.is_solid())
+        {
+            return None;
+        }
+        Some(self.full_footprint())
+    }
+}
+
+impl PushableWall {
+    fn full_footprint(&self) -> CollisionFootprint {
+        box_footprint(&self.bounds)
+    }
+}
+
+pub(crate) fn box_footprint(bounds: &TerrainBox) -> CollisionFootprint {
+    let half = Vec3::from_array(bounds.size) * 0.5;
+    CollisionFootprint {
+        position: bounds.center.into(),
+        radius: half.xz().length(),
+        bottom: -half.y,
+        top: half.y,
+        axis: Vec3::ZERO,
+        lobe_radius: 0.0,
+        wall_half: Some(half.xz()),
+        phaseable: false,
     }
 }
 
@@ -97,17 +379,26 @@ pub(crate) enum BodyInteraction {
 }
 
 impl CollisionFootprint {
-    pub fn hero(kit: HeroId, position: Vec3, facing: Vec3) -> Self {
-        let (radius, lobe_radius) = match kit {
+    pub const fn hero_radii(kit: HeroId) -> (f32, f32) {
+        match kit {
             HeroId::Brann => (HERO_CAPSULE_RADIUS, 0.31),
             HeroId::Sable => (0.49, 0.23),
             HeroId::Ione => (0.50, 0.24),
-        };
+            HeroId::Pip => (0.43, 0.20),
+        }
+    }
+
+    pub const fn hero_lobe_radius(kit: HeroId) -> f32 {
+        Self::hero_radii(kit).1
+    }
+
+    pub fn hero(kit: HeroId, position: Vec3, facing: Vec3) -> Self {
+        let (radius, lobe_radius) = Self::hero_radii(kit);
         Self {
             position,
             radius,
             bottom: -1.0,
-            top: 1.22,
+            top: if kit == HeroId::Pip { 0.75 } else { 1.22 },
             axis: facing.cross(Vec3::Y).normalize_or_zero() * (radius - lobe_radius),
             lobe_radius,
             wall_half: None,
@@ -547,6 +838,1220 @@ mod tests {
     }
 
     #[test]
+    fn one_way_wall_resists_reverse_pushes_and_stops_at_the_end_of_its_rail() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(-6.0, 1.0, -2.6);
+        game.hero.facing = Vec3::X;
+        let wall = game
+            .add_one_way_wall(
+                TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+                Vec3::X,
+                0.4,
+            )
+            .unwrap();
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        let open = game.pushable_walls()[wall].bounds.center[0];
+        assert!((open + 5.0).abs() < 0.02, "wall stopped at {open}");
+        game.hero.position = Vec3::new(-4.35, 1.0, -2.6);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..30 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert_eq!(game.pushable_walls()[wall].bounds.center[0], open);
+    }
+
+    #[test]
+    fn movable_cover_blocks_projectiles_and_rejects_invalid_snapshots() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        let index = game
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [-5.4, 0.5, -2.6],
+                    size: [0.25, 1.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        let wall = &game.pushable_walls()[index];
+        assert!(
+            wall.sphere_cast(Vec3::new(-7.0, 0.5, -2.6), Vec3::new(-4.0, 0.5, -2.6), 0.1)
+                .is_some()
+        );
+        assert!(
+            wall.sphere_cast(Vec3::new(-7.0, 3.0, -2.6), Vec3::new(-4.0, 3.0, -2.6), 0.1)
+                .is_none()
+        );
+        let before = wall.bounds.center;
+        assert!(!game.set_replica_pushable_walls(&[[f32::NAN, 0.0, 0.0]]));
+        assert_eq!(game.pushable_walls()[index].bounds.center, before);
+    }
+
+    #[test]
+    fn shipped_maps_install_their_movable_cover() {
+        let campaign = MatchState::new(HeroId::Sable);
+        assert_eq!(campaign.pushable_walls().len(), 1);
+        assert!(campaign.pushable_walls()[0].opening_rail().is_some());
+        let arena = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert_eq!(arena.pushable_walls().len(), 4);
+        assert!(arena.pushable_walls()[0].opening_rail().is_none());
+        assert_eq!(
+            arena.pushable_walls()[1].kind(),
+            crate::PushableKind::Planter
+        );
+        assert_eq!(
+            arena.pushable_walls()[2].kind(),
+            crate::PushableKind::CourierCart
+        );
+        assert_eq!(
+            arena.pushable_walls()[3].kind(),
+            crate::PushableKind::HollowLog
+        );
+        let map = Terrain::bellring_push_event();
+        let event = MatchState::arena_on_map_with_seed(
+            [HeroId::Sable; 5],
+            [HeroId::Sable; 5],
+            map,
+            map.arena_site().unwrap().tickets,
+            0,
+        );
+        assert!(event.terrain().is_push_event());
+        assert_eq!(event.pushable_walls().len(), 7);
+    }
+
+    #[test]
+    fn dynamic_wall_snapshots_create_replace_and_remove_geometry_atomically() {
+        let mut authority = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let index = authority
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .expect("open arena placement");
+        let id = authority.pushable_walls()[index].id();
+        let frames: Vec<_> = authority.dynamic_pushables().collect();
+        let positions: Vec<_> = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds.center)
+            .collect();
+        let flags = vec![false; positions.len()];
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert!(replica.set_replica_pushable_snapshot(&frames, &positions, &flags, &flags));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+        assert_eq!(replica.pushable_walls()[index].bounds.size, [2.0, 2.0, 1.0]);
+
+        let mut invalid = frames.clone();
+        invalid[0].bounds.size[0] = f32::NAN;
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        invalid[0] = frames[0].clone();
+        invalid[0].bounds.center[0] = 1.0e30;
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        invalid[0] = frames[0].clone();
+        invalid[0].rail = Some(([0.0; 3], [2.0, 0.0, 0.0], 5.0));
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        assert!(!replica.set_replica_pushable_snapshot(
+            &frames,
+            &positions[..index],
+            &flags,
+            &flags
+        ));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+        let mut duplicate = frames.clone();
+        duplicate.push(frames[0].clone());
+        assert!(!replica.set_replica_dynamic_pushables(&duplicate));
+        assert_eq!(replica.pushable_walls()[index].id(), id);
+
+        assert!(replica.set_replica_pushable_snapshot(
+            &[],
+            &positions[..index],
+            &flags[..index],
+            &flags[..index]
+        ));
+        assert_eq!(replica.pushable_walls().len(), index);
+        let replacement = replica
+            .add_pushable_wall(
+                TerrainBox {
+                    center: [0.0, 1.0, 6.0],
+                    size: [2.0, 2.0, 1.0],
+                },
+                0.25,
+            )
+            .unwrap();
+        assert_ne!(replica.pushable_walls()[replacement].id(), id);
+    }
+
+    #[test]
+    fn folding_screen_blocks_only_after_unfolding_and_expires_smoothly() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        let screen = || {
+            game.pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == id)
+                .unwrap()
+        };
+        assert!(screen().collision_footprint().is_none());
+        game.advance_folding_screens(0.2);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert!((wall.folding_screen().unwrap().openness - 0.5).abs() < 0.001);
+        assert!(wall.collision_footprint().is_none());
+        game.advance_folding_screens(0.2);
+        assert!(
+            game.pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == id)
+                .unwrap()
+                .collision_footprint()
+                .is_some()
+        );
+        game.advance_folding_screens(7.2);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Folding
+        );
+        assert!((wall.folding_screen().unwrap().openness - 0.5).abs() < 0.001);
+        assert!(wall.collision_footprint().is_none());
+        game.advance_folding_screens(0.21);
+        assert!(game.pushable_walls().iter().all(|wall| wall.id() != id));
+    }
+
+    #[test]
+    fn unfolding_screen_never_solidifies_on_a_player() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.enemy.position = Vec3::new(0.0, 1.0, 6.0);
+        game.advance_folding_screens(0.4);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Folding
+        );
+        assert!(wall.collision_footprint().is_none());
+        game.advance_folding_screens(0.4);
+        assert!(game.pushable_walls().iter().all(|wall| wall.id() != id));
+    }
+
+    #[test]
+    fn unfolding_screen_rechecks_route_clearance_before_becoming_solid() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [2.0, 0.5, 6.0],
+                size: [1.0, 1.0, 1.0],
+            },
+            0.2,
+        )
+        .unwrap();
+        game.advance_folding_screens(0.4);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Folding
+        );
+        assert!(wall.collision_footprint().is_none());
+    }
+
+    #[test]
+    fn screen_placement_rejects_cover_and_occupied_space() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(-12.0, 1.0, 9.0);
+        assert!(
+            game.deploy_folding_screen(game.hero.instance, Vec3::new(-18.0, 0.0, 15.0))
+                .is_none()
+        );
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(0.0, 1.0, 6.0);
+        assert!(!game.can_deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0)));
+        assert!(
+            game.deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+                .is_none()
+        );
+        game.enemy.position = Vec3::new(0.0, 1.0, 12.0);
+        let before = game.pushable_walls().len();
+        assert!(game.can_deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0)));
+        assert_eq!(game.pushable_walls().len(), before);
+        assert!(
+            game.deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn screen_can_open_on_campaign_lane_without_blocking_its_edges() {
+        let mut game = MatchState::campaign([HeroId::Sable; 5], [HeroId::Sable; 5]);
+        game.hero.position = Vec3::new(-196.0, 1.0, -72.561);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(-190.0, 0.0, -72.561))
+            .expect("open lane should allow a screen");
+        game.advance_folding_screens(0.4);
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Open
+        );
+        assert!(wall.collision_footprint().is_some());
+    }
+
+    #[test]
+    fn screen_animation_and_health_are_replicated() {
+        let mut authority = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        authority.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let id = authority
+            .deploy_folding_screen(authority.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        authority.advance_folding_screens(0.2);
+        let frames: Vec<_> = authority.dynamic_pushables().collect();
+        let positions: Vec<_> = authority
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds.center)
+            .collect();
+        let flags = vec![false; positions.len()];
+        let mut replica = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        assert!(replica.set_replica_pushable_snapshot(&frames, &positions, &flags, &flags));
+        let screen = replica
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap()
+            .folding_screen()
+            .unwrap();
+        assert_eq!(screen.phase, crate::ScreenPhase::Unfolding);
+        assert!((screen.openness - 0.5).abs() < 0.001);
+        assert_eq!(screen.health, 200.0);
+        let mut invalid = frames;
+        invalid[0].screen.as_mut().unwrap().health = f32::NAN;
+        assert!(!replica.set_replica_pushable_snapshot(&invalid, &positions, &flags, &flags));
+        assert_eq!(
+            replica
+                .pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == id)
+                .unwrap()
+                .folding_screen()
+                .unwrap()
+                .health,
+            200.0
+        );
+    }
+
+    #[test]
+    fn screen_recall_aim_requires_ownership_and_a_clear_ray() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let aim = Vec3::new(0.0, 1.0, 10.0);
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+        game.advance_folding_screens(0.4);
+        assert_eq!(game.aimed_folding_screen(owner, aim), Some(id));
+        assert_eq!(
+            game.aimed_folding_screen(owner, Vec3::new(8.0, 1.0, 10.0)),
+            None
+        );
+        assert_eq!(game.aimed_folding_screen(game.enemy.instance, aim), None);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 3.0],
+                size: [1.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Folded
+        );
+        assert_eq!(game.aimed_folding_screen(owner, aim), None);
+    }
+
+    #[test]
+    fn allied_screen_marker_requires_a_living_ally_with_sight() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let team = game.hero.team;
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        assert!(
+            game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        for seat in 0..crate::CAMPAIGN_TEAM_SIZE as u8 {
+            game.hero_instance_mut(HeroInstanceId(seat))
+                .unwrap()
+                .position = Vec3::new(-40.0, 1.0, -40.0);
+        }
+        assert!(
+            !game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        game.hero.health = 0.0;
+        assert!(
+            !game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+        game.hero.health = 1.0;
+        assert!(
+            game.can_scout_screen(
+                team,
+                game.pushable_walls()
+                    .iter()
+                    .find(|wall| wall.id() == id)
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn dash_phases_only_the_owners_screen_and_requires_a_clear_landing() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        let through = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 9.0)
+            .unwrap();
+        assert!(through.z > 7.0, "owner should pass through: {through:?}");
+        let landing = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 6.0)
+            .unwrap();
+        assert!(landing.z < 6.0, "owner may not land in screen: {landing:?}");
+        game.enemy.position = Vec3::new(0.0, 1.0, 9.0);
+        let enemy = game
+            .plan_dash_through_owned_screen(game.enemy.instance, -Vec3::Z * 9.0)
+            .unwrap();
+        assert!(enemy.z > 6.0, "enemy must be blocked: {enemy:?}");
+        game.enemy.position = Vec3::new(12.0, 1.0, 12.0);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 8.0],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        let stopped = game
+            .plan_dash_through_owned_screen(owner, Vec3::Z * 10.0)
+            .unwrap();
+        assert!(
+            stopped.z < 8.0,
+            "other scenery must still block: {stopped:?}"
+        );
+    }
+
+    #[test]
+    fn express_dash_moves_over_ticks_and_leaves_a_wind_ribbon() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(3.0, 0.0, 0.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.start_express_dash(owner, Vec3::X));
+        assert!(
+            (game.express_dashes[0]
+                .start
+                .distance(game.express_dashes[0].target)
+                - 13.5)
+                .abs()
+                < 0.01
+        );
+        assert!(!game.start_express_dash(owner, Vec3::X));
+        let start = game.hero.position;
+        assert!(game.apply_hero_command(
+            owner,
+            crate::MatchCommand::Move {
+                direction: [0.0, 0.0, 1.0]
+            },
+            1.0,
+            false
+        ));
+        assert_eq!(game.hero.position, start);
+        game.advance_express_dashes(0.05);
+        let first = game.hero.position;
+        assert!(first.x > 0.0 && first.x < 4.5);
+        assert!(game.wind_ribbons().is_empty());
+        for _ in 0..20 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.hero.position.x > 13.0);
+        assert!(!game.inside_owned_screen(owner, game.hero.position));
+        assert_eq!(game.wind_ribbons().len(), 1);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Completed)
+        )));
+    }
+
+    #[test]
+    fn express_dash_stops_when_new_scenery_blocks_its_route() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        game.advance_express_dashes(0.05);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 3.0],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        for _ in 0..20 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.hero.position.z < 3.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Blocked)
+        )));
+    }
+
+    #[test]
+    fn express_dash_retreats_safely_if_blocked_inside_its_screen() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 3.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        for _ in 0..8 {
+            game.advance_express_dashes(0.05);
+            if game.inside_owned_screen(owner, game.hero.position) {
+                break;
+            }
+        }
+        assert!(game.inside_owned_screen(owner, game.hero.position));
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 4.2],
+                size: [2.0, 2.0, 0.5],
+            },
+            0.2,
+        )
+        .unwrap();
+        for _ in 0..12 {
+            game.advance_express_dashes(0.05);
+            if !game.is_express_dashing(owner) {
+                break;
+            }
+        }
+        assert!(!game.is_express_dashing(owner));
+        assert!(!game.inside_owned_screen(owner, game.hero.position));
+        assert!(game.hero.position.z < 3.0);
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Blocked)
+        )));
+    }
+
+    #[test]
+    fn death_cancels_an_express_dash_without_a_ribbon() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        assert!(game.start_express_dash(owner, Vec3::Z));
+        game.hero.health = 0.0;
+        game.advance_express_dashes(0.05);
+        assert!(!game.is_express_dashing(owner));
+        assert!(game.wind_ribbons().is_empty());
+        assert!(game.events.iter().any(|event| matches!(
+            event,
+            crate::SimEvent::ExpressDash(ExpressDashTransition::Cancelled)
+        )));
+    }
+
+    #[test]
+    fn both_teams_projectiles_damage_an_open_screen() {
+        for opposing in [false, true] {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            let screen_id = game
+                .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+                .unwrap();
+            game.advance_folding_screens(0.4);
+            let (shooter, direction) = if opposing {
+                let id = HeroInstanceId(6);
+                game.hero_instance_mut(id).unwrap().position = Vec3::new(0.0, 1.0, 9.0);
+                (id, -Vec3::Z)
+            } else {
+                (game.hero.instance, Vec3::Z)
+            };
+            assert!(game.apply_hero_command(
+                shooter,
+                crate::MatchCommand::Aim {
+                    direction: direction.to_array()
+                },
+                1.0,
+                false
+            ));
+            assert!(game.apply_hero_command(shooter, crate::MatchCommand::BasicAttack, 1.0, false));
+            game.advance_basic_attack(shooter, 0.3);
+            game.advance_bolts(0.3);
+            let screen = game
+                .pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == screen_id)
+                .unwrap()
+                .folding_screen()
+                .unwrap();
+            assert!(screen.health < 200.0, "opposing={opposing}");
+        }
+    }
+
+    #[test]
+    fn melee_attacks_damage_an_open_screen() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Brann, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let screen_id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        game.hero.position = Vec3::new(0.0, 1.0, 3.5);
+        assert!(game.apply_command(crate::MatchCommand::Aim {
+            direction: Vec3::Z.to_array()
+        }));
+        assert!(game.attack());
+        game.advance_basic_attack(game.hero.instance, 0.3);
+        let screen = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == screen_id)
+            .unwrap()
+            .folding_screen()
+            .unwrap();
+        assert!(screen.health < 200.0);
+    }
+
+    #[test]
+    fn repeated_projectile_hits_destroy_and_fold_the_screen_once() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        assert!(game.apply_command(crate::MatchCommand::Aim {
+            direction: Vec3::Z.to_array()
+        }));
+        for _ in 0..5 {
+            game.hero.attack_cooldown = 0.0;
+            assert!(game.attack());
+            game.advance_basic_attack(game.hero.instance, 0.3);
+            game.advance_bolts(0.3);
+        }
+        let wall = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap();
+        assert_eq!(wall.folding_screen().unwrap().health, 0.0);
+        assert_eq!(
+            wall.folding_screen().unwrap().phase,
+            crate::ScreenPhase::Folding
+        );
+        assert!(wall.collision_footprint().is_none());
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    crate::SimEvent::FoldingScreen(crate::ScreenTransition::Destroyed)
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn delivery_zone_boosts_allied_pushes_but_not_enemy_pushes() {
+        fn pushed_distance(zone_team: Option<crate::Team>) -> f32 {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            let hero = game.hero.instance;
+            let index = game
+                .add_pushable_wall(
+                    TerrainBox {
+                        center: [0.0, 1.0, 1.0],
+                        size: [2.0, 2.0, 0.28],
+                    },
+                    0.32,
+                )
+                .unwrap();
+            if let Some(team) = zone_team {
+                let owner = if team == game.hero.team {
+                    hero
+                } else {
+                    game.enemy.instance
+                };
+                assert!(game.plant_delivery_zone(owner, game.hero.position));
+            }
+            game.hero.position = Vec3::new(0.0, 1.0, 0.5);
+            game.hero.facing = Vec3::Z;
+            let start = game.pushable_walls[index].bounds.center[2];
+            game.walk_hero(hero, Vec3::Z * 0.4);
+            game.pushable_walls[index].bounds.center[2] - start
+        }
+        let base = pushed_distance(None);
+        let allied = pushed_distance(Some(crate::Team::Tide));
+        let enemy = pushed_distance(Some(crate::Team::Gale));
+        assert!(base > 0.0);
+        assert!(allied > base * 1.4, "allied {allied}, base {base}");
+        assert!((enemy - base).abs() < 0.0001);
+    }
+
+    #[test]
+    fn screen_owner_pushes_faster_without_changing_other_cover() {
+        fn pushed_distance(owner_pushes: bool, ordinary_cover: bool) -> f32 {
+            let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+            game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+            let owner = game.hero.instance;
+            let id = game
+                .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+                .unwrap();
+            game.advance_folding_screens(0.4);
+            let index = game
+                .pushable_walls
+                .iter()
+                .position(|wall| wall.id == id)
+                .unwrap();
+            if ordinary_cover {
+                game.pushable_walls[index].piece = MovablePiece::Cover;
+            } else if !owner_pushes {
+                game.pushable_walls[index]
+                    .folding_screen_mut()
+                    .unwrap()
+                    .owner = game.enemy.instance.0;
+            }
+            game.hero.position = Vec3::new(0.0, 1.0, 5.5);
+            game.hero.facing = Vec3::Z;
+            let start = game.pushable_walls[index].bounds.center[2];
+            game.walk_hero(owner, Vec3::Z * 0.4);
+            game.pushable_walls[index].bounds.center[2] - start
+        }
+
+        let owner = pushed_distance(true, false);
+        let other = pushed_distance(false, false);
+        assert!(other > 0.0, "the other hero should move the screen");
+        assert!(owner > other * 1.4, "owner {owner}, other {other}");
+        assert!((pushed_distance(true, true) - other).abs() < 0.0001);
+    }
+
+    #[test]
+    fn opposing_push_prevents_recall_until_the_contest_ends() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        game.enemy.position = Vec3::new(0.0, 1.0, 6.5);
+        game.enemy.facing = -Vec3::Z;
+        game.walk_hero(game.enemy.instance, -Vec3::Z * 0.2);
+        game.hero.position = Vec3::new(0.0, 1.0, 5.5);
+        game.hero.facing = Vec3::Z;
+        game.walk_hero(owner, Vec3::Z * 0.2);
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Contested
+        );
+        assert!(
+            game.pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == id)
+                .unwrap()
+                .folding_screen()
+                .unwrap()
+                .is_solid()
+        );
+        game.time += 0.31;
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Folded
+        );
+        assert_eq!(
+            game.pushable_walls()
+                .iter()
+                .find(|wall| wall.id() == id)
+                .unwrap()
+                .folding_screen()
+                .unwrap()
+                .phase,
+            crate::ScreenPhase::Folding
+        );
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Missing
+        );
+    }
+
+    #[test]
+    fn pinned_screen_still_counts_an_opponents_push_as_contested() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        let owner = game.hero.instance;
+        let id = game
+            .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+        game.add_pushable_wall(
+            TerrainBox {
+                center: [0.0, 1.0, 5.30],
+                size: [1.0, 2.0, 1.0],
+            },
+            0.2,
+        )
+        .unwrap();
+        game.enemy.position = Vec3::new(0.0, 1.0, 6.5);
+        game.enemy.facing = -Vec3::Z;
+        for _ in 0..20 {
+            game.walk_hero(game.enemy.instance, -Vec3::Z * 0.1);
+        }
+        let before = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap()
+            .bounds
+            .center;
+        game.time += 1.0;
+        game.walk_hero(game.enemy.instance, -Vec3::Z * 0.1);
+        let after = game
+            .pushable_walls()
+            .iter()
+            .find(|wall| wall.id() == id)
+            .unwrap()
+            .bounds
+            .center;
+        assert!(
+            (before[2] - after[2]).abs() < 0.001,
+            "screen should be pinned"
+        );
+        assert_eq!(
+            game.recall_folding_screen(owner),
+            crate::ScreenRecall::Contested
+        );
+    }
+
+    #[test]
+    fn arena_scenery_can_be_pushed_by_either_team() {
+        for index in 1..4 {
+            for enemy in [false, true] {
+                let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+                let start = Vec3::from_array(game.pushable_walls()[index].bounds.center);
+                let hero = if enemy {
+                    &mut game.enemy
+                } else {
+                    &mut game.hero
+                };
+                hero.position = Vec3::new(start.x - 2.1, 1.0, start.z);
+                hero.facing = Vec3::X;
+                let id = hero.instance;
+                for _ in 0..240 {
+                    game.walk_hero(id, Vec3::X * 0.02);
+                }
+                assert!(
+                    game.pushable_walls()[index].bounds.center[0] > start.x + 0.1,
+                    "scenery {index} did not move for enemy={enemy}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn arena_cover_can_be_pushed_from_either_side() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let start = game.pushable_walls()[0].bounds.center;
+        game.hero.position = Vec3::new(-2.5, 1.0, -19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..80 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        let right = game.pushable_walls()[0].bounds.center[0];
+        assert!(right > start[0] + 0.2, "block did not move right: {right}");
+        game.hero.position = Vec3::new(right + 2.5, 1.0, -19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..80 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(game.pushable_walls()[0].bounds.center[0] < right - 0.2);
+    }
+
+    #[test]
+    fn jungle_gate_moves_toward_the_lane_under_sustained_pressure() {
+        let mut game = MatchState::new(HeroId::Sable);
+        assert_eq!(
+            game.pushable_walls()[0].surface(),
+            crate::PushSurface::Stone
+        );
+        game.hero.position = Vec3::new(-162.0, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x < -160.0,
+            "closed gate let a lane-side player through"
+        );
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..1200 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        let center = game.pushable_walls()[0].bounds.center[0];
+        assert!(center < -165.0, "gate only reached x={center}");
+        game.hero.position = Vec3::new(-162.0, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::X.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x > -160.0,
+            "opened gate still blocks its original crossing"
+        );
+        // The gate finishes in the wider lane, leaving room to go around its end.
+        game.hero.position = Vec3::new(-165.0, -1.0, 19.0);
+        game.hero.facing = Vec3::Z;
+        for _ in 0..140 {
+            game.apply_command(MatchCommand::Move {
+                direction: Vec3::Z.to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.z > 25.8,
+            "could not reach the end of the opened gate: {:?}",
+            game.hero.position
+        );
+        game.hero.facing = -Vec3::X;
+        for _ in 0..100 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.hero.position.x < -169.0,
+            "could not pass the opened gate: {:?}",
+            game.hero.position
+        );
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    crate::SimEvent::TerrainPushStarted { one_way: true }
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn jungle_gate_shoulders_cannot_be_bypassed_when_closed() {
+        for z in [15.4, 15.9, 22.1, 23.25] {
+            let mut game = MatchState::new(HeroId::Sable);
+            game.hero.position = Vec3::new(-158.0, -1.0, z);
+            game.hero.facing = -Vec3::X;
+            for _ in 0..180 {
+                game.apply_command(MatchCommand::Move {
+                    direction: (-Vec3::X).to_array(),
+                });
+            }
+            assert!(
+                game.hero.position.x > -160.0,
+                "bypassed the closed gate at z={z}"
+            );
+            assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
+        }
+    }
+
+    #[test]
+    fn partially_pushed_gate_springs_shut_and_nudges_the_player() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..300 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+            game.tick(MATCH_TICK_SECONDS);
+        }
+        let pushed = game.pushable_walls()[0].bounds.center[0];
+        let player = game.hero.position.x;
+        assert!(pushed < -160.5 && !game.pushable_walls()[0].is_latched());
+        for _ in 0..180 {
+            game.tick(MATCH_TICK_SECONDS);
+        }
+        assert!(game.pushable_walls()[0].bounds.center[0] > pushed + 0.1);
+        assert!(
+            game.hero.position.x > player + 0.1,
+            "closing gate should gently move the nearby player"
+        );
+        game.hero.position = Vec3::new(-150.0, -1.0, 19.0);
+        game.advance_gates(20.0);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.pushable_walls()[0].bounds.center[0] < -160.1,
+            "partial return must remain immediately pushable"
+        );
+    }
+
+    #[test]
+    fn fully_open_gate_latches_for_ninety_seconds_then_closes_quickly() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        game.hero.facing = -Vec3::X;
+        for _ in 0..2400 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+            game.tick(MATCH_TICK_SECONDS);
+            if game.pushable_walls()[0].is_latched() {
+                break;
+            }
+        }
+        let opened = game.pushable_walls()[0].bounds.center[0];
+        assert!(
+            game.pushable_walls()[0].is_latched(),
+            "gate stopped short at {opened}"
+        );
+        assert!((opened + 168.0).abs() < 0.01);
+        game.hero.position = Vec3::new(-155.0, -1.0, 19.0);
+        game.advance_gates(89.9);
+        assert!(game.pushable_walls()[0].is_latched());
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], opened);
+        game.advance_gates(0.11);
+        assert!(!game.pushable_walls()[0].is_latched());
+        game.advance_gates(1.0);
+        assert!(game.pushable_walls()[0].bounds.center[0] > opened + 2.5);
+        game.advance_gates(3.0);
+        assert!((game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-158.5, -1.0, 19.0);
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            (game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01,
+            "cooldown must block pushing"
+        );
+        game.advance_gates(179.9);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.advance_gates(0.11);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        for _ in 0..120 {
+            game.apply_command(MatchCommand::Move {
+                direction: (-Vec3::X).to_array(),
+            });
+        }
+        assert!(
+            game.pushable_walls()[0].bounds.center[0] < -160.1,
+            "gate should reopen after cooldown"
+        );
+    }
+
+    #[test]
+    fn cooldown_starts_only_after_a_blocked_return_finishes() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].bounds.center[0] = -164.0;
+        game.pushable_walls[0].set_gate_phase(GatePhase::Closing);
+        game.hero.position = Vec3::new(-162.8, -1.0, 19.0);
+        game.enemy.position = Vec3::new(-161.5, -1.0, 19.0);
+        game.advance_gates(2.0);
+        assert!(game.pushable_walls()[0].bounds.center[0] < -160.1);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+        game.hero.position = Vec3::new(-150.0, -1.0, 19.0);
+        game.enemy.position = Vec3::new(-150.0, -1.0, 21.0);
+        game.advance_gates(3.0);
+        assert!((game.pushable_walls()[0].bounds.center[0] + 160.0).abs() < 0.01);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+    }
+
+    #[test]
+    fn returning_gate_finishes_when_a_player_touches_its_closed_endpoint() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].bounds.center[0] = -160.00122;
+        game.pushable_walls[0].set_gate_phase(GatePhase::Closing);
+        game.hero.position = Vec3::new(-159.0694, -1.0, 18.999615);
+        game.hero.facing = Vec3::X;
+        for _ in 0..60 {
+            game.advance_gates(MATCH_TICK_SECONDS);
+            if game.pushable_walls()[0].is_cooling_down() {
+                break;
+            }
+        }
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], -160.0);
+        assert!(
+            !game.pushable_walls()[0]
+                .collision_footprint()
+                .unwrap()
+                .overlaps(game.hero.collision_footprint().unwrap())
+        );
+    }
+
+    #[test]
+    fn advance_gates_ignores_invalid_dt_and_does_not_shove_past_origin() {
+        let mut game = MatchState::new(HeroId::Sable);
+        let origin = game.pushable_walls()[0].bounds.center;
+        game.pushable_walls[0].set_gate_phase(GatePhase::Latched { remaining: 10.0 });
+        game.advance_gates(f32::NAN);
+        game.advance_gates(-5.0);
+        assert!(game.pushable_walls()[0].is_latched());
+        assert_eq!(game.pushable_walls()[0].bounds.center, origin);
+
+        // Final 1 cm closing step with a hero standing flush on the closed side.
+        game.pushable_walls[0].set_gate_phase(GatePhase::Closing);
+        game.pushable_walls[0].bounds.center[0] = origin[0] - 0.01;
+        game.hero.position = Vec3::new(-159.0694, -1.0, 19.0);
+        game.hero.facing = Vec3::X;
+        let hero_before = game.hero.position;
+        game.advance_gates(MATCH_TICK_SECONDS);
+        assert_eq!(game.pushable_walls()[0].bounds.center[0], origin[0]);
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        assert_eq!(game.hero.position, hero_before);
+    }
+
+    #[test]
+    fn cooldown_lasts_exactly_three_minutes_of_fixed_ticks() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.pushable_walls[0].set_gate_phase(GatePhase::Cooldown {
+            remaining: gates::GATE_COOLDOWN_SECONDS,
+        });
+        for _ in 0..(crate::MATCH_TICK_HZ * 180 - 1) {
+            game.advance_gates(MATCH_TICK_SECONDS);
+        }
+        assert!(game.pushable_walls()[0].is_cooling_down());
+        game.advance_gates(MATCH_TICK_SECONDS);
+        assert!(!game.pushable_walls()[0].is_cooling_down());
+    }
+
+    #[test]
+    fn invalid_replica_gate_flags_leave_the_current_state_unchanged() {
+        let mut game = MatchState::new(HeroId::Sable);
+        assert!(game.set_replica_gate_states(&[false], &[true]));
+        assert!(!game.set_replica_gate_states(&[true], &[true]));
+        assert!(!game.set_replica_gate_states(&[false], &[]));
+        assert!(game.pushable_walls()[0].is_cooling_down());
+    }
+
+    #[test]
+    fn jungle_ramp_can_be_walked_toward_the_gate() {
+        let mut game = MatchState::new(HeroId::Sable);
+        game.hero.position = Vec3::new(-136.5, 1.0, -3.2);
+        let target = Vec3::new(-154.5, -1.0, 17.6);
+        for _ in 0..600 {
+            let direction = (target - game.hero.position)
+                .with_y(0.0)
+                .normalize_or_zero();
+            game.hero.facing = direction;
+            game.apply_command(MatchCommand::Move {
+                direction: direction.to_array(),
+            });
+            if (game.hero.position - target).with_y(0.0).length() < 0.3 {
+                return;
+            }
+        }
+        panic!("ramp stopped at {:?}", game.hero.position);
+    }
+
+    #[test]
     fn wave_spawns_and_respawns_clear_occupied_footprints() {
         let map = test_arena();
         let mut game = MatchState::on_map(HeroId::Sable, map);
@@ -595,6 +2100,7 @@ impl HorizontalCollider for CoreSite {
 pub(crate) struct WalkCollider<K> {
     footprint: CollisionFootprint,
     pushable: Option<(K, GroundedBody, f32)>,
+    motion: crate::MotionRule,
 }
 
 impl<K: Copy> WalkCollider<K> {
@@ -602,6 +2108,7 @@ impl<K: Copy> WalkCollider<K> {
         Self {
             footprint,
             pushable: None,
+            motion: crate::MotionRule::Free(crate::FreeHorizontal),
         }
     }
 
@@ -609,13 +2116,43 @@ impl<K: Copy> WalkCollider<K> {
         Some(Self {
             footprint: target.collision_footprint()?,
             pushable: Some((key, body, target.push_transfer())),
+            motion: crate::MotionRule::Free(crate::FreeHorizontal),
         })
+    }
+
+    fn wall(key: K, wall: &PushableWall) -> Option<Self> {
+        let mut collider = Self::pushable(key, GroundedBody::Wall, wall)?;
+        collider.motion = wall.motion_rule();
+        if !wall.is_sliding() {
+            collider.pushable = None;
+        }
+        Some(collider)
+    }
+
+    pub(crate) fn movable(
+        key: K,
+        wall: &PushableWall,
+        response: crate::MovableResponse,
+    ) -> Option<Self> {
+        let mut collider = Self::wall(key, wall)?;
+        match response {
+            crate::MovableResponse::Continuous { multiplier }
+                if multiplier.is_finite() && multiplier > 0.0 =>
+            {
+                if let Some((_, _, transfer)) = &mut collider.pushable {
+                    *transfer *= multiplier;
+                }
+            }
+            _ => collider.pushable = None,
+        }
+        Some(collider)
     }
 }
 
 pub(crate) struct WalkMotion<K> {
     pub position: Vec3,
     pub displaced: Option<(K, Vec3)>,
+    pub attempted: Option<K>,
 }
 
 impl Terrain {
@@ -625,6 +2162,18 @@ impl Terrain {
         step: Vec3,
         body: GroundedBody,
         bridge_open: bool,
+        colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
+    ) -> WalkMotion<K> {
+        self.walk_with_push_slide(mover, step, body, bridge_open, true, colliders)
+    }
+
+    pub(crate) fn walk_with_push_slide<K: Copy + Eq>(
+        &self,
+        mover: CollisionFootprint,
+        step: Vec3,
+        body: GroundedBody,
+        bridge_open: bool,
+        slide: bool,
         colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
     ) -> WalkMotion<K> {
         let footprints = || colliders.clone().map(|other| other.footprint);
@@ -654,13 +2203,21 @@ impl Terrain {
             return WalkMotion {
                 position,
                 displaced: None,
+                attempted: None,
             };
         }
-        let pushed = colliders
+        let candidate = colliders
             .clone()
             .filter_map(|other| {
+                use crate::MotionConstraint;
                 let (key, body, transfer) = other.pushable?;
                 let hit = mover.sweep(step, other.footprint)?;
+                if !other
+                    .motion
+                    .allows_push(other.footprint.position, mover.position, step)
+                {
+                    return None;
+                }
                 // Static cover and any nearer contact take precedence over a push.
                 (hit.fraction * distance <= stopped + 0.001).then_some((
                     hit,
@@ -668,36 +2225,42 @@ impl Terrain {
                     key,
                     body,
                     transfer,
+                    other.motion,
                 ))
             })
-            .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction))
-            .and_then(|(hit, footprint, key, body, transfer)| {
-                let normal = hit.normal.with_y(0.0).normalize_or_zero();
-                let remaining = step * (1.0 - hit.fraction);
-                let push = normal * remaining.dot(normal).min(0.0) * transfer;
-                let blockers = || {
-                    colliders
-                        .clone()
-                        .filter_map(move |other| {
-                            other
-                                .pushable
-                                .is_none_or(|(other, ..)| key != other)
-                                .then_some(other.footprint)
-                        })
-                        .chain(std::iter::once(mover))
-                };
-                let end = self.move_with_bodies(
-                    footprint,
-                    push,
-                    false,
-                    bridge_open,
-                    body,
-                    BodyInteraction::Block,
-                    blockers(),
-                );
-                (end != footprint.position && clear(footprint.at(end), &mut blockers()))
-                    .then_some((key, end))
-            });
+            .min_by(|(a, ..), (b, ..)| a.fraction.total_cmp(&b.fraction));
+        let attempted = candidate
+            .as_ref()
+            .and_then(|(hit, _, key, ..)| (step.dot(hit.normal) < -0.00001).then_some(*key));
+        let pushed = candidate.and_then(|(hit, footprint, key, body, transfer, motion)| {
+            use crate::MotionConstraint;
+            let normal = hit.normal.with_y(0.0).normalize_or_zero();
+            let remaining = step * (1.0 - hit.fraction);
+            let raw_push = normal * remaining.dot(normal).min(0.0) * transfer;
+            let push = motion.constrain(footprint.position, raw_push).delta;
+            let blockers = || {
+                colliders
+                    .clone()
+                    .filter_map(move |other| {
+                        other
+                            .pushable
+                            .is_none_or(|(other, ..)| key != other)
+                            .then_some(other.footprint)
+                    })
+                    .chain(std::iter::once(mover))
+            };
+            let end = self.move_with_bodies(
+                footprint,
+                push,
+                false,
+                bridge_open,
+                body,
+                BodyInteraction::Block,
+                blockers(),
+            );
+            (end != footprint.position && clear(footprint.at(end), &mut blockers()))
+                .then_some((key, end))
+        });
         let footprints = || {
             colliders
                 .clone()
@@ -708,7 +2271,19 @@ impl Terrain {
                     _ => other.footprint,
                 })
         };
-        let end = self.slide_walking_body(mover, step, bridge_open, body, footprints());
+        let end = if slide {
+            self.slide_walking_body(mover, step, bridge_open, body, footprints())
+        } else {
+            self.move_with_bodies(
+                mover,
+                step,
+                false,
+                bridge_open,
+                body,
+                BodyInteraction::Block,
+                footprints(),
+            )
+        };
         let position = if clear(mover.at(end), &mut footprints()) {
             end
         } else {
@@ -717,6 +2292,7 @@ impl Terrain {
         WalkMotion {
             position,
             displaced: pushed,
+            attempted,
         }
     }
 
@@ -792,7 +2368,16 @@ impl MatchState {
         {
             return None;
         }
-        let mut wall = PushableWall { bounds, transfer };
+        let mut wall = PushableWall {
+            id: self.next_pushable_id,
+            bounds,
+            transfer,
+            last_push: None,
+            contest: None,
+            surface: crate::PushSurface::Stone,
+            kind: crate::PushableKind::Stone,
+            piece: MovablePiece::Cover,
+        };
         let footprint = wall.collision_footprint()?;
         let floor = self.map.wall_floor(footprint)?;
         wall.bounds.center[1] = floor - footprint.bottom;
@@ -807,12 +2392,473 @@ impl MatchState {
             return None;
         }
         let index = self.pushable_walls.len();
+        self.next_pushable_id = self.next_pushable_id.checked_add(1)?;
         self.pushable_walls.push(wall);
         Some(index)
     }
 
+    /// Check placement without changing the match, for cast previews and release validation.
+    pub fn can_deploy_folding_screen(&self, owner: HeroInstanceId, aim: Vec3) -> bool {
+        self.folding_screen_placement(owner, aim).is_some()
+    }
+
+    fn folding_screen_placement(
+        &self,
+        owner: HeroInstanceId,
+        aim: Vec3,
+    ) -> Option<(crate::Team, TerrainBox)> {
+        let hero = self.hero_instance(owner)?;
+        if !hero.is_alive()
+            || !aim.is_finite()
+            || hero.position.distance_squared(aim) > 12.0_f32.powi(2)
+        {
+            return None;
+        }
+        let team = hero.team;
+        let direction = (aim - hero.position)
+            .with_y(0.0)
+            .try_normalize()
+            .unwrap_or(hero.facing);
+        let ground = self.map.ground_point(aim, self.shortcut_active())?;
+        let size = if direction.x.abs() > direction.z.abs() {
+            [0.28, 2.2, 2.4]
+        } else {
+            [2.4, 2.2, 0.28]
+        };
+        let mut bounds = TerrainBox {
+            center: (ground + Vec3::Y * 1.1).to_array(),
+            size,
+        };
+        if !self.screen_clearance_available(&bounds, None) {
+            return None;
+        }
+        let footprint = box_footprint(&bounds);
+        let floor = self.map.wall_floor(footprint)?;
+        bounds.center[1] = floor - footprint.bottom;
+        let footprint = box_footprint(&bounds);
+        if self.next_pushable_id == u32::MAX
+            || self.map.wall_overlaps_cover(footprint)
+            || self
+                .blockers()
+                .map(|(_, body)| body)
+                .chain(self.map.core_blockers())
+                .any(|body| footprint.overlaps(body))
+        {
+            return None;
+        }
+        Some((team, bounds))
+    }
+
+    /// Deploy a screen only where there is enough clear ground to walk around it.
+    /// The caller is responsible for the cast wind-up and resource cost.
+    pub fn deploy_folding_screen(&mut self, owner: HeroInstanceId, aim: Vec3) -> Option<u32> {
+        let (team, bounds) = self.folding_screen_placement(owner, aim)?;
+        let index = self.add_pushable_wall(bounds, 0.32)?;
+        let mut replaced = false;
+        for wall in &mut self.pushable_walls[..index] {
+            if let Some(screen) = wall.folding_screen_mut()
+                && screen.owner == owner.0
+            {
+                screen.fold();
+                replaced = true;
+            }
+        }
+        let wall = &mut self.pushable_walls[index];
+        wall.kind = crate::PushableKind::FoldingScreen;
+        wall.piece = MovablePiece::Screen {
+            screen: crate::FoldingScreen::new(owner, team),
+            last_push_attempt: [None; 2],
+        };
+        let id = wall.id;
+        if replaced {
+            self.events.push(crate::SimEvent::FoldingScreen(
+                crate::ScreenTransition::Replaced,
+            ));
+        }
+        self.events.push(crate::SimEvent::FoldingScreen(
+            crate::ScreenTransition::Deployed,
+        ));
+        Some(id)
+    }
+
+    /// Find the owner's open screen under an unobstructed aim ray.
+    /// This does not recall it: a cast can track the ray throughout its wind-up.
+    pub fn aimed_folding_screen(&self, owner: HeroInstanceId, aim: Vec3) -> Option<u32> {
+        let hero = self.hero_instance(owner)?;
+        if !hero.is_alive() || !aim.is_finite() || aim.distance_squared(hero.position) < 0.0001 {
+            return None;
+        }
+        let origin = hero.position;
+        let (screen, contact) = self
+            .pushable_walls
+            .iter()
+            .filter_map(|wall| {
+                let screen = wall.folding_screen()?;
+                (screen.owner == owner.0 && screen.is_solid()).then(|| {
+                    wall.sphere_cast(origin, aim, 0.02)
+                        .map(|contact| (wall, contact))
+                })?
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let blocked_by_terrain = self
+            .map
+            .sphere_cast_in_match(
+                origin.to_array(),
+                aim.to_array(),
+                0.02,
+                self.shortcut_active(),
+            )
+            .is_some_and(|fraction| fraction < contact);
+        let blocked_by_cover = self
+            .pushable_walls
+            .iter()
+            .filter(|wall| wall.id != screen.id)
+            .filter_map(|wall| wall.sphere_cast(origin, aim, 0.02))
+            .any(|fraction| fraction < contact);
+        (!blocked_by_terrain && !blocked_by_cover).then_some(screen.id)
+    }
+
+    /// Fold the owner's screen unless an opponent has been pushing it recently.
+    pub fn recall_folding_screen(&mut self, owner: HeroInstanceId) -> crate::ScreenRecall {
+        let now = self.time;
+        let Some(wall) = self.pushable_walls.iter_mut().find(|wall| {
+            wall.folding_screen().is_some_and(|screen| {
+                screen.owner == owner.0 && screen.phase != crate::ScreenPhase::Folding
+            })
+        }) else {
+            return crate::ScreenRecall::Missing;
+        };
+        let MovablePiece::Screen {
+            screen,
+            last_push_attempt,
+        } = &mut wall.piece
+        else {
+            unreachable!("matching screen")
+        };
+        let opponent = match screen.team.opponent() {
+            crate::Team::Tide => 0,
+            crate::Team::Gale => 1,
+        };
+        if last_push_attempt[opponent].is_some_and(|time| (now - time) <= 0.3) {
+            self.events.push(crate::SimEvent::FoldingScreen(
+                crate::ScreenTransition::RecallContested,
+            ));
+            return crate::ScreenRecall::Contested;
+        }
+        screen.fold();
+        self.events.push(crate::SimEvent::FoldingScreen(
+            crate::ScreenTransition::Recalled,
+        ));
+        crate::ScreenRecall::Folded
+    }
+
+    fn screen_clearance_available(&self, bounds: &TerrainBox, exclude: Option<usize>) -> bool {
+        // Keep a hero-width ring of clear, supported ground around the screen. On
+        // Campaign the whole ring must fit on one convex deck, so the screen
+        // cannot seal an exit against a neighboring wall or an unsupported edge.
+        let mut clearance = bounds.clone();
+        clearance.size[0] += 3.0;
+        clearance.size[2] += 3.0;
+        let footprint = box_footprint(&clearance);
+        let supported = if self.map.arena_site().is_some() {
+            self.map
+                .on_arena_floor(footprint.position, footprint.radius)
+        } else {
+            let center = Vec3::from_array(clearance.center);
+            let half = Vec3::from_array(clearance.size) * 0.5;
+            let floor = center.y - half.y;
+            let corners = [
+                center + Vec3::new(-half.x, 0.0, -half.z),
+                center + Vec3::new(-half.x, 0.0, half.z),
+                center + Vec3::new(half.x, 0.0, -half.z),
+                center + Vec3::new(half.x, 0.0, half.z),
+            ];
+            let bridge = self.map.anchor_site().is_some() && self.anchor.is_open();
+            self.map
+                .decks()
+                .iter()
+                .chain(bridge.then(|| self.map.shortcut()))
+                .any(|deck| {
+                    corners.iter().all(|&corner| {
+                        deck.height_at(corner)
+                            .is_some_and(|height| (height - floor).abs() <= 0.4)
+                    })
+                })
+        };
+        !(!supported
+            || self.map.wall_floor(footprint).is_none()
+            || self.map.wall_overlaps_cover(footprint)
+            || self
+                .map
+                .cover()
+                .iter()
+                .any(|cover| footprint.overlaps(box_footprint(cover)))
+            || self.pushable_walls.iter().enumerate().any(|(index, wall)| {
+                Some(index) != exclude && footprint.overlaps(wall.full_footprint())
+            })
+            || self
+                .towers
+                .iter()
+                .filter_map(fixed_footprint)
+                .chain(self.map.core_blockers())
+                .any(|other| footprint.overlaps(other)))
+    }
+
+    /// Advance screen animations on simulation ticks and refuse to solidify on a body.
+    pub(crate) fn advance_folding_screens(&mut self, dt: f32) {
+        let mut remove = Vec::new();
+        for index in 0..self.pushable_walls.len() {
+            let wall = &self.pushable_walls[index];
+            let Some(screen) = wall.folding_screen() else {
+                continue;
+            };
+            let center = Vec3::from_array(wall.bounds.center);
+            let empowered = screen.phase != crate::ScreenPhase::Folding
+                && self
+                    .delivery_zones()
+                    .iter()
+                    .any(|zone| zone.owner.0 == screen.owner && zone.contains(center));
+            let mut desired = wall.bounds.clone();
+            let axis = if desired.size[0] > desired.size[2] {
+                0
+            } else {
+                2
+            };
+            desired.size[axis] = if empowered { 3.0 } else { 2.4 };
+            let needs_resize = desired.size[axis] != wall.bounds.size[axis];
+            let footprint = box_footprint(&desired);
+            let clear = !needs_resize
+                || !empowered
+                || (self.screen_clearance_available(&desired, Some(index))
+                    && !self
+                        .blockers()
+                        .filter(|(target, _)| *target != PushTarget::Wall(index))
+                        .map(|(_, body)| body)
+                        .chain(self.map.core_blockers())
+                        .any(|body| footprint.overlaps(body)));
+            if screen.empowered != empowered {
+                self.events
+                    .push(crate::SimEvent::FoldingScreen(if empowered {
+                        crate::ScreenTransition::Empowered
+                    } else {
+                        crate::ScreenTransition::EmpowermentEnded
+                    }));
+            }
+            let wall = &mut self.pushable_walls[index];
+            wall.folding_screen_mut()
+                .expect("screen")
+                .set_empowered(empowered);
+            if needs_resize && clear {
+                wall.bounds = desired;
+            }
+            let wall = &self.pushable_walls[index];
+            let screen = wall.folding_screen().expect("screen");
+            let opening = screen.will_open(dt);
+            let footprint = wall.full_footprint();
+            let can_open = !opening
+                || (self.screen_clearance_available(&wall.bounds, Some(index))
+                    && !self
+                        .blockers()
+                        .filter(|(target, _)| *target != PushTarget::Wall(index))
+                        .map(|(_, body)| body)
+                        .chain(self.map.core_blockers())
+                        .any(|body| footprint.overlaps(body)));
+            let before = screen.phase;
+            let finished = self.pushable_walls[index]
+                .folding_screen_mut()
+                .expect("screen")
+                .advance(dt, can_open);
+            let after = self.pushable_walls[index]
+                .folding_screen()
+                .expect("screen")
+                .phase;
+            if opening {
+                self.events
+                    .push(crate::SimEvent::FoldingScreen(if can_open {
+                        crate::ScreenTransition::Opened
+                    } else {
+                        crate::ScreenTransition::Blocked
+                    }));
+            }
+            if (before == crate::ScreenPhase::Open || (opening && can_open))
+                && after == crate::ScreenPhase::Folding
+            {
+                self.events.push(crate::SimEvent::FoldingScreen(
+                    crate::ScreenTransition::Expired,
+                ));
+            }
+            if finished {
+                remove.push(index);
+            }
+        }
+        for index in remove.into_iter().rev() {
+            if self.pushable_walls[index].contest.is_some() {
+                self.events.push(crate::SimEvent::ContestedPush(
+                    ContestedPushTransition::Cancelled,
+                ));
+            }
+            self.pushable_walls.remove(index);
+        }
+    }
+
     pub fn pushable_walls(&self) -> &[PushableWall] {
         &self.pushable_walls
+    }
+
+    /// Describes walls created after the authored map was loaded.
+    pub fn dynamic_pushables(&self) -> impl Iterator<Item = DynamicPushableFrame> + '_ {
+        self.pushable_walls
+            .iter()
+            .skip(self.map.pushables.len())
+            .map(|wall| DynamicPushableFrame {
+                id: wall.id,
+                bounds: wall.bounds.clone(),
+                transfer: wall.transfer,
+                surface: wall.surface,
+                kind: wall.kind,
+                screen: wall.folding_screen().cloned(),
+                rail: wall.opening_rail(),
+            })
+    }
+
+    /// Reconciles authoritative dynamic geometry before applying its positions.
+    /// Rejects the entire update if any shape or identity is invalid.
+    pub fn set_replica_dynamic_pushables(&mut self, frames: &[DynamicPushableFrame]) -> bool {
+        let base = self.map.pushables.len();
+        if self.pushable_walls.len() < base || frames.len() > 1024 {
+            return false;
+        }
+        let mut ids = std::collections::HashSet::new();
+        if frames.iter().any(|frame| {
+            frame.id == u32::MAX
+                || !ids.insert(frame.id)
+                || self.pushable_walls[..base]
+                    .iter()
+                    .any(|wall| wall.id == frame.id)
+                || frame
+                    .bounds
+                    .center
+                    .iter()
+                    .any(|value| !value.is_finite() || value.abs() > 4096.0)
+                || frame
+                    .bounds
+                    .size
+                    .iter()
+                    .any(|value| !value.is_finite() || *value <= 0.0 || *value > 1024.0)
+                || !frame.transfer.is_finite()
+                || !(0.0..=1.0).contains(&frame.transfer)
+                || frame.transfer == 0.0
+                || (frame.kind == crate::PushableKind::FoldingScreen) != frame.screen.is_some()
+                || frame
+                    .screen
+                    .as_ref()
+                    .is_some_and(|screen| !screen.valid() || frame.rail.is_some())
+                || frame.rail.is_some_and(|(origin, direction, distance)| {
+                    origin
+                        .iter()
+                        .any(|value| !value.is_finite() || value.abs() > 4096.0)
+                        || direction.iter().any(|value| !value.is_finite())
+                        || !distance.is_finite()
+                        || distance <= 0.0
+                        || distance > 4096.0
+                        || (Vec3::from_array(direction).length_squared() - 1.0).abs() > 0.001
+                        || direction[1].abs() > 0.001
+                })
+        }) {
+            return false;
+        }
+        let mut dynamic = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let previous = self.pushable_walls[base..]
+                .iter()
+                .find(|wall| wall.id == frame.id);
+            let piece = if let Some(screen) = frame.screen.clone() {
+                let last_push_attempt = previous
+                    .and_then(|wall| match wall.piece {
+                        MovablePiece::Screen {
+                            last_push_attempt, ..
+                        } => Some(last_push_attempt),
+                        _ => None,
+                    })
+                    .unwrap_or([None; 2]);
+                MovablePiece::Screen {
+                    screen,
+                    last_push_attempt,
+                }
+            } else if let Some((origin, direction, distance)) = frame.rail {
+                let phase = previous
+                    .and_then(|wall| match wall.piece {
+                        MovablePiece::Gate { phase, .. } => Some(phase),
+                        _ => None,
+                    })
+                    .unwrap_or(GatePhase::Sliding);
+                MovablePiece::Gate {
+                    rail: crate::OneWayRail {
+                        origin: origin.into(),
+                        direction: direction.into(),
+                        distance,
+                    },
+                    phase,
+                }
+            } else {
+                MovablePiece::Cover
+            };
+            dynamic.push(PushableWall {
+                id: frame.id,
+                bounds: frame.bounds.clone(),
+                transfer: frame.transfer,
+                last_push: previous.and_then(|wall| wall.last_push),
+                contest: previous.and_then(|wall| wall.contest),
+                surface: frame.surface,
+                kind: frame.kind,
+                piece,
+            });
+        }
+        self.pushable_walls.truncate(base);
+        self.pushable_walls.extend(dynamic);
+        if let Some(maximum) = frames.iter().map(|frame| frame.id).max() {
+            self.next_pushable_id = self.next_pushable_id.max(maximum + 1);
+        }
+        true
+    }
+
+    /// Apply a complete authoritative wall snapshot without partially changing the world.
+    pub fn set_replica_pushable_snapshot(
+        &mut self,
+        frames: &[DynamicPushableFrame],
+        positions: &[[f32; 3]],
+        latches: &[bool],
+        cooldowns: &[bool],
+    ) -> bool {
+        let expected = self.map.pushables.len().saturating_add(frames.len());
+        if positions.len() != expected
+            || latches.len() != expected
+            || cooldowns.len() != expected
+            || positions
+                .iter()
+                .flatten()
+                .any(|value| !value.is_finite() || value.abs() > 4096.0)
+            || latches.iter().zip(cooldowns).any(|(&a, &b)| a && b)
+            || !self.set_replica_dynamic_pushables(frames)
+        {
+            return false;
+        }
+        // All conditions checked above, before the geometry was changed.
+        self.set_replica_pushable_walls(positions)
+            && self.set_replica_gate_states(latches, cooldowns)
+    }
+
+    /// Applies the authoritative positions from a server snapshot.
+    pub fn set_replica_pushable_walls(&mut self, positions: &[[f32; 3]]) -> bool {
+        if positions.len() != self.pushable_walls.len()
+            || positions.iter().flatten().any(|value| !value.is_finite())
+        {
+            return false;
+        }
+        for (wall, position) in self.pushable_walls.iter_mut().zip(positions) {
+            wall.bounds.center = *position;
+        }
+        true
     }
 
     fn blockers(&self) -> impl Iterator<Item = (PushTarget, CollisionFootprint)> + Clone + '_ {
@@ -868,9 +2914,66 @@ impl MatchState {
         )
     }
 
+    /// Find a safe final destination for a dash through the caster's screen.
+    /// This plans the whole dash; the caller must animate and recheck it across
+    /// ticks. Other obstacles block it and the landing cannot overlap a screen.
+    pub fn plan_dash_through_owned_screen(&self, id: HeroInstanceId, step: Vec3) -> Option<Vec3> {
+        let hero = self.hero_instance(id)?;
+        if !hero.is_alive() || !step.is_finite() {
+            return None;
+        }
+        let mover = CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing);
+        let owned = |index: usize| {
+            self.pushable_walls[index]
+                .folding_screen()
+                .is_some_and(|screen| screen.owner == id.0 && screen.is_solid())
+        };
+        let blockers = self
+            .blockers()
+            .filter_map(|(target, footprint)| match target {
+                PushTarget::Combatant(actor) if actor == hero.combatant() => None,
+                PushTarget::Wall(index) if owned(index) => None,
+                _ => Some(footprint),
+            });
+        let end = self.map.move_with_bodies(
+            mover,
+            step,
+            false,
+            self.anchor.is_open(),
+            GroundedBody::Hero,
+            BodyInteraction::Block,
+            blockers,
+        );
+        if self.pushable_walls.iter().enumerate().any(|(index, wall)| {
+            owned(index)
+                && wall
+                    .collision_footprint()
+                    .is_some_and(|screen| mover.at(end).overlaps(screen))
+        }) {
+            Some(self.hero_motion(hero, step, false, BodyInteraction::Block))
+        } else {
+            Some(end)
+        }
+    }
+
     pub(crate) fn walk_hero(&mut self, id: HeroInstanceId, step: Vec3) {
+        self.walk_hero_inner(id, step, true);
+    }
+
+    fn walk_hero_inner(&mut self, id: HeroInstanceId, step: Vec3, allow_contest: bool) {
+        use crate::{
+            MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape,
+        };
         let hero = self.hero_instance(id).expect("active seat");
-        let mover = hero.collision_footprint().expect("living mover");
+        let team = hero.team;
+        let initiator = PushTarget::Combatant(hero.combatant());
+        let in_delivery_zone = self
+            .delivery_zones()
+            .iter()
+            .any(|zone| zone.team == team && zone.contains(hero.position));
+        let Some(PhysicalShape::Grounded(mover)) = hero.physical_shape() else {
+            return;
+        };
         let colliders = self
             .heroes()
             .filter(|other| other.instance != id)
@@ -899,7 +3002,14 @@ impl MatchState {
                     .iter()
                     .enumerate()
                     .filter_map(|(index, wall)| {
-                        WalkCollider::pushable(PushTarget::Wall(index), GroundedBody::Wall, wall)
+                        let response = hero.movable_response(
+                            wall,
+                            MovableContext {
+                                push_multiplier: if in_delivery_zone { 1.5 } else { 1.0 },
+                                ..Default::default()
+                            },
+                        );
+                        WalkCollider::movable(PushTarget::Wall(index), wall, response)
                     }),
             );
         let motion = self.map.walk_with_push(
@@ -909,10 +3019,64 @@ impl MatchState {
             self.anchor.is_open(),
             colliders,
         );
-        if let Some((target, position)) = motion.displaced {
+        let attempted = match motion.attempted {
+            Some(PushTarget::Wall(index)) => Some(index),
+            _ => None,
+        };
+        let pressure = attempted.and_then(|index| {
+            let wall = &self.pushable_walls[index];
+            let direction = step.with_y(0.0).try_normalize()?;
+            let crate::MovableResponse::Continuous { multiplier } = hero.movable_response(
+                wall,
+                MovableContext {
+                    push_multiplier: if in_delivery_zone { 1.5 } else { 1.0 },
+                    ..Default::default()
+                },
+            ) else {
+                return None;
+            };
+            Some(MovablePressure {
+                wall_id: wall.id(),
+                team: Some(team),
+                direction,
+                strength: multiplier,
+                time: self.time,
+            })
+        });
+        if let Some(index) = attempted {
+            self.pushable_walls[index].record_push_attempt(team, self.time);
+        }
+        // The ordinary solver can report a microscopic wall displacement from
+        // floating-point contact noise. It has not actually moved the cover;
+        // let the contested solver handle that case too.
+        let was_blocked = motion.displaced.is_none_or(|(target, position)| {
+            if let PushTarget::Wall(index) = target {
+                let start = Vec3::from_array(self.pushable_walls[index].bounds().center);
+                (position - start).with_y(0.0).length_squared() <= 1.0e-10
+            } else {
+                false
+            }
+        });
+        if let Some((target, position)) = motion.displaced
+            && !(was_blocked && matches!(target, PushTarget::Wall(_)))
+        {
             self.set_pushed_position(target, position);
         }
-        self.hero_instance_mut(id).expect("active seat").position = motion.position;
+        let hero = self.hero_instance_mut(id).expect("active seat");
+        hero.position = motion.position;
+        hero.movable_pressure = pressure;
+        if allow_contest
+            && in_delivery_zone
+            && was_blocked
+            && let Some(index) = attempted
+        {
+            let remaining = (step.with_y(0.0).length()
+                - (motion.position - mover.position).with_y(0.0).length())
+            .max(0.0);
+            if remaining > 0.00001 && self.resolve_contested_push(initiator, index, remaining) {
+                self.walk_hero_inner(id, step.with_y(0.0).normalize_or_zero() * remaining, false);
+            }
+        }
     }
 
     pub(crate) fn turn_hero(&mut self, id: HeroInstanceId, direction: Vec3) {
@@ -952,7 +3116,14 @@ impl MatchState {
             PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
                 unreachable!("non-pushable body")
             }
-            PushTarget::Wall(index) => self.pushable_walls[index].bounds.center = end.to_array(),
+            PushTarget::Wall(index) => {
+                crate::Movable::apply_displacement(
+                    &mut self.pushable_walls[index],
+                    end,
+                    self.time,
+                    &mut self.events,
+                );
+            }
         }
     }
 

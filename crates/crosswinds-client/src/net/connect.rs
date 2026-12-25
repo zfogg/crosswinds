@@ -23,6 +23,25 @@ use crate::{Game, PreviousPositions, ShoulderLook, menu::Screen, positions};
 
 use super::playback::Playback;
 
+fn game_for_baseline(
+    hero: crosswinds_sim::HeroId,
+    arena: Option<crosswinds_protocol::ArenaFrame>,
+) -> crosswinds_sim::MatchState {
+    if arena.is_some_and(|frame| frame.push_event) {
+        let map = crosswinds_sim::Terrain::bellring_push_event();
+        crosswinds_sim::MatchState::arena_on_map(
+            [hero; 5],
+            [hero; 5],
+            map,
+            map.arena_site().expect("event Arena rules").tickets,
+        )
+    } else if arena.is_some() {
+        crosswinds_sim::MatchState::arena([hero; 5], [hero; 5])
+    } else {
+        crosswinds_sim::MatchState::new(hero)
+    }
+}
+
 #[derive(Resource)]
 pub(crate) struct Online {
     pub(crate) invite: Option<PathBuf>,
@@ -609,7 +628,7 @@ pub(super) fn exchange(
         };
         if online.expects_baseline(snapshot.match_id) {
             online.loading = None;
-            let arena = snapshot.arena.is_some();
+            let arena = snapshot.arena;
             let mut round = Playback::new(snapshot, player, time.elapsed_secs_f64());
             let Some(hero) = round.local_pick() else {
                 if let Some(baseline) = online.baseline_span.take() {
@@ -622,11 +641,7 @@ pub(super) fn exchange(
                 }
                 continue;
             };
-            view.0.0 = if arena {
-                crosswinds_sim::MatchState::arena([hero; 5], [hero; 5])
-            } else {
-                crosswinds_sim::MatchState::new(hero)
-            };
+            view.0.0 = game_for_baseline(hero, arena);
             round.present(&mut view.0.0, time.elapsed_secs_f64());
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
             *view.2 = positions(&view.0.0);
@@ -739,6 +754,26 @@ pub(crate) fn script_viewport(window: Option<&Window>) -> [u16; 2] {
 mod tests {
     use super::*;
     use crosswinds_protocol::Seat;
+
+    #[test]
+    fn event_baseline_selects_the_matching_client_terrain() {
+        use crosswinds_protocol::ArenaFrame;
+        use crosswinds_sim::{HeroId, modes::arena::ArenaTickets};
+        let frame = ArenaFrame {
+            cover_seed: 1,
+            push_event: true,
+            tickets: ArenaTickets {
+                tide: 100,
+                gale: 100,
+                sudden_death: false,
+            },
+            barge: None,
+            winner: None,
+        };
+        let game = game_for_baseline(HeroId::Sable, Some(frame));
+        assert!(game.terrain().is_push_event());
+        assert_eq!(game.pushable_walls().len(), 7);
+    }
 
     #[test]
     fn exit_requests_disconnect_and_retires_the_link() {

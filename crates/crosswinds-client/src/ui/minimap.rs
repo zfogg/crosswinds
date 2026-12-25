@@ -503,6 +503,37 @@ fn refresh(
             }
         }
     }
+    for wall in game.0.pushable_walls() {
+        if wall.folding_screen().is_some() && !game.0.can_scout_screen(game.0.hero.team, wall) {
+            continue;
+        }
+        let bounds = wall.bounds();
+        let center = Vec3::from_array(bounds.center);
+        let along = if bounds.size[0] > bounds.size[2] {
+            Vec3::X * (bounds.size[0] * 0.5)
+        } else {
+            Vec3::Z * (bounds.size[2] * 0.5)
+        };
+        let screen = wall.folding_screen().is_some();
+        let color = if screen {
+            [111, 240, 218, 255]
+        } else {
+            [245, 179, 78, 255]
+        };
+        canvas.line(
+            projection.point((center - along).to_array()),
+            projection.point((center + along).to_array()),
+            if screen { 2.2 } else { 1.2 },
+            color,
+        );
+        if screen {
+            canvas.dot(
+                projection.point(center.to_array()),
+                1.5,
+                [255, 255, 235, 255],
+            );
+        }
+    }
     let landings = arena.is_none().then(|| {
         map.shortcut_endpoints()
             .map(|point| projection.point(point.to_array()))
@@ -561,11 +592,11 @@ fn refresh(
         ),
         _ => {}
     }
-    for hero in game
-        .0
-        .heroes()
-        .filter(|hero| hero.instance != game.0.hero.instance && hero.health > 0.0)
-    {
+    for hero in game.0.heroes().filter(|hero| {
+        hero.instance != game.0.hero.instance
+            && hero.health > 0.0
+            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+    }) {
         let marker = projection.hero(hero.position, 4.0, view.zoom);
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
         canvas.dot(marker, 3.0, team_ink(hero.team));

@@ -129,8 +129,8 @@ fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
 }
 
 #[derive(Component)]
-struct ArenaCoverModel {
-    index: usize,
+pub(crate) struct ArenaCoverModel {
+    pub(crate) index: usize,
     height: f32,
 }
 
@@ -250,7 +250,7 @@ pub(crate) fn map_props(commands: &mut Commands, layer: MapLayer) -> Entity {
 }
 
 #[derive(Component)]
-pub(crate) struct CoreModel(Team);
+pub(crate) struct CoreModel(pub(crate) Team);
 
 #[derive(Component)]
 pub(crate) struct CoreCrystal;

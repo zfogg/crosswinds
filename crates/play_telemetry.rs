@@ -1,6 +1,10 @@
 use std::{sync::OnceLock, time::SystemTime};
 
-use crosswinds_sim::{AbilityId, AbilityRejection, Combatant, MatchOutcome, SimEvent, Team};
+use crosswinds_sim::{
+    AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
+    MatchOutcome, ScreenTransition, SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition,
+    WindRibbonTransition,
+};
 use gotel::{
     opentelemetry::{
         Context, KeyValue,
@@ -15,6 +19,256 @@ fn span(name: &'static str, parent: &Context) -> Span {
 }
 
 pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> Context) {
+    // These can happen on every shot, so aggregate locally rather than exporting
+    // a span or log for every projectile on the gameplay thread.
+    if let SimEvent::ImpactMark { target, .. } = event {
+        static MARKS: OnceLock<Counter<u64>> = OnceLock::new();
+        let target = match target {
+            crosswinds_sim::ImpactMarkTarget::Body(_) => "body",
+            crosswinds_sim::ImpactMarkTarget::Movable(_) => "movable",
+            crosswinds_sim::ImpactMarkTarget::Terrain(_) => "terrain",
+            crosswinds_sim::ImpactMarkTarget::Core(_) => "core",
+            crosswinds_sim::ImpactMarkTarget::Banner(_) => "banner",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            MARKS
+                .get_or_init(|| meter.u64_counter("game.impact_marks").build())
+                .add(1, &[KeyValue::new("target.kind", target)]);
+        }
+        return;
+    }
+    if let SimEvent::ImpactFeedback { friendly, .. } = event {
+        static FEEDBACK: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            FEEDBACK
+                .get_or_init(|| meter.u64_counter("game.impact_feedback").build())
+                .add(
+                    1,
+                    &[KeyValue::new(
+                        "relation",
+                        if *friendly { "friendly" } else { "hostile" },
+                    )],
+                );
+        }
+        return;
+    }
+    if let SimEvent::PriorityParcel { transition, .. } = event {
+        let state = match transition {
+            crosswinds_sim::DeliveryTransition::Ready => "ready",
+            crosswinds_sim::DeliveryTransition::Fired => "fired",
+            crosswinds_sim::DeliveryTransition::Hit => "hit",
+            crosswinds_sim::DeliveryTransition::Ricochet => "ricochet",
+            crosswinds_sim::DeliveryTransition::Reset => "reset",
+        };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.priority_parcel_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.priority_parcel", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.priority_parcel", state, "game.priority_parcel");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::ContestedPush(transition) = event {
+        let state = match transition {
+            crosswinds_sim::ContestedPushTransition::Started => "started",
+            crosswinds_sim::ContestedPushTransition::Blocked => "blocked",
+            crosswinds_sim::ContestedPushTransition::Resumed => "resumed",
+            crosswinds_sim::ContestedPushTransition::Ended => "ended",
+            crosswinds_sim::ContestedPushTransition::Cancelled => "cancelled",
+        };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.contested_push_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.contested_push", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.contested_push", state, "game.contested_push");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::BushVisibility { hidden } = event {
+        let state = if *hidden { "hidden" } else { "visible" };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.bush_visibility_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.bush_visibility", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.bush_visibility", state, "game.bush_visibility");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::MinionMovableMode { enabled } = event {
+        let state = if *enabled { "enabled" } else { "disabled" };
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| {
+                    meter
+                        .u64_counter("game.minion_movable_mode_changes")
+                        .build()
+                })
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.minion_movable_mode", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.minion_movable_mode", state, "game.minion_movable_mode");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::DeliveryZone(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            DeliveryZoneTransition::Created => "created",
+            DeliveryZoneTransition::Replaced => "replaced",
+            DeliveryZoneTransition::Expired => "expired",
+            DeliveryZoneTransition::Destroyed => "destroyed",
+            DeliveryZoneTransition::GustStarted => "gust_started",
+            DeliveryZoneTransition::GustFinished => "gust_finished",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.delivery_zone_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.delivery_zone", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.delivery_zone", state, "game.delivery_zone");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::TerrainImpulse(transition, source) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            TerrainImpulseTransition::Started => "started",
+            TerrainImpulseTransition::Completed => "completed",
+            TerrainImpulseTransition::Blocked => "blocked",
+            TerrainImpulseTransition::Cancelled => "cancelled",
+        };
+        let source = match source {
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipExpressRoute) => {
+                "express_route"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipParcelPost) => {
+                "parcel_post"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipGrandOpening) => {
+                "grand_opening"
+            }
+            TerrainImpulseSource::Ability(_) => "ability",
+            TerrainImpulseSource::BodyInteraction => "body_interaction",
+            TerrainImpulseSource::Environment => "environment",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.terrain_impulse_changes").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("state", state),
+                        KeyValue::new("source", source),
+                    ],
+                );
+        }
+        let operation = span("game.terrain_impulse", &parent());
+        operation.attribute("state", state);
+        operation.attribute("source", source);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.terrain_impulse", state, source, "game.terrain_impulse");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::ExpressDash(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            ExpressDashTransition::Started => "started",
+            ExpressDashTransition::Completed => "completed",
+            ExpressDashTransition::Blocked => "blocked",
+            ExpressDashTransition::Cancelled => "cancelled",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.express_dash_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.express_dash", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.express_dash", state, "game.express_dash");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::WindRibbon(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            WindRibbonTransition::Created => "created",
+            WindRibbonTransition::Activated => "activated",
+            WindRibbonTransition::Expired => "expired",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.wind_ribbon_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.wind_ribbon", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.wind_ribbon", state, "game.wind_ribbon");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::FoldingScreen(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            ScreenTransition::Deployed => "deployed",
+            ScreenTransition::Opened => "opened",
+            ScreenTransition::Blocked => "blocked",
+            ScreenTransition::Recalled => "recalled",
+            ScreenTransition::Replaced => "replaced",
+            ScreenTransition::RecallContested => "recall_contested",
+            ScreenTransition::Expired => "expired",
+            ScreenTransition::Destroyed => "destroyed",
+            ScreenTransition::Empowered => "empowered",
+            ScreenTransition::EmpowermentEnded => "empowerment_ended",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.folding_screen_changes").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.folding_screen", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.folding_screen", state, "game.folding_screen");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::TerrainPushStarted { one_way } = event {
+        static PUSHES: OnceLock<Counter<u64>> = OnceLock::new();
+        let kind = if *one_way { "one_way" } else { "free" };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            PUSHES
+                .get_or_init(|| meter.u64_counter("terrain.pushes").build())
+                .add(1, &[KeyValue::new("terrain.kind", kind)]);
+        }
+        let operation = span("game.terrain_push", &parent());
+        operation.attribute("terrain.kind", kind);
+        operation.finish("started", None);
+        return;
+    }
     let cast = match *event {
         SimEvent::CastStarted { ability, .. } => Some((ability, "started", None, None)),
         SimEvent::AbilityCost {
@@ -129,6 +383,10 @@ fn ability_name(ability: AbilityId) -> &'static str {
         AbilityId::IoneGroundSlow => "ione_slow",
         AbilityId::IoneShield => "ione_shield",
         AbilityId::IoneStormZone => "ione_storm",
+        AbilityId::PipFoldaway => "pip_foldaway",
+        AbilityId::PipExpressRoute => "pip_express_route",
+        AbilityId::PipParcelPost => "pip_parcel_post",
+        AbilityId::PipGrandOpening => "pip_grand_opening",
     }
 }
 

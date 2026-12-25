@@ -73,7 +73,8 @@ impl Tape {
             "record: brann" => HeroId::Brann,
             "record: sable" => HeroId::Sable,
             "record: ione" => HeroId::Ione,
-            _ => return Err("1: record expects brann, sable, or ione".into()),
+            "record: pip" => HeroId::Pip,
+            _ => return Err("1: record expects brann, sable, ione, or pip".into()),
         };
         let mut frames = Vec::new();
         let mut reading = false;
@@ -121,6 +122,7 @@ impl Tape {
             HeroId::Brann => "brann",
             HeroId::Sable => "sable",
             HeroId::Ione => "ione",
+            HeroId::Pip => "pip",
         };
         writeln!(output, "record: {hero}")?;
         for (i, RecordedFrame { actions, frame }) in self.frames.iter().enumerate() {
