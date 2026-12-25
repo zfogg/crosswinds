@@ -1,8 +1,7 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, ui::UiGlobalTransform, window::PrimaryWindow};
 use crosswinds_sim::{
-    AbilityDefinition, AbilityId, AbilityState, AnchorState, MatchCommand, Player, TargetKind,
-    TowerLine,
+    AbilityDefinition, AbilityState, AnchorState, MatchCommand, Player, TargetKind, TowerLine,
 };
 
 use crate::{
@@ -312,30 +311,7 @@ fn ability_tooltip(
 use crosswinds_sim::Slowable;
 
 fn tooltip_lines(ability: &AbilityDefinition, state: &AbilityState) -> [String; 3] {
-    use AbilityId::*;
-    let description = match ability.id {
-        BrannShoulderCharge => "Charge forward, damaging enemies in your path.",
-        BrannGuardStance | IoneShield => "Gain a temporary shield that absorbs damage.",
-        BrannAnchorSweep => "Strike enemies in an arc in front of you.",
-        BrannShockwave => "Send a damaging shockwave outward from your position.",
-        SablePiercingShot => "Fire a bolt that pierces enemies in its path.",
-        SableSidestep => "Dash sideways to your right.",
-        SableSnaringLine => "Fire a bolt that damages and slows the enemy it hits.",
-        SableVolley => "Fire five bolts in a spread.",
-        IoneArcingOrb => "Lob a damaging orb at a ground target.",
-        IoneGroundSlow => "Place a zone that slows enemies on the ground.",
-        IoneStormZone => "Place a damaging storm at a ground target.",
-        PipFoldaway => "Unfold a movable screen; aim at it and cast again to recall it.",
-        PipExpressRoute => {
-            "Dash through your screen or shove scenery, leaving a route for an ally."
-        }
-        PipParcelPost => "Throw a parcel to shield an ally, slow a foe or shove scenery.",
-        PipGrandOpening => "Plant a banner to empower your team's pushes.",
-        KestralBelayLine => "Fire a belay line to zip off walls, yank cover, or clash with a foe.",
-        KestralCrossCut => "Reset your melee attack and slash; rebounds off walls and cover.",
-        KestralLeewardVault => "Tumble forward, vaulting over low cover or slipping into bushes.",
-        KestralTempestMooring => "Plant a capstan ring whose taut lines snap on crossing.",
-    };
+    let description = ability.id.meta().tooltip;
     let rank = ability.ranks.get(state.rank.saturating_sub(1));
     let stats = rank.map_or_else(
         || format!("{:.0} mana", ability.mana),

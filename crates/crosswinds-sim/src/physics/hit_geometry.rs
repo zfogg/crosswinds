@@ -142,15 +142,11 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
             }
             for side in [-1.0, 1.0] {
                 let shoulder = side * (width * 0.45 + 0.075);
-                let armor = if hero == HeroId::Brann { 0.39 } else { 0.24 };
+                let kit = hero.kit();
+                let armor = kit.shoulder_armor_width();
                 let leg = side * width * 0.21;
                 let thickness = width * 0.30;
-                // Pip's model is shorter; its shoulders and hands sit lower than the other heroes'.
-                let (shoulder_y, shoulder_height, arm_y, arm_height) = if hero == HeroId::Pip {
-                    (0.29, 0.22, 0.08, 0.55)
-                } else {
-                    (0.56, 0.28, 0.29, 0.59)
-                };
+                let (shoulder_y, shoulder_height, arm_y, arm_height) = kit.hit_geometry_verticals();
                 for (center, size) in [
                     (
                         v(shoulder, shoulder_y, 0.0),

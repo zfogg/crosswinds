@@ -209,25 +209,10 @@ pub(crate) fn card(
 }
 
 fn reach(hero: &HeroDefinition, ability: AbilityId) -> String {
-    match ability {
-        AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => "3 m dash",
-        AbilityId::BrannGuardStance | AbilityId::IoneShield => "Self",
-        AbilityId::BrannAnchorSweep => "3.4 m arc",
-        AbilityId::BrannShockwave => "7.25 m radius",
-        AbilityId::SablePiercingShot | AbilityId::SableSnaringLine => {
-            return format!("{} m shot", hero.attack_range);
+    match ability.meta().reach {
+        crosswinds_sim::AbilityReach::Fixed(label) => label.into(),
+        crosswinds_sim::AbilityReach::AttackRange(kind) => {
+            format!("{} m {kind}", hero.attack_range)
         }
-        AbilityId::SableVolley => return format!("{} m fan", hero.attack_range),
-        AbilityId::IoneArcingOrb => "16.5 m lob",
-        AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => "16.5 m placement",
-        AbilityId::PipFoldaway => "12 m placement",
-        AbilityId::PipExpressRoute => "4.5 m dash",
-        AbilityId::PipParcelPost => return format!("{} m shot", hero.attack_range),
-        AbilityId::PipGrandOpening => "16.5 m placement",
-        AbilityId::KestralBelayLine => "16 m line",
-        AbilityId::KestralCrossCut => "3.8 m arc",
-        AbilityId::KestralLeewardVault => "7.5 m vault",
-        AbilityId::KestralTempestMooring => "16.5 m placement",
     }
-    .into()
 }

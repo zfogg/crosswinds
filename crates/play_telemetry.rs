@@ -401,28 +401,7 @@ fn record_ability(ability: AbilityId, outcome: &'static str, windup: Option<f32>
 }
 
 fn ability_name(ability: AbilityId) -> &'static str {
-    match ability {
-        AbilityId::BrannShoulderCharge => "brann_charge",
-        AbilityId::BrannGuardStance => "brann_guard",
-        AbilityId::BrannAnchorSweep => "brann_sweep",
-        AbilityId::BrannShockwave => "brann_shockwave",
-        AbilityId::SablePiercingShot => "sable_shot",
-        AbilityId::SableSidestep => "sable_step",
-        AbilityId::SableSnaringLine => "sable_snare",
-        AbilityId::SableVolley => "sable_volley",
-        AbilityId::IoneArcingOrb => "ione_orb",
-        AbilityId::IoneGroundSlow => "ione_slow",
-        AbilityId::IoneShield => "ione_shield",
-        AbilityId::IoneStormZone => "ione_storm",
-        AbilityId::PipFoldaway => "pip_foldaway",
-        AbilityId::PipExpressRoute => "pip_express_route",
-        AbilityId::PipParcelPost => "pip_parcel_post",
-        AbilityId::PipGrandOpening => "pip_grand_opening",
-        AbilityId::KestralBelayLine => "kestral_belay_line",
-        AbilityId::KestralCrossCut => "kestral_cross_cut",
-        AbilityId::KestralLeewardVault => "kestral_leeward_vault",
-        AbilityId::KestralTempestMooring => "kestral_tempest_mooring",
-    }
+    ability.meta().telemetry_name
 }
 
 pub(crate) fn result(outcome: MatchOutcome, time: f32, parent: &Context) {

@@ -229,28 +229,7 @@ pub(crate) fn play(
 }
 
 fn ability_cue(ability: AbilityId) -> usize {
-    13 + match ability {
-        AbilityId::BrannShoulderCharge => 0,
-        AbilityId::BrannGuardStance => 1,
-        AbilityId::BrannAnchorSweep => 2,
-        AbilityId::BrannShockwave => 3,
-        AbilityId::SablePiercingShot => 4,
-        AbilityId::SableSidestep => 5,
-        AbilityId::SableSnaringLine => 6,
-        AbilityId::SableVolley => 7,
-        AbilityId::IoneArcingOrb => 8,
-        AbilityId::IoneGroundSlow => 9,
-        AbilityId::IoneShield => 10,
-        AbilityId::IoneStormZone => 11,
-        AbilityId::PipFoldaway => 1,
-        AbilityId::PipExpressRoute => 12,
-        AbilityId::PipParcelPost => 13,
-        AbilityId::PipGrandOpening => 11,
-        AbilityId::KestralBelayLine => 6,
-        AbilityId::KestralCrossCut => 2,
-        AbilityId::KestralLeewardVault => 5,
-        AbilityId::KestralTempestMooring => 11,
-    }
+    13 + ability.meta().sound_cue
 }
 
 fn nearby_attack(distance: f32) -> f32 {

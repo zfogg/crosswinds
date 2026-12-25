@@ -27,6 +27,8 @@ pub use grand_opening::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryZone, DeliveryZoneFrame,
     DeliveryZoneTransition,
 };
+mod hero_kit;
+pub use hero_kit::{ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit};
 mod kestral;
 pub use kestral::{
     KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
@@ -976,7 +978,7 @@ impl MatchState {
             return;
         }
         if let Some(attack) = AttackWindup::advance(&mut actor.pending_attack, dt) {
-            let direction = if matches!(actor.definition.id, HeroId::Brann | HeroId::Kestral) {
+            let direction = if actor.definition.id.kit().attack_style() == AttackStyle::Melee {
                 attack.direction
             } else {
                 Bolt::direction_to(actor.position, attack.point, attack.direction)
@@ -994,7 +996,7 @@ impl MatchState {
         let range = attacker.definition.attack_range;
         let damage = attacker.definition.attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
-        let is_melee = matches!(attacker.definition.id, HeroId::Brann | HeroId::Kestral);
+        let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
         let bolt = (!is_melee).then(|| Bolt::basic(attacker, direction));
         self.events.push(SimEvent::AttackReleased {
             source: killer,

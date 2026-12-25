@@ -384,27 +384,22 @@ pub(crate) enum BodyInteraction {
 }
 
 impl CollisionFootprint {
-    pub const fn hero_radii(kit: HeroId) -> (f32, f32) {
-        match kit {
-            HeroId::Brann => (HERO_CAPSULE_RADIUS, 0.31),
-            HeroId::Sable => (0.49, 0.23),
-            HeroId::Ione => (0.50, 0.24),
-            HeroId::Pip => (0.43, 0.20),
-            HeroId::Kestral => (0.50, 0.24),
-        }
+    pub fn hero_radii(kit: HeroId) -> (f32, f32) {
+        kit.kit().collision_radii()
     }
 
-    pub const fn hero_lobe_radius(kit: HeroId) -> f32 {
+    pub fn hero_lobe_radius(kit: HeroId) -> f32 {
         Self::hero_radii(kit).1
     }
 
     pub fn hero(kit: HeroId, position: Vec3, facing: Vec3) -> Self {
-        let (radius, lobe_radius) = Self::hero_radii(kit);
+        let hero_kit = kit.kit();
+        let (radius, lobe_radius) = hero_kit.collision_radii();
         Self {
             position,
             radius,
             bottom: -1.0,
-            top: if kit == HeroId::Pip { 0.75 } else { 1.22 },
+            top: hero_kit.capsule_top(),
             axis: facing.cross(Vec3::Y).normalize_or_zero() * (radius - lobe_radius),
             lobe_radius,
             wall_half: None,

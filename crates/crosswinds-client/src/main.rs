@@ -125,13 +125,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     let targeted = !sources.is_empty();
     let batch_arena = cfg!(debug_assertions) && args.get_flag("batch-arena");
     let batch_hero = if cfg!(debug_assertions) {
-        match args.get_one::<String>("batch-hero").map(String::as_str) {
-            Some("brann") => HeroId::Brann,
-            Some("ione") => HeroId::Ione,
-            Some("pip") => HeroId::Pip,
-            Some("kestral") => HeroId::Kestral,
-            _ => HeroId::Sable,
-        }
+        args.get_one::<String>("batch-hero")
+            .and_then(|slug| HeroId::from_slug(slug))
+            .unwrap_or(HeroId::Sable)
     } else {
         HeroId::Sable
     };
