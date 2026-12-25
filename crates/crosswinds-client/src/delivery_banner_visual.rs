@@ -13,7 +13,7 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use crosswinds_sim::HeroInstanceId;
+use crosswinds_sim::{HeroInstanceId, Team};
 use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
 
 use crate::{Game, menu::LiveMatch};
@@ -46,15 +46,20 @@ struct BannerAssets {
     gem: Handle<Mesh>,
     gold: Handle<StandardMaterial>,
     mint: Handle<StandardMaterial>,
+    red: Handle<StandardMaterial>,
     pink: Handle<StandardMaterial>,
-    floor: Handle<DeliveryMaterial>,
-    curtain: Handle<DeliveryMaterial>,
+    surfaces: [Handle<DeliveryMaterial>; 4],
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 struct DeliveryMaterial {
     #[uniform(0)]
-    curtain: f32,
+    style: f32,
+}
+
+/// The perspective is always the local player's team, including while spectating.
+fn surface_style(viewer: Team, owner: Team, curtain: bool) -> usize {
+    usize::from(owner != viewer) * 2 + usize::from(curtain)
 }
 
 impl Material for DeliveryMaterial {
@@ -80,8 +85,12 @@ pub(crate) struct Banner(pub(crate) HeroInstanceId);
 struct BannerCloth;
 
 #[derive(Component)]
+struct BannerAccent;
+
+#[derive(Component)]
 struct BannerOutline {
     shortcut: bool,
+    hostile: bool,
 }
 
 #[derive(Component)]
@@ -89,8 +98,9 @@ struct DeliverySurface {
     curtain: bool,
 }
 
-fn record_visual(state: &'static str) {
+fn record_visual(state: &'static str, hostile: bool) {
     static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+    let relation = if hostile { "enemy" } else { "friendly" };
     if let Some(meter) = gotel::process::meter("crosswinds") {
         CHANGES
             .get_or_init(|| {
@@ -98,7 +108,13 @@ fn record_visual(state: &'static str) {
                     .u64_counter("game.delivery_zone_visual_changes")
                     .build()
             })
-            .add(1, &[KeyValue::new("state", state)]);
+            .add(
+                1,
+                &[
+                    KeyValue::new("state", state),
+                    KeyValue::new("relation", relation),
+                ],
+            );
     }
     let span = gotel::process::Span::at(
         "game.delivery_zone_visual",
@@ -107,8 +123,9 @@ fn record_visual(state: &'static str) {
         SystemTime::now(),
     );
     span.attribute("state", state);
+    span.attribute("relation", relation);
     let _guard = span.context().attach();
-    info!(name: "game.delivery_zone_visual", state, "game.delivery_zone_visual");
+    info!(name: "game.delivery_zone_visual", state, relation, "game.delivery_zone_visual");
     span.finish(state, None);
 }
 
@@ -133,13 +150,21 @@ fn create_assets(
             perceptual_roughness: 0.65,
             ..default()
         }),
+        red: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.94, 0.12, 0.13),
+            perceptual_roughness: 0.65,
+            ..default()
+        }),
         pink: materials.add(StandardMaterial {
             base_color: Color::srgb(1.0, 0.37, 0.55),
             perceptual_roughness: 0.65,
             ..default()
         }),
-        floor: delivery_materials.add(DeliveryMaterial { curtain: 0.0 }),
-        curtain: delivery_materials.add(DeliveryMaterial { curtain: 1.0 }),
+        surfaces: std::array::from_fn(|index| {
+            delivery_materials.add(DeliveryMaterial {
+                style: index as f32,
+            })
+        }),
     });
 }
 
@@ -149,7 +174,13 @@ fn sync_banners(
     assets: Res<BannerAssets>,
     mut banners: Query<(Entity, &Banner, &mut Transform, &mut BannerOutline)>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut surfaces: Query<(&ChildOf, &DeliverySurface, &mut Mesh3d)>,
+    mut surfaces: Query<(
+        &ChildOf,
+        &DeliverySurface,
+        &mut Mesh3d,
+        &mut MeshMaterial3d<DeliveryMaterial>,
+    )>,
+    mut accents: Query<(&ChildOf, &mut MeshMaterial3d<StandardMaterial>), With<BannerAccent>>,
 ) {
     for (entity, banner, mut transform, mut outline) in &mut banners {
         if let Some(zone) = game.0.delivery_zones().iter().find(|zone| {
@@ -158,9 +189,9 @@ fn sync_banners(
             if transform.translation != zone.center || outline.shortcut != game.0.shortcut_active()
             {
                 outline.shortcut = game.0.shortcut_active();
-                for (_, surface, mut mesh) in surfaces
+                for (_, surface, mut mesh, _) in surfaces
                     .iter_mut()
-                    .filter(|(parent, _, _)| parent.parent() == entity)
+                    .filter(|(parent, _, _, _)| parent.parent() == entity)
                 {
                     mesh.0 = meshes.add(delivery_mesh(
                         &game.0,
@@ -170,10 +201,33 @@ fn sync_banners(
                     ));
                 }
             }
+            let hostile = zone.team != game.0.hero.team;
+            if outline.hostile != hostile {
+                outline.hostile = hostile;
+                record_visual("changed", hostile);
+                for (_, surface, _, mut material) in surfaces
+                    .iter_mut()
+                    .filter(|(parent, _, _, _)| parent.parent() == entity)
+                {
+                    material.0 = assets.surfaces
+                        [surface_style(game.0.hero.team, zone.team, surface.curtain)]
+                    .clone();
+                }
+                for (_, mut material) in accents
+                    .iter_mut()
+                    .filter(|(parent, _)| parent.parent() == entity)
+                {
+                    material.0 = if hostile {
+                        assets.red.clone()
+                    } else {
+                        assets.mint.clone()
+                    };
+                }
+            }
             transform.translation = zone.center;
         } else {
             commands.entity(entity).despawn();
-            record_visual("hidden");
+            record_visual("hidden", outline.hostile);
         }
     }
     for zone in game.0.delivery_zones() {
@@ -184,19 +238,20 @@ fn sync_banners(
         {
             continue;
         }
-        record_visual("shown");
+        record_visual("shown", zone.team != game.0.hero.team);
         commands
             .spawn((
                 Banner(zone.owner),
                 crate::cel_shading::CelShadeRoot,
                 BannerOutline {
                     shortcut: game.0.shortcut_active(),
+                    hostile: zone.team != game.0.hero.team,
                 },
                 Transform::from_translation(zone.center),
                 Visibility::default(),
             ))
             .with_children(|root| {
-                for (curtain, material) in [(false, &assets.floor), (true, &assets.curtain)] {
+                for curtain in [false, true] {
                     root.spawn((
                         DeliverySurface { curtain },
                         crate::cel_shading::NoCelShade,
@@ -206,7 +261,10 @@ fn sync_banners(
                             zone.radius,
                             curtain,
                         ))),
-                        MeshMaterial3d(material.clone()),
+                        MeshMaterial3d(
+                            assets.surfaces[surface_style(game.0.hero.team, zone.team, curtain)]
+                                .clone(),
+                        ),
                         Transform::default(),
                     ));
                 }
@@ -217,8 +275,13 @@ fn sync_banners(
                 ));
                 // The courier's rounded parcel is also the banner's damageable body.
                 root.spawn((
+                    BannerAccent,
                     Mesh3d(assets.gem.clone()),
-                    MeshMaterial3d(assets.mint.clone()),
+                    MeshMaterial3d(if zone.team != game.0.hero.team {
+                        assets.red.clone()
+                    } else {
+                        assets.mint.clone()
+                    }),
                     Transform::from_xyz(0.0, 1.0, 0.0)
                         .with_scale(Vec3::splat(crosswinds_sim::DELIVERY_BANNER_RADIUS / 0.17)),
                 ));
@@ -229,8 +292,13 @@ fn sync_banners(
                 ));
                 root.spawn((
                     BannerCloth,
+                    BannerAccent,
                     Mesh3d(assets.cloth.clone()),
-                    MeshMaterial3d(assets.mint.clone()),
+                    MeshMaterial3d(if zone.team != game.0.hero.team {
+                        assets.red.clone()
+                    } else {
+                        assets.mint.clone()
+                    }),
                     Transform::from_xyz(0.48, 1.97, 0.0),
                 ));
                 root.spawn((
@@ -356,6 +424,17 @@ fn draw_zone(game: Res<Game>, mut gizmos: Gizmos) {
         if !game.0.can_scout_delivery_zone(game.0.hero.team, zone) {
             continue;
         }
+        let (low_color, high_color) = if zone.team != game.0.hero.team {
+            (
+                Color::srgba(1.0, 0.20, 0.18, 0.95),
+                Color::srgba(1.0, 0.40, 0.25, 0.75),
+            )
+        } else {
+            (
+                Color::srgba(0.72, 1.0, 0.86, 0.95),
+                Color::srgba(1.0, 0.78, 0.35, 0.75),
+            )
+        };
         let across = Vec3::new(-direction.z, 0.0, direction.x);
         let half_width = (zone.radius * zone.radius - progress * progress)
             .max(0.0)
@@ -369,33 +448,104 @@ fn draw_zone(game: Res<Game>, mut gizmos: Gizmos) {
                 .terrain()
                 .ground_point(point, game.0.shortcut_active());
             if let (Some(from), Some(to)) = (previous, ground) {
-                gizmos.line(
-                    from + Vec3::Y * 0.2,
-                    to + Vec3::Y * 0.2,
-                    Color::srgba(0.72, 1.0, 0.86, 0.95),
-                );
-                gizmos.line(
-                    from + Vec3::Y * 0.8,
-                    to + Vec3::Y * 0.8,
-                    Color::srgba(1.0, 0.78, 0.35, 0.75),
-                );
+                gizmos.line(from + Vec3::Y * 0.2, to + Vec3::Y * 0.2, low_color);
+                gizmos.line(from + Vec3::Y * 0.8, to + Vec3::Y * 0.8, high_color);
             }
             previous = ground;
         }
     }
 }
 
-fn clear_banners(mut commands: Commands, banners: Query<Entity, With<Banner>>) {
-    for entity in &banners {
+fn clear_banners(mut commands: Commands, banners: Query<(Entity, &BannerOutline), With<Banner>>) {
+    for (entity, outline) in &banners {
         commands.entity(entity).despawn();
-        record_visual("hidden");
+        record_visual("hidden", outline.hostile);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crosswinds_sim::{HeroId, MatchState};
+    use crosswinds_sim::{DeliveryZoneFrame, HeroId, MatchState, TeamRole};
+
+    #[test]
+    fn palettes_are_relative_to_the_viewers_team() {
+        for team in [Team::Tide, Team::Gale] {
+            let foe = if team == Team::Tide {
+                Team::Gale
+            } else {
+                Team::Tide
+            };
+            assert_eq!(surface_style(team, team, false), 0);
+            assert_eq!(surface_style(team, team, true), 1);
+            assert_eq!(surface_style(team, foe, false), 2);
+            assert_eq!(surface_style(team, foe, true), 3);
+        }
+    }
+
+    #[test]
+    fn visible_zone_updates_both_materials_when_viewer_team_changes() {
+        let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
+        let ground = game
+            .terrain()
+            .ground_point(game.hero.position, false)
+            .unwrap();
+        game.hero.position = ground + Vec3::Y;
+        assert!(game.set_replica_delivery_zones(&[DeliveryZoneFrame {
+            owner: TeamRole::Top.hero(Team::Gale).0,
+            team: Team::Gale,
+            center: ground.to_array(),
+            health: 220.0,
+            remaining: 8.0,
+            gust_available: true,
+            gust: None,
+        }]));
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<DeliveryMaterial>>()
+            .insert_resource(Game(game))
+            .add_systems(Startup, create_assets)
+            .add_systems(Update, sync_banners);
+        app.update();
+
+        fn assert_palette(app: &mut App, hostile: bool) {
+            let world = app.world_mut();
+            let materials = world.resource::<BannerAssets>();
+            let surfaces = materials.surfaces.clone();
+            let accent = if hostile {
+                materials.red.clone()
+            } else {
+                materials.mint.clone()
+            };
+            let mut query = world.query::<(&DeliverySurface, &MeshMaterial3d<DeliveryMaterial>)>();
+            let actual: Vec<_> = query.iter(world).collect();
+            assert_eq!(actual.len(), 2);
+            for (surface, material) in actual {
+                let index = usize::from(hostile) * 2 + usize::from(surface.curtain);
+                assert_eq!(material.0, surfaces[index]);
+            }
+            let mut accents =
+                world.query_filtered::<&MeshMaterial3d<StandardMaterial>, With<BannerAccent>>();
+            let actual: Vec<_> = accents.iter(world).collect();
+            assert_eq!(actual.len(), 2);
+            assert!(actual.iter().all(|material| material.0 == accent));
+        }
+        assert_palette(&mut app, true);
+        app.world_mut().resource_mut::<Game>().0.hero.team = Team::Gale;
+        app.update();
+        assert_palette(&mut app, false);
+        assert!(
+            app.world_mut()
+                .resource_mut::<Game>()
+                .0
+                .set_replica_delivery_zones(&[])
+        );
+        app.update();
+        let world = app.world_mut();
+        let mut surfaces = world.query::<&DeliverySurface>();
+        assert_eq!(surfaces.iter(world).count(), 0);
+    }
 
     #[test]
     fn delivery_surfaces_follow_the_authoritative_radius_and_have_height() {
