@@ -215,9 +215,12 @@ impl MatchState {
             };
             if !hero.is_alive() {
                 if let Some(hero) = self.hero_instance_mut(id) {
-                    hero.kestral.ambush_lash_ready = false;
-                    hero.kestral.was_in_bush = false;
-                    hero.kestral.highest_y = hero.position.y;
+                    let y = hero.position.y;
+                    if let Some(kestral) = hero.kestral_state_mut() {
+                        kestral.ambush_lash_ready = false;
+                        kestral.was_in_bush = false;
+                        kestral.highest_y = y;
+                    }
                 }
                 continue;
             }
@@ -225,21 +228,23 @@ impl MatchState {
             let in_bush = concealment_bushes(&self.map).any(|bush| bush.contains(pos));
             let mut primed = false;
             if let Some(hero) = self.hero_instance_mut(id) {
-                if !hero.kestral.was_in_bush && in_bush {
-                    hero.kestral.ambush_lash_ready = true;
-                    primed = true;
-                }
-                hero.kestral.was_in_bush = in_bush;
-                if pos.y > hero.kestral.highest_y {
-                    hero.kestral.highest_y = pos.y;
-                } else if hero.kestral.highest_y - pos.y >= ELEVATION_DROP_THRESHOLD {
-                    hero.kestral.ambush_lash_ready = true;
-                    hero.kestral.highest_y = pos.y;
-                    primed = true;
-                }
-                if now >= hero.kestral.cadence_reset_at && hero.kestral.cadence_reset_at > 0.0 {
-                    hero.attack_serial = 0;
-                    hero.kestral.cadence_reset_at = 0.0;
+                if let Some(kestral) = hero.kestral_state_mut() {
+                    if !kestral.was_in_bush && in_bush {
+                        kestral.ambush_lash_ready = true;
+                        primed = true;
+                    }
+                    kestral.was_in_bush = in_bush;
+                    if pos.y > kestral.highest_y {
+                        kestral.highest_y = pos.y;
+                    } else if kestral.highest_y - pos.y >= ELEVATION_DROP_THRESHOLD {
+                        kestral.ambush_lash_ready = true;
+                        kestral.highest_y = pos.y;
+                        primed = true;
+                    }
+                    if now >= kestral.cadence_reset_at && kestral.cadence_reset_at > 0.0 {
+                        kestral.cadence_reset_at = 0.0;
+                        hero.attack_serial = 0;
+                    }
                 }
             }
             if primed {
@@ -375,8 +380,11 @@ impl MatchState {
                         .try_normalize()
                         .unwrap_or(zip.vault_dir);
                     zip.vault_dir = vault_dir;
-                    if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
-                        hero_mut.kestral.ambush_lash_ready = true;
+                    if let Some(kestral) = self
+                        .hero_instance_mut(zip.owner)
+                        .and_then(|hero| hero.kestral_state_mut())
+                    {
+                        kestral.ambush_lash_ready = true;
                     }
                     self.events
                         .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
@@ -388,8 +396,11 @@ impl MatchState {
                 let next = self.hero_motion(hero, step, false, BodyInteraction::Block);
                 if next.distance_squared(hero.position) <= 0.0001 {
                     zip.vaulting = true;
-                    if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
-                        hero_mut.kestral.ambush_lash_ready = true;
+                    if let Some(kestral) = self
+                        .hero_instance_mut(zip.owner)
+                        .and_then(|hero| hero.kestral_state_mut())
+                    {
+                        kestral.ambush_lash_ready = true;
                     }
                     self.events
                         .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
@@ -661,11 +672,13 @@ impl MatchState {
         if let Some(hero_mut) = self.hero_instance_mut(id) {
             hero_mut.position = end;
             hero_mut.facing = dir;
-            if vaulted_cover {
-                hero_mut.kestral.ambush_lash_ready = true;
+            if vaulted_cover && let Some(kestral) = hero_mut.kestral_state_mut() {
+                kestral.ambush_lash_ready = true;
             }
             if in_bush {
-                hero_mut.kestral.ambush_lash_ready = true;
+                if let Some(kestral) = hero_mut.kestral_state_mut() {
+                    kestral.ambush_lash_ready = true;
+                }
                 hero_mut.statuses.push(crate::StatusEffect::Haste {
                     multiplier: 1.30,
                     remaining: 1.5,
@@ -779,7 +792,9 @@ impl MatchState {
             return;
         }
         let beat = attacker.attack_serial % 3;
-        let ambush = attacker.kestral.ambush_lash_ready;
+        let ambush = attacker
+            .kestral_state()
+            .is_some_and(|kestral| kestral.ambush_lash_ready);
         let origin = attacker.position;
         let team = attacker.team;
         let killer = attacker.combatant();
@@ -799,8 +814,10 @@ impl MatchState {
 
         let now = self.time;
         if let Some(hero_mut) = self.hero_instance_mut(attacker_id) {
-            hero_mut.kestral.ambush_lash_ready = false;
-            hero_mut.kestral.cadence_reset_at = now + 4.0;
+            if let Some(kestral) = hero_mut.kestral_state_mut() {
+                kestral.ambush_lash_ready = false;
+                kestral.cadence_reset_at = now + 4.0;
+            }
             if in_mooring_center.is_some() {
                 hero_mut.attack_cooldown *= 0.70;
             }

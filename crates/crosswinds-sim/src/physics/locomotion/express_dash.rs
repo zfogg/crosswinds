@@ -30,7 +30,7 @@ impl MatchState {
         self.express_dashes.iter().any(|dash| dash.owner == owner)
             || self
                 .hero_instance(owner)
-                .is_some_and(|hero| hero.replica_express_dashing)
+                .is_some_and(|hero| hero.replica_express_dashing())
     }
 
     fn express_dash_plan(

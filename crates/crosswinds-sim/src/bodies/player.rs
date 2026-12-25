@@ -130,6 +130,29 @@ pub struct HeroStats {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum HeroPassiveState {
+    None,
+    Pip {
+        streak: crate::delivery_streak::DeliveryStreak,
+        replica_express_dashing: bool,
+    },
+    Kestral(crate::kestral::KestralState),
+}
+
+impl HeroPassiveState {
+    pub fn for_hero(id: HeroId) -> Self {
+        match id {
+            HeroId::Pip => Self::Pip {
+                streak: Default::default(),
+                replica_express_dashing: false,
+            },
+            HeroId::Kestral => Self::Kestral(Default::default()),
+            HeroId::Brann | HeroId::Sable | HeroId::Ione => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct HeroState {
     pub instance: HeroInstanceId,
     pub definition: HeroDefinition,
@@ -157,11 +180,9 @@ pub struct HeroState {
     pub(crate) replica_cast: Option<CastView>,
     pub(crate) replica_attack_pose: Option<f32>,
     pub(crate) cover_ride: Option<CoverRide>,
-    pub(crate) delivery_streak: crate::delivery_streak::DeliveryStreak,
-    pub(crate) kestral: crate::kestral::KestralState,
+    pub(crate) passive: HeroPassiveState,
     pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
     pub(crate) movement_intent: Vec3,
-    pub(crate) replica_express_dashing: bool,
     /// Set only on a client replica when the server conceals this hero.
     pub hidden_from_viewer: bool,
 }
@@ -399,7 +420,56 @@ impl HeroDefinition {
 
 impl HeroState {
     pub fn priority_parcel_ready(&self) -> bool {
-        self.definition.id == HeroId::Pip && self.delivery_streak.ready()
+        self.pip_streak()
+            .is_some_and(crate::delivery_streak::DeliveryStreak::ready)
+    }
+
+    pub(crate) fn pip_streak(&self) -> Option<&crate::delivery_streak::DeliveryStreak> {
+        match &self.passive {
+            HeroPassiveState::Pip { streak, .. } => Some(streak),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pip_streak_mut(&mut self) -> Option<&mut crate::delivery_streak::DeliveryStreak> {
+        match &mut self.passive {
+            HeroPassiveState::Pip { streak, .. } => Some(streak),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn kestral_state(&self) -> Option<&crate::kestral::KestralState> {
+        match &self.passive {
+            HeroPassiveState::Kestral(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn kestral_state_mut(&mut self) -> Option<&mut crate::kestral::KestralState> {
+        match &mut self.passive {
+            HeroPassiveState::Kestral(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn replica_express_dashing(&self) -> bool {
+        matches!(
+            self.passive,
+            HeroPassiveState::Pip {
+                replica_express_dashing: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn set_replica_express_dashing(&mut self, dashing: bool) {
+        if let HeroPassiveState::Pip {
+            replica_express_dashing,
+            ..
+        } = &mut self.passive
+        {
+            *replica_express_dashing = dashing;
+        }
     }
 
     pub(crate) fn at_spawn(
@@ -437,11 +507,9 @@ impl HeroState {
             replica_cast: None,
             replica_attack_pose: None,
             cover_ride: None,
-            delivery_streak: Default::default(),
-            kestral: Default::default(),
+            passive: HeroPassiveState::for_hero(id),
             movable_pressure: None,
             movement_intent: Vec3::ZERO,
-            replica_express_dashing: false,
             hidden_from_viewer: false,
         }
     }
@@ -493,8 +561,11 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
-        if previous > 0.0 && self.health <= 0.0 {
-            self.delivery_streak.reset();
+        if previous > 0.0
+            && self.health <= 0.0
+            && let Some(streak) = self.pip_streak_mut()
+        {
+            streak.reset();
         }
         previous - self.health
     }

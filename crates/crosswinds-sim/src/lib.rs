@@ -1005,8 +1005,8 @@ impl MatchState {
                 let priority = self
                     .hero_instance_mut(id)
                     .expect("active hero")
-                    .delivery_streak
-                    .take_priority();
+                    .pip_streak_mut()
+                    .is_some_and(delivery_streak::DeliveryStreak::take_priority);
                 bolt.delivery = Some(if priority {
                     DeliveryShot::Priority
                 } else {
@@ -2132,14 +2132,13 @@ impl MatchState {
             let Some(hero) = self.hero_instance_mut(id).filter(|hero| hero.is_alive()) else {
                 continue;
             };
+            let Some(streak) = hero.pip_streak_mut() else {
+                continue;
+            };
             let transition = if hit_hero {
-                hero.delivery_streak
-                    .hit_enemy_hero()
-                    .then_some(DeliveryTransition::Ready)
+                streak.hit_enemy_hero().then_some(DeliveryTransition::Ready)
             } else {
-                hero.delivery_streak
-                    .reset()
-                    .then_some(DeliveryTransition::Reset)
+                streak.reset().then_some(DeliveryTransition::Reset)
             };
             let position = hero.position;
             if let Some(transition) = transition {

@@ -139,8 +139,8 @@ mod tests {
     fn priority_parcel_ricochets_off_own_screen_and_reveals_on_hit() {
         let mut game = match_with_pip();
         let owner = game.hero.instance;
-        game.hero.delivery_streak.hit_enemy_hero();
-        game.hero.delivery_streak.hit_enemy_hero();
+        game.hero.pip_streak_mut().unwrap().hit_enemy_hero();
+        game.hero.pip_streak_mut().unwrap().hit_enemy_hero();
         let screen = game
             .deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 4.0))
             .unwrap();
@@ -176,8 +176,8 @@ mod tests {
     fn priority_parcel_does_not_ricochet_through_other_cover() {
         let mut game = match_with_pip();
         let owner = game.hero.instance;
-        game.hero.delivery_streak.hit_enemy_hero();
-        game.hero.delivery_streak.hit_enemy_hero();
+        game.hero.pip_streak_mut().unwrap().hit_enemy_hero();
+        game.hero.pip_streak_mut().unwrap().hit_enemy_hero();
         game.deploy_folding_screen(owner, Vec3::new(0.0, 0.0, 4.0))
             .unwrap();
         game.advance_folding_screens(0.4);
