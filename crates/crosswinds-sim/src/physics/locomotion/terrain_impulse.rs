@@ -64,7 +64,7 @@ impl MatchState {
             .pushable_walls
             .iter()
             .filter_map(|wall| {
-                if !matches!(wall.gate_phase, GatePhase::Sliding)
+                if !wall.is_sliding()
                     || wall
                         .folding_screen()
                         .is_some_and(|screen| screen.owner == owner.0)
@@ -123,7 +123,7 @@ impl MatchState {
         };
         if !distance.is_finite()
             || !(0.01..=3.0).contains(&distance)
-            || !matches!(wall.gate_phase, GatePhase::Sliding)
+            || !wall.is_sliding()
             || wall.collision_footprint().is_none()
         {
             return self.reject_movable_impulse(source);
@@ -175,7 +175,7 @@ impl MatchState {
                 self.pushable_walls[index].record_push_attempt(team, self.time);
             }
             let wall = &self.pushable_walls[index];
-            if !matches!(wall.gate_phase, GatePhase::Sliding) {
+            if !wall.is_sliding() {
                 self.events.push(crate::SimEvent::TerrainImpulse(
                     TerrainImpulseTransition::Cancelled,
                     shove.source,
@@ -220,10 +220,7 @@ impl MatchState {
             if moved > 0.00001 {
                 self.set_pushed_position(PushTarget::Wall(index), end);
             }
-            if matches!(
-                self.pushable_walls[index].gate_phase,
-                GatePhase::Latched { .. }
-            ) {
+            if self.pushable_walls[index].is_latched() {
                 self.events.push(crate::SimEvent::TerrainImpulse(
                     TerrainImpulseTransition::Completed,
                     shove.source,
@@ -381,8 +378,8 @@ mod tests {
 
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
-        let gate = game.add_pushable_wall(wall(3.0), 0.2).unwrap();
-        game.pushable_walls[gate].gate_phase = GatePhase::Cooldown { remaining: 30.0 };
+        let gate = game.add_one_way_wall(wall(3.0), 0.2, Vec3::Z, 2.0).unwrap();
+        game.pushable_walls[gate].set_gate_phase(GatePhase::Cooldown { remaining: 30.0 });
         assert!(game.start_express_dash(game.hero.instance, Vec3::Z));
         for _ in 0..12 {
             game.advance_express_dashes(0.05);

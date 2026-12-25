@@ -93,7 +93,7 @@ impl MatchState {
         let Some(wall) = self.pushable_walls.get(index) else {
             return false;
         };
-        if !matches!(wall.gate_phase, GatePhase::Sliding) {
+        if !wall.is_sliding() {
             return false;
         }
         let Some(wall_body) = wall.collision_footprint() else {
