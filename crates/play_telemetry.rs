@@ -159,10 +159,18 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             TerrainImpulseTransition::Cancelled => "cancelled",
         };
         let source = match source {
-            TerrainImpulseSource::ExpressRoute => "express_route",
-            TerrainImpulseSource::ParcelPost => "parcel_post",
-            TerrainImpulseSource::GrandOpening => "grand_opening",
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipExpressRoute) => {
+                "express_route"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipParcelPost) => {
+                "parcel_post"
+            }
+            TerrainImpulseSource::Ability(crosswinds_sim::AbilityId::PipGrandOpening) => {
+                "grand_opening"
+            }
+            TerrainImpulseSource::Ability(_) => "ability",
             TerrainImpulseSource::BodyInteraction => "body_interaction",
+            TerrainImpulseSource::Environment => "environment",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             CHANGES

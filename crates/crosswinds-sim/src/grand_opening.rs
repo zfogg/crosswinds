@@ -140,6 +140,36 @@ impl DeliveryZone {
     }
 }
 
+impl crate::Damageable for DeliveryZone {
+    fn can_be_damaged_by(&self, attacker: Team) -> bool {
+        self.health > 0.0 && self.remaining > 0.0 && attacker != self.team
+    }
+
+    fn target_hurtbox(&self) -> crate::Hurtbox {
+        crate::Hurtbox {
+            position: self.banner_center(),
+            radius: DELIVERY_BANNER_RADIUS,
+            team: self.team,
+        }
+    }
+
+    fn visit_target_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
+        visit(crate::HitShape::Cylinder {
+            center: Vec3::ZERO,
+            radius: DELIVERY_BANNER_RADIUS,
+            height: 2.2,
+        });
+    }
+
+    fn apply_damage(&mut self, attacker: Team, amount: f32) -> f32 {
+        let before = self.health;
+        if !self.damage(attacker, amount) {
+            return 0.0;
+        }
+        (before - self.health).max(0.0)
+    }
+}
+
 impl MatchState {
     pub fn delivery_zones(&self) -> &[DeliveryZone] {
         &self.delivery_zones
@@ -336,7 +366,7 @@ impl MatchState {
                     -gust.direction,
                     Some(zone.team),
                     crate::MovableResponse::Impulse {
-                        source: TerrainImpulseSource::GrandOpening,
+                        source: TerrainImpulseSource::Ability(crate::AbilityId::PipGrandOpening),
                         distance: 0.9,
                     },
                 );

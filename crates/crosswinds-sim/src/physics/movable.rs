@@ -1,6 +1,11 @@
-//! Shared physical contact and policies for interacting with movable scenery.
+//! Shared physical contact, motion constraints, and policies for interacting with movable scenery.
 
 use glam::Vec3;
+use parry3d::{
+    math::{Pose, Vector},
+    query::{ShapeCastOptions, cast_shapes},
+    shape::{Ball, Cuboid, Cylinder},
+};
 
 use super::{
     locomotion::{
@@ -8,59 +13,258 @@ use super::{
     },
     projectiles::{Bolt, BoltEffect},
 };
-use crate::{Combatant, HeroState, Minion, Team, TerrainBox, Tower};
+use crate::{
+    AbilityId, Combatant, HeroInstanceId, HeroState, Minion, PushSurface, SimEvent, Team,
+    TerrainBox, Tower,
+};
 
-/// The physical shape used to query a moving body against movable scenery.
+/// The physical shape used to query a moving body against another body or scenery.
 #[derive(Clone, Copy, Debug)]
 pub enum PhysicalShape {
     Grounded(CollisionFootprint),
     Sphere { center: Vec3, radius: f32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MovableContact {
-    pub fraction: f32,
-    /// Surface normal directed from the movable towards the approaching body.
-    pub normal: Vec3,
-}
+impl PhysicalShape {
+    fn valid_grounded(body: CollisionFootprint) -> bool {
+        body.position.is_finite()
+            && body.radius.is_finite()
+            && body.radius > 0.0
+            && body.bottom.is_finite()
+            && body.top.is_finite()
+            && body.bottom < body.top
+    }
 
-/// Physical objects expose their actual collision shape, independent of combat.
-/// The default query gives airborne projectiles and grounded bodies the same
-/// contact contract; inactive or folding movables do not produce contacts.
-pub trait PhysicalBody {
-    fn physical_shape(&self) -> Option<PhysicalShape>;
+    fn valid_sphere(center: Vec3, radius: f32) -> bool {
+        center.is_finite() && radius.is_finite() && radius > 0.0
+    }
 
-    fn contact_movable(&self, wall: &PushableWall, displacement: Vec3) -> Option<MovableContact> {
+    fn sphere_against_grounded(
+        center: Vec3,
+        radius: f32,
+        displacement: Vec3,
+        target: CollisionFootprint,
+    ) -> Option<MovableContact> {
+        if !Self::valid_sphere(center, radius) || !Self::valid_grounded(target) {
+            return None;
+        }
+        let from = Pose::from_translation(Vector::from_array(center.to_array()));
+        let delta = Vector::from_array(displacement.to_array());
+        let ball = Ball::new(radius);
+        let options = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            ..Default::default()
+        };
+        let hit = if let Some(size) = target.wall_size() {
+            let half = size * 0.5;
+            cast_shapes(
+                &from,
+                delta,
+                &ball,
+                &Pose::from_translation(Vector::from_array(target.position.to_array())),
+                Vector::ZERO,
+                &Cuboid::new(Vector::from_array(half.to_array())),
+                options,
+            )
+            .expect("sphere and cuboid support shape casts")?
+        } else {
+            let height = target.top - target.bottom;
+            let mid_y = target.position.y + (target.top + target.bottom) * 0.5;
+            let cyl_center = Vec3::new(target.position.x, mid_y, target.position.z);
+            cast_shapes(
+                &from,
+                delta,
+                &ball,
+                &Pose::from_translation(Vector::from_array(cyl_center.to_array())),
+                Vector::ZERO,
+                &Cylinder::new(height * 0.5, target.radius),
+                options,
+            )
+            .expect("sphere and cylinder support shape casts")?
+        };
+        Some(MovableContact {
+            fraction: hit.time_of_impact,
+            normal: Vec3::from_array(hit.normal2.to_array()),
+        })
+    }
+
+    /// Symmetric swept contact between any two physical shapes.
+    pub fn sweep_against(self, other: Self, displacement: Vec3) -> Option<MovableContact> {
         if !displacement.is_finite() {
             return None;
         }
-        match self.physical_shape()? {
-            PhysicalShape::Grounded(body) => {
-                if !body.position.is_finite()
-                    || !body.radius.is_finite()
-                    || body.radius <= 0.0
-                    || !body.bottom.is_finite()
-                    || !body.top.is_finite()
-                    || body.bottom >= body.top
-                {
+        match (self, other) {
+            (Self::Grounded(body), Self::Grounded(target)) => {
+                if !Self::valid_grounded(body) || !Self::valid_grounded(target) {
                     return None;
                 }
-                let hit = body.sweep(displacement, wall.collision_footprint()?)?;
+                let hit = body.sweep(displacement, target)?;
                 Some(MovableContact {
                     fraction: hit.fraction,
                     normal: hit.normal,
                 })
             }
-            PhysicalShape::Sphere { center, radius } => {
-                if !center.is_finite() || !radius.is_finite() || radius <= 0.0 {
+            (Self::Sphere { center, radius }, Self::Grounded(target)) => {
+                Self::sphere_against_grounded(center, radius, displacement, target)
+            }
+            (Self::Grounded(body), Self::Sphere { center, radius }) => {
+                let hit = Self::sphere_against_grounded(center, radius, -displacement, body)?;
+                Some(MovableContact {
+                    fraction: hit.fraction,
+                    normal: -hit.normal,
+                })
+            }
+            (
+                Self::Sphere {
+                    center: c1,
+                    radius: r1,
+                },
+                Self::Sphere {
+                    center: c2,
+                    radius: r2,
+                },
+            ) => {
+                if !Self::valid_sphere(c1, r1) || !Self::valid_sphere(c2, r2) {
                     return None;
                 }
-                let (fraction, normal) =
-                    wall.sphere_contact(center, center + displacement, radius)?;
-                Some(MovableContact { fraction, normal })
+                let hit = cast_shapes(
+                    &Pose::from_translation(Vector::from_array(c1.to_array())),
+                    Vector::from_array(displacement.to_array()),
+                    &Ball::new(r1),
+                    &Pose::from_translation(Vector::from_array(c2.to_array())),
+                    Vector::ZERO,
+                    &Ball::new(r2),
+                    ShapeCastOptions {
+                        max_time_of_impact: 1.0,
+                        ..Default::default()
+                    },
+                )
+                .expect("spheres support shape casts")?;
+                Some(MovableContact {
+                    fraction: hit.time_of_impact,
+                    normal: Vec3::from_array(hit.normal2.to_array()),
+                })
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovableContact {
+    pub fraction: f32,
+    /// Surface normal directed from the target towards the approaching body.
+    pub normal: Vec3,
+}
+
+/// Physical objects expose their actual collision shape, independent of combat.
+/// The default query gives airborne projectiles, grounded bodies, and terrain
+/// the same symmetric contact contract; inactive or folding bodies return `None`.
+pub trait PhysicalBody {
+    fn physical_shape(&self) -> Option<PhysicalShape>;
+
+    fn contact(&self, other: &dyn PhysicalBody, displacement: Vec3) -> Option<MovableContact> {
+        self.physical_shape()?
+            .sweep_against(other.physical_shape()?, displacement)
+    }
+
+    fn contact_movable(&self, target: &dyn Movable, displacement: Vec3) -> Option<MovableContact> {
+        self.physical_shape()?
+            .sweep_against(target.physical_shape()?, displacement)
+    }
+}
+
+/// Result of projecting a proposed displacement through a `MotionConstraint`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConstrainedMove {
+    pub delta: Vec3,
+    /// Whether the movement solver may slide tangentially along obstacles.
+    pub allow_slide: bool,
+}
+
+/// Rules limiting how a movable body or terrain piece may be displaced.
+pub trait MotionConstraint {
+    fn allows_push(&self, position: Vec3, pusher: Vec3, direction: Vec3) -> bool;
+    fn constrain(&self, position: Vec3, delta: Vec3) -> ConstrainedMove;
+}
+
+/// Unconstrained horizontal movement with tangential sliding enabled.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FreeHorizontal;
+
+impl MotionConstraint for FreeHorizontal {
+    fn allows_push(&self, _: Vec3, _: Vec3, _: Vec3) -> bool {
+        true
+    }
+
+    fn constrain(&self, _: Vec3, delta: Vec3) -> ConstrainedMove {
+        ConstrainedMove {
+            delta: delta.with_y(0.0),
+            allow_slide: true,
+        }
+    }
+}
+
+/// A one-way rail limits movement to a fixed segment along its opening direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OneWayRail {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub distance: f32,
+}
+
+impl MotionConstraint for OneWayRail {
+    fn allows_push(&self, position: Vec3, pusher: Vec3, direction: Vec3) -> bool {
+        let from_wall = (pusher - position).dot(self.direction);
+        direction.dot(self.direction) > 0.0 && from_wall < 0.0
+    }
+
+    fn constrain(&self, position: Vec3, delta: Vec3) -> ConstrainedMove {
+        let travelled = (position - self.origin).dot(self.direction);
+        let remaining = (self.distance - travelled).max(0.0);
+        let along = delta.dot(self.direction).clamp(0.0, remaining);
+        ConstrainedMove {
+            delta: self.direction * along,
+            allow_slide: false,
+        }
+    }
+}
+
+/// Enum-dispatch motion constraint for deterministic, `Clone`-friendly storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MotionRule {
+    Free(FreeHorizontal),
+    OneWay(OneWayRail),
+}
+
+impl MotionConstraint for MotionRule {
+    fn allows_push(&self, position: Vec3, pusher: Vec3, direction: Vec3) -> bool {
+        match self {
+            Self::Free(rule) => rule.allows_push(position, pusher, direction),
+            Self::OneWay(rule) => rule.allows_push(position, pusher, direction),
+        }
+    }
+
+    fn constrain(&self, position: Vec3, delta: Vec3) -> ConstrainedMove {
+        match self {
+            Self::Free(rule) => rule.constrain(position, delta),
+            Self::OneWay(rule) => rule.constrain(position, delta),
+        }
+    }
+}
+
+/// Target-side contract for any body or scenery piece that can be displaced.
+pub trait Movable: PhysicalBody {
+    fn movable_id(&self) -> u32;
+    fn push_transfer(&self) -> f32;
+    fn surface(&self) -> PushSurface;
+
+    fn owner(&self) -> Option<(Team, HeroInstanceId)> {
+        None
+    }
+
+    fn allows_push(&self, pusher: Vec3, direction: Vec3) -> bool;
+    fn constrain_move(&self, delta: Vec3) -> ConstrainedMove;
+    fn apply_displacement(&mut self, end: Vec3, time: f32, events: &mut Vec<SimEvent>);
 }
 
 macro_rules! grounded_body {
@@ -103,11 +307,20 @@ impl PhysicalBody for Bolt {
     }
 }
 
-/// Mode and match state that may change an entity's movable interaction.
-#[derive(Clone, Copy, Debug, Default)]
+/// Generic match/buff parameters that scale an actor's movable interaction.
+#[derive(Clone, Copy, Debug)]
 pub struct MovableContext {
-    pub allied_delivery_zone: bool,
-    pub minions_can_push: bool,
+    pub push_multiplier: f32,
+    pub allow_continuous_push: bool,
+}
+
+impl Default for MovableContext {
+    fn default() -> Self {
+        Self {
+            push_multiplier: 1.0,
+            allow_continuous_push: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,7 +389,7 @@ pub fn contested_push_ratio(
 
 /// Per-entity policy; movement and impulses still use the common collision solver.
 pub trait MovableInteraction: PhysicalBody {
-    fn movable_response(&self, wall: &PushableWall, context: MovableContext) -> MovableResponse;
+    fn movable_response(&self, target: &dyn Movable, context: MovableContext) -> MovableResponse;
 
     /// Ongoing pressure is optional: projectiles and fixed scenery need not supply it.
     fn movable_pressure(&self) -> Option<MovablePressure> {
@@ -189,16 +402,11 @@ impl MovableInteraction for HeroState {
         self.movable_pressure
     }
 
-    fn movable_response(&self, wall: &PushableWall, context: MovableContext) -> MovableResponse {
-        let owner = wall
-            .folding_screen()
-            .is_some_and(|screen| screen.owner == self.instance.0);
-        let multiplier = if owner { 1.5 } else { 1.0 }
-            * if context.allied_delivery_zone {
-                1.5
-            } else {
-                1.0
-            };
+    fn movable_response(&self, target: &dyn Movable, context: MovableContext) -> MovableResponse {
+        let owner = target
+            .owner()
+            .is_some_and(|(_, owner)| owner == self.instance);
+        let multiplier = (if owner { 1.5 } else { 1.0 }) * context.push_multiplier.max(0.0);
         MovableResponse::Continuous { multiplier }
     }
 }
@@ -208,9 +416,11 @@ impl MovableInteraction for Minion {
         self.movable_pressure
     }
 
-    fn movable_response(&self, _: &PushableWall, context: MovableContext) -> MovableResponse {
-        if context.minions_can_push {
-            MovableResponse::Continuous { multiplier: 1.0 }
+    fn movable_response(&self, _: &dyn Movable, context: MovableContext) -> MovableResponse {
+        if context.allow_continuous_push {
+            MovableResponse::Continuous {
+                multiplier: context.push_multiplier.max(0.0),
+            }
         } else {
             MovableResponse::Block
         }
@@ -218,16 +428,16 @@ impl MovableInteraction for Minion {
 }
 
 impl MovableInteraction for Bolt {
-    fn movable_response(&self, wall: &PushableWall, _: MovableContext) -> MovableResponse {
+    fn movable_response(&self, target: &dyn Movable, _: MovableContext) -> MovableResponse {
         if !matches!(self.effect, BoltEffect::Parcel(_)) {
             return MovableResponse::Block;
         }
-        let own_screen = wall.folding_screen().is_some_and(
-            |screen| matches!(self.source, Combatant::Hero { id, .. } if id.0 == screen.owner),
+        let own_deployable = target.owner().is_some_and(
+            |(_, owner)| matches!(self.source, Combatant::Hero { id, .. } if id == owner),
         );
         MovableResponse::Impulse {
-            distance: if own_screen { 1.4 } else { 0.9 },
-            source: TerrainImpulseSource::ParcelPost,
+            distance: if own_deployable { 1.4 } else { 0.9 },
+            source: TerrainImpulseSource::Ability(AbilityId::PipParcelPost),
         }
     }
 }
@@ -235,7 +445,7 @@ impl MovableInteraction for Bolt {
 macro_rules! blocks_movable {
     ($($body:ty),+ $(,)?) => {$ (
         impl MovableInteraction for $body {
-            fn movable_response(&self, _: &PushableWall, _: MovableContext) -> MovableResponse {
+            fn movable_response(&self, _: &dyn Movable, _: MovableContext) -> MovableResponse {
                 MovableResponse::Block
             }
         }
@@ -285,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_bodies_share_contact_queries_and_choose_their_own_response() {
+    fn physical_bodies_share_symmetric_contact_queries_and_choose_their_own_response() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let index = game
@@ -313,12 +523,25 @@ mod tests {
         let bodies: [&dyn PhysicalBody; 3] = [&game.hero, &minion, &bolt];
         for body in bodies {
             let hit = body
-                .contact_movable(wall, Vec3::Z * 8.0)
+                .contact(wall, Vec3::Z * 8.0)
                 .expect("body reaches wall");
             assert!((0.0..=1.0).contains(&hit.fraction));
             assert!(hit.normal.dot(Vec3::Z) < 0.0);
-            assert!(body.contact_movable(wall, Vec3::splat(f32::NAN)).is_none());
+            assert!(body.contact(wall, Vec3::splat(f32::NAN)).is_none());
         }
+        // Symmetric grounded-vs-sphere and sphere-vs-sphere contact.
+        let reverse = wall
+            .contact(&bolt, Vec3::NEG_Z * 8.0)
+            .expect("wall moving into bolt contacts symmetrically");
+        assert!(reverse.normal.dot(Vec3::Z) > 0.0);
+        let mut other_bolt = Bolt::basic(&game.hero, Vec3::NEG_Z);
+        other_bolt.position = bolt.position + Vec3::Z * 4.0;
+        let sphere_hit = bolt
+            .contact(&other_bolt, Vec3::Z * 6.0)
+            .expect("bolt contacts another sphere");
+        assert!((0.0..=1.0).contains(&sphere_hit.fraction));
+        assert!(sphere_hit.normal.dot(Vec3::Z) < 0.0);
+
         assert_eq!(
             minion.movable_response(wall, MovableContext::default()),
             MovableResponse::Block
@@ -327,7 +550,7 @@ mod tests {
             minion.movable_response(
                 wall,
                 MovableContext {
-                    minions_can_push: true,
+                    allow_continuous_push: true,
                     ..Default::default()
                 }
             ),
@@ -342,7 +565,7 @@ mod tests {
             bolt.movable_response(wall, MovableContext::default()),
             MovableResponse::Impulse {
                 distance: 0.9,
-                source: TerrainImpulseSource::ParcelPost
+                source: TerrainImpulseSource::Ability(AbilityId::PipParcelPost)
             }
         );
         assert!(wall.physical_shape().is_some());
@@ -350,7 +573,27 @@ mod tests {
     }
 
     #[test]
-    fn owner_and_delivery_zone_push_bonuses_combine() {
+    fn motion_constraints_project_and_disable_sliding_on_rails() {
+        let free = MotionRule::Free(FreeHorizontal);
+        let moved = free.constrain(Vec3::ZERO, Vec3::new(1.0, 2.0, -0.5));
+        assert!(moved.allow_slide);
+        assert_eq!(moved.delta, Vec3::new(1.0, 0.0, -0.5));
+
+        let rail = MotionRule::OneWay(OneWayRail {
+            origin: Vec3::ZERO,
+            direction: Vec3::X,
+            distance: 3.0,
+        });
+        assert!(rail.allows_push(Vec3::ZERO, Vec3::NEG_X, Vec3::X));
+        assert!(!rail.allows_push(Vec3::ZERO, Vec3::X, Vec3::X));
+        assert!(!rail.allows_push(Vec3::ZERO, Vec3::NEG_X, Vec3::NEG_X));
+        let constrained = rail.constrain(Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 5.0));
+        assert!(!constrained.allow_slide);
+        assert_eq!(constrained.delta, Vec3::new(1.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn owner_and_context_push_bonuses_combine() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let id = game
@@ -366,7 +609,7 @@ mod tests {
             game.hero.movable_response(
                 wall,
                 MovableContext {
-                    allied_delivery_zone: true,
+                    push_multiplier: 1.5,
                     ..Default::default()
                 }
             ),
@@ -388,7 +631,7 @@ mod tests {
             }
         }
         impl MovableInteraction for Pebble {
-            fn movable_response(&self, _: &PushableWall, _: MovableContext) -> MovableResponse {
+            fn movable_response(&self, _: &dyn Movable, _: MovableContext) -> MovableResponse {
                 MovableResponse::Impulse {
                     distance: 0.8,
                     source: TerrainImpulseSource::BodyInteraction,
@@ -409,7 +652,7 @@ mod tests {
             position: Vec3::new(0.0, 1.0, 0.0),
         };
         let wall = &game.pushable_walls()[index];
-        let hit = pebble.contact_movable(wall, Vec3::Z * 8.0).unwrap();
+        let hit = pebble.contact(wall, Vec3::Z * 8.0).unwrap();
         let response = pebble.movable_response(wall, MovableContext::default());
         assert!(matches!(
             response,

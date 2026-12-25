@@ -1995,7 +1995,9 @@ mod tests {
                     event,
                     crosswinds_sim::SimEvent::TerrainImpulse(
                         crosswinds_sim::TerrainImpulseTransition::Completed,
-                        crosswinds_sim::TerrainImpulseSource::ParcelPost
+                        crosswinds_sim::TerrainImpulseSource::Ability(
+                            crosswinds_sim::AbilityId::PipParcelPost,
+                        )
                     )
                 );
             }

@@ -423,7 +423,7 @@ mod parcel_post_tests {
             event,
             SimEvent::TerrainImpulse(
                 TerrainImpulseTransition::Completed,
-                TerrainImpulseSource::ParcelPost
+                TerrainImpulseSource::Ability(AbilityId::PipParcelPost)
             )
         )));
     }

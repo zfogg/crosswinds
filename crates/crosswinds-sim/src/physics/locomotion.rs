@@ -221,28 +221,101 @@ impl PushableWall {
     }
 
     pub(crate) fn sphere_contact(&self, from: Vec3, to: Vec3, radius: f32) -> Option<(f32, Vec3)> {
-        if self
-            .screen
-            .as_ref()
-            .is_some_and(|screen| !screen.is_solid())
-        {
-            return None;
+        use crate::{PhysicalBody, PhysicalShape};
+        let hit = PhysicalShape::Sphere {
+            center: from,
+            radius,
         }
-        let half = Vec3::from_array(self.bounds.size) * 0.5;
-        let hit = cast_shapes(
-            &Pose::from_translation(Vector::from_array(from.to_array())),
-            Vector::from_array((to - from).to_array()),
-            &Ball::new(radius),
-            &Pose::from_translation(Vector::from_array(self.bounds.center)),
-            Vector::ZERO,
-            &Cuboid::new(Vector::from_array(half.to_array())),
-            ShapeCastOptions {
-                max_time_of_impact: 1.0,
-                ..Default::default()
-            },
-        )
-        .expect("sphere and box support shape casts")?;
-        Some((hit.time_of_impact, Vec3::from_array(hit.normal2.to_array())))
+        .sweep_against(self.physical_shape()?, to - from)?;
+        Some((hit.fraction, hit.normal))
+    }
+
+    pub fn motion_rule(&self) -> crate::MotionRule {
+        match self.rail {
+            Some(rail) => crate::MotionRule::OneWay(crate::OneWayRail {
+                origin: rail.origin,
+                direction: rail.direction,
+                distance: rail.distance,
+            }),
+            None => crate::MotionRule::Free(crate::FreeHorizontal),
+        }
+    }
+}
+
+impl crate::Movable for PushableWall {
+    fn movable_id(&self) -> u32 {
+        self.id
+    }
+
+    fn push_transfer(&self) -> f32 {
+        self.transfer
+    }
+
+    fn surface(&self) -> crate::PushSurface {
+        self.surface
+    }
+
+    fn owner(&self) -> Option<(crate::Team, HeroInstanceId)> {
+        self.screen
+            .as_ref()
+            .map(|screen| (screen.team, HeroInstanceId(screen.owner)))
+    }
+
+    fn allows_push(&self, pusher: Vec3, direction: Vec3) -> bool {
+        use crate::MotionConstraint;
+        matches!(self.gate_phase, GatePhase::Sliding)
+            && self.screen.as_ref().is_none_or(|screen| screen.is_solid())
+            && self.motion_rule().allows_push(
+                Vec3::from_array(self.bounds.center),
+                pusher,
+                direction,
+            )
+    }
+
+    fn constrain_move(&self, delta: Vec3) -> crate::ConstrainedMove {
+        use crate::MotionConstraint;
+        self.motion_rule()
+            .constrain(Vec3::from_array(self.bounds.center), delta)
+    }
+
+    fn apply_displacement(&mut self, end: Vec3, time: f32, events: &mut Vec<crate::SimEvent>) {
+        self.apply_push(end, time, events);
+    }
+}
+
+impl crate::Damageable for PushableWall {
+    fn can_be_damaged_by(&self, _: crate::Team) -> bool {
+        // Folding screens can be destroyed by either team.
+        self.screen.as_ref().is_some_and(|screen| screen.is_solid())
+    }
+
+    fn target_hurtbox(&self) -> crate::Hurtbox {
+        let size = Vec3::from_array(self.bounds.size);
+        crate::Hurtbox {
+            position: Vec3::from_array(self.bounds.center),
+            radius: size.x.max(size.z) * 0.5,
+            team: self
+                .screen
+                .as_ref()
+                .map_or(crate::Team::Tide, |screen| screen.team),
+        }
+    }
+
+    fn visit_target_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
+        visit(crate::HitShape::Box {
+            center: Vec3::ZERO,
+            rotation: glam::Quat::IDENTITY,
+            size: Vec3::from_array(self.bounds.size),
+        });
+    }
+
+    fn apply_damage(&mut self, _: crate::Team, amount: f32) -> f32 {
+        let before = self.screen.as_ref().map_or(0.0, |screen| screen.health);
+        if !self.damage_screen(amount) {
+            return 0.0;
+        }
+        let after = self.screen.as_ref().map_or(0.0, |screen| screen.health);
+        (before - after).max(0.0)
     }
 }
 
@@ -3201,7 +3274,7 @@ impl MatchState {
                         let response = hero.movable_response(
                             wall,
                             MovableContext {
-                                allied_delivery_zone: in_delivery_zone,
+                                push_multiplier: if in_delivery_zone { 1.5 } else { 1.0 },
                                 ..Default::default()
                             },
                         );
@@ -3225,7 +3298,7 @@ impl MatchState {
             let crate::MovableResponse::Continuous { multiplier } = hero.movable_response(
                 wall,
                 MovableContext {
-                    allied_delivery_zone: in_delivery_zone,
+                    push_multiplier: if in_delivery_zone { 1.5 } else { 1.0 },
                     ..Default::default()
                 },
             ) else {

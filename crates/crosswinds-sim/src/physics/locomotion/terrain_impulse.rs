@@ -22,10 +22,9 @@ pub enum TerrainImpulseTransition {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerrainImpulseSource {
-    ExpressRoute,
-    ParcelPost,
-    GrandOpening,
+    Ability(crate::AbilityId),
     BodyInteraction,
+    Environment,
 }
 
 const DURATION: f32 = 0.32;
@@ -73,7 +72,7 @@ impl MatchState {
                     return None;
                 }
                 let footprint = wall.collision_footprint()?;
-                let hit = hero.contact_movable(wall, probe)?;
+                let hit = hero.contact(wall, probe)?;
                 if hit.fraction * probe.length() > reachable + 0.002
                     || probe.dot(hit.normal) >= -0.00001
                 {
@@ -98,7 +97,7 @@ impl MatchState {
             -direction,
             Some(team),
             crate::MovableResponse::Impulse {
-                source: TerrainImpulseSource::ExpressRoute,
+                source: TerrainImpulseSource::Ability(crate::AbilityId::PipExpressRoute),
                 distance: DISTANCE,
             },
         )
@@ -484,14 +483,14 @@ mod tests {
             id,
             -Vec3::Z,
             Some(crate::Team::Tide),
-            TerrainImpulseSource::ParcelPost,
+            TerrainImpulseSource::Ability(crate::AbilityId::PipParcelPost),
             1.2
         ));
         assert!(game.request_movable_impulse(
             id,
             Vec3::Z,
             Some(crate::Team::Tide),
-            TerrainImpulseSource::ParcelPost,
+            TerrainImpulseSource::Ability(crate::AbilityId::PipParcelPost),
             1.2
         ));
         for _ in 0..10 {
@@ -502,7 +501,7 @@ mod tests {
             event,
             crate::SimEvent::TerrainImpulse(
                 TerrainImpulseTransition::Completed,
-                TerrainImpulseSource::ParcelPost
+                TerrainImpulseSource::Ability(crate::AbilityId::PipParcelPost)
             )
         )));
     }

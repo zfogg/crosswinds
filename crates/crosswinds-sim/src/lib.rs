@@ -66,10 +66,11 @@ use physics::projectiles::{
 };
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
-    Combatant, Damage, Death, Deck, DynamicPushableFrame, HeroSilhouette, HitShape,
-    HorizontalCollider, HorizontalFoeBoundary, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MINION_MODEL_LIFT, MovableContact, MovableContext, MovableInteraction, MovablePressure,
-    MovableResponse, PROJECTILE_RADIUS, PhysicalBody, PhysicalShape, ProjectileFrame,
+    Combatant, ConstrainedMove, Damage, Damageable, Death, Deck, DynamicPushableFrame,
+    FreeHorizontal, HeroSilhouette, HitShape, HorizontalCollider, HorizontalFoeBoundary,
+    HorizontalFriendlyBoundary, HorizontalLine, Hurtbox, MINION_MODEL_LIFT, MotionConstraint,
+    MotionRule, Movable, MovableContact, MovableContext, MovableInteraction, MovablePressure,
+    MovableResponse, OneWayRail, PROJECTILE_RADIUS, PhysicalBody, PhysicalShape, ProjectileFrame,
     ProjectileImpact, ProjectileKind, PushableWall, contested_push_ratio, hit_shape_rotation,
     visit_hit_shapes,
 };
@@ -1672,7 +1673,7 @@ impl MatchState {
             let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), projectile_radius, shortcut_active)
                 .into_iter()
                 .map(|fraction| (fraction, None))
-                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| bolt.contact_movable(wall, end - bolt.position).map(|hit| (hit.fraction, Some((index, hit.normal))))))
+                .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| bolt.contact(wall, end - bolt.position).map(|hit| (hit.fraction, Some((index, hit.normal))))))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             loop {
             let firing_tower = match bolt.source {

@@ -87,6 +87,36 @@ pub struct Hurtbox {
     pub team: Team,
 }
 
+/// Shared contract for any actor, deployable, or destructible scenery that can take damage.
+pub trait Damageable {
+    fn can_be_damaged_by(&self, attacker: Team) -> bool;
+    fn target_hurtbox(&self) -> Hurtbox;
+    fn visit_target_shapes(&self, visit: &mut dyn FnMut(HitShape));
+    /// Apply damage from `attacker` and return the actual amount dealt.
+    fn apply_damage(&mut self, attacker: Team, amount: f32) -> f32;
+}
+
+impl<T: CombatBody> Damageable for T {
+    fn can_be_damaged_by(&self, attacker: Team) -> bool {
+        self.is_alive() && !self.hurtbox().is_friend_of(attacker)
+    }
+
+    fn target_hurtbox(&self) -> Hurtbox {
+        self.hurtbox()
+    }
+
+    fn visit_target_shapes(&self, visit: &mut dyn FnMut(HitShape)) {
+        self.visit_hit_shapes(visit);
+    }
+
+    fn apply_damage(&mut self, attacker: Team, amount: f32) -> f32 {
+        if !self.can_be_damaged_by(attacker) {
+            return 0.0;
+        }
+        self.take_damage(amount)
+    }
+}
+
 pub trait CombatBody: HorizontalCollider {
     fn combatant(&self) -> Combatant;
     fn hurtbox(&self) -> Hurtbox;
@@ -265,5 +295,37 @@ mod tests {
         );
         hero.health = 0.0;
         assert!(hero.swept_contact(from, to, hero.position, 1.0).is_none());
+    }
+
+    #[test]
+    fn damageable_unifies_actors_banners_and_screens_with_their_allegiance_rules() {
+        let mut game = crate::MatchState::arena_practice_with_seed(HeroId::Pip, 0);
+        game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        assert!(game.plant_delivery_zone(game.hero.instance, Vec3::new(0.0, 0.0, 4.0)));
+        let screen_id = game
+            .deploy_folding_screen(game.hero.instance, Vec3::new(0.0, 0.0, 6.0))
+            .unwrap();
+        game.advance_folding_screens(0.4);
+
+        // Hero: enemy-only
+        assert!(!Damageable::can_be_damaged_by(&game.hero, Team::Tide));
+        assert!(Damageable::can_be_damaged_by(&game.hero, Team::Gale));
+
+        // DeliveryZone banner: enemy-only
+        let zone = &mut game.delivery_zones[0];
+        assert!(!zone.can_be_damaged_by(Team::Tide));
+        assert!(zone.can_be_damaged_by(Team::Gale));
+        assert_eq!(zone.apply_damage(Team::Tide, 50.0), 0.0);
+        assert!(zone.apply_damage(Team::Gale, 50.0) > 0.0);
+
+        // FoldingScreen wall: either team per #28
+        let wall = game
+            .pushable_walls
+            .iter_mut()
+            .find(|wall| wall.id() == screen_id)
+            .unwrap();
+        assert!(wall.can_be_damaged_by(Team::Tide));
+        assert!(wall.can_be_damaged_by(Team::Gale));
+        assert!(wall.apply_damage(Team::Tide, 25.0) > 0.0);
     }
 }

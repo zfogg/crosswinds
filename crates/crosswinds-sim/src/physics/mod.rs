@@ -10,7 +10,7 @@ mod movable;
 pub(crate) mod projectiles;
 
 pub use combat_body::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Death, Hurtbox,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Damageable, Death, Hurtbox,
 };
 pub use decks::Deck;
 pub use hit_geometry::{
@@ -22,8 +22,9 @@ pub use locomotion::{
     PushableWall,
 };
 pub use movable::{
-    MovableContact, MovableContext, MovableInteraction, MovablePressure, MovableResponse,
-    PhysicalBody, PhysicalShape, contested_push_ratio,
+    ConstrainedMove, FreeHorizontal, MotionConstraint, MotionRule, Movable, MovableContact,
+    MovableContext, MovableInteraction, MovablePressure, MovableResponse, OneWayRail, PhysicalBody,
+    PhysicalShape, contested_push_ratio,
 };
 pub use projectiles::{
     BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,

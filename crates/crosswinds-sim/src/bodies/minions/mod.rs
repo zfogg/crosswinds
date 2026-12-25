@@ -318,7 +318,7 @@ impl WaveWalk<'_, '_> {
                 let response = unit.movable_response(
                     wall,
                     MovableContext {
-                        minions_can_push: self.minions_can_push,
+                        allow_continuous_push: self.minions_can_push,
                         ..Default::default()
                     },
                 );
