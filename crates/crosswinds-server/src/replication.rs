@@ -62,6 +62,14 @@ impl Visibility {
             .filter(|zone| viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone)))
             .map(Into::into)
             .collect();
+        let tempest_moorings: Vec<_> = sim
+            .tempest_moorings()
+            .iter()
+            .filter(|zone| {
+                viewer_team.is_some_and(|team| sim.can_scout_tempest_mooring(team, zone))
+            })
+            .map(crosswinds_sim::TempestMooring::frame)
+            .collect();
         let team_index = viewer_team.map(|team| match team {
             Team::Tide => 0,
             Team::Gale => 1,
@@ -84,6 +92,7 @@ impl Visibility {
                 .map(Into::into)
                 .collect(),
             delivery_zones: delivery_zones.clone(),
+            tempest_moorings,
             pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
             pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
@@ -272,7 +281,8 @@ impl Visibility {
                         | GameplayEvent::CastEnded { player: caster, .. } => *caster == player,
                         GameplayEvent::AbilityStarted { player: caster, .. }
                         | GameplayEvent::AbilityReleased { player: caster, .. }
-                        | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
+                        | GameplayEvent::PriorityParcelReady { player: caster, .. }
+                        | GameplayEvent::PassiveTriggered { player: caster, .. } => {
                             event_visible(NetEntityId::Hero(*caster))
                         }
                         GameplayEvent::ImpactFeedback { target, .. } => match *target {
@@ -361,6 +371,15 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             transition: crosswinds_sim::DeliveryTransition::Ready,
         } => Some(GameplayEvent::PriorityParcelReady {
             player: owner.into(),
+            position: position.to_array(),
+        }),
+        SimEvent::PassiveTriggered {
+            owner,
+            kind,
+            position,
+        } => Some(GameplayEvent::PassiveTriggered {
+            player: owner.into(),
+            kind,
             position: position.to_array(),
         }),
         SimEvent::AttackStarted { source, position } => Some(GameplayEvent::Attack {
@@ -2157,5 +2176,137 @@ mod tests {
         assert!(!frame.dashing);
         assert_eq!(frame.abilities, [AbilityFrame::default(); 4]);
         assert!(frame.cast.is_none());
+    }
+
+    #[test]
+    fn tempest_moorings_and_passive_events_replicate_and_respect_bush_concealment() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(
+                player,
+                if i == 5 {
+                    HeroPick::Kestral
+                } else {
+                    HeroPick::Brann
+                }
+            ));
+        }
+        let mut round = LiveRound::new(MatchId(79), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+
+        // Conceal Gale Kestral (seat 5) inside a bush and plant a Tempest Mooring there.
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+        assert!(
+            round
+                .sim
+                .set_replica_tempest_moorings(&[crosswinds_sim::TempestMooringFrame {
+                    owner: 5,
+                    team: Team::Gale,
+                    center: bush.center.to_array(),
+                    radius: crosswinds_sim::MOORING_RADIUS,
+                    health: 220.0,
+                    max_health: 220.0,
+                    remaining: 7.5,
+                }])
+        );
+
+        // Owner's team (Gale, seat 5) sees the mooring; Tide (seat 0) outside the bush does not.
+        let own_snap = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+        assert_eq!(own_snap.tempest_moorings.len(), 1);
+        let hidden_snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert!(hidden_snap.tempest_moorings.is_empty());
+
+        // Move Tide hero into the bush to scout the mooring.
+        round.sim.hero.position = bush.center + glam::Vec3::Y;
+        let seen_snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert_eq!(seen_snap.tempest_moorings.len(), 1);
+
+        // Damage and destroy the mooring, verifying both teams see health drop then disappear.
+        assert!(
+            round
+                .sim
+                .set_replica_tempest_moorings(&[crosswinds_sim::TempestMooringFrame {
+                    owner: 5,
+                    team: Team::Gale,
+                    center: bush.center.to_array(),
+                    radius: crosswinds_sim::MOORING_RADIUS,
+                    health: 110.0,
+                    max_health: 220.0,
+                    remaining: 6.0,
+                }])
+        );
+        for viewer in [PlayerId(0), PlayerId(5)] {
+            let damaged = Visibility::default().snapshot(&round, viewer, 2, None);
+            assert_eq!(damaged.tempest_moorings.len(), 1);
+            assert_eq!(damaged.tempest_moorings[0].health, 110.0);
+        }
+        assert!(round.sim.set_replica_tempest_moorings(&[]));
+        for viewer in [PlayerId(0), PlayerId(5)] {
+            let gone = Visibility::default().snapshot(&round, viewer, 3, None);
+            assert!(gone.tempest_moorings.is_empty());
+        }
+
+        // Verify PassiveTriggered event conversion and bush concealment filtering through Visibility::snapshot.
+        let passive_event = event(SimEvent::PassiveTriggered {
+            owner: crosswinds_sim::HeroInstanceId(5),
+            kind: crosswinds_sim::PassiveTriggerKind::BrannAnchorSlam,
+            position: bush.center,
+        })
+        .expect("PassiveTriggered maps to GameplayEvent");
+        assert!(matches!(
+            passive_event,
+            GameplayEvent::PassiveTriggered {
+                player: PlayerId(5),
+                kind: crosswinds_sim::PassiveTriggerKind::BrannAnchorSlam,
+                ..
+            }
+        ));
+        round
+            .events
+            .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+                tick: 4,
+                ordinal: 0,
+                effect: passive_event,
+            }));
+
+        // Enemy outside the bush must not receive the concealed hero's PassiveTriggered event.
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+        let concealed_snap = Visibility::default().snapshot(&round, PlayerId(0), 4, None);
+        assert!(
+            !concealed_snap
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+        );
+
+        // Owner's team and an enemy inside the bush both receive it.
+        let allied_snap = Visibility::default().snapshot(&round, PlayerId(5), 4, None);
+        assert_eq!(
+            allied_snap
+                .events
+                .iter()
+                .filter(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+                .count(),
+            1
+        );
+        round.sim.hero.position = bush.center + glam::Vec3::Y;
+        let scouted_snap = Visibility::default().snapshot(&round, PlayerId(0), 4, None);
+        assert_eq!(
+            scouted_snap
+                .events
+                .iter()
+                .filter(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+                .count(),
+            1
+        );
     }
 }

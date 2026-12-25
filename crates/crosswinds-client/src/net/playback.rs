@@ -94,6 +94,31 @@ fn record_rejected_delivery_zone_snapshot() {
     operation.finish("rejected", None);
 }
 
+fn record_rejected_tempest_mooring_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.tempest_mooring_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.tempest_mooring_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.tempest_mooring_snapshot_rejected", reason = "invalid_snapshot", "game.tempest_mooring_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -337,6 +362,9 @@ impl Playback {
             }
             if !game.set_replica_delivery_zones(&newest.delivery_zones) {
                 record_rejected_delivery_zone_snapshot();
+            }
+            if !game.set_replica_tempest_moorings(&newest.tempest_moorings) {
+                record_rejected_tempest_mooring_snapshot();
             }
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
@@ -804,6 +832,15 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             owner: player.into(),
             position: position.into(),
             transition: crosswinds_sim::DeliveryTransition::Ready,
+        }),
+        GameplayEvent::PassiveTriggered {
+            player,
+            kind,
+            position,
+        } => Some(SimEvent::PassiveTriggered {
+            owner: player.into(),
+            kind,
+            position: position.into(),
         }),
         GameplayEvent::Attack {
             source,
@@ -1514,6 +1551,7 @@ pub(in crate::net) mod tests {
             dynamic_pushables: Vec::new(),
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
+            tempest_moorings: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
@@ -1739,5 +1777,70 @@ pub(in crate::net) mod tests {
         playback.push(next, 0.2);
         playback.present(&mut game, 0.25);
         assert!(game.events.is_empty());
+    }
+
+    #[test]
+    fn playback_replicates_tempest_moorings_and_deduplicates_passive_events() {
+        let baseline = world(100);
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Kestral);
+
+        let mut appeared = baseline.clone();
+        appeared.tick = 106;
+        appeared
+            .tempest_moorings
+            .push(crosswinds_sim::TempestMooringFrame {
+                owner: 0,
+                team: crosswinds_sim::Team::Tide,
+                center: [2.0, 0.0, -3.0],
+                radius: crosswinds_sim::MOORING_RADIUS,
+                health: 220.0,
+                max_health: 220.0,
+                remaining: 7.5,
+            });
+        appeared.events.push(MatchEvent {
+            tick: 103,
+            ordinal: 0,
+            effect: GameplayEvent::PassiveTriggered {
+                player: PlayerId(0),
+                kind: crosswinds_sim::PassiveTriggerKind::IoneArcFlash,
+                position: [2.0, 1.0, -3.0],
+            },
+        });
+        playback.push(appeared.clone(), 0.100);
+        playback.present(&mut game, 0.167);
+        assert_eq!(game.tempest_moorings().len(), 1);
+        assert_eq!(game.tempest_moorings()[0].health, 220.0);
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|ev| matches!(
+                    ev,
+                    SimEvent::PassiveTriggered {
+                        kind: crosswinds_sim::PassiveTriggerKind::IoneArcFlash,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+
+        // Damaged mooring + repeated PassiveTriggered event (same tick & ordinal) must not replay VFX.
+        let mut damaged = appeared.clone();
+        damaged.tick = 112;
+        damaged.tempest_moorings[0].health = 120.0;
+        damaged.tempest_moorings[0].remaining = 6.5;
+        playback.push(damaged, 0.200);
+        playback.present(&mut game, 0.267);
+        assert_eq!(game.tempest_moorings().len(), 1);
+        assert_eq!(game.tempest_moorings()[0].health, 120.0);
+        assert!(game.events.is_empty());
+
+        // Destroyed/expired mooring disappears on replica.
+        let mut gone = baseline;
+        gone.tick = 118;
+        playback.push(gone, 0.300);
+        playback.present(&mut game, 0.367);
+        assert!(game.tempest_moorings().is_empty());
     }
 }

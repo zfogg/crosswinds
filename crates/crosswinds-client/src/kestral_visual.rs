@@ -19,7 +19,7 @@ fn draw_tempest_moorings(screen: Res<State<Screen>>, game: Res<Game>, mut gizmos
     }
     let phase = game.0.time;
     for zone in game.0.tempest_moorings() {
-        if !zone.is_active() {
+        if !zone.is_active() || !game.0.can_scout_tempest_mooring(game.0.hero.team, zone) {
             continue;
         }
         let color = if zone.team == Team::Tide {

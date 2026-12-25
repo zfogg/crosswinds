@@ -20,6 +20,7 @@ pub struct Snapshot {
     pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
     pub wind_ribbons: Vec<crosswinds_sim::WindRibbonFrame>,
     pub delivery_zones: Vec<crosswinds_sim::DeliveryZoneFrame>,
+    pub tempest_moorings: Vec<crosswinds_sim::TempestMooringFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],
@@ -216,6 +217,11 @@ pub enum GameplayEvent {
     },
     PriorityParcelReady {
         player: PlayerId,
+        position: [f32; 3],
+    },
+    PassiveTriggered {
+        player: PlayerId,
+        kind: crosswinds_sim::PassiveTriggerKind,
         position: [f32; 3],
     },
     Attack {
