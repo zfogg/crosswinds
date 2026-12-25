@@ -65,13 +65,13 @@ static IONE_PASSIVE: PassiveMeta = PassiveMeta {
 
 static PIP_PASSIVE: PassiveMeta = PassiveMeta {
     name: "Priority Parcel",
-    description: "Every route leaves a stamp: every 4th basic or dashed attack deals +30% bonus damage and briefly reveals the struck target.",
+    description: "Every route leaves a stamp: after 2 hero hits, your next shot ricochets off your screen and briefly reveals the target.",
     icon_slug: "pip-passive",
 };
 
 static KESTRAL_PASSIVE: PassiveMeta = PassiveMeta {
     name: "Ambush Lash",
-    description: "Out of sight, first to strike: leaving bush or vaulting primes your next melee hit for +25 bonus damage and a 25% slow for 1.2s.",
+    description: "Out of sight, first to strike: entering bush, dropping height, or vaulting primes your next melee hit (+25 dmg, 35% slow 1.25s).",
     icon_slug: "kestral-passive",
 };
 

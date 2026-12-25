@@ -419,6 +419,11 @@ impl HeroState {
             .is_some_and(crate::delivery_streak::DeliveryStreak::ready)
     }
 
+    pub fn ambush_lash_ready(&self) -> bool {
+        self.kestral_state()
+            .is_some_and(|kestral| kestral.ambush_lash_ready)
+    }
+
     pub(crate) fn pip_streak(&self) -> Option<&crate::delivery_streak::DeliveryStreak> {
         match &self.passive {
             HeroPassiveState::Pip { streak, .. } => Some(streak),
