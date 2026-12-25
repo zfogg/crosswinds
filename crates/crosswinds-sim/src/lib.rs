@@ -18,6 +18,8 @@ mod commands;
 mod delivery_ricochet;
 mod delivery_streak;
 pub use delivery_streak::DeliveryTransition;
+mod deployed_zone;
+pub use deployed_zone::{DeployedZone, ZoneBehavior};
 mod foliage;
 pub use foliage::{CORE_GROVE, ConcealmentBush, HEADLAND_GROVES, concealment_bushes};
 mod folding_screen;
@@ -283,11 +285,10 @@ pub struct MatchState {
     zones: Vec<PlacedZone>,
     delivery_zones: Vec<DeliveryZone>,
     tempest_moorings: Vec<TempestMooring>,
-    belay_zips: Vec<kestral::BelayZip>,
     wall_sparks: Vec<kestral::WallSpark>,
     bush_visibility: [Option<bool>; CAMPAIGN_TEAM_SIZE * 2],
     wind_ribbons: Vec<WindRibbon>,
-    express_dashes: Vec<physics::locomotion::ExpressDash>,
+    body_dashes: Vec<physics::locomotion::BodyDash>,
     terrain_impulses: Vec<physics::locomotion::TerrainImpulse>,
     shockwaves: Vec<Shockwave>,
     bolts: Vec<Bolt>,
@@ -298,6 +299,22 @@ pub struct MatchState {
     towers: Vec<Tower>,
     pushable_walls: Vec<PushableWall>,
     next_pushable_id: u32,
+}
+
+fn damage_deployed_zone<B: ZoneBehavior>(
+    zones: &mut Vec<DeployedZone<B>>,
+    index: usize,
+    attacker: Team,
+    damage: f32,
+    events: &mut Vec<SimEvent>,
+) {
+    if Damageable::apply_damage(&mut zones[index], attacker, damage) > 0.0
+        && !zones[index].is_active()
+    {
+        let event = zones[index].behavior.destroyed_event();
+        zones.remove(index);
+        events.push(event);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -372,11 +389,10 @@ impl MatchState {
             zones: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
-            belay_zips: Vec::new(),
             wall_sparks: Vec::new(),
             bush_visibility: [None; CAMPAIGN_TEAM_SIZE * 2],
             wind_ribbons: Vec::new(),
-            express_dashes: Vec::new(),
+            body_dashes: Vec::new(),
             terrain_impulses: Vec::new(),
             shockwaves: Vec::new(),
             bolts: Vec::new(),
@@ -603,7 +619,7 @@ impl MatchState {
         self.advance_contested_pushes();
         self.advance_gates(dt);
         self.advance_terrain_impulses(dt);
-        self.advance_express_dashes(dt);
+        self.advance_body_dashes(dt);
         self.step_kestral(dt);
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
@@ -1264,23 +1280,22 @@ impl MatchState {
                     }
                 }
                 BasicTarget::Banner(index) => {
-                    if Damageable::apply_damage(&mut self.delivery_zones[index], team, damage) > 0.0
-                        && self.delivery_zones[index].health <= 0.0
-                    {
-                        self.delivery_zones.remove(index);
-                        self.events
-                            .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
-                    }
+                    damage_deployed_zone(
+                        &mut self.delivery_zones,
+                        index,
+                        team,
+                        damage,
+                        &mut self.events,
+                    );
                 }
                 BasicTarget::Mooring(index) => {
-                    if Damageable::apply_damage(&mut self.tempest_moorings[index], team, damage)
-                        > 0.0
-                        && self.tempest_moorings[index].health <= 0.0
-                    {
-                        self.tempest_moorings.remove(index);
-                        self.events
-                            .push(SimEvent::Kestral(KestralTransition::MooringDestroyed));
-                    }
+                    damage_deployed_zone(
+                        &mut self.tempest_moorings,
+                        index,
+                        team,
+                        damage,
+                        &mut self.events,
+                    );
                 }
             }
             let hit_hero = match target {
@@ -2086,20 +2101,22 @@ impl MatchState {
                     }
                     BasicTarget::Screen(_) => unreachable!("screen contacts are resolved with terrain"),
                     BasicTarget::Banner(index) => {
-                        if Damageable::apply_damage(&mut self.delivery_zones[index], bolt.team, bolt.damage) > 0.0
-                            && self.delivery_zones[index].health <= 0.0
-                        {
-                            self.delivery_zones.remove(index);
-                            self.events.push(SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed));
-                        }
+                        damage_deployed_zone(
+                            &mut self.delivery_zones,
+                            index,
+                            bolt.team,
+                            bolt.damage,
+                            &mut self.events,
+                        );
                     }
                     BasicTarget::Mooring(index) => {
-                        if Damageable::apply_damage(&mut self.tempest_moorings[index], bolt.team, bolt.damage) > 0.0
-                            && self.tempest_moorings[index].health <= 0.0
-                        {
-                            self.tempest_moorings.remove(index);
-                            self.events.push(SimEvent::Kestral(KestralTransition::MooringDestroyed));
-                        }
+                        damage_deployed_zone(
+                            &mut self.tempest_moorings,
+                            index,
+                            bolt.team,
+                            bolt.damage,
+                            &mut self.events,
+                        );
                     }
                 }
                 bolt.resolve_target(&mut self.events, end, contact, fraction, AttackOutcome::Hit, !continues, impact_target);

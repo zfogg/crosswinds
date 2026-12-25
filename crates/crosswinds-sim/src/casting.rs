@@ -267,7 +267,7 @@ mod folding_screen_tests {
             if server_tick {
                 game.step_campaign([]);
             } else {
-                game.advance_express_dashes(0.05);
+                game.advance_body_dashes(0.05);
             }
             let moved = (game.hero.position - before)
                 .with_y(0.0)
@@ -307,7 +307,7 @@ mod folding_screen_tests {
         assert_eq!(game.hero.position, Vec3::new(0.0, 1.0, 0.0));
         assert_eq!(game.hero.mana, mana - 45.0);
         for _ in 0..20 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(hero) {
                 break;
             }

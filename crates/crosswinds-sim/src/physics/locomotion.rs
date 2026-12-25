@@ -1,12 +1,15 @@
 use glam::{Vec2, Vec3, Vec3Swizzles};
+mod body_dash;
 mod contested;
 mod express_dash;
 mod gates;
 mod terrain_impulse;
 
+pub(crate) use body_dash::{BodyDash, BodyDashKind};
+
 pub use contested::ContestedPushTransition;
+pub(crate) use express_dash::EXPRESS_DASH_DISTANCE;
 pub use express_dash::ExpressDashTransition;
-pub(crate) use express_dash::{EXPRESS_DASH_DISTANCE, ExpressDash};
 use gates::{GATE_LATCH_SECONDS, GatePhase};
 use parry3d::{
     math::{Pose, Vector},
@@ -1316,14 +1319,10 @@ mod tests {
             .unwrap();
         game.advance_folding_screens(0.4);
         assert!(game.start_express_dash(owner, Vec3::X));
-        assert!(
-            (game.express_dashes[0]
-                .start
-                .distance(game.express_dashes[0].target)
-                - 13.5)
-                .abs()
-                < 0.01
-        );
+        let BodyDashKind::ExpressRoute(ref dash) = game.body_dashes[0].kind else {
+            panic!("expected express dash");
+        };
+        assert!((dash.start.distance(dash.target) - 13.5).abs() < 0.01);
         assert!(!game.start_express_dash(owner, Vec3::X));
         let start = game.hero.position;
         assert!(game.apply_hero_command(
@@ -1335,12 +1334,12 @@ mod tests {
             false
         ));
         assert_eq!(game.hero.position, start);
-        game.advance_express_dashes(0.05);
+        game.advance_body_dashes(0.05);
         let first = game.hero.position;
         assert!(first.x > 0.0 && first.x < 4.5);
         assert!(game.wind_ribbons().is_empty());
         for _ in 0..20 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -1361,7 +1360,7 @@ mod tests {
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, Vec3::Z));
-        game.advance_express_dashes(0.05);
+        game.advance_body_dashes(0.05);
         game.add_pushable_wall(
             TerrainBox {
                 center: [0.0, 1.0, 3.0],
@@ -1371,7 +1370,7 @@ mod tests {
         )
         .unwrap();
         for _ in 0..20 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -1394,7 +1393,7 @@ mod tests {
         game.advance_folding_screens(0.4);
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..8 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if game.inside_owned_screen(owner, game.hero.position) {
                 break;
             }
@@ -1409,7 +1408,7 @@ mod tests {
         )
         .unwrap();
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -1430,7 +1429,7 @@ mod tests {
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, Vec3::Z));
         game.hero.health = 0.0;
-        game.advance_express_dashes(0.05);
+        game.advance_body_dashes(0.05);
         assert!(!game.is_express_dashing(owner));
         assert!(game.wind_ribbons().is_empty());
         assert!(game.events.iter().any(|event| matches!(

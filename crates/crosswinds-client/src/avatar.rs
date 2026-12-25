@@ -286,9 +286,7 @@ pub(crate) fn animate_joints(
         };
         let cast = game.0.cast_view_for(state.instance, seconds_before_tick);
         let attack = state.attack_pose(seconds_before_tick);
-        let dashing = (state.definition.id == HeroId::Pip
-            && game.0.is_express_dashing(state.instance))
-            || (state.definition.id == HeroId::Kestral && game.0.is_belay_zipping(state.instance));
+        let dashing = game.0.is_body_dashing(state.instance);
         let stride = (travel * 8.0).clamp(0.0, 1.0) * (phase * 13.0).sin() * joint.side;
         let attack_side = if state.attack_serial.is_multiple_of(2) {
             1.0

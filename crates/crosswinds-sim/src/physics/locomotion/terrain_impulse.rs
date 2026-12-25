@@ -260,7 +260,7 @@ mod tests {
         let index = game.add_pushable_wall(wall(3.0), 0.2).unwrap();
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -295,7 +295,7 @@ mod tests {
         let fixed = game.add_pushable_wall(wall(3.9), 0.2).unwrap();
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -323,7 +323,7 @@ mod tests {
         let wall = game.add_pushable_wall(wall(3.0), 0.2).unwrap();
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -353,7 +353,7 @@ mod tests {
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -382,7 +382,7 @@ mod tests {
         game.pushable_walls[gate].set_gate_phase(GatePhase::Cooldown { remaining: 30.0 });
         assert!(game.start_express_dash(game.hero.instance, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(game.hero.instance) {
                 break;
             }
@@ -401,7 +401,7 @@ mod tests {
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -426,7 +426,7 @@ mod tests {
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, -Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }
@@ -450,7 +450,7 @@ mod tests {
         let owner = game.hero.instance;
         assert!(game.start_express_dash(owner, Vec3::Z));
         for _ in 0..12 {
-            game.advance_express_dashes(0.05);
+            game.advance_body_dashes(0.05);
             if !game.is_express_dashing(owner) {
                 break;
             }

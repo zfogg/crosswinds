@@ -176,11 +176,7 @@ pub(crate) fn present_actors(
                 }
             }
         }
-        if (state.definition.id == crosswinds_sim::HeroId::Pip
-            && game.0.is_express_dashing(state.instance))
-            || (state.definition.id == crosswinds_sim::HeroId::Kestral
-                && game.0.is_belay_zipping(state.instance))
-        {
+        if game.0.is_body_dashing(state.instance) {
             let movement =
                 Vec3::from_array((state.position - state.previous_position()).to_array())
                     .with_y(0.0);

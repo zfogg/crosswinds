@@ -4,10 +4,14 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CollisionFootprint, CombatBody, Combatant, Damageable, HERO_CAPSULE_RADIUS, HeroId,
-    HeroInstanceId, HorizontalCollider, Hurtbox, MINION_RADIUS, MatchState, PushableKind, SimEvent,
-    Slowable, Team, TerrainImpulseSource, concealment_bushes,
-    physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
+    AbilityId, CollisionFootprint, CombatBody, Combatant, Damageable, DeployedZone,
+    HERO_CAPSULE_RADIUS, HeroId, HeroInstanceId, HorizontalCollider, MINION_RADIUS, MatchState,
+    PushableKind, SimEvent, Slowable, Team, TerrainImpulseSource, ZoneBehavior, concealment_bushes,
+    physics::{
+        cast_fraction,
+        collision::GroundedBody,
+        locomotion::{BodyDash, BodyDashKind, BodyInteraction},
+    },
 };
 use parry3d::shape::Ball;
 
@@ -63,7 +67,7 @@ pub enum KestralTransition {
 
 #[derive(Debug)]
 pub(crate) struct BelayZip {
-    pub(crate) owner: HeroInstanceId,
+    owner: HeroInstanceId,
     anchor: Vec3,
     vault_dir: Vec3,
     vaulting: bool,
@@ -83,16 +87,25 @@ pub(crate) struct WallSpark {
 }
 
 #[derive(Debug, Clone)]
-pub struct TempestMooring {
-    pub owner: HeroInstanceId,
-    pub team: Team,
-    pub center: Vec3,
-    pub radius: f32,
-    pub health: f32,
-    pub max_health: f32,
-    pub remaining: f32,
+pub struct TempestMooringBehavior {
     snapped_until: Vec<(HeroInstanceId, f32)>,
 }
+
+impl ZoneBehavior for TempestMooringBehavior {
+    fn prop_radius(&self) -> f32 {
+        MOORING_CAPSTAN_RADIUS
+    }
+
+    fn prop_height(&self) -> f32 {
+        2.0
+    }
+
+    fn destroyed_event(&self) -> SimEvent {
+        SimEvent::Kestral(KestralTransition::MooringDestroyed)
+    }
+}
+
+pub type TempestMooring = DeployedZone<TempestMooringBehavior>;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TempestMooringFrame {
@@ -119,7 +132,7 @@ impl TempestMooring {
     }
 
     pub fn from_frame(frame: TempestMooringFrame) -> Self {
-        Self {
+        DeployedZone {
             owner: HeroInstanceId(frame.owner),
             team: frame.team,
             center: Vec3::from_array(frame.center),
@@ -127,54 +140,10 @@ impl TempestMooring {
             health: frame.health,
             max_health: frame.max_health,
             remaining: frame.remaining,
-            snapped_until: Vec::new(),
+            behavior: TempestMooringBehavior {
+                snapped_until: Vec::new(),
+            },
         }
-    }
-
-    pub fn contains(&self, point: Vec3) -> bool {
-        (point - self.center).with_y(0.0).length_squared() <= self.radius * self.radius
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.health > 0.0 && self.remaining > 0.0
-    }
-
-    pub(crate) fn damage(&mut self, attacker: Team, amount: f32) -> bool {
-        if attacker == self.team || self.health <= 0.0 || amount <= 0.0 {
-            return false;
-        }
-        self.health = (self.health - amount).max(0.0);
-        true
-    }
-}
-
-impl Damageable for TempestMooring {
-    fn can_be_damaged_by(&self, attacker: Team) -> bool {
-        self.is_active() && attacker != self.team
-    }
-
-    fn target_hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            team: self.team,
-            position: self.center + Vec3::Y * 0.75,
-            radius: MOORING_CAPSTAN_RADIUS,
-        }
-    }
-
-    fn visit_target_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
-        visit(crate::HitShape::Cylinder {
-            center: Vec3::ZERO,
-            radius: MOORING_CAPSTAN_RADIUS,
-            height: 2.0,
-        });
-    }
-
-    fn apply_damage(&mut self, attacker: Team, amount: f32) -> f32 {
-        let before = self.health;
-        if !self.damage(attacker, amount) {
-            return 0.0;
-        }
-        (before - self.health).max(0.0)
     }
 }
 
@@ -192,12 +161,13 @@ impl MatchState {
     }
 
     pub fn is_belay_zipping(&self, owner: HeroInstanceId) -> bool {
-        self.belay_zips.iter().any(|zip| zip.owner == owner)
+        self.body_dashes
+            .iter()
+            .any(|dash| dash.owner == owner && matches!(dash.kind, BodyDashKind::BelayZip(_)))
     }
 
     pub(crate) fn step_kestral(&mut self, dt: f32) {
         self.update_kestral_passives();
-        self.step_belay_zips(dt);
         self.step_wall_sparks(dt);
         self.step_tempest_moorings(dt);
     }
@@ -336,12 +306,15 @@ impl MatchState {
                 return;
             }
             let anchor = origin.lerp(end, best_wall_t);
-            self.belay_zips.push(BelayZip {
+            self.body_dashes.push(BodyDash {
                 owner: id,
-                anchor,
-                vault_dir: dir,
-                vaulting: false,
-                vault_remaining: BELAY_VAULT_DISTANCE,
+                kind: BodyDashKind::BelayZip(BelayZip {
+                    owner: id,
+                    anchor,
+                    vault_dir: dir,
+                    vaulting: false,
+                    vault_remaining: BELAY_VAULT_DISTANCE,
+                }),
             });
             self.events
                 .push(SimEvent::Kestral(KestralTransition::BelayZipStarted));
@@ -350,82 +323,75 @@ impl MatchState {
 
         if best_terrain_t.is_finite() {
             let anchor = origin.lerp(end, best_terrain_t);
-            self.belay_zips.push(BelayZip {
+            self.body_dashes.push(BodyDash {
                 owner: id,
-                anchor,
-                vault_dir: dir,
-                vaulting: false,
-                vault_remaining: BELAY_VAULT_DISTANCE,
+                kind: BodyDashKind::BelayZip(BelayZip {
+                    owner: id,
+                    anchor,
+                    vault_dir: dir,
+                    vaulting: false,
+                    vault_remaining: BELAY_VAULT_DISTANCE,
+                }),
             });
             self.events
                 .push(SimEvent::Kestral(KestralTransition::BelayZipStarted));
         }
     }
 
-    fn step_belay_zips(&mut self, dt: f32) {
-        let zips = std::mem::take(&mut self.belay_zips);
-        let mut remaining = Vec::with_capacity(zips.len());
-        for mut zip in zips {
-            let Some(hero) = self.hero_instance(zip.owner).filter(|h| h.is_alive()) else {
-                continue;
-            };
-            if !zip.vaulting {
-                let to_anchor = (zip.anchor - hero.position).with_y(0.0);
-                let dist = to_anchor.length();
-                if dist <= 1.15 {
-                    zip.vaulting = true;
-                    let vault_dir = hero
-                        .movement_intent
-                        .with_y(0.0)
-                        .try_normalize()
-                        .unwrap_or(zip.vault_dir);
-                    zip.vault_dir = vault_dir;
-                    if let Some(kestral) = self
-                        .hero_instance_mut(zip.owner)
-                        .and_then(|hero| hero.kestral_state_mut())
-                    {
-                        kestral.ambush_lash_ready = true;
-                    }
-                    self.events
-                        .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
-                    remaining.push(zip);
-                    continue;
+    pub(crate) fn step_belay_zip(&mut self, mut zip: BelayZip, dt: f32) -> Option<BelayZip> {
+        let hero = self.hero_instance(zip.owner).filter(|h| h.is_alive())?;
+        if !zip.vaulting {
+            let to_anchor = (zip.anchor - hero.position).with_y(0.0);
+            let dist = to_anchor.length();
+            if dist <= 1.15 {
+                zip.vaulting = true;
+                let vault_dir = hero
+                    .movement_intent
+                    .with_y(0.0)
+                    .try_normalize()
+                    .unwrap_or(zip.vault_dir);
+                zip.vault_dir = vault_dir;
+                if let Some(kestral) = self
+                    .hero_instance_mut(zip.owner)
+                    .and_then(|hero| hero.kestral_state_mut())
+                {
+                    kestral.ambush_lash_ready = true;
                 }
-                let step_len = (BELAY_ZIP_SPEED * dt).min(dist);
-                let step = (to_anchor / dist) * step_len;
-                let next = self.hero_motion(hero, step, false, BodyInteraction::Block);
-                if next.distance_squared(hero.position) <= 0.0001 {
-                    zip.vaulting = true;
-                    if let Some(kestral) = self
-                        .hero_instance_mut(zip.owner)
-                        .and_then(|hero| hero.kestral_state_mut())
-                    {
-                        kestral.ambush_lash_ready = true;
-                    }
-                    self.events
-                        .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
-                } else if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
-                    hero_mut.position = next;
-                }
-                remaining.push(zip);
-            } else {
-                let step_len = (18.0 * dt).min(zip.vault_remaining);
-                if step_len <= 0.001 {
-                    continue;
-                }
-                let step = zip.vault_dir * step_len;
-                let next = self.hero_motion(hero, step, true, BodyInteraction::Block);
-                let moved = next.distance(hero.position);
-                if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
-                    hero_mut.position = next;
-                }
-                zip.vault_remaining -= step_len;
-                if moved > 0.001 && zip.vault_remaining > 0.01 {
-                    remaining.push(zip);
-                }
+                self.events
+                    .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
+                return Some(zip);
             }
+            let step_len = (BELAY_ZIP_SPEED * dt).min(dist);
+            let step = (to_anchor / dist) * step_len;
+            let next = self.hero_motion(hero, step, false, BodyInteraction::Block);
+            if next.distance_squared(hero.position) <= 0.0001 {
+                zip.vaulting = true;
+                if let Some(kestral) = self
+                    .hero_instance_mut(zip.owner)
+                    .and_then(|hero| hero.kestral_state_mut())
+                {
+                    kestral.ambush_lash_ready = true;
+                }
+                self.events
+                    .push(SimEvent::Kestral(KestralTransition::BelayVaulted));
+            } else if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
+                hero_mut.position = next;
+            }
+            Some(zip)
+        } else {
+            let step_len = (18.0 * dt).min(zip.vault_remaining);
+            if step_len <= 0.001 {
+                return None;
+            }
+            let step = zip.vault_dir * step_len;
+            let next = self.hero_motion(hero, step, true, BodyInteraction::Block);
+            let moved = next.distance(hero.position);
+            if let Some(hero_mut) = self.hero_instance_mut(zip.owner) {
+                hero_mut.position = next;
+            }
+            zip.vault_remaining -= step_len;
+            (moved > 0.001 && zip.vault_remaining > 0.01).then_some(zip)
         }
-        self.belay_zips = remaining;
     }
 
     pub(crate) fn cast_cross_cut(&mut self, id: HeroInstanceId, direction: Vec3, power: f32) {
@@ -707,16 +673,17 @@ impl MatchState {
         let team = hero.team;
         let max_health = MOORING_HEALTH * power;
         self.tempest_moorings.retain(|zone| zone.owner != owner);
-        self.tempest_moorings.push(TempestMooring {
+        self.tempest_moorings.push(DeployedZone::new(
             owner,
             team,
             center,
-            radius: MOORING_RADIUS,
-            health: max_health,
+            MOORING_RADIUS,
             max_health,
-            remaining: MOORING_DURATION,
-            snapped_until: Vec::new(),
-        });
+            MOORING_DURATION,
+            TempestMooringBehavior {
+                snapped_until: Vec::new(),
+            },
+        ));
         self.events
             .push(SimEvent::Kestral(KestralTransition::MooringPlanted));
         true
