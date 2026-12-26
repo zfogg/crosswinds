@@ -140,8 +140,10 @@ pub(crate) struct LiveRound {
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<RecordedEvent>,
     pub spectator_timeline: SpectatorTimeline,
-    last_spectator_fight_tick: ServerTick,
-    last_spectator_tower_tick: ServerTick,
+    #[allow(dead_code)]
+    pub spectator_host: crate::spectator_host::SpectatorHost,
+    last_spectator_fight_tick: Option<ServerTick>,
+    last_spectator_tower_tick: Option<ServerTick>,
     script: Option<(PlayerId, ScriptBatch)>,
     script_run: Option<ScriptRun>,
     pub trace_parent: Context,
@@ -187,8 +189,9 @@ impl LiveRound {
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             spectator_timeline: SpectatorTimeline::new(SPECTATOR_TIMELINE_CAPACITY),
-            last_spectator_fight_tick: 0,
-            last_spectator_tower_tick: 0,
+            spectator_host: crate::spectator_host::SpectatorHost::default(),
+            last_spectator_fight_tick: None,
+            last_spectator_tower_tick: None,
             pending_casts: [None; SEAT_COUNT],
             metrics: crate::round_metrics::RoundMetrics::new(roster.rules.mode).map(Box::new),
             script: None,
@@ -514,70 +517,91 @@ impl LiveRound {
         let sim_time = self.sim.time;
         for event in &self.sim.events {
             match *event {
-                SimEvent::Death(death) => {
-                    if let crosswinds_sim::Combatant::Hero { team, .. } = death.victim {
+                SimEvent::Death(death) => match death.victim {
+                    crosswinds_sim::Combatant::Hero { team, .. } => {
+                        let pos = death.position.to_array();
                         self.spectator_timeline.push(SpectatorEvent {
                             key: SpectatorEventKey { tick, ordinal },
                             time_seconds: sim_time,
                             kind: SpectatorEventKind::Kill,
                             label: "Elimination".into(),
-                            location: "Lane".into(),
-                            position: death.position.to_array(),
-                            team: Some(match team {
-                                crosswinds_sim::Team::Tide => Team::Tide,
-                                crosswinds_sim::Team::Gale => Team::Gale,
-                            }),
+                            location: lane_label(pos).into(),
+                            position: pos,
+                            team: Some(to_protocol_team(team)),
                         });
                         ordinal += 1;
                     }
-                }
-                SimEvent::Damage(damage) => {
-                    if matches!(damage.target, crosswinds_sim::Combatant::Tower { .. })
-                        && tick.saturating_sub(self.last_spectator_tower_tick) >= 180
-                    {
-                        self.last_spectator_tower_tick = tick;
+                    crosswinds_sim::Combatant::Tower { id, team } => {
                         let pos = self
                             .sim
                             .towers()
                             .iter()
-                            .find(|_tower| {
-                                matches!(damage.target, crosswinds_sim::Combatant::Tower { .. })
-                            })
+                            .find(|tower| tower.id == id && tower.team == team)
+                            .map_or_else(
+                                || death.position.to_array(),
+                                |tower| tower.position.to_array(),
+                            );
+                        self.spectator_timeline.push(SpectatorEvent {
+                            key: SpectatorEventKey { tick, ordinal },
+                            time_seconds: sim_time,
+                            kind: SpectatorEventKind::TowerFall,
+                            label: "Tower destroyed".into(),
+                            location: lane_label(pos).into(),
+                            position: pos,
+                            team: Some(to_protocol_team(team)),
+                        });
+                        ordinal += 1;
+                    }
+                    _ => {}
+                },
+                SimEvent::Damage(damage) => match damage.target {
+                    crosswinds_sim::Combatant::Tower { id, team }
+                        if self
+                            .last_spectator_tower_tick
+                            .is_none_or(|last| tick.saturating_sub(last) >= 180) =>
+                    {
+                        self.last_spectator_tower_tick = Some(tick);
+                        let pos = self
+                            .sim
+                            .towers()
+                            .iter()
+                            .find(|tower| tower.id == id && tower.team == team)
                             .map_or([0.0; 3], |tower| tower.position.to_array());
                         self.spectator_timeline.push(SpectatorEvent {
                             key: SpectatorEventKey { tick, ordinal },
                             time_seconds: sim_time,
                             kind: SpectatorEventKind::TowerAttack,
                             label: "Tower under attack".into(),
-                            location: "Mid Tower".into(),
+                            location: lane_label(pos).into(),
                             position: pos,
-                            team: None,
+                            team: Some(to_protocol_team(team)),
                         });
                         ordinal += 1;
-                    } else if matches!(damage.source, crosswinds_sim::Combatant::Hero { .. })
-                        && matches!(damage.target, crosswinds_sim::Combatant::Hero { .. })
-                        && tick.saturating_sub(self.last_spectator_fight_tick) >= 240
+                    }
+                    crosswinds_sim::Combatant::Hero { id, .. }
+                        if matches!(damage.source, crosswinds_sim::Combatant::Hero { .. })
+                            && self
+                                .last_spectator_fight_tick
+                                .is_none_or(|last| tick.saturating_sub(last) >= 240) =>
                     {
-                        self.last_spectator_fight_tick = tick;
-                        let pos = match damage.target {
-                            crosswinds_sim::Combatant::Hero { id, .. } => self
-                                .sim
-                                .hero_instance(id)
-                                .map_or([0.0; 3], |hero| hero.position.to_array()),
-                            _ => [0.0; 3],
-                        };
+                        self.last_spectator_fight_tick = Some(tick);
+                        let pos = self
+                            .sim
+                            .hero_instance(id)
+                            .map_or([0.0; 3], |hero| hero.position.to_array());
                         self.spectator_timeline.push(SpectatorEvent {
                             key: SpectatorEventKey { tick, ordinal },
                             time_seconds: sim_time,
                             kind: SpectatorEventKind::Fight,
                             label: "Skirmish".into(),
-                            location: "Bridge".into(),
+                            location: lane_label(pos).into(),
                             position: pos,
                             team: None,
                         });
                         ordinal += 1;
                     }
-                }
+                    _ => {}
+                },
                 SimEvent::AnchorOpened => {
                     self.spectator_timeline.push(SpectatorEvent {
                         key: SpectatorEventKey { tick, ordinal },
@@ -593,6 +617,26 @@ impl LiveRound {
                 _ => {}
             }
         }
+    }
+}
+
+fn to_protocol_team(team: crosswinds_sim::Team) -> Team {
+    match team {
+        crosswinds_sim::Team::Tide => Team::Tide,
+        crosswinds_sim::Team::Gale => Team::Gale,
+    }
+}
+
+fn lane_label(pos: [f32; 3]) -> &'static str {
+    let z = pos[2];
+    if pos[0].abs() < 16.0 && z.abs() < 16.0 {
+        "Center"
+    } else if z > 18.0 {
+        "Docks"
+    } else if z < -18.0 {
+        "High lane"
+    } else {
+        "Mid lane"
     }
 }
 
@@ -771,5 +815,60 @@ mod tests {
             200,
         );
         assert!(delayed.is_empty());
+    }
+
+    #[test]
+    fn spectator_tower_events_match_specific_tower_and_emit_tower_fall() {
+        let id = MatchId(9);
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(player, HeroPick::Sable));
+        }
+        let mut round = LiveRound::new(id, lobby.roster(), None);
+        let target_id = round.sim.towers()[2].id;
+        let target_team = round.sim.towers()[2].team;
+        let target_pos = round.sim.towers()[2].position;
+        assert_ne!(
+            target_pos.to_array(),
+            round.sim.towers()[0].position.to_array()
+        );
+        let killer = crosswinds_sim::Combatant::Hero {
+            id: crosswinds_sim::HeroInstanceId(0),
+            team: crosswinds_sim::Team::Tide,
+            hero: HeroId::Sable,
+        };
+        let victim = crosswinds_sim::Combatant::Tower {
+            id: target_id,
+            team: target_team,
+        };
+        round.sim.events.clear();
+        round
+            .sim
+            .events
+            .push(SimEvent::Damage(crosswinds_sim::Damage {
+                source: killer,
+                target: victim,
+                position: target_pos,
+                amount: 42.0,
+                ability: None,
+                tick_fraction: 0.5,
+            }));
+        round
+            .sim
+            .events
+            .push(SimEvent::Death(crosswinds_sim::Death {
+                killer,
+                victim,
+                position: target_pos,
+            }));
+        round.record_spectator_events(240);
+        let events: Vec<_> = round.spectator_timeline.iter().collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, SpectatorEventKind::TowerAttack);
+        assert_eq!(events[0].position, target_pos.to_array());
+        assert_eq!(events[1].kind, SpectatorEventKind::TowerFall);
+        assert_eq!(events[1].position, target_pos.to_array());
     }
 }

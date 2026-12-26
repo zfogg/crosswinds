@@ -623,7 +623,18 @@ fn refresh(
     }
     if let Some(spec) = spectator.as_ref().filter(|s| s.active) {
         let pulse = 0.5 + 0.5 * (now * 4.2).sin();
-        for event in spec.timeline.iter().rev().take(3) {
+        let tip_time = spec
+            .timeline
+            .iter()
+            .next_back()
+            .map_or(game.0.time, |e| e.time_seconds.max(game.0.time));
+        for event in spec
+            .timeline
+            .iter()
+            .rev()
+            .filter(|e| tip_time - e.time_seconds <= 15.0 || spec.last_jump_key == Some(e.key))
+            .take(3)
+        {
             let color = match event.kind {
                 crosswinds_protocol::spectator::SpectatorEventKind::Fight
                 | crosswinds_protocol::spectator::SpectatorEventKind::Kill => [255, 130, 148, 255],

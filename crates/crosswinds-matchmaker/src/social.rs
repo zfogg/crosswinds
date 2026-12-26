@@ -219,7 +219,51 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
     Ok(state)
 }
 
-/// Validates friendship and active reservation state, returning a read-only spectator ticket.
+fn spectator_signing_key() -> [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| {
+        if let Ok(secret) = std::env::var("SPECTATOR_SIGNING_KEY")
+            && !secret.is_empty()
+        {
+            return *blake3::hash(secret.as_bytes()).as_bytes();
+        }
+        let seed = format!("{}-{}", Uuid::new_v4(), Uuid::new_v4());
+        *blake3::hash(seed.as_bytes()).as_bytes()
+    })
+}
+
+pub fn sign_spectator_token(match_id: &str, delay_seconds: u32, expires_at: i64) -> String {
+    let payload = format!("{match_id}.{delay_seconds}.{expires_at}");
+    let key = spectator_signing_key();
+    let tag = blake3::keyed_hash(&key, payload.as_bytes());
+    format!("spec.{payload}.{}", tag.to_hex())
+}
+
+pub fn verify_spectator_token(token: &str, match_id: &str, now: i64) -> Option<u32> {
+    let rest = token.strip_prefix("spec.")?;
+    let mut parts = rest.split('.');
+    let tok_match = parts.next()?;
+    let delay_str = parts.next()?;
+    let exp_str = parts.next()?;
+    let sig_hex = parts.next()?;
+    if parts.next().is_some() || tok_match != match_id {
+        return None;
+    }
+    let delay_seconds: u32 = delay_str.parse().ok()?;
+    let expires_at: i64 = exp_str.parse().ok()?;
+    if now > expires_at {
+        return None;
+    }
+    let payload = format!("{tok_match}.{delay_str}.{exp_str}");
+    let expected = blake3::keyed_hash(&spectator_signing_key(), payload.as_bytes());
+    if expected.to_hex().as_str() == sig_hex {
+        Some(delay_seconds)
+    } else {
+        None
+    }
+}
+
+/// Validates friendship and active reservation state, returning a signed read-only spectator ticket.
 /// Never issues a player seat invitation.
 pub async fn issue_spectator_ticket(
     pool: &PgPool,
@@ -251,15 +295,36 @@ pub async fn issue_spectator_ticket(
     };
     let port = u16::try_from(port).map_err(|_| Error::Conflict)?;
     let now = storage::now();
+    let delay_seconds = 120;
+    let expires_at = now + 300;
+    let match_id_str = reservation_id.to_string();
+    let token = sign_spectator_token(&match_id_str, delay_seconds, expires_at);
     Ok(SpectatorTicket {
-        match_id: reservation_id.to_string(),
+        match_id: match_id_str,
         region,
         port,
         policy: SpectatePolicy::Delayed,
-        delay_seconds: 120,
-        token: format!("spec-{}", Uuid::new_v4().simple()),
-        expires_at: now + 300,
+        delay_seconds,
+        token,
+        expires_at,
     })
+}
+
+#[cfg(test)]
+mod spectator_token_tests {
+    use super::*;
+
+    #[test]
+    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let now = 1_700_000_000;
+        let token = sign_spectator_token(match_id, 120, now + 300);
+        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
+        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
+        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
+        let tampered = format!("{token}0");
+        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
+    }
 }
 
 async fn chat_history(

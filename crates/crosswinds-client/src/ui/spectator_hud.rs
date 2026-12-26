@@ -19,6 +19,7 @@ impl Plugin for SpectatorHud {
             Update,
             (
                 handle_buttons,
+                handle_timeline_scrub,
                 refresh_visibility_and_ribbon,
                 refresh_team_cards,
                 refresh_transport_and_events,
@@ -663,12 +664,14 @@ fn spawn(mut commands: Commands, assets: Option<Res<AssetServer>>, game: Option<
                             ));
                             center
                                 .spawn((
+                                    Button,
+                                    Hovered::default(),
                                     TimelineTrack,
                                     BackgroundColor(style::SURFACE),
                                     Node {
                                         width: Val::Percent(100.0),
-                                        height: Val::Px(6.0),
-                                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                                        height: Val::Px(10.0),
+                                        border_radius: BorderRadius::all(Val::Px(5.0)),
                                         ..default()
                                     },
                                 ))
@@ -805,6 +808,39 @@ fn small_btn_plain(parent: &mut ChildSpawnerCommands, control: Control, label: &
         });
 }
 
+fn handle_timeline_scrub(
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    track: Single<(&ComputedNode, &bevy::ui::UiGlobalTransform, &Hovered), With<TimelineTrack>>,
+    mut spectator: ResMut<SpectatorState>,
+) {
+    if !spectator.active || !mouse.pressed(MouseButton::Left) {
+        return;
+    }
+    let (node, transform, hovered) = *track;
+    if !hovered.get() && !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let size = node.size();
+    if size.x <= 1.0 {
+        return;
+    }
+    let center_x = transform.translation.x;
+    let left_x = center_x - size.x * 0.5;
+    if !hovered.get() && (cursor.x < left_x || cursor.x > center_x + size.x * 0.5) {
+        return;
+    }
+    let fraction = ((cursor.x - left_x) / size.x).clamp(0.0, 1.0);
+    spectator.scrub_fraction = fraction;
+    spectator.playback.seek_fraction(fraction);
+}
+
 fn handle_buttons(
     game: Res<Game>,
     mut spectator: ResMut<SpectatorState>,
@@ -842,9 +878,8 @@ fn handle_buttons(
                 spectator.set_mode(SpectatorCameraMode::Free);
             }
             Control::CameraMode(CameraButton::Follow) => {
-                spectator.set_mode(SpectatorCameraMode::Follow(
-                    TeamRole::ALL[1].hero(Team::Tide),
-                ));
+                let hero = spectator.last_followed;
+                spectator.set_mode(SpectatorCameraMode::Follow(hero));
             }
             Control::CameraMode(CameraButton::Auto) => {
                 spectator.set_mode(SpectatorCameraMode::Auto);
@@ -861,8 +896,14 @@ fn handle_buttons(
             }
             Control::JumpEvent(slot) => {
                 let target = latest_events(&spectator).get(slot).map(|e| (*e).clone());
+                let max_time = spectator
+                    .timeline
+                    .iter()
+                    .next_back()
+                    .map_or(game.0.time, |e| e.time_seconds.max(game.0.time))
+                    .max(1.0);
                 if let Some(event) = target {
-                    spectator.jump_to(event, game.0.time.max(862.0));
+                    spectator.jump_to(event, max_time);
                 }
             }
         }
@@ -974,11 +1015,14 @@ fn refresh_team_cards(
 
     for (card, mut border) in &mut team_cards {
         let hero_id = TeamRole::ALL[card.role_idx].hero(card.team);
-        let followed = spectator.camera_mode == SpectatorCameraMode::Follow(hero_id);
+        let present = game.0.hero_instance(hero_id).is_some();
+        let followed = present && spectator.camera_mode == SpectatorCameraMode::Follow(hero_id);
         border.set_if_neq(BorderColor::all(if followed {
             style::PINK
-        } else {
+        } else if present {
             style::RULE
+        } else {
+            style::RULE.with_alpha(0.32)
         }));
     }
 
@@ -991,6 +1035,8 @@ fn refresh_team_cards(
                 .split_once(',')
                 .map_or(hero.definition().name.as_str(), |(name, _)| name);
             text.set_if_neq(Text::new(short));
+        } else {
+            text.set_if_neq(Text::new("—"));
         }
     }
 
@@ -1066,8 +1112,17 @@ fn refresh_transport_and_events(
     spectator: Res<SpectatorState>,
     mut pause_label: Single<&mut Text, With<PauseLabel>>,
     mut fog_label: Single<&mut Text, (With<FogLabel>, Without<PauseLabel>)>,
-    mut speed_chips: Query<(&SpeedChip, &mut BackgroundColor)>,
-    mut mode_chips: Query<(&ModeChip, &mut BackgroundColor), Without<SpeedChip>>,
+    mut speed_chips: Query<(&SpeedChip, &mut BackgroundColor, &Children)>,
+    mut mode_chips: Query<(&ModeChip, &mut BackgroundColor, &Children), Without<SpeedChip>>,
+    mut chip_texts: Query<
+        &mut TextColor,
+        (
+            Without<PauseLabel>,
+            Without<FogLabel>,
+            Without<EventChipText>,
+            Without<TimelineTooltip>,
+        ),
+    >,
     mut event_chips: Query<(&EventChip, &mut Node)>,
     mut event_texts: Query<(&EventChipText, &mut Text), (Without<PauseLabel>, Without<FogLabel>)>,
     mut tooltip: Single<
@@ -1102,12 +1157,18 @@ fn refresh_transport_and_events(
     };
     fog_label.set_if_neq(Text::new(fog_text));
 
-    for (chip, mut bg) in &mut speed_chips {
+    for (chip, mut bg, children) in &mut speed_chips {
         let active = (spectator.speed - SPEEDS[usize::from(chip.0)]).abs() < 0.01;
         bg.0 = if active { style::PINK } else { style::SURFACE };
+        let ink = if active { style::INK } else { style::CREAM };
+        for child in children.iter() {
+            if let Ok(mut color) = chip_texts.get_mut(child) {
+                color.set_if_neq(TextColor(ink));
+            }
+        }
     }
 
-    for (chip, mut bg) in &mut mode_chips {
+    for (chip, mut bg, children) in &mut mode_chips {
         let active = matches!(
             (chip.0, spectator.camera_mode),
             (CameraButton::Free, SpectatorCameraMode::Free)
@@ -1115,6 +1176,12 @@ fn refresh_transport_and_events(
                 | (CameraButton::Auto, SpectatorCameraMode::Auto)
         );
         bg.0 = if active { style::PINK } else { style::SURFACE };
+        let ink = if active { style::INK } else { style::CREAM };
+        for child in children.iter() {
+            if let Ok(mut color) = chip_texts.get_mut(child) {
+                color.set_if_neq(TextColor(ink));
+            }
+        }
     }
 
     let alert_events = latest_events(&spectator);
@@ -1155,7 +1222,7 @@ fn refresh_transport_and_events(
     }
 
     progress.width = Val::Percent((spectator.scrub_fraction * 100.0).clamp(0.0, 100.0));
-    let timeline_events: Vec<_> = spectator.timeline.iter().take(8).collect();
+    let timeline_events: Vec<_> = spectator.timeline.iter().rev().take(8).collect();
     for (pip, mut node, mut bg) in &mut pips {
         if let Some(event) = timeline_events.get(pip.0) {
             node.display = Display::Flex;

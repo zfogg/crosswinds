@@ -482,6 +482,10 @@ pub(super) fn toasts(
     }
     if let Some(handle) = social.match_started_toast.take() {
         let viewer = social.viewer.clone().unwrap_or_default();
+        let active_match = social
+            .state
+            .as_ref()
+            .and_then(|state| state.active_matches.first().cloned());
         commands
             .spawn((
                 PresenceToast {
@@ -489,7 +493,6 @@ pub(super) fn toasts(
                     viewer,
                     offline_chime: None,
                 },
-                bevy::picking::Pickable::IGNORE,
                 GlobalZIndex(40),
                 BackgroundColor(style::PANEL),
                 BorderColor::all(style::RULE),
@@ -510,14 +513,24 @@ pub(super) fn toasts(
                     Text::new(format!("{handle} started a match · ")),
                     style::text(14.0),
                     TextColor(style::CREAM),
-                    bevy::picking::Pickable::IGNORE,
                 ));
-                toast.spawn((
-                    Text::new("Watch"),
-                    style::heading(14.0),
-                    TextColor(style::PINK),
-                    bevy::picking::Pickable::IGNORE,
-                ));
+                if let Some(active) = active_match {
+                    toast
+                        .spawn((Button, WatchButton(active)))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Text::new("Watch"),
+                                style::heading(14.0),
+                                TextColor(style::PINK),
+                            ));
+                        });
+                } else {
+                    toast.spawn((
+                        Text::new("Watch"),
+                        style::heading(14.0),
+                        TextColor(style::PINK),
+                    ));
+                }
             });
         return;
     }

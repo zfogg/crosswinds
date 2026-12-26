@@ -186,7 +186,12 @@ pub(super) async fn spectate(
     let started = Instant::now();
     match social::issue_spectator_ticket(&service.pool, viewer, &request.match_id).await {
         Ok(ticket) => {
-            span.attribute("spectator.policy", "delayed");
+            let policy = match ticket.policy {
+                crosswinds_protocol::social::SpectatePolicy::Live => "live",
+                crosswinds_protocol::social::SpectatePolicy::Delayed => "delayed",
+                crosswinds_protocol::social::SpectatePolicy::Disabled => "disabled",
+            };
+            span.attribute("spectator.policy", policy);
             finish(span, started, "spectate_ticket", "ok", None);
             Ok(Json(ticket))
         }

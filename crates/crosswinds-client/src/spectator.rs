@@ -184,7 +184,6 @@ impl SpectatorState {
         span.finish("ok", None);
     }
 
-    #[allow(dead_code)]
     pub(crate) fn exit(&mut self) {
         if !self.active {
             return;
@@ -523,6 +522,7 @@ impl Plugin for SpectatorPlugin {
         }
         app.insert_resource(state)
             .add_systems(OnEnter(Screen::Title), auto_enter_spectate)
+            .add_systems(OnExit(crate::menu::LiveMatch), exit_on_leave_match)
             .add_systems(
                 Update,
                 (enter_cursor_mode, spectator_controls, record_local_events)
@@ -544,6 +544,10 @@ fn auto_enter_spectate(mut spectator: ResMut<SpectatorState>, mut next: ResMut<N
         spectator.auto_enter = false;
         next.set_if_different(Screen::Playing);
     }
+}
+
+fn exit_on_leave_match(mut spectator: ResMut<SpectatorState>) {
+    spectator.exit();
 }
 
 fn enter_cursor_mode(
@@ -595,7 +599,12 @@ fn spectator_controls(
         return;
     }
     let dt = time.delta_secs();
-    let sim_time = game.0.time.max(862.0);
+    let sim_time = spectator
+        .timeline
+        .iter()
+        .next_back()
+        .map_or(game.0.time, |e| e.time_seconds.max(game.0.time))
+        .max(1.0);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
 
     // HUD / playback / mode hotkeys (LoL + Smite + Smite 2)

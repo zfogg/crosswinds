@@ -582,3 +582,97 @@ async fn postgres_coop_launch_is_unrated_and_chat_is_party_scoped() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_active_matches_and_spectator_ticket_enforce_friendship() {
+    use uuid::Uuid;
+    test_database::run(|pool| async move {
+        let now = storage::now();
+        let alice = accounts::issue_session(&pool, "spec-alice", None, now)
+            .await?
+            .unwrap()
+            .account
+            .id;
+        let bob = accounts::issue_session(&pool, "spec-bob", None, now)
+            .await?
+            .unwrap()
+            .account
+            .id;
+        let stranger = accounts::issue_session(&pool, "spec-stranger", None, now)
+            .await?
+            .unwrap()
+            .account
+            .id;
+        let (low, high) = if alice < bob {
+            (alice, bob)
+        } else {
+            (bob, alice)
+        };
+        sqlx::query(
+            "INSERT INTO friendships (low_player, high_player, requester, accepted)
+             VALUES ($1, $2, $3, true)",
+        )
+        .bind(low)
+        .bind(high)
+        .bind(alice)
+        .execute(&pool)
+        .await?;
+        let ticket_id = Uuid::new_v4();
+        let res_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, $2)")
+            .bind(ticket_id)
+            .bind(now - 60)
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO reservations (id, region, deadline, state, port, expires_at)
+             VALUES ($1, 'us-east', $2, 'assigned', 7777, $3)",
+        )
+        .bind(res_id)
+        .bind(now - 30)
+        .bind(now + 600)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat, accepted)
+             VALUES ($1, $2, '{}'::jsonb, $3, $4, 0, true)",
+        )
+        .bind(bob)
+        .bind(ticket_id)
+        .bind(now - 30)
+        .bind(res_id)
+        .execute(&pool)
+        .await?;
+
+        // Accepted friend sees the active match and receives a verifiable signed ticket.
+        let alice_view = social::view(&pool, alice).await?;
+        assert_eq!(alice_view.active_matches.len(), 1);
+        assert_eq!(alice_view.active_matches[0].match_id, res_id.to_string());
+        let spec = social::issue_spectator_ticket(&pool, alice, &res_id.to_string())
+            .await
+            .expect("accepted friend should get spectator ticket");
+        assert_eq!(spec.port, 7777);
+        assert_eq!(
+            social::verify_spectator_token(&spec.token, &spec.match_id, now),
+            Some(120)
+        );
+
+        // Stranger does NOT see the active match and cannot obtain a spectator ticket.
+        let stranger_view = social::view(&pool, stranger).await?;
+        assert!(stranger_view.active_matches.is_empty());
+        assert!(
+            social::issue_spectator_ticket(&pool, stranger, &res_id.to_string())
+                .await
+                .is_err()
+        );
+        // Invalid UUID is rejected.
+        assert!(
+            social::issue_spectator_ticket(&pool, alice, "not-a-uuid")
+                .await
+                .is_err()
+        );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
