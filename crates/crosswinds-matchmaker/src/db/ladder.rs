@@ -38,7 +38,10 @@ where
 pub const GET_RESERVATION_SEASON_NAME: &str = "GetReservationSeason";
 pub const GET_RESERVATION_SEASON_SQL: &str = "SELECT season_id\nFROM reservations\nWHERE id = $1";
 
-pub async fn get_reservation_season<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<Option<i32>>
+pub async fn get_reservation_season<'e, E>(
+    executor: E,
+    match_id: uuid::Uuid,
+) -> sqlx::Result<Option<i32>>
 where
     E: PgExecutor<'e>,
 {
@@ -48,7 +51,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, Option<i32>>(sql)
-                .bind(id)
+                .bind(match_id)
                 .fetch_one(executor)
                 .await
         },
@@ -57,7 +60,7 @@ where
 }
 
 pub const LIST_SEASON_RATINGS_FOR_SEATS_NAME: &str = "ListSeasonRatingsForSeats";
-pub const LIST_SEASON_RATINGS_FOR_SEATS_SQL: &str = "SELECT\n    coalesce(s.rating, $3)::float8 AS rating,\n    coalesce(s.uncertainty, $4)::float8 AS uncertainty,\n    coalesce(s.score, 0)::integer AS score\nFROM unnest($2::uuid[]) WITH ORDINALITY AS seat(player_id, position)\nLEFT JOIN campaign_standings s ON s.season_id = $1\n    AND s.player_id = seat.player_id\nORDER BY seat.position";
+pub const LIST_SEASON_RATINGS_FOR_SEATS_SQL: &str = "SELECT\n    coalesce(s.rating, $1)::float8 AS rating,\n    coalesce(s.uncertainty, $2)::float8 AS uncertainty,\n    coalesce(s.score, 0)::integer AS score\nFROM unnest($3::uuid[]) WITH ORDINALITY AS seat(player_id, position)\nLEFT JOIN campaign_standings s ON s.season_id = $4\n    AND s.player_id = seat.player_id\nORDER BY seat.position";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ListSeasonRatingsForSeatsRow {
@@ -68,10 +71,10 @@ pub struct ListSeasonRatingsForSeatsRow {
 
 pub async fn list_season_ratings_for_seats<'e, 'q, E>(
     executor: E,
+    default_rating: f64,
+    default_uncertainty: f64,
+    seats: &'q [uuid::Uuid],
     season_id: i32,
-    p2: &'q [uuid::Uuid],
-    p3: f64,
-    p4: f64,
 ) -> sqlx::Result<Vec<ListSeasonRatingsForSeatsRow>>
 where
     E: PgExecutor<'e>,
@@ -82,10 +85,10 @@ where
         4,
         |sql| async move {
             sqlx::query_as::<_, ListSeasonRatingsForSeatsRow>(sql)
+                .bind(default_rating)
+                .bind(default_uncertainty)
+                .bind(seats)
                 .bind(season_id)
-                .bind(p2)
-                .bind(p3)
-                .bind(p4)
                 .fetch_all(executor)
                 .await
         },
@@ -209,7 +212,7 @@ where
 }
 
 pub const GET_PLAYER_STANDING_IN_SEASON_NAME: &str = "GetPlayerStandingInSeason";
-pub const GET_PLAYER_STANDING_IN_SEASON_SQL: &str = "WITH ranked AS (\n    SELECT\n        p.id,\n        p.public_tag,\n        p.display_name,\n        coalesce(s.score, 0)::integer AS score,\n        coalesce(s.wins, 0)::integer AS wins,\n        coalesce(s.losses, 0)::integer AS losses,\n        CASE\n            WHEN s.wins + s.losses >= $2 THEN row_number() OVER (\n                ORDER BY\n                    coalesce(s.wins + s.losses >= $2, false) DESC,\n                    s.score DESC NULLS LAST,\n                    p.id\n            )\n            ELSE NULL::bigint\n        END AS rank\n    FROM players p\n    LEFT JOIN campaign_standings s ON s.player_id = p.id\n        AND s.season_id = $1\n    WHERE p.public_tag IS NOT NULL\n)\nSELECT\n    public_tag,\n    display_name,\n    rank,\n    score,\n    wins,\n    losses\nFROM ranked\nWHERE id = $3";
+pub const GET_PLAYER_STANDING_IN_SEASON_SQL: &str = "WITH ranked AS (\n    SELECT\n        p.id,\n        p.public_tag,\n        p.display_name,\n        coalesce(s.score, 0)::integer AS score,\n        coalesce(s.wins, 0)::integer AS wins,\n        coalesce(s.losses, 0)::integer AS losses,\n        CASE\n            WHEN s.wins + s.losses >= $1 THEN row_number() OVER (\n                ORDER BY\n                    coalesce(s.wins + s.losses >= $1, false) DESC,\n                    s.score DESC NULLS LAST,\n                    p.id\n            )\n            ELSE NULL::bigint\n        END AS rank\n    FROM players p\n    LEFT JOIN campaign_standings s ON s.player_id = p.id\n        AND s.season_id = $2\n    WHERE p.public_tag IS NOT NULL\n)\nSELECT\n    public_tag,\n    display_name,\n    rank,\n    score,\n    wins,\n    losses\nFROM ranked\nWHERE id = $3";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct GetPlayerStandingInSeasonRow {
@@ -223,9 +226,9 @@ pub struct GetPlayerStandingInSeasonRow {
 
 pub async fn get_player_standing_in_season<'e, E>(
     executor: E,
+    placement_matches: i32,
     season_id: i32,
-    wins: i32,
-    id: uuid::Uuid,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<Option<GetPlayerStandingInSeasonRow>>
 where
     E: PgExecutor<'e>,
@@ -236,9 +239,9 @@ where
         3,
         |sql| async move {
             sqlx::query_as::<_, GetPlayerStandingInSeasonRow>(sql)
+                .bind(placement_matches)
                 .bind(season_id)
-                .bind(wins)
-                .bind(id)
+                .bind(player_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -247,7 +250,7 @@ where
 }
 
 pub const LIST_SEASON_STANDINGS_NAME: &str = "ListSeasonStandings";
-pub const LIST_SEASON_STANDINGS_SQL: &str = "WITH ranked AS (\n    SELECT\n        p.id,\n        p.public_tag,\n        p.display_name,\n        coalesce(s.score, 0)::integer AS score,\n        coalesce(s.wins, 0)::integer AS wins,\n        coalesce(s.losses, 0)::integer AS losses,\n        CASE\n            WHEN s.wins + s.losses >= $2 THEN row_number() OVER (\n                ORDER BY\n                    coalesce(s.wins + s.losses >= $2, false) DESC,\n                    s.score DESC NULLS LAST,\n                    p.id\n            )\n            ELSE NULL::bigint\n        END AS rank\n    FROM players p\n    LEFT JOIN campaign_standings s ON s.player_id = p.id\n        AND s.season_id = $1\n    WHERE p.public_tag IS NOT NULL\n)\nSELECT\n    public_tag,\n    display_name,\n    rank,\n    score,\n    wins,\n    losses\nFROM ranked\nWHERE ($3::text = '' AND rank IS NOT NULL)\n    OR ($3::text <> '' AND ((position('#' IN $3::text) = 0 AND strpos(lower(display_name), lower($3::text)) > 0) OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower($3::text)))\nORDER BY\n    rank NULLS LAST,\n    public_tag\nLIMIT $4::bigint OFFSET $5::bigint";
+pub const LIST_SEASON_STANDINGS_SQL: &str = "WITH ranked AS (\n    SELECT\n        p.id,\n        p.public_tag,\n        p.display_name,\n        coalesce(s.score, 0)::integer AS score,\n        coalesce(s.wins, 0)::integer AS wins,\n        coalesce(s.losses, 0)::integer AS losses,\n        CASE\n            WHEN s.wins + s.losses >= $1 THEN row_number() OVER (\n                ORDER BY\n                    coalesce(s.wins + s.losses >= $1, false) DESC,\n                    s.score DESC NULLS LAST,\n                    p.id\n            )\n            ELSE NULL::bigint\n        END AS rank\n    FROM players p\n    LEFT JOIN campaign_standings s ON s.player_id = p.id\n        AND s.season_id = $2\n    WHERE p.public_tag IS NOT NULL\n)\nSELECT\n    public_tag,\n    display_name,\n    rank,\n    score,\n    wins,\n    losses\nFROM ranked\nWHERE ($3::text = '' AND rank IS NOT NULL)\n    OR ($3::text <> '' AND ((position('#' IN $3::text) = 0 AND strpos(lower(display_name), lower($3::text)) > 0) OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower($3::text)))\nORDER BY\n    rank NULLS LAST,\n    public_tag\nLIMIT $4::bigint OFFSET $5::bigint";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ListSeasonStandingsRow {
@@ -261,11 +264,11 @@ pub struct ListSeasonStandingsRow {
 
 pub async fn list_season_standings<'e, 'q, E>(
     executor: E,
+    placement_matches: i32,
     season_id: i32,
-    wins: i32,
-    p3: &'q str,
-    p4: i64,
-    p5: i64,
+    search: &'q str,
+    limit: i64,
+    offset: i64,
 ) -> sqlx::Result<Vec<ListSeasonStandingsRow>>
 where
     E: PgExecutor<'e>,
@@ -276,11 +279,11 @@ where
         5,
         |sql| async move {
             sqlx::query_as::<_, ListSeasonStandingsRow>(sql)
+                .bind(placement_matches)
                 .bind(season_id)
-                .bind(wins)
-                .bind(p3)
-                .bind(p4)
-                .bind(p5)
+                .bind(search)
+                .bind(limit)
+                .bind(offset)
                 .fetch_all(executor)
                 .await
         },
@@ -330,7 +333,7 @@ pub struct GetPlayerCampaignRecordRow {
 
 pub async fn get_player_campaign_record<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<GetPlayerCampaignRecordRow>
 where
     E: PgExecutor<'e>,
@@ -341,7 +344,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, GetPlayerCampaignRecordRow>(sql)
-                .bind(p1)
+                .bind(player_id)
                 .fetch_one(executor)
                 .await
         },
@@ -365,7 +368,7 @@ pub struct GetPlayerRecentCampaignStatsRow {
 
 pub async fn get_player_recent_campaign_stats<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<GetPlayerRecentCampaignStatsRow>
 where
     E: PgExecutor<'e>,
@@ -376,7 +379,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, GetPlayerRecentCampaignStatsRow>(sql)
-                .bind(p1)
+                .bind(player_id)
                 .fetch_one(executor)
                 .await
         },
@@ -401,7 +404,7 @@ pub struct ListPlayerMatchHistoryRow {
 
 pub async fn list_player_match_history<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<ListPlayerMatchHistoryRow>>
 where
     E: PgExecutor<'e>,
@@ -412,7 +415,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, ListPlayerMatchHistoryRow>(sql)
-                .bind(p1)
+                .bind(player_id)
                 .fetch_all(executor)
                 .await
         },
@@ -513,7 +516,7 @@ pub const IS_MATCH_PENDING_FOR_PLAYER_SQL: &str = "SELECT EXISTS (\n    SELECT 1
 
 pub async fn is_match_pending_for_player<'e, E>(
     executor: E,
-    id: uuid::Uuid,
+    match_id: uuid::Uuid,
     player_id: uuid::Uuid,
 ) -> sqlx::Result<bool>
 where
@@ -525,7 +528,7 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(id)
+                .bind(match_id)
                 .bind(player_id)
                 .fetch_one(executor)
                 .await

@@ -5,7 +5,7 @@ SELECT pg_advisory_xact_lock(43524401760411);
 -- optional
 SELECT id
 FROM players
-WHERE credential = $1;
+WHERE credential = sqlc.narg('credential');
 
 -- name: UpsertPlayerByCredential :one
 INSERT INTO players (
@@ -13,8 +13,8 @@ INSERT INTO players (
     credential
 )
 VALUES (
-    $1,
-    $2
+    sqlc.arg('id'),
+    sqlc.narg('credential')
 )
 ON CONFLICT (credential) DO UPDATE SET
     credential = excluded.credential
@@ -30,21 +30,21 @@ INSERT INTO party_occasions (
     shared
 )
 SELECT
-    $1,
-    least($2::uuid, members.peer),
-    greatest($2::uuid, members.peer),
-    $3,
-    $4,
-    $5
-FROM unnest($6::uuid[]) AS members(peer)
-WHERE members.peer <> $2::uuid
+    sqlc.arg('party_id'),
+    least(sqlc.arg('player_id')::uuid, members.peer),
+    greatest(sqlc.arg('player_id')::uuid, members.peer),
+    sqlc.arg('joined_at'),
+    sqlc.arg('arena'),
+    sqlc.arg('shared')
+FROM unnest(sqlc.arg('peers')::uuid[]) AS members(peer)
+WHERE members.peer <> sqlc.arg('player_id')::uuid
 ON CONFLICT DO NOTHING;
 
 -- name: PlayerExistsInQueue :one
 SELECT EXISTS (
     SELECT 1
     FROM queue_players
-    WHERE player_id = $1
+    WHERE player_id = sqlc.arg('player_id')
 )::bool AS exists;
 
 -- name: UpsertTicketForParty :one
@@ -55,10 +55,10 @@ INSERT INTO tickets (
     queued_at
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4
+    sqlc.arg('id'),
+    sqlc.narg('party_code'),
+    sqlc.arg('expected_size'),
+    sqlc.arg('queued_at')
 )
 ON CONFLICT (party_code) DO UPDATE SET
     party_code = excluded.party_code
@@ -69,14 +69,14 @@ RETURNING
 -- name: GetTicketMembershipStats :one
 SELECT
     count(*)::bigint AS count,
-    coalesce(bool_or(coalesce(preferences ->> 'mode', 'Campaign') <> $2::text), false)::bool AS incompatible
+    coalesce(bool_or(coalesce(preferences ->> 'mode', 'Campaign') <> sqlc.arg('mode')::text), false)::bool AS incompatible
 FROM queue_players
-WHERE ticket_id = $1;
+WHERE ticket_id = sqlc.arg('ticket_id');
 
 -- name: ListTicketPlayerIds :many
 SELECT player_id
 FROM queue_players
-WHERE ticket_id = $1;
+WHERE ticket_id = sqlc.arg('ticket_id');
 
 -- name: InsertQueuePlayer :exec
 INSERT INTO queue_players (
@@ -87,17 +87,17 @@ INSERT INTO queue_players (
     admission_traceparent
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5
+    sqlc.arg('player_id'),
+    sqlc.arg('ticket_id'),
+    sqlc.arg('preferences'),
+    sqlc.arg('flushed_at'),
+    sqlc.narg('admission_traceparent')
 );
 
 -- name: TouchQueuePlayerFlushedAt :exec
 UPDATE queue_players
-SET flushed_at = $2
-WHERE player_id = $1;
+SET flushed_at = sqlc.arg('flushed_at')
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: GetQueueEntryStatus :one
 -- optional
@@ -126,7 +126,7 @@ SELECT
 FROM queue_players q
 JOIN tickets t ON t.id = q.ticket_id
 LEFT JOIN reservations r ON r.id = q.reservation_id
-WHERE q.player_id = $1;
+WHERE q.player_id = sqlc.arg('player_id');
 
 -- name: DeleteDeclinedReservationPlayers :many
 DELETE FROM queue_players qp
@@ -145,7 +145,7 @@ RETURNING qp.ticket_id;
 
 -- name: DeleteEmptyTickets :exec
 DELETE FROM tickets t
-WHERE t.id = ANY($1::uuid[])
+WHERE t.id = ANY(sqlc.arg('ticket_ids')::uuid[])
     AND NOT EXISTS (
         SELECT 1
         FROM queue_players q
@@ -162,7 +162,7 @@ FROM (
         ticket_id,
         count(*)::smallint AS size
     FROM queue_players
-    WHERE ticket_id = ANY($1::uuid[])
+    WHERE ticket_id = ANY(sqlc.arg('ticket_ids')::uuid[])
     GROUP BY ticket_id
 ) remaining
 WHERE t.id = remaining.ticket_id;
@@ -174,13 +174,13 @@ SET
     seat = NULL,
     accepted = false,
     invitation = NULL,
-    flushed_at = $2
-WHERE reservation_id = $1;
+    flushed_at = sqlc.arg('flushed_at')
+WHERE reservation_id = sqlc.narg('reservation_id');
 
 -- name: CancelReservation :exec
 UPDATE reservations
 SET state = 'canceled'
-WHERE id = $1;
+WHERE id = sqlc.arg('reservation_id');
 
 -- name: GetTicketReservationState :one
 -- optional
@@ -190,12 +190,12 @@ SELECT
     r.state
 FROM queue_players q
 LEFT JOIN reservations r ON r.id = q.reservation_id
-WHERE q.ticket_id = $1
+WHERE q.ticket_id = sqlc.arg('ticket_id')
 LIMIT 1;
 
 -- name: DeleteTicketById :exec
 DELETE FROM tickets
-WHERE id = $1;
+WHERE id = sqlc.arg('ticket_id');
 
 -- name: GetQueueCancellationInfo :one
 -- optional
@@ -208,15 +208,15 @@ SELECT
 FROM queue_players q
 JOIN tickets t ON t.id = q.ticket_id
 LEFT JOIN reservations r ON r.id = q.reservation_id
-WHERE q.player_id = $1;
+WHERE q.player_id = sqlc.arg('player_id');
 
 -- name: DeleteQueuePlayer :exec
 DELETE FROM queue_players
-WHERE player_id = $1;
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: DeleteTicketIfEmpty :exec
 DELETE FROM tickets t
-WHERE t.id = $1
+WHERE t.id = sqlc.arg('ticket_id')
     AND NOT EXISTS (
         SELECT 1
         FROM queue_players q
@@ -228,26 +228,26 @@ WHERE t.id = $1
 SELECT q.player_id
 FROM queue_players q
 JOIN reservations r ON r.id = q.reservation_id
-WHERE q.player_id = $1
-    AND r.id = $2
+WHERE q.player_id = sqlc.arg('player_id')
+    AND r.id = sqlc.arg('reservation_id')
     AND r.state = 'ready'
-    AND r.deadline > $3;
+    AND r.deadline > sqlc.arg('now');
 
 -- name: AcceptReadyCheckPlayer :exec
 UPDATE queue_players
 SET accepted = true
-WHERE player_id = $1;
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: StartReservationIfAllAccepted :exec
 UPDATE reservations
 SET
     state = 'starting',
-    expires_at = $2
-WHERE id = $1
+    expires_at = sqlc.narg('expires_at')
+WHERE id = sqlc.arg('reservation_id')
     AND (
         SELECT count(*)
         FROM queue_players
-        WHERE reservation_id = $1
+        WHERE reservation_id = sqlc.arg('reservation_id')
             AND accepted
     ) = 10;
 
@@ -255,12 +255,12 @@ WHERE id = $1
 SELECT id
 FROM reservations
 WHERE state = 'ready'
-    AND deadline <= $1;
+    AND deadline <= sqlc.arg('now');
 
 -- name: ListUnreadyReservationPlayers :many
 SELECT player_id
 FROM queue_players
-WHERE reservation_id = $1
+WHERE reservation_id = sqlc.narg('reservation_id')
     AND NOT accepted;
 
 -- name: ExpireStaleTicketsWithWait :many
@@ -270,7 +270,7 @@ WITH expired AS (
         SELECT ticket_id
         FROM queue_players
         WHERE reservation_id IS NULL
-            AND flushed_at < $1
+            AND flushed_at < sqlc.arg('stale_before')
     )
     RETURNING queued_at
 )
@@ -285,7 +285,7 @@ WHERE id IN (
     SELECT ticket_id
     FROM queue_players
     WHERE reservation_id IS NULL
-        AND flushed_at < $1
+        AND flushed_at < sqlc.arg('stale_before')
 );
 
 -- name: ListWaitingQueueRows :many
@@ -338,11 +338,11 @@ ORDER BY q.player_id;
 -- name: ListEligiblePlayersForReservation :many
 SELECT player_id
 FROM queue_players
-WHERE player_id = ANY($1::uuid[])
-    AND ticket_id = ANY($2::uuid[])
+WHERE player_id = ANY(sqlc.arg('player_ids')::uuid[])
+    AND ticket_id = ANY(sqlc.arg('ticket_ids')::uuid[])
     AND reservation_id IS NULL
-    AND flushed_at >= $3
-    AND coalesce(preferences ->> 'mode', 'Campaign') = $4::text;
+    AND flushed_at >= sqlc.arg('fresh_after')
+    AND coalesce(preferences ->> 'mode', 'Campaign') = sqlc.arg('mode')::text;
 
 -- name: CreateReadyReservation :exec
 INSERT INTO reservations (
@@ -354,20 +354,20 @@ INSERT INTO reservations (
     arena
 )
 VALUES (
-    $1,
-    $2,
-    $3,
+    sqlc.arg('id'),
+    sqlc.arg('region'),
+    sqlc.arg('deadline'),
     'ready',
-    $4,
-    $5
+    sqlc.narg('season_id'),
+    sqlc.arg('arena')
 );
 
 -- name: AssignSeatsToReservation :exec
 UPDATE queue_players AS q
 SET
-    reservation_id = $1,
+    reservation_id = sqlc.narg('reservation_id'),
     seat = (assignment.seat - 1)::smallint
-FROM unnest($2::uuid[]) WITH ORDINALITY AS assignment(player, seat)
+FROM unnest(sqlc.arg('seats')::uuid[]) WITH ORDINALITY AS assignment(player, seat)
 WHERE q.player_id = assignment.player;
 
 -- name: ListActiveRooms :many
@@ -389,7 +389,7 @@ ORDER BY
 -- name: ListAdmissionTraceparents :many
 SELECT admission_traceparent
 FROM queue_players
-WHERE reservation_id = $1
+WHERE reservation_id = sqlc.narg('reservation_id')
     AND admission_traceparent IS NOT NULL
 ORDER BY seat
 LIMIT 10;
@@ -397,34 +397,34 @@ LIMIT 10;
 -- name: ListOccupiedPortsInRegion :many
 SELECT port
 FROM reservations
-WHERE region = $1
+WHERE region = sqlc.arg('region')
     AND port IS NOT NULL
-    AND (state IN ('starting', 'assigned', 'canceled') OR (state = 'finished' AND expires_at > $2));
+    AND (state IN ('starting', 'assigned', 'canceled') OR (state = 'finished' AND expires_at > sqlc.narg('now')));
 
 -- name: AssignPortToReservation :execrows
 UPDATE reservations
-SET port = $2
-WHERE id = $1
+SET port = sqlc.narg('port')
+WHERE id = sqlc.arg('reservation_id')
     AND state = 'starting';
 
 -- name: ClearCanceledReservationPort :exec
 UPDATE reservations
 SET port = NULL
-WHERE id = $1
+WHERE id = sqlc.arg('reservation_id')
     AND state = 'canceled';
 
 -- name: SetPlayerInvitation :exec
 UPDATE queue_players
-SET invitation = $3
-WHERE reservation_id = $1
-    AND seat = $2;
+SET invitation = sqlc.narg('invitation')
+WHERE reservation_id = sqlc.narg('reservation_id')
+    AND seat = sqlc.narg('seat');
 
 -- name: MarkReservationAssigned :execrows
 UPDATE reservations
 SET
     state = 'assigned',
-    expires_at = $2
-WHERE id = $1
+    expires_at = sqlc.narg('expires_at')
+WHERE id = sqlc.arg('reservation_id')
     AND state = 'starting';
 
 -- name: ListPublishedTicketTimes :many
@@ -434,48 +434,48 @@ WHERE EXISTS (
     SELECT 1
     FROM queue_players q
     WHERE q.ticket_id = t.id
-        AND q.reservation_id = $1
+        AND q.reservation_id = sqlc.narg('reservation_id')
 );
 
 -- name: GetReservationCoopFlag :one
 -- optional
 SELECT coop
 FROM reservations
-WHERE id = $1;
+WHERE id = sqlc.arg('reservation_id');
 
 -- name: ListReservationPlayerIds :many
 SELECT player_id
 FROM queue_players
-WHERE reservation_id = $1;
+WHERE reservation_id = sqlc.narg('reservation_id');
 
 -- name: TouchReservationPlayersFlushedAt :exec
 UPDATE queue_players
-SET flushed_at = $2
-WHERE reservation_id = $1;
+SET flushed_at = sqlc.arg('flushed_at')
+WHERE reservation_id = sqlc.narg('reservation_id');
 
 -- name: GetAssignedPlayerSeat :one
 -- optional
 SELECT q.seat
 FROM queue_players q
 JOIN reservations r ON r.id = q.reservation_id
-WHERE r.id = $1
-    AND q.player_id = $2
+WHERE r.id = sqlc.arg('reservation_id')
+    AND q.player_id = sqlc.arg('player_id')
     AND r.state = 'assigned';
 
 -- name: ListAssignedPlayersBySeats :many
 SELECT q.player_id
 FROM queue_players q
 JOIN reservations r ON r.id = q.reservation_id
-WHERE r.id = $1
-    AND q.seat = ANY($2::smallint[])
+WHERE r.id = sqlc.arg('reservation_id')
+    AND q.seat = ANY(sqlc.arg('seats')::smallint[])
     AND r.state = 'assigned';
 
 -- name: FinishCoopReservation :execrows
 UPDATE reservations
 SET
     state = 'finished',
-    expires_at = $2
-WHERE id = $1
+    expires_at = sqlc.narg('expires_at')
+WHERE id = sqlc.arg('reservation_id')
     AND coop
     AND state = 'assigned';
 
@@ -484,7 +484,7 @@ DELETE FROM tickets
 WHERE id IN (
     SELECT ticket_id
     FROM queue_players
-    WHERE reservation_id = $1
+    WHERE reservation_id = sqlc.narg('reservation_id')
 );
 
 -- name: UpsertPlayerRoleRatings :exec
@@ -513,7 +513,7 @@ SELECT
     effect,
     games
 FROM teammate_ratings
-WHERE members <@ $1::uuid[];
+WHERE members <@ sqlc.arg('player_ids')::uuid[];
 
 -- name: UpsertTeammateRatings :exec
 INSERT INTO teammate_ratings (
@@ -525,7 +525,7 @@ SELECT
     members,
     effect,
     games
-FROM jsonb_to_recordset($1::jsonb) AS ratings(members uuid[], effect float8, games bigint)
+FROM jsonb_to_recordset(sqlc.arg('rows')::jsonb) AS ratings(members uuid[], effect float8, games bigint)
 ON CONFLICT (members) DO UPDATE SET
     effect = EXCLUDED.effect,
     games = EXCLUDED.games;
@@ -538,10 +538,10 @@ INSERT INTO matchmaking_quality_samples (
     players
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4
+    sqlc.arg('match_id'),
+    sqlc.arg('win_odds_gap'),
+    sqlc.arg('role_gap'),
+    sqlc.arg('players')
 )
 ON CONFLICT (match_id) DO UPDATE SET
     win_odds_gap = EXCLUDED.win_odds_gap,
@@ -558,7 +558,7 @@ JOIN match_results r ON r.match_id = s.match_id
 ORDER BY
     r.recorded_at DESC,
     r.match_id DESC
-LIMIT $1::bigint;
+LIMIT sqlc.arg('limit')::bigint;
 
 -- name: HasPendingRoleBackfill :one
 SELECT EXISTS (
@@ -599,7 +599,7 @@ WHERE r.id = m.match_id
 -- optional
 SELECT arena
 FROM reservations
-WHERE id = $1
+WHERE id = sqlc.arg('reservation_id')
     AND state = 'assigned'
     AND NOT coop;
 
@@ -619,7 +619,7 @@ JOIN players p ON q.player_id = p.id
 JOIN reservations r ON r.id = q.reservation_id
 LEFT JOIN player_role_ratings rr ON rr.player_id = p.id
     AND rr.role = q.seat % 5 + 1
-WHERE r.id = $1
+WHERE r.id = sqlc.arg('reservation_id')
     AND r.state = 'assigned'
     AND q.seat IS NOT NULL
 ORDER BY q.seat;
@@ -636,14 +636,14 @@ INSERT INTO match_results (
     quality_sample_recorded
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6::boolean,
-    $6::boolean,
-    $6::boolean
+    sqlc.arg('match_id'),
+    sqlc.arg('winning_team'),
+    sqlc.arg('seats'),
+    sqlc.narg('bridge_story'),
+    sqlc.narg('map_name'),
+    sqlc.arg('recorded')::boolean,
+    sqlc.arg('recorded')::boolean,
+    sqlc.arg('recorded')::boolean
 );
 
 -- name: InsertCampaignCombatRows :exec
@@ -676,13 +676,13 @@ INSERT INTO campaign_relationships (
     second_kills
 )
 SELECT
-    $1,
-    ($2::uuid[])[pair.first + 1],
-    ($2::uuid[])[pair.second + 1],
+    sqlc.arg('match_id'),
+    (sqlc.arg('seats')::uuid[])[pair.first + 1],
+    (sqlc.arg('seats')::uuid[])[pair.second + 1],
     pair.shared_assists,
     pair.first_kills,
     pair.second_kills
-FROM jsonb_to_recordset($3::jsonb) AS pair(first int, second int, shared_assists bigint, first_kills bigint, second_kills bigint)
+FROM jsonb_to_recordset(sqlc.arg('pairs')::jsonb) AS pair(first int, second int, shared_assists bigint, first_kills bigint, second_kills bigint)
 WHERE pair.first >= 0
     AND pair.first < pair.second
     AND pair.second < 10
@@ -692,14 +692,14 @@ ON CONFLICT DO NOTHING;
 -- name: UpdatePlayerRatingAndProtection :exec
 UPDATE players
 SET
-    rating = $2,
-    uncertainty = $3,
+    rating = sqlc.arg('rating'),
+    uncertainty = sqlc.arg('uncertainty'),
     autofill_protected = coalesce(sqlc.narg('autofill_protected')::boolean, autofill_protected)
-WHERE id = $1;
+WHERE id = sqlc.arg('player_id');
 
 -- name: MarkReservationFinished :exec
 UPDATE reservations
 SET
     state = 'finished',
-    expires_at = $2
-WHERE id = $1;
+    expires_at = sqlc.narg('expires_at')
+WHERE id = sqlc.arg('reservation_id');

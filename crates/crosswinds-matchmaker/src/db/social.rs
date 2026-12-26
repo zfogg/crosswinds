@@ -40,12 +40,12 @@ where
 
 pub const TOUCH_PLAYER_SOCIAL_PRESENCE_NAME: &str = "TouchPlayerSocialPresence";
 pub const TOUCH_PLAYER_SOCIAL_PRESENCE_SQL: &str =
-    "UPDATE players\nSET social_seen_at = $2\nWHERE id = $1\n    AND social_seen_at < $2 - 8";
+    "UPDATE players\nSET social_seen_at = $1\nWHERE id = $2\n    AND social_seen_at < $1 - 8";
 
 pub async fn touch_player_social_presence<'e, E>(
     executor: E,
-    id: uuid::Uuid,
-    social_seen_at: i64,
+    now: i64,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -56,8 +56,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
-                .bind(social_seen_at)
+                .bind(now)
+                .bind(player_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -68,12 +68,12 @@ where
 
 pub const TOUCH_SOCIAL_MEMBER_PRESENCE_NAME: &str = "TouchSocialMemberPresence";
 pub const TOUCH_SOCIAL_MEMBER_PRESENCE_SQL: &str =
-    "UPDATE social_members\nSET seen_at = $2\nWHERE player_id = $1\n    AND seen_at < $2 - 8";
+    "UPDATE social_members\nSET seen_at = $1\nWHERE player_id = $2\n    AND seen_at < $1 - 8";
 
 pub async fn touch_social_member_presence<'e, E>(
     executor: E,
+    now: i64,
     player_id: uuid::Uuid,
-    seen_at: i64,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -84,8 +84,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
+                .bind(now)
                 .bind(player_id)
-                .bind(seen_at)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -100,7 +100,7 @@ pub const CAN_PROMOTE_PARTY_LEADER_SQL: &str = "SELECT EXISTS (\n    SELECT 1\n 
 pub async fn can_promote_party_leader<'e, E>(
     executor: E,
     player_id: uuid::Uuid,
-    seen_at: i64,
+    stale_before: i64,
 ) -> sqlx::Result<bool>
 where
     E: PgExecutor<'e>,
@@ -112,7 +112,7 @@ where
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
                 .bind(player_id)
-                .bind(seen_at)
+                .bind(stale_before)
                 .fetch_one(executor)
                 .await
         },
@@ -125,8 +125,8 @@ pub const PROMOTE_EXPIRED_PARTY_LEADER_SQL: &str = "UPDATE social_parties p\nSET
 
 pub async fn promote_expired_party_leader<'e, E>(
     executor: E,
-    leader: uuid::Uuid,
-    seen_at: i64,
+    player_id: uuid::Uuid,
+    stale_before: i64,
 ) -> sqlx::Result<Option<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -137,8 +137,8 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
-                .bind(leader)
-                .bind(seen_at)
+                .bind(player_id)
+                .bind(stale_before)
                 .fetch_optional(executor)
                 .await
         },
@@ -191,16 +191,16 @@ pub struct ListFriendsRow {
 
 pub async fn list_friends<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: i64,
+    player_id: uuid::Uuid,
+    online_after: i64,
 ) -> sqlx::Result<Vec<ListFriendsRow>>
 where
     E: PgExecutor<'e>,
 {
     super::execute_named(LIST_FRIENDS_NAME, LIST_FRIENDS_SQL, 2, |sql| async move {
         sqlx::query_as::<_, ListFriendsRow>(sql)
-            .bind(p1)
-            .bind(p2)
+            .bind(player_id)
+            .bind(online_after)
             .fetch_all(executor)
             .await
     })
@@ -221,7 +221,7 @@ pub struct ListFriendActiveMatchesRow {
 
 pub async fn list_friend_active_matches<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<ListFriendActiveMatchesRow>>
 where
     E: PgExecutor<'e>,
@@ -232,7 +232,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, ListFriendActiveMatchesRow>(sql)
-                .bind(p1)
+                .bind(player_id)
                 .fetch_all(executor)
                 .await
         },
@@ -295,7 +295,7 @@ where
 }
 
 pub const LIST_PARTY_MEMBERS_NAME: &str = "ListPartyMembers";
-pub const LIST_PARTY_MEMBERS_SQL: &str = "SELECT\n    p.display_name,\n    p.public_tag,\n    m.slot,\n    (m.player_id = $2::uuid)::bool AS is_leader,\n    (m.preferences IS NOT NULL)::bool AS is_ready,\n    EXISTS (\n        SELECT 1\n        FROM queue_players q\n        WHERE q.ticket_id = $3::uuid\n            AND q.player_id = m.player_id\n    )::bool AS is_queued\nFROM social_members m\nJOIN players p ON p.id = m.player_id\nWHERE m.party_id = $1\nORDER BY\n    m.slot = 0,\n    m.slot";
+pub const LIST_PARTY_MEMBERS_SQL: &str = "SELECT\n    p.display_name,\n    p.public_tag,\n    m.slot,\n    (m.player_id = $1::uuid)::bool AS is_leader,\n    (m.preferences IS NOT NULL)::bool AS is_ready,\n    EXISTS (\n        SELECT 1\n        FROM queue_players q\n        WHERE q.ticket_id = $2::uuid\n            AND q.player_id = m.player_id\n    )::bool AS is_queued\nFROM social_members m\nJOIN players p ON p.id = m.player_id\nWHERE m.party_id = $3\nORDER BY\n    m.slot = 0,\n    m.slot";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ListPartyMembersRow {
@@ -309,9 +309,9 @@ pub struct ListPartyMembersRow {
 
 pub async fn list_party_members<'e, E>(
     executor: E,
-    party_id: uuid::Uuid,
-    p2: uuid::Uuid,
+    leader_id: uuid::Uuid,
     queue_ticket: Option<uuid::Uuid>,
+    party_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<ListPartyMembersRow>>
 where
     E: PgExecutor<'e>,
@@ -322,9 +322,9 @@ where
         3,
         |sql| async move {
             sqlx::query_as::<_, ListPartyMembersRow>(sql)
-                .bind(party_id)
-                .bind(p2)
+                .bind(leader_id)
                 .bind(queue_ticket)
+                .bind(party_id)
                 .fetch_all(executor)
                 .await
         },
@@ -343,8 +343,8 @@ pub struct GetSpectatableReservationRow {
 
 pub async fn get_spectatable_reservation<'e, E>(
     executor: E,
-    id: uuid::Uuid,
-    p2: uuid::Uuid,
+    reservation_id: uuid::Uuid,
+    viewer_id: uuid::Uuid,
 ) -> sqlx::Result<Option<GetSpectatableReservationRow>>
 where
     E: PgExecutor<'e>,
@@ -355,8 +355,8 @@ where
         2,
         |sql| async move {
             sqlx::query_as::<_, GetSpectatableReservationRow>(sql)
-                .bind(id)
-                .bind(p2)
+                .bind(reservation_id)
+                .bind(viewer_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -365,7 +365,7 @@ where
 }
 
 pub const LIST_PARTY_CHAT_HISTORY_NAME: &str = "ListPartyChatHistory";
-pub const LIST_PARTY_CHAT_HISTORY_SQL: &str = "SELECT\n    c.id,\n    p.display_name,\n    p.public_tag,\n    c.body\nFROM party_messages c\nJOIN players p ON p.id = c.sender\nJOIN social_members me ON me.player_id = $2\nWHERE c.party_id = $1\n    AND c.id > me.chat_after\n    AND NOT EXISTS (\n        SELECT 1\n        FROM party_chat_blocks b\n        WHERE (b.player_id = $2 AND b.blocked_player = c.sender)\n            OR (b.player_id = c.sender AND b.blocked_player = $2)\n    )\nORDER BY c.id DESC\nLIMIT 24";
+pub const LIST_PARTY_CHAT_HISTORY_SQL: &str = "SELECT\n    c.id,\n    p.display_name,\n    p.public_tag,\n    c.body\nFROM party_messages c\nJOIN players p ON p.id = c.sender\nJOIN social_members me ON me.player_id = $1\nWHERE c.party_id = $2\n    AND c.id > me.chat_after\n    AND NOT EXISTS (\n        SELECT 1\n        FROM party_chat_blocks b\n        WHERE (b.player_id = $1 AND b.blocked_player = c.sender)\n            OR (b.player_id = c.sender AND b.blocked_player = $1)\n    )\nORDER BY c.id DESC\nLIMIT 24";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ListPartyChatHistoryRow {
@@ -377,8 +377,8 @@ pub struct ListPartyChatHistoryRow {
 
 pub async fn list_party_chat_history<'e, E>(
     executor: E,
+    viewer_id: uuid::Uuid,
     party_id: uuid::Uuid,
-    player_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<ListPartyChatHistoryRow>>
 where
     E: PgExecutor<'e>,
@@ -389,8 +389,8 @@ where
         2,
         |sql| async move {
             sqlx::query_as::<_, ListPartyChatHistoryRow>(sql)
+                .bind(viewer_id)
                 .bind(party_id)
-                .bind(player_id)
                 .fetch_all(executor)
                 .await
         },
@@ -404,7 +404,7 @@ pub const INSERT_PARTY_CHAT_MESSAGE_SQL: &str = "INSERT INTO party_messages (\n 
 pub async fn insert_party_chat_message<'e, 'q, E>(
     executor: E,
     party_id: uuid::Uuid,
-    sender: uuid::Uuid,
+    sender_id: uuid::Uuid,
     body: &'q str,
 ) -> sqlx::Result<u64>
 where
@@ -417,7 +417,7 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(party_id)
-                .bind(sender)
+                .bind(sender_id)
                 .bind(body)
                 .execute(executor)
                 .await
@@ -450,13 +450,13 @@ where
 }
 
 pub const INSERT_PARTY_CHAT_REPORT_NAME: &str = "InsertPartyChatReport";
-pub const INSERT_PARTY_CHAT_REPORT_SQL: &str = "INSERT INTO party_chat_reports (\n    reporter,\n    message_id,\n    sender,\n    body\n)\nSELECT\n    $2,\n    c.id,\n    c.sender,\n    c.body\nFROM party_messages c\nJOIN social_members me ON me.player_id = $2\nWHERE c.party_id = $1\n    AND c.id = $3\n    AND c.id > me.chat_after\n    AND c.sender <> $2\nON CONFLICT DO NOTHING";
+pub const INSERT_PARTY_CHAT_REPORT_SQL: &str = "INSERT INTO party_chat_reports (\n    reporter,\n    message_id,\n    sender,\n    body\n)\nSELECT\n    $1,\n    c.id,\n    c.sender,\n    c.body\nFROM party_messages c\nJOIN social_members me ON me.player_id = $1\nWHERE c.party_id = $2\n    AND c.id = $3\n    AND c.id > me.chat_after\n    AND c.sender <> $1\nON CONFLICT DO NOTHING";
 
 pub async fn insert_party_chat_report<'e, E>(
     executor: E,
+    reporter_id: uuid::Uuid,
     party_id: uuid::Uuid,
-    reporter: uuid::Uuid,
-    id: i64,
+    message_id: i64,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -467,9 +467,9 @@ where
         3,
         |sql| async move {
             sqlx::query(sql)
+                .bind(reporter_id)
                 .bind(party_id)
-                .bind(reporter)
-                .bind(id)
+                .bind(message_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -504,12 +504,12 @@ where
 
 pub const PLAYER_DISPLAY_NAME_MATCHES_NAME: &str = "PlayerDisplayNameMatches";
 pub const PLAYER_DISPLAY_NAME_MATCHES_SQL: &str =
-    "SELECT (lower(display_name) = lower($2::text))::bool AS matches\nFROM players\nWHERE id = $1";
+    "SELECT (lower(display_name) = lower($1::text))::bool AS matches\nFROM players\nWHERE id = $2";
 
 pub async fn player_display_name_matches<'e, 'q, E>(
     executor: E,
-    id: uuid::Uuid,
-    p2: &'q str,
+    display_name: &'q str,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<bool>
 where
     E: PgExecutor<'e>,
@@ -520,8 +520,8 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(id)
-                .bind(p2)
+                .bind(display_name)
+                .bind(player_id)
                 .fetch_one(executor)
                 .await
         },
@@ -534,8 +534,8 @@ pub const INSERT_FRIEND_REQUEST_SQL: &str = "INSERT INTO friendships (\n    low_
 
 pub async fn insert_friend_request<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
+    requester_id: uuid::Uuid,
+    target_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -546,8 +546,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
-                .bind(p2)
+                .bind(requester_id)
+                .bind(target_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -561,9 +561,9 @@ pub const IS_EITHER_PLAYER_AT_FRIEND_LIMIT_SQL: &str = "SELECT EXISTS (\n    SEL
 
 pub async fn is_either_player_at_friend_limit<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
-    p3: i64,
+    first_id: uuid::Uuid,
+    second_id: uuid::Uuid,
+    friend_limit: i64,
 ) -> sqlx::Result<bool>
 where
     E: PgExecutor<'e>,
@@ -574,9 +574,9 @@ where
         3,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(p1)
-                .bind(p2)
-                .bind(p3)
+                .bind(first_id)
+                .bind(second_id)
+                .bind(friend_limit)
                 .fetch_one(executor)
                 .await
         },
@@ -589,8 +589,8 @@ pub const GET_FRIENDSHIP_ACCEPTED_STATUS_SQL: &str = "SELECT accepted\nFROM frie
 
 pub async fn get_friendship_accepted_status<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
+    player_id: uuid::Uuid,
+    other_id: uuid::Uuid,
 ) -> sqlx::Result<Option<bool>>
 where
     E: PgExecutor<'e>,
@@ -601,8 +601,8 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(p1)
-                .bind(p2)
+                .bind(player_id)
+                .bind(other_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -615,8 +615,8 @@ pub const ACCEPT_FRIENDSHIP_SQL: &str = "UPDATE friendships\nSET accepted = true
 
 pub async fn accept_friendship<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
+    player_id: uuid::Uuid,
+    other_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -627,8 +627,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
-                .bind(p2)
+                .bind(player_id)
+                .bind(other_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -642,8 +642,8 @@ pub const DELETE_FRIENDSHIP_SQL: &str = "DELETE FROM friendships\nWHERE low_play
 
 pub async fn delete_friendship<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
+    player_id: uuid::Uuid,
+    other_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -654,8 +654,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
-                .bind(p2)
+                .bind(player_id)
+                .bind(other_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -669,8 +669,8 @@ pub const DELETE_INVITES_BETWEEN_PLAYERS_SQL: &str = "DELETE FROM social_invites
 
 pub async fn delete_invites_between_players<'e, E>(
     executor: E,
-    inviter: uuid::Uuid,
     player_id: uuid::Uuid,
+    other_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -681,8 +681,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(inviter)
                 .bind(player_id)
+                .bind(other_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -695,7 +695,7 @@ pub const CLEAR_PARTY_CHECK_NAME: &str = "ClearPartyCheck";
 pub const CLEAR_PARTY_CHECK_SQL: &str =
     "UPDATE social_parties\nSET\n    active_check = NULL,\n    check_expires = NULL\nWHERE id = $1";
 
-pub async fn clear_party_check<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn clear_party_check<'e, E>(executor: E, party_id: uuid::Uuid) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -705,7 +705,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
+                .bind(party_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -880,7 +880,7 @@ pub const DELETE_INVITES_BY_INVITER_SQL: &str =
 pub async fn delete_invites_by_inviter<'e, E>(
     executor: E,
     party_id: uuid::Uuid,
-    inviter: uuid::Uuid,
+    inviter_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -892,7 +892,7 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(party_id)
-                .bind(inviter)
+                .bind(inviter_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -926,12 +926,12 @@ where
 }
 
 pub const SET_PARTY_LEADER_NAME: &str = "SetPartyLeader";
-pub const SET_PARTY_LEADER_SQL: &str = "UPDATE social_parties\nSET leader = $2\nWHERE id = $1";
+pub const SET_PARTY_LEADER_SQL: &str = "UPDATE social_parties\nSET leader = $1\nWHERE id = $2";
 
 pub async fn set_party_leader<'e, E>(
     executor: E,
-    id: uuid::Uuid,
-    leader: uuid::Uuid,
+    leader_id: uuid::Uuid,
+    party_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -942,8 +942,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
-                .bind(leader)
+                .bind(leader_id)
+                .bind(party_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -955,13 +955,13 @@ where
 pub const DELETE_PARTY_NAME: &str = "DeleteParty";
 pub const DELETE_PARTY_SQL: &str = "DELETE FROM social_parties\nWHERE id = $1";
 
-pub async fn delete_party<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn delete_party<'e, E>(executor: E, party_id: uuid::Uuid) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
     super::execute_named(DELETE_PARTY_NAME, DELETE_PARTY_SQL, 1, |sql| async move {
         sqlx::query(sql)
-            .bind(id)
+            .bind(party_id)
             .execute(executor)
             .await
             .map(|_| ())
@@ -975,7 +975,7 @@ pub const LIST_BENCH_SWAP_OCCUPANTS_SQL: &str = "SELECT player_id\nFROM social_m
 pub async fn list_bench_swap_occupants<'e, E>(
     executor: E,
     party_id: uuid::Uuid,
-    slot: i16,
+    role: i16,
 ) -> sqlx::Result<Vec<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -987,7 +987,7 @@ where
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
                 .bind(party_id)
-                .bind(slot)
+                .bind(role)
                 .fetch_all(executor)
                 .await
         },
@@ -997,12 +997,12 @@ where
 
 pub const SWAP_PARTY_BENCH_SLOTS_NAME: &str = "SwapPartyBenchSlots";
 pub const SWAP_PARTY_BENCH_SLOTS_SQL: &str =
-    "UPDATE social_members\nSET slot = $2 - slot\nWHERE party_id = $1\n    AND slot IN (0, $2)";
+    "UPDATE social_members\nSET slot = $1 - slot\nWHERE party_id = $2\n    AND slot IN (0, $1)";
 
 pub async fn swap_party_bench_slots<'e, E>(
     executor: E,
+    role: i16,
     party_id: uuid::Uuid,
-    slot: i16,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1013,8 +1013,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
+                .bind(role)
                 .bind(party_id)
-                .bind(slot)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1057,7 +1057,10 @@ where
 pub const ANY_PLAYER_IN_QUEUE_NAME: &str = "AnyPlayerInQueue";
 pub const ANY_PLAYER_IN_QUEUE_SQL: &str = "SELECT EXISTS (\n    SELECT 1\n    FROM queue_players\n    WHERE player_id = ANY($1::uuid[])\n)::bool AS unavailable";
 
-pub async fn any_player_in_queue<'e, 'q, E>(executor: E, p1: &'q [uuid::Uuid]) -> sqlx::Result<bool>
+pub async fn any_player_in_queue<'e, 'q, E>(
+    executor: E,
+    player_ids: &'q [uuid::Uuid],
+) -> sqlx::Result<bool>
 where
     E: PgExecutor<'e>,
 {
@@ -1067,7 +1070,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(p1)
+                .bind(player_ids)
                 .fetch_one(executor)
                 .await
         },
@@ -1178,12 +1181,12 @@ where
 
 pub const MARK_PARTY_LAUNCHED_NAME: &str = "MarkPartyLaunched";
 pub const MARK_PARTY_LAUNCHED_SQL: &str =
-    "UPDATE social_parties\nSET\n    last_launch = $2,\n    queue_ticket = $2\nWHERE id = $1";
+    "UPDATE social_parties\nSET\n    last_launch = $1,\n    queue_ticket = $1\nWHERE id = $2";
 
 pub async fn mark_party_launched<'e, E>(
     executor: E,
-    id: uuid::Uuid,
-    last_launch: Option<uuid::Uuid>,
+    ticket_id: Option<uuid::Uuid>,
+    party_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1194,8 +1197,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
-                .bind(last_launch)
+                .bind(ticket_id)
+                .bind(party_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1353,7 +1356,7 @@ pub const CREATE_SOCIAL_PARTY_SQL: &str =
 pub async fn create_social_party<'e, E>(
     executor: E,
     id: uuid::Uuid,
-    leader: uuid::Uuid,
+    leader_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1365,7 +1368,7 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(id)
-                .bind(leader)
+                .bind(leader_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1381,7 +1384,7 @@ pub const CONSUME_SOCIAL_INVITE_SQL: &str =
 pub async fn consume_social_invite<'e, E>(
     executor: E,
     player_id: uuid::Uuid,
-    inviter: uuid::Uuid,
+    inviter_id: uuid::Uuid,
 ) -> sqlx::Result<Option<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -1393,7 +1396,7 @@ where
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
                 .bind(player_id)
-                .bind(inviter)
+                .bind(inviter_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -1402,12 +1405,12 @@ where
 }
 
 pub const PROMOTE_PARTY_MEMBER_IF_IN_PARTY_NAME: &str = "PromotePartyMemberIfInParty";
-pub const PROMOTE_PARTY_MEMBER_IF_IN_PARTY_SQL: &str = "UPDATE social_parties\nSET leader = $2\nWHERE id = $1\n    AND EXISTS (\n        SELECT 1\n        FROM social_members\n        WHERE party_id = $1\n            AND player_id = $2\n    )";
+pub const PROMOTE_PARTY_MEMBER_IF_IN_PARTY_SQL: &str = "UPDATE social_parties\nSET leader = $1\nWHERE id = $2\n    AND EXISTS (\n        SELECT 1\n        FROM social_members\n        WHERE party_id = $2\n            AND player_id = $1\n    )";
 
 pub async fn promote_party_member_if_in_party<'e, E>(
     executor: E,
-    id: uuid::Uuid,
-    leader: uuid::Uuid,
+    new_leader_id: uuid::Uuid,
+    party_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -1418,8 +1421,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
-                .bind(leader)
+                .bind(new_leader_id)
+                .bind(party_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -1433,8 +1436,8 @@ pub const ARE_PLAYERS_ACCEPTED_FRIENDS_SQL: &str = "SELECT EXISTS (\n    SELECT 
 
 pub async fn are_players_accepted_friends<'e, E>(
     executor: E,
-    p1: uuid::Uuid,
-    p2: uuid::Uuid,
+    player_id: uuid::Uuid,
+    other_id: uuid::Uuid,
 ) -> sqlx::Result<bool>
 where
     E: PgExecutor<'e>,
@@ -1445,8 +1448,8 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(p1)
-                .bind(p2)
+                .bind(player_id)
+                .bind(other_id)
                 .fetch_one(executor)
                 .await
         },
@@ -1461,7 +1464,7 @@ pub async fn upsert_social_invite<'e, E>(
     executor: E,
     party_id: uuid::Uuid,
     player_id: uuid::Uuid,
-    inviter: uuid::Uuid,
+    inviter_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1474,7 +1477,7 @@ where
             sqlx::query(sql)
                 .bind(party_id)
                 .bind(player_id)
-                .bind(inviter)
+                .bind(inviter_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1533,12 +1536,12 @@ where
 
 pub const SET_SOCIAL_MEMBER_SLOT_NAME: &str = "SetSocialMemberSlot";
 pub const SET_SOCIAL_MEMBER_SLOT_SQL: &str =
-    "UPDATE social_members\nSET slot = $2\nWHERE player_id = $1";
+    "UPDATE social_members\nSET slot = $1\nWHERE player_id = $2";
 
 pub async fn set_social_member_slot<'e, E>(
     executor: E,
-    player_id: uuid::Uuid,
     slot: i16,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1549,8 +1552,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(player_id)
                 .bind(slot)
+                .bind(player_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1560,14 +1563,14 @@ where
 }
 
 pub const START_PARTY_READY_CHECK_NAME: &str = "StartPartyReadyCheck";
-pub const START_PARTY_READY_CHECK_SQL: &str = "UPDATE social_parties\nSET\n    active_check = $2,\n    check_expires = $3,\n    coop_check = $4\nWHERE id = $1";
+pub const START_PARTY_READY_CHECK_SQL: &str = "UPDATE social_parties\nSET\n    active_check = $1,\n    check_expires = $2,\n    coop_check = $3\nWHERE id = $4";
 
 pub async fn start_party_ready_check<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     active_check: Option<uuid::Uuid>,
     check_expires: Option<i64>,
     coop_check: bool,
+    party_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1578,10 +1581,10 @@ where
         4,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(active_check)
                 .bind(check_expires)
                 .bind(coop_check)
+                .bind(party_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1592,12 +1595,12 @@ where
 
 pub const SET_SOCIAL_MEMBER_READY_PREFERENCES_NAME: &str = "SetSocialMemberReadyPreferences";
 pub const SET_SOCIAL_MEMBER_READY_PREFERENCES_SQL: &str =
-    "UPDATE social_members\nSET preferences = $2\nWHERE player_id = $1\n    AND slot > 0";
+    "UPDATE social_members\nSET preferences = $1\nWHERE player_id = $2\n    AND slot > 0";
 
 pub async fn set_social_member_ready_preferences<'e, 'q, E>(
     executor: E,
-    player_id: uuid::Uuid,
     preferences: Option<sqlx::types::Json<&'q serde_json::Value>>,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -1608,8 +1611,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(player_id)
                 .bind(preferences)
+                .bind(player_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())

@@ -32,7 +32,24 @@ format-sql-check:
 	done
 
 sqlc:
-	sqlc generate
+	@command -v bash >/dev/null 2>&1 || { \
+		echo "Error: bash is required to run the sqlc Rust plugin wrapper." >&2; \
+		echo "On Windows, install Git Bash: https://git-scm.com/downloads/win" >&2; \
+		exit 1; \
+	}
+	@bash -c 'set -euo pipefail; \
+		dir="$(CURDIR)/tools"; \
+		py="$$(command -v python3 || command -v python || true)"; \
+		if [ -z "$$py" ]; then echo "Error: python3 or python is required for tools/sqlc-gen-rust.py" >&2; exit 1; fi; \
+		bash_bin="$$(command -v bash)"; \
+		if command -v cygpath >/dev/null 2>&1; then \
+			printf "BASH_EXE=%s\nPYTHON_EXE=%s\n" "$$(cygpath -w "$$bash_bin")" "$$(cygpath -w "$$py")" > "$$dir/.sqlc-env"; \
+			dir="$$(cygpath -u "$$dir")"; \
+		else \
+			printf "BASH_EXE=%s\nPYTHON_EXE=%s\n" "$$bash_bin" "$$py" > "$$dir/.sqlc-env"; \
+		fi; \
+		export PATH="$$dir:$$PATH"; \
+		sqlc generate'
 
 test: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
 test:

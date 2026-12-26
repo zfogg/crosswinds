@@ -30,10 +30,10 @@ pub(crate) async fn record_scores(
     let initial = WengLinRating::new();
     let rows = q::list_season_ratings_for_seats(
         &mut *conn,
-        season,
-        seats,
         initial.rating,
         initial.uncertainty,
+        seats,
+        season,
     )
     .await?;
     let previous: Vec<_> = rows

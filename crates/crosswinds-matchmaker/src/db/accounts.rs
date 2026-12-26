@@ -7,7 +7,7 @@ pub const LOCK_PLAYFAB_SIGN_IN_NAME: &str = "LockPlayfabSignIn";
 pub const LOCK_PLAYFAB_SIGN_IN_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 43524401760413))";
 
-pub async fn lock_playfab_sign_in<'e, 'q, E>(executor: E, p1: &'q str) -> sqlx::Result<()>
+pub async fn lock_playfab_sign_in<'e, 'q, E>(executor: E, playfab_id: &'q str) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -17,7 +17,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
+                .bind(playfab_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -152,7 +152,7 @@ where
 }
 
 pub const CLAIM_LEGACY_PLAYER_ACCOUNT_NAME: &str = "ClaimLegacyPlayerAccount";
-pub const CLAIM_LEGACY_PLAYER_ACCOUNT_SQL: &str = "WITH tag AS (\n    SELECT nextval('player_public_tags') AS public_tag\n)\nUPDATE players\nSET\n    playfab_id = $2,\n    display_name = 'Player' || tag.public_tag,\n    public_tag = tag.public_tag\nFROM tag\nWHERE id = $1\nRETURNING\n    id,\n    display_name,\n    players.public_tag";
+pub const CLAIM_LEGACY_PLAYER_ACCOUNT_SQL: &str = "WITH tag AS (\n    SELECT nextval('player_public_tags') AS public_tag\n)\nUPDATE players\nSET\n    playfab_id = $1,\n    display_name = 'Player' || tag.public_tag,\n    public_tag = tag.public_tag\nFROM tag\nWHERE id = $2\nRETURNING\n    id,\n    display_name,\n    players.public_tag";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ClaimLegacyPlayerAccountRow {
@@ -163,8 +163,8 @@ pub struct ClaimLegacyPlayerAccountRow {
 
 pub async fn claim_legacy_player_account<'e, 'q, E>(
     executor: E,
-    id: uuid::Uuid,
     playfab_id: Option<&'q str>,
+    id: uuid::Uuid,
 ) -> sqlx::Result<Option<ClaimLegacyPlayerAccountRow>>
 where
     E: PgExecutor<'e>,
@@ -175,8 +175,8 @@ where
         2,
         |sql| async move {
             sqlx::query_as::<_, ClaimLegacyPlayerAccountRow>(sql)
-                .bind(id)
                 .bind(playfab_id)
+                .bind(id)
                 .fetch_optional(executor)
                 .await
         },
@@ -197,7 +197,7 @@ pub struct AuthenticateAccountSessionRow {
 pub async fn authenticate_account_session<'e, 'q, E>(
     executor: E,
     token_digest: &'q [u8],
-    expires_at: i64,
+    now: i64,
 ) -> sqlx::Result<Option<AuthenticateAccountSessionRow>>
 where
     E: PgExecutor<'e>,
@@ -209,7 +209,7 @@ where
         |sql| async move {
             sqlx::query_as::<_, AuthenticateAccountSessionRow>(sql)
                 .bind(token_digest)
-                .bind(expires_at)
+                .bind(now)
                 .fetch_optional(executor)
                 .await
         },
@@ -224,7 +224,7 @@ pub const REVOKE_ACCOUNT_SESSION_SQL: &str =
 pub async fn revoke_account_session<'e, 'q, E>(
     executor: E,
     token_digest: &'q [u8],
-    expires_at: i64,
+    now: i64,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -236,7 +236,7 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(token_digest)
-                .bind(expires_at)
+                .bind(now)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -249,7 +249,7 @@ pub const EXPIRE_ACCOUNT_SESSIONS_NAME: &str = "ExpireAccountSessions";
 pub const EXPIRE_ACCOUNT_SESSIONS_SQL: &str =
     "DELETE FROM account_sessions\nWHERE expires_at <= $1";
 
-pub async fn expire_account_sessions<'e, E>(executor: E, expires_at: i64) -> sqlx::Result<u64>
+pub async fn expire_account_sessions<'e, E>(executor: E, now: i64) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
 {
@@ -259,7 +259,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(expires_at)
+                .bind(now)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -269,7 +269,7 @@ where
 }
 
 pub const RENAME_ACCOUNT_PLAYER_NAME: &str = "RenameAccountPlayer";
-pub const RENAME_ACCOUNT_PLAYER_SQL: &str = "UPDATE players\nSET display_name = $2\nWHERE id = $1\n    AND playfab_id IS NOT NULL\nRETURNING\n    id,\n    display_name,\n    public_tag";
+pub const RENAME_ACCOUNT_PLAYER_SQL: &str = "UPDATE players\nSET display_name = $1\nWHERE id = $2\n    AND playfab_id IS NOT NULL\nRETURNING\n    id,\n    display_name,\n    public_tag";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RenameAccountPlayerRow {
@@ -280,8 +280,8 @@ pub struct RenameAccountPlayerRow {
 
 pub async fn rename_account_player<'e, 'q, E>(
     executor: E,
-    id: uuid::Uuid,
     display_name: Option<&'q str>,
+    id: uuid::Uuid,
 ) -> sqlx::Result<Option<RenameAccountPlayerRow>>
 where
     E: PgExecutor<'e>,
@@ -292,8 +292,8 @@ where
         2,
         |sql| async move {
             sqlx::query_as::<_, RenameAccountPlayerRow>(sql)
-                .bind(id)
                 .bind(display_name)
+                .bind(id)
                 .fetch_optional(executor)
                 .await
         },

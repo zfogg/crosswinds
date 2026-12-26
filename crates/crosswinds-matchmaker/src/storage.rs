@@ -168,7 +168,7 @@ pub async fn join_with_trace(
     let ticket_row =
         q::upsert_ticket_for_party(&mut *tx, Uuid::new_v4(), code, expected, time).await?;
     let (ticket, expected_size) = (ticket_row.id, ticket_row.expected_size);
-    let stats = q::get_ticket_membership_stats(&mut *tx, ticket, entry.mode.name()).await?;
+    let stats = q::get_ticket_membership_stats(&mut *tx, entry.mode.name(), ticket).await?;
     if expected != expected_size || stats.count >= i64::from(expected) || stats.incompatible {
         return Ok(false);
     }
@@ -193,7 +193,7 @@ pub async fn join_with_trace(
 
 pub async fn status(pool: &PgPool, player: Uuid) -> sqlx::Result<QueueStatus> {
     let time = now();
-    q::touch_queue_player_flushed_at(pool, player, time).await?;
+    q::touch_queue_player_flushed_at(pool, time, player).await?;
     let Some(row) = q::get_queue_entry_status(pool, player).await? else {
         return Ok(QueueStatus::Idle);
     };
@@ -244,7 +244,7 @@ async fn release(
         q::delete_empty_tickets(&mut **tx, &affected).await?;
         q::shrink_partial_tickets(&mut **tx, &affected).await?;
     }
-    q::release_reservation_queue_players(&mut **tx, Some(reservation), now()).await?;
+    q::release_reservation_queue_players(&mut **tx, now(), Some(reservation)).await?;
     q::cancel_reservation(&mut **tx, reservation).await?;
     Ok(())
 }
@@ -313,8 +313,8 @@ pub async fn answer(
         q::accept_ready_check_player(&mut *tx, player).await?;
         q::start_reservation_if_all_accepted(
             &mut *tx,
-            reservation,
             Some(time + STARTUP_LEASE_SECONDS),
+            reservation,
         )
         .await?;
     }
@@ -471,7 +471,7 @@ pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Res
     else {
         return Ok(None);
     };
-    let leased = q::assign_port_to_reservation(&mut *tx, room.id, Some(i32::from(port))).await?;
+    let leased = q::assign_port_to_reservation(&mut *tx, Some(i32::from(port)), room.id).await?;
     tx.commit().await?;
     Ok((leased != 0).then_some(port))
 }
@@ -497,14 +497,14 @@ pub async fn publish_room(
     for (seat, invitation) in invitations.iter().enumerate() {
         q::set_player_invitation(
             &mut *tx,
+            Some(invitation.as_slice()),
             Some(room),
             Some(seat as i16),
-            Some(invitation.as_slice()),
         )
         .await?;
     }
     let assigned =
-        q::mark_reservation_assigned(&mut *tx, room, Some(now() + ROOM_LEASE_SECONDS)).await?;
+        q::mark_reservation_assigned(&mut *tx, Some(now() + ROOM_LEASE_SECONDS), room).await?;
     tx.commit().await?;
     Ok(assigned != 0)
 }
@@ -525,7 +525,7 @@ pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Resu
         q::list_reservation_player_ids(&mut *tx, Some(room)).await?
     };
     if requeue {
-        q::touch_reservation_players_flushed_at(&mut *tx, Some(room), now()).await?;
+        q::touch_reservation_players_flushed_at(&mut *tx, now(), Some(room)).await?;
     }
     release(&mut tx, room, &remove).await?;
     tx.commit().await
@@ -549,7 +549,7 @@ pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Res
 pub async fn finish_coop(pool: &PgPool, room: Uuid) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     let changed =
-        q::finish_coop_reservation(&mut *tx, room, Some(now() + RESULTS_PORT_LEASE_SECONDS))
+        q::finish_coop_reservation(&mut *tx, Some(now() + RESULTS_PORT_LEASE_SECONDS), room)
             .await?
             != 0;
     if changed {
@@ -951,16 +951,16 @@ pub async fn result_with_details(
                 .then_some(pref.primary != role && pref.secondary != role);
             q::update_player_rating_and_protection(
                 &mut *tx,
-                player.id,
                 rating.rating,
                 rating.uncertainty,
                 protection,
+                player.id,
             )
             .await?;
         }
     }
     q::delete_tickets_for_reservation(&mut *tx, Some(room)).await?;
-    q::mark_reservation_finished(&mut *tx, room, Some(now() + RESULTS_PORT_LEASE_SECONDS)).await?;
+    q::mark_reservation_finished(&mut *tx, Some(now() + RESULTS_PORT_LEASE_SECONDS), room).await?;
     tx.commit().await?;
     Ok(true)
 }

@@ -3,17 +3,17 @@ WITH played AS (
     SELECT
         match_id,
         seats,
-        array_position(seats, $1::uuid) AS own_position,
+        array_position(seats, sqlc.arg('player_id')::uuid) AS own_position,
         extract(epoch FROM recorded_at)::bigint AS observed,
         row_number() OVER (ORDER BY recorded_at DESC, match_id DESC) AS ordinal
     FROM match_results
     JOIN reservations ON reservations.id = match_results.match_id
-    WHERE seats @> ARRAY[$1]::uuid[]
-        AND recorded_at >= to_timestamp($2::bigint)
-        AND reservations.arena = $5
+    WHERE seats @> ARRAY[sqlc.arg('player_id')::uuid]::uuid[]
+        AND recorded_at >= to_timestamp(sqlc.arg('window_start')::bigint)
+        AND reservations.arena = sqlc.arg('arena')
 ),
 activity AS (
-    SELECT count(*) FILTER (WHERE observed >= $3) AS recent_matches
+    SELECT count(*) FILTER (WHERE observed >= sqlc.arg('recent_start')::bigint) AS recent_matches
     FROM played
 ),
 evidence AS (
@@ -35,8 +35,8 @@ evidence AS (
     FROM played m
     CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player, position)
     LEFT JOIN campaign_relationships pair ON pair.match_id = m.match_id
-        AND pair.first_player = CASE WHEN m.own_position < seat.position THEN $1 ELSE seat.player END
-        AND pair.second_player = CASE WHEN m.own_position < seat.position THEN seat.player ELSE $1 END
+        AND pair.first_player = CASE WHEN m.own_position < seat.position THEN sqlc.arg('player_id')::uuid ELSE seat.player END
+        AND pair.second_player = CASE WHEN m.own_position < seat.position THEN seat.player ELSE sqlc.arg('player_id')::uuid END
     WHERE seat.position <> m.own_position
         AND (pair.shared_assists > 0 OR ((m.own_position - 1) / 5) <> ((seat.position - 1) / 5))
     UNION ALL
@@ -50,9 +50,9 @@ evidence AS (
         0,
         0
     FROM party_occasions
-    WHERE low_player = $1
-        AND joined_at >= $2
-        AND (shared OR arena = $5)
+    WHERE low_player = sqlc.arg('player_id')::uuid
+        AND joined_at >= sqlc.arg('window_start')::bigint
+        AND (shared OR arena = sqlc.arg('arena'))
     UNION ALL
     SELECT
         low_player,
@@ -64,9 +64,9 @@ evidence AS (
         0,
         0
     FROM party_occasions
-    WHERE high_player = $1
-        AND joined_at >= $2
-        AND (shared OR arena = $5)
+    WHERE high_player = sqlc.arg('player_id')::uuid
+        AND joined_at >= sqlc.arg('window_start')::bigint
+        AND (shared OR arena = sqlc.arg('arena'))
 ),
 runs AS (
     SELECT
@@ -74,7 +74,7 @@ runs AS (
         shared_assists > 0 AS allies,
         ordinal - row_number() OVER (PARTITION BY other, (shared_assists > 0) ORDER BY ordinal) AS run
     FROM evidence
-    WHERE observed >= $4::bigint
+    WHERE observed >= sqlc.arg('streak_start')::bigint
         AND ordinal IS NOT NULL
         AND (shared_assists > 0 OR kills > 0 OR deaths > 0)
 ),
@@ -106,8 +106,8 @@ SELECT
     sum(e.kills)::bigint AS kills,
     sum(e.deaths)::bigint AS deaths,
     a.recent_matches,
-    coalesce(sum(CASE WHEN e.observed >= $3::bigint AND (e.shared_assists > 0 OR e.parties > 0) THEN 1 ELSE 0 END), 0)::bigint AS recent_besties,
-    coalesce(sum(CASE WHEN e.observed >= $3::bigint AND (e.kills > 0 OR e.deaths > 0) THEN 1 ELSE 0 END), 0)::bigint AS recent_haters,
+    coalesce(sum(CASE WHEN e.observed >= sqlc.arg('recent_start')::bigint AND (e.shared_assists > 0 OR e.parties > 0) THEN 1 ELSE 0 END), 0)::bigint AS recent_besties,
+    coalesce(sum(CASE WHEN e.observed >= sqlc.arg('recent_start')::bigint AND (e.kills > 0 OR e.deaths > 0) THEN 1 ELSE 0 END), 0)::bigint AS recent_haters,
     coalesce(s.besties, 0)::bigint AS streak_besties,
     coalesce(s.haters, 0)::bigint AS streak_haters
 FROM evidence e

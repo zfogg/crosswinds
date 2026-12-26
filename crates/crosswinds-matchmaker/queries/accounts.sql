@@ -1,5 +1,5 @@
 -- name: LockPlayfabSignIn :exec
-SELECT pg_advisory_xact_lock(hashtextextended($1::text, 43524401760413));
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg('playfab_id')::text, 43524401760413));
 
 -- name: GetPlayerByPlayfabId :one
 -- optional
@@ -8,7 +8,7 @@ SELECT
     display_name,
     public_tag
 FROM players
-WHERE playfab_id = $1;
+WHERE playfab_id = sqlc.narg('playfab_id');
 
 -- name: CreateAccountPlayer :one
 WITH tag AS (
@@ -21,8 +21,8 @@ INSERT INTO players (
     public_tag
 )
 SELECT
-    $1,
-    $2,
+    sqlc.arg('id'),
+    sqlc.narg('playfab_id'),
     'Player' || public_tag,
     public_tag
 FROM tag
@@ -38,9 +38,9 @@ INSERT INTO account_sessions (
     expires_at
 )
 VALUES (
-    $1,
-    $2,
-    $3
+    sqlc.arg('token_digest'),
+    sqlc.arg('player_id'),
+    sqlc.arg('expires_at')
 );
 
 -- name: LockPlayerByCredentialForClaim :one
@@ -49,7 +49,7 @@ SELECT
     id,
     playfab_id
 FROM players
-WHERE credential = $1
+WHERE credential = sqlc.narg('credential')
 FOR UPDATE;
 
 -- name: ClaimLegacyPlayerAccount :one
@@ -59,11 +59,11 @@ WITH tag AS (
 )
 UPDATE players
 SET
-    playfab_id = $2,
+    playfab_id = sqlc.narg('playfab_id'),
     display_name = 'Player' || tag.public_tag,
     public_tag = tag.public_tag
 FROM tag
-WHERE id = $1
+WHERE id = sqlc.arg('id')
 RETURNING
     id,
     display_name,
@@ -77,23 +77,23 @@ SELECT
     p.public_tag
 FROM account_sessions s
 JOIN players p ON p.id = s.player_id
-WHERE s.token_digest = $1
-    AND s.expires_at > $2;
+WHERE s.token_digest = sqlc.arg('token_digest')
+    AND s.expires_at > sqlc.arg('now');
 
 -- name: RevokeAccountSession :execrows
 DELETE FROM account_sessions
-WHERE token_digest = $1
-    AND expires_at > $2;
+WHERE token_digest = sqlc.arg('token_digest')
+    AND expires_at > sqlc.arg('now');
 
 -- name: ExpireAccountSessions :execrows
 DELETE FROM account_sessions
-WHERE expires_at <= $1;
+WHERE expires_at <= sqlc.arg('now');
 
 -- name: RenameAccountPlayer :one
 -- optional
 UPDATE players
-SET display_name = $2
-WHERE id = $1
+SET display_name = sqlc.narg('display_name')
+WHERE id = sqlc.arg('id')
     AND playfab_id IS NOT NULL
 RETURNING
     id,
@@ -107,6 +107,6 @@ SELECT
     p.public_tag
 FROM queue_players q
 JOIN players p ON p.id = q.player_id
-WHERE q.reservation_id = $1
+WHERE q.reservation_id = sqlc.narg('reservation_id')
     AND q.seat IS NOT NULL
     AND p.playfab_id IS NOT NULL;

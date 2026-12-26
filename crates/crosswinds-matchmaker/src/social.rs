@@ -74,8 +74,8 @@ fn profile(name: String, tag: i64) -> SocialPlayer {
 /// A connected party member can inherit leadership after the leader's presence lease expires.
 pub async fn observe_presence(pool: &PgPool, player: Uuid) -> sqlx::Result<bool> {
     let now = storage::now();
-    q::touch_player_social_presence(pool, player, now).await?;
-    q::touch_social_member_presence(pool, player, now).await?;
+    q::touch_player_social_presence(pool, now, player).await?;
+    q::touch_social_member_presence(pool, now, player).await?;
     let candidate = q::can_promote_party_leader(pool, player, now - PRESENCE_SECONDS).await?;
     if !candidate {
         return Ok(false);
@@ -160,7 +160,7 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         state.messages = chat_history(&mut tx, lobby.id, player).await?;
         let check = lobby.check();
         let members =
-            q::list_party_members(&mut *tx, lobby.id, lobby.leader, lobby.queue_ticket).await?;
+            q::list_party_members(&mut *tx, lobby.leader, lobby.queue_ticket, lobby.id).await?;
         state.party = Some(Party {
             id: lobby.id.to_string(),
             members: members
@@ -320,7 +320,7 @@ async fn target(tx: &mut Tx<'_>, tag: &str) -> Result<Uuid, Error> {
 async fn request_friend(tx: &mut Tx<'_>, player: Uuid, handle: &str) -> Result<(), Error> {
     let (name, tag) = handle.trim().rsplit_once('#').ok_or(Error::Conflict)?;
     let other = target(tx, tag).await?;
-    let matches = q::player_display_name_matches(&mut **tx, other, name).await?;
+    let matches = q::player_display_name_matches(&mut **tx, name, other).await?;
     if player == other || !matches {
         return Err(Error::Conflict);
     }
@@ -423,7 +423,7 @@ async fn swap_with_bench(
         return Err(Error::Conflict);
     }
     roster_changed(tx, party).await?;
-    q::swap_party_bench_slots(&mut **tx, party.id, role).await?;
+    q::swap_party_bench_slots(&mut **tx, role, party.id).await?;
     Ok(())
 }
 
@@ -525,7 +525,7 @@ async fn launch(
         .await?;
     }
     invalidate_check(tx, party.id).await?;
-    q::mark_party_launched(&mut **tx, party.id, Some(check)).await?;
+    q::mark_party_launched(&mut **tx, Some(check), party.id).await?;
     Ok(())
 }
 
@@ -667,7 +667,7 @@ async fn party_action(
                 return Err(Error::Conflict);
             }
             roster_changed(tx, &party).await?;
-            q::set_social_member_slot(&mut **tx, player, role).await?;
+            q::set_social_member_slot(&mut **tx, role, player).await?;
         }
         SocialAction::SwapWithBench { role } if (1..=5).contains(&role) => {
             swap_with_bench(tx, &party, player, i16::from(role)).await?;
@@ -678,10 +678,10 @@ async fn party_action(
             invalidate_check(tx, party.id).await?;
             q::start_party_ready_check(
                 &mut **tx,
-                party.id,
                 Some(Uuid::new_v4()),
                 Some(storage::now() + 60),
                 matches!(action, SocialAction::StartCoop),
+                party.id,
             )
             .await?;
         }
@@ -690,7 +690,7 @@ async fn party_action(
         {
             let value = serde_json::to_value(preferences).map_err(|_| Error::Conflict)?;
             let changed =
-                q::set_social_member_ready_preferences(&mut **tx, player, Some(Json(&value)))
+                q::set_social_member_ready_preferences(&mut **tx, Some(Json(&value)), player)
                     .await?;
             if changed == 0 {
                 return Err(Error::Conflict);

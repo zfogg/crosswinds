@@ -3,19 +3,19 @@
 SELECT p.*
 FROM social_parties p
 JOIN social_members m ON m.party_id = p.id
-WHERE m.player_id = $1;
+WHERE m.player_id = sqlc.arg('player_id');
 
 -- name: TouchPlayerSocialPresence :exec
 UPDATE players
-SET social_seen_at = $2
-WHERE id = $1
-    AND social_seen_at < $2 - 8;
+SET social_seen_at = sqlc.arg('now')
+WHERE id = sqlc.arg('player_id')
+    AND social_seen_at < sqlc.arg('now') - 8;
 
 -- name: TouchSocialMemberPresence :exec
 UPDATE social_members
-SET seen_at = $2
-WHERE player_id = $1
-    AND seen_at < $2 - 8;
+SET seen_at = sqlc.arg('now')
+WHERE player_id = sqlc.arg('player_id')
+    AND seen_at < sqlc.arg('now') - 8;
 
 -- name: CanPromotePartyLeader :one
 SELECT EXISTS (
@@ -23,25 +23,25 @@ SELECT EXISTS (
     FROM social_members me
     JOIN social_parties p ON p.id = me.party_id
     JOIN social_members owner ON owner.player_id = p.leader
-    WHERE me.player_id = $1
+    WHERE me.player_id = sqlc.arg('player_id')
         AND me.slot > 0
         AND p.queue_ticket IS NULL
-        AND owner.seen_at < $2
+        AND owner.seen_at < sqlc.arg('stale_before')
 )::bool AS candidate;
 
 -- name: PromoteExpiredPartyLeader :one
 -- optional
 UPDATE social_parties p
-SET leader = $1
+SET leader = sqlc.arg('player_id')
 FROM
     social_members me,
     social_members owner
 WHERE me.party_id = p.id
-    AND me.player_id = $1
+    AND me.player_id = sqlc.arg('player_id')
     AND me.slot > 0
     AND p.queue_ticket IS NULL
     AND owner.player_id = p.leader
-    AND owner.seen_at < $2
+    AND owner.seen_at < sqlc.arg('stale_before')
 RETURNING p.id;
 
 -- name: ListPlayerMutes :many
@@ -51,7 +51,7 @@ SELECT
     m.voice_muted
 FROM player_mutes m
 JOIN players p ON p.id = m.target_id
-WHERE m.player_id = $1
+WHERE m.player_id = sqlc.arg('player_id')
     AND (m.text_muted OR m.voice_muted)
 ORDER BY p.public_tag;
 
@@ -60,11 +60,11 @@ SELECT
     p.display_name,
     p.public_tag,
     f.accepted,
-    (f.requester = $1::uuid)::bool AS outgoing,
-    (p.social_seen_at > $2::bigint)::bool AS online
+    (f.requester = sqlc.arg('player_id')::uuid)::bool AS outgoing,
+    (p.social_seen_at > sqlc.arg('online_after')::bigint)::bool AS online
 FROM friendships f
-JOIN players p ON p.id = CASE WHEN f.low_player = $1::uuid THEN f.high_player ELSE f.low_player END
-WHERE $1::uuid IN (f.low_player, f.high_player)
+JOIN players p ON p.id = CASE WHEN f.low_player = sqlc.arg('player_id')::uuid THEN f.high_player ELSE f.low_player END
+WHERE sqlc.arg('player_id')::uuid IN (f.low_player, f.high_player)
 ORDER BY
     lower(p.display_name),
     p.public_tag;
@@ -78,10 +78,10 @@ SELECT
     (q.preferences ->> 'mode')::text AS mode,
     (q.preferences ->> 'hero')::text AS hero
 FROM friendships f
-JOIN players p ON p.id = CASE WHEN f.low_player = $1::uuid THEN f.high_player ELSE f.low_player END
+JOIN players p ON p.id = CASE WHEN f.low_player = sqlc.arg('player_id')::uuid THEN f.high_player ELSE f.low_player END
 JOIN queue_players q ON q.player_id = p.id
 JOIN reservations r ON r.id = q.reservation_id
-WHERE $1::uuid IN (f.low_player, f.high_player)
+WHERE sqlc.arg('player_id')::uuid IN (f.low_player, f.high_player)
     AND f.accepted
     AND r.state = 'assigned'
 ORDER BY
@@ -94,7 +94,7 @@ SELECT
     p.public_tag
 FROM social_invites i
 JOIN players p ON p.id = i.inviter
-WHERE i.player_id = $1
+WHERE i.player_id = sqlc.arg('player_id')
 ORDER BY
     lower(p.display_name),
     p.public_tag;
@@ -103,14 +103,14 @@ ORDER BY
 SELECT p.public_tag
 FROM party_chat_blocks b
 JOIN players p ON p.id = b.blocked_player
-WHERE b.player_id = $1;
+WHERE b.player_id = sqlc.arg('player_id');
 
 -- name: ListPartyMembers :many
 SELECT
     p.display_name,
     p.public_tag,
     m.slot,
-    (m.player_id = $2::uuid)::bool AS is_leader,
+    (m.player_id = sqlc.arg('leader_id')::uuid)::bool AS is_leader,
     (m.preferences IS NOT NULL)::bool AS is_ready,
     EXISTS (
         SELECT 1
@@ -120,7 +120,7 @@ SELECT
     )::bool AS is_queued
 FROM social_members m
 JOIN players p ON p.id = m.player_id
-WHERE m.party_id = $1
+WHERE m.party_id = sqlc.arg('party_id')
 ORDER BY
     m.slot = 0,
     m.slot;
@@ -131,14 +131,14 @@ SELECT
     r.region,
     r.port
 FROM reservations r
-WHERE r.id = $1
+WHERE r.id = sqlc.arg('reservation_id')
     AND r.state = 'assigned'
     AND r.port IS NOT NULL
     AND EXISTS (
         SELECT 1
         FROM queue_players q
         JOIN friendships f ON f.accepted
-            AND ((f.low_player = $2::uuid AND f.high_player = q.player_id) OR (f.high_player = $2::uuid AND f.low_player = q.player_id))
+            AND ((f.low_player = sqlc.arg('viewer_id')::uuid AND f.high_player = q.player_id) OR (f.high_player = sqlc.arg('viewer_id')::uuid AND f.low_player = q.player_id))
         WHERE q.reservation_id = r.id
     );
 
@@ -150,14 +150,14 @@ SELECT
     c.body
 FROM party_messages c
 JOIN players p ON p.id = c.sender
-JOIN social_members me ON me.player_id = $2
-WHERE c.party_id = $1
+JOIN social_members me ON me.player_id = sqlc.arg('viewer_id')
+WHERE c.party_id = sqlc.arg('party_id')
     AND c.id > me.chat_after
     AND NOT EXISTS (
         SELECT 1
         FROM party_chat_blocks b
-        WHERE (b.player_id = $2 AND b.blocked_player = c.sender)
-            OR (b.player_id = c.sender AND b.blocked_player = $2)
+        WHERE (b.player_id = sqlc.arg('viewer_id') AND b.blocked_player = c.sender)
+            OR (b.player_id = c.sender AND b.blocked_player = sqlc.arg('viewer_id'))
     )
 ORDER BY c.id DESC
 LIMIT 24;
@@ -169,24 +169,24 @@ INSERT INTO party_messages (
     body
 )
 SELECT
-    $1,
-    $2,
-    $3
+    sqlc.arg('party_id'),
+    sqlc.arg('sender_id'),
+    sqlc.arg('body')
 WHERE NOT EXISTS (
     SELECT 1
     FROM party_messages
-    WHERE party_id = $1
-        AND sender = $2
+    WHERE party_id = sqlc.arg('party_id')
+        AND sender = sqlc.arg('sender_id')
         AND sent_at > now() - interval '500 milliseconds'
 );
 
 -- name: PrunePartyChatMessages :exec
 DELETE FROM party_messages pm
-WHERE pm.party_id = $1
+WHERE pm.party_id = sqlc.arg('party_id')
     AND pm.id < (
         SELECT pm2.id
         FROM party_messages pm2
-        WHERE pm2.party_id = $1
+        WHERE pm2.party_id = sqlc.arg('party_id')
         ORDER BY pm2.id DESC
         OFFSET 63
         LIMIT 1
@@ -200,28 +200,28 @@ INSERT INTO party_chat_reports (
     body
 )
 SELECT
-    $2,
+    sqlc.arg('reporter_id'),
     c.id,
     c.sender,
     c.body
 FROM party_messages c
-JOIN social_members me ON me.player_id = $2
-WHERE c.party_id = $1
-    AND c.id = $3
+JOIN social_members me ON me.player_id = sqlc.arg('reporter_id')
+WHERE c.party_id = sqlc.arg('party_id')
+    AND c.id = sqlc.arg('message_id')
     AND c.id > me.chat_after
-    AND c.sender <> $2
+    AND c.sender <> sqlc.arg('reporter_id')
 ON CONFLICT DO NOTHING;
 
 -- name: GetPlayerIdByPublicTag :one
 -- optional
 SELECT id
 FROM players
-WHERE public_tag = $1;
+WHERE public_tag = sqlc.narg('public_tag');
 
 -- name: PlayerDisplayNameMatches :one
-SELECT (lower(display_name) = lower($2::text))::bool AS matches
+SELECT (lower(display_name) = lower(sqlc.arg('display_name')::text))::bool AS matches
 FROM players
-WHERE id = $1;
+WHERE id = sqlc.arg('player_id');
 
 -- name: InsertFriendRequest :exec
 INSERT INTO friendships (
@@ -230,60 +230,60 @@ INSERT INTO friendships (
     requester
 )
 VALUES (
-    least($1::uuid, $2::uuid),
-    greatest($1::uuid, $2::uuid),
-    $1::uuid
+    least(sqlc.arg('requester_id')::uuid, sqlc.arg('target_id')::uuid),
+    greatest(sqlc.arg('requester_id')::uuid, sqlc.arg('target_id')::uuid),
+    sqlc.arg('requester_id')::uuid
 )
 ON CONFLICT DO NOTHING;
 
 -- name: IsEitherPlayerAtFriendLimit :one
 SELECT EXISTS (
     SELECT 1
-    FROM unnest(ARRAY[$1::uuid, $2::uuid]::uuid[]) AS each(id)
+    FROM unnest(ARRAY[sqlc.arg('first_id')::uuid, sqlc.arg('second_id')::uuid]::uuid[]) AS each(id)
     WHERE (
         SELECT count(*)
         FROM friendships
         WHERE accepted
             AND (low_player = each.id OR high_player = each.id)
-    ) >= $3::bigint
+    ) >= sqlc.arg('friend_limit')::bigint
 )::bool AS full;
 
 -- name: GetFriendshipAcceptedStatus :one
 -- optional
 SELECT accepted
 FROM friendships
-WHERE low_player = least($1::uuid, $2::uuid)
-    AND high_player = greatest($1::uuid, $2::uuid)
-    AND requester = $2::uuid;
+WHERE low_player = least(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+    AND high_player = greatest(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+    AND requester = sqlc.arg('other_id')::uuid;
 
 -- name: AcceptFriendship :execrows
 UPDATE friendships
 SET accepted = true
-WHERE low_player = least($1::uuid, $2::uuid)
-    AND high_player = greatest($1::uuid, $2::uuid)
-    AND requester = $2::uuid;
+WHERE low_player = least(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+    AND high_player = greatest(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+    AND requester = sqlc.arg('other_id')::uuid;
 
 -- name: DeleteFriendship :exec
 DELETE FROM friendships
-WHERE low_player = least($1::uuid, $2::uuid)
-    AND high_player = greatest($1::uuid, $2::uuid);
+WHERE low_player = least(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+    AND high_player = greatest(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid);
 
 -- name: DeleteInvitesBetweenPlayers :exec
 DELETE FROM social_invites
-WHERE (inviter = $1 AND player_id = $2)
-    OR (inviter = $2 AND player_id = $1);
+WHERE (inviter = sqlc.arg('player_id') AND player_id = sqlc.arg('other_id'))
+    OR (inviter = sqlc.arg('other_id') AND player_id = sqlc.arg('player_id'));
 
 -- name: ClearPartyCheck :exec
 UPDATE social_parties
 SET
     active_check = NULL,
     check_expires = NULL
-WHERE id = $1;
+WHERE id = sqlc.arg('party_id');
 
 -- name: ClearPartyMemberPreferences :exec
 UPDATE social_members
 SET preferences = NULL
-WHERE party_id = $1;
+WHERE party_id = sqlc.arg('party_id');
 
 -- name: FindAvailablePartySlot :one
 -- optional
@@ -292,7 +292,7 @@ FROM unnest(ARRAY[1, 2, 3, 4, 5, 0]) WITH ORDINALITY AS available(slot, position
 WHERE NOT EXISTS (
     SELECT 1
     FROM social_members
-    WHERE party_id = $1
+    WHERE party_id = sqlc.arg('party_id')
         AND social_members.slot = available.slot
 )
 ORDER BY position
@@ -305,36 +305,36 @@ INSERT INTO social_members (
     slot
 )
 VALUES (
-    $1,
-    $2,
-    $3
+    sqlc.arg('party_id'),
+    sqlc.arg('player_id'),
+    sqlc.arg('slot')
 );
 
 -- name: ListOtherPartyMembers :many
 SELECT player_id
 FROM social_members
-WHERE party_id = $1
-    AND player_id <> $2;
+WHERE party_id = sqlc.arg('party_id')
+    AND player_id <> sqlc.arg('player_id');
 
 -- name: DeleteInvitesForPlayer :exec
 DELETE FROM social_invites
-WHERE player_id = $1;
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: DeletePartyMember :execrows
 DELETE FROM social_members
-WHERE party_id = $1
-    AND player_id = $2;
+WHERE party_id = sqlc.arg('party_id')
+    AND player_id = sqlc.arg('player_id');
 
 -- name: DeleteInvitesByInviter :exec
 DELETE FROM social_invites
-WHERE party_id = $1
-    AND inviter = $2;
+WHERE party_id = sqlc.arg('party_id')
+    AND inviter = sqlc.arg('inviter_id');
 
 -- name: GetNextPartyLeader :one
 -- optional
 SELECT player_id
 FROM social_members
-WHERE party_id = $1
+WHERE party_id = sqlc.arg('party_id')
 ORDER BY
     slot = 0,
     slot
@@ -342,25 +342,25 @@ LIMIT 1;
 
 -- name: SetPartyLeader :exec
 UPDATE social_parties
-SET leader = $2
-WHERE id = $1;
+SET leader = sqlc.arg('leader_id')
+WHERE id = sqlc.arg('party_id');
 
 -- name: DeleteParty :exec
 DELETE FROM social_parties
-WHERE id = $1;
+WHERE id = sqlc.arg('party_id');
 
 -- name: ListBenchSwapOccupants :many
 SELECT player_id
 FROM social_members
-WHERE party_id = $1
-    AND slot IN (0, $2)
+WHERE party_id = sqlc.arg('party_id')
+    AND slot IN (0, sqlc.arg('role'))
 ORDER BY slot;
 
 -- name: SwapPartyBenchSlots :exec
 UPDATE social_members
-SET slot = $2 - slot
-WHERE party_id = $1
-    AND slot IN (0, $2);
+SET slot = sqlc.arg('role') - slot
+WHERE party_id = sqlc.arg('party_id')
+    AND slot IN (0, sqlc.arg('role'));
 
 -- name: ListActivePartyMembersForLaunch :many
 SELECT
@@ -368,7 +368,7 @@ SELECT
     slot,
     preferences
 FROM social_members
-WHERE party_id = $1
+WHERE party_id = sqlc.arg('party_id')
     AND slot > 0
 ORDER BY slot;
 
@@ -376,7 +376,7 @@ ORDER BY slot;
 SELECT EXISTS (
     SELECT 1
     FROM queue_players
-    WHERE player_id = ANY($1::uuid[])
+    WHERE player_id = ANY(sqlc.arg('player_ids')::uuid[])
 )::bool AS unavailable;
 
 -- name: CreateCoopReservation :exec
@@ -389,11 +389,11 @@ INSERT INTO reservations (
     coop
 )
 VALUES (
-    $1,
-    $2,
-    $3,
+    sqlc.arg('id'),
+    sqlc.arg('region'),
+    sqlc.arg('deadline'),
     'starting',
-    $4,
+    sqlc.narg('expires_at'),
     true
 );
 
@@ -404,9 +404,9 @@ INSERT INTO tickets (
     queued_at
 )
 VALUES (
-    $1,
-    $2,
-    $3
+    sqlc.arg('id'),
+    sqlc.arg('expected_size'),
+    sqlc.arg('queued_at')
 );
 
 -- name: InsertSocialQueuePlayer :exec
@@ -422,23 +422,23 @@ INSERT INTO queue_players (
     accepted
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6,
-    $7,
-    $8,
-    $9
+    sqlc.arg('player_id'),
+    sqlc.arg('ticket_id'),
+    sqlc.arg('preferences'),
+    sqlc.arg('flushed_at'),
+    sqlc.narg('locked_role'),
+    sqlc.narg('admission_traceparent'),
+    sqlc.narg('reservation_id'),
+    sqlc.narg('seat'),
+    sqlc.arg('accepted')
 );
 
 -- name: MarkPartyLaunched :exec
 UPDATE social_parties
 SET
-    last_launch = $2,
-    queue_ticket = $2
-WHERE id = $1;
+    last_launch = sqlc.narg('ticket_id'),
+    queue_ticket = sqlc.narg('ticket_id')
+WHERE id = sqlc.arg('party_id');
 
 -- name: InsertPlayerReport :exec
 INSERT INTO player_reports (
@@ -447,9 +447,9 @@ INSERT INTO player_reports (
     reason
 )
 VALUES (
-    $1,
-    $2,
-    $3
+    sqlc.arg('player_id'),
+    sqlc.arg('target_id'),
+    sqlc.arg('reason')
 )
 ON CONFLICT DO NOTHING;
 
@@ -461,8 +461,8 @@ INSERT INTO player_mutes (
     voice_muted
 )
 VALUES (
-    $1,
-    $2,
+    sqlc.arg('player_id'),
+    sqlc.arg('target_id'),
     coalesce(sqlc.narg('text_muted')::boolean, false),
     coalesce(sqlc.narg('voice_muted')::boolean, false)
 )
@@ -472,8 +472,8 @@ ON CONFLICT (player_id, target_id) DO UPDATE SET
 
 -- name: DeleteEmptyPlayerMute :exec
 DELETE FROM player_mutes
-WHERE player_id = $1
-    AND target_id = $2
+WHERE player_id = sqlc.arg('player_id')
+    AND target_id = sqlc.arg('target_id')
     AND NOT text_muted
     AND NOT voice_muted;
 
@@ -483,15 +483,15 @@ INSERT INTO party_chat_blocks (
     blocked_player
 )
 VALUES (
-    $1,
-    $2
+    sqlc.arg('player_id'),
+    sqlc.arg('blocked_player')
 )
 ON CONFLICT DO NOTHING;
 
 -- name: DeleteChatBlock :exec
 DELETE FROM party_chat_blocks
-WHERE player_id = $1
-    AND blocked_player = $2;
+WHERE player_id = sqlc.arg('player_id')
+    AND blocked_player = sqlc.arg('blocked_player');
 
 -- name: CreateSocialParty :exec
 INSERT INTO social_parties (
@@ -499,34 +499,34 @@ INSERT INTO social_parties (
     leader
 )
 VALUES (
-    $1,
-    $2
+    sqlc.arg('id'),
+    sqlc.arg('leader_id')
 );
 
 -- name: ConsumeSocialInvite :one
 -- optional
 DELETE FROM social_invites
-WHERE player_id = $1
-    AND inviter = $2
+WHERE player_id = sqlc.arg('player_id')
+    AND inviter = sqlc.arg('inviter_id')
 RETURNING party_id;
 
 -- name: PromotePartyMemberIfInParty :execrows
 UPDATE social_parties
-SET leader = $2
-WHERE id = $1
+SET leader = sqlc.arg('new_leader_id')
+WHERE id = sqlc.arg('party_id')
     AND EXISTS (
         SELECT 1
         FROM social_members
-        WHERE party_id = $1
-            AND player_id = $2
+        WHERE party_id = sqlc.arg('party_id')
+            AND player_id = sqlc.arg('new_leader_id')
     );
 
 -- name: ArePlayersAcceptedFriends :one
 SELECT EXISTS (
     SELECT 1
     FROM friendships
-    WHERE low_player = least($1::uuid, $2::uuid)
-        AND high_player = greatest($1::uuid, $2::uuid)
+    WHERE low_player = least(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
+        AND high_player = greatest(sqlc.arg('player_id')::uuid, sqlc.arg('other_id')::uuid)
         AND accepted
 )::bool AS accepted;
 
@@ -537,9 +537,9 @@ INSERT INTO social_invites (
     inviter
 )
 VALUES (
-    $1,
-    $2,
-    $3
+    sqlc.arg('party_id'),
+    sqlc.arg('player_id'),
+    sqlc.arg('inviter_id')
 )
 ON CONFLICT (party_id, player_id) DO UPDATE SET
     inviter = excluded.inviter;
@@ -547,36 +547,36 @@ ON CONFLICT (party_id, player_id) DO UPDATE SET
 -- name: GetSocialMemberSlot :one
 SELECT slot
 FROM social_members
-WHERE player_id = $1;
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: IsPartySlotAvailable :one
 SELECT (NOT EXISTS (
     SELECT 1
     FROM social_members
-    WHERE party_id = $1
-        AND slot = $2
+    WHERE party_id = sqlc.arg('party_id')
+        AND slot = sqlc.arg('slot')
 ))::bool AS available;
 
 -- name: SetSocialMemberSlot :exec
 UPDATE social_members
-SET slot = $2
-WHERE player_id = $1;
+SET slot = sqlc.arg('slot')
+WHERE player_id = sqlc.arg('player_id');
 
 -- name: StartPartyReadyCheck :exec
 UPDATE social_parties
 SET
-    active_check = $2,
-    check_expires = $3,
-    coop_check = $4
-WHERE id = $1;
+    active_check = sqlc.narg('active_check'),
+    check_expires = sqlc.narg('check_expires'),
+    coop_check = sqlc.arg('coop_check')
+WHERE id = sqlc.arg('party_id');
 
 -- name: SetSocialMemberReadyPreferences :execrows
 UPDATE social_members
-SET preferences = $2
-WHERE player_id = $1
+SET preferences = sqlc.narg('preferences')
+WHERE player_id = sqlc.arg('player_id')
     AND slot > 0;
 
 -- name: IsSocialMemberActiveSlot :one
 SELECT (slot > 0)::bool AS active
 FROM social_members
-WHERE player_id = $1;
+WHERE player_id = sqlc.arg('player_id');

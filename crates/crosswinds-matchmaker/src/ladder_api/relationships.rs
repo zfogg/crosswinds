@@ -48,9 +48,9 @@ pub(super) async fn for_player(
         pool,
         player,
         now - RELATIONSHIP_WINDOW_DAYS * DAY,
+        mode == RoomMode::Arena,
         now - RECENT_DAYS * DAY,
         now - STREAK_DAYS * DAY,
-        mode == RoomMode::Arena,
     )
     .await
     .map(|rows| {

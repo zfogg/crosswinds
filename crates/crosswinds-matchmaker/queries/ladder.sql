@@ -31,15 +31,15 @@ WHERE s.finalized_at IS NULL
 -- name: GetReservationSeason :one
 SELECT season_id
 FROM reservations
-WHERE id = $1;
+WHERE id = sqlc.arg('match_id');
 
 -- name: ListSeasonRatingsForSeats :many
 SELECT
-    coalesce(s.rating, $3)::float8 AS rating,
-    coalesce(s.uncertainty, $4)::float8 AS uncertainty,
+    coalesce(s.rating, sqlc.arg('default_rating'))::float8 AS rating,
+    coalesce(s.uncertainty, sqlc.arg('default_uncertainty'))::float8 AS uncertainty,
     coalesce(s.score, 0)::integer AS score
-FROM unnest($2::uuid[]) WITH ORDINALITY AS seat(player_id, position)
-LEFT JOIN campaign_standings s ON s.season_id = $1
+FROM unnest(sqlc.arg('seats')::uuid[]) WITH ORDINALITY AS seat(player_id, position)
+LEFT JOIN campaign_standings s ON s.season_id = sqlc.arg('season_id')
     AND s.player_id = seat.player_id
 ORDER BY seat.position;
 
@@ -54,13 +54,13 @@ INSERT INTO campaign_standings (
     losses
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6,
-    $7
+    sqlc.arg('season_id'),
+    sqlc.arg('player_id'),
+    sqlc.arg('rating'),
+    sqlc.arg('uncertainty'),
+    sqlc.arg('score'),
+    sqlc.arg('wins'),
+    sqlc.arg('losses')
 )
 ON CONFLICT (season_id, player_id) DO UPDATE SET
     rating = EXCLUDED.rating,
@@ -77,17 +77,17 @@ INSERT INTO campaign_score_changes (
     score_after
 )
 VALUES (
-    $1,
-    $2,
-    $3,
-    $4
+    sqlc.arg('match_id'),
+    sqlc.arg('player_id'),
+    sqlc.arg('score_before'),
+    sqlc.arg('score_after')
 );
 
 -- name: MatchResultExists :one
 SELECT EXISTS (
     SELECT 1
     FROM match_results
-    WHERE match_id = $1
+    WHERE match_id = sqlc.arg('match_id')
 )::bool AS exists;
 
 -- name: ListCampaignSeasons :many
@@ -109,9 +109,9 @@ WITH ranked AS (
         coalesce(s.wins, 0)::integer AS wins,
         coalesce(s.losses, 0)::integer AS losses,
         CASE
-            WHEN s.wins + s.losses >= $2 THEN row_number() OVER (
+            WHEN s.wins + s.losses >= sqlc.arg('placement_matches') THEN row_number() OVER (
                 ORDER BY
-                    coalesce(s.wins + s.losses >= $2, false) DESC,
+                    coalesce(s.wins + s.losses >= sqlc.arg('placement_matches'), false) DESC,
                     s.score DESC NULLS LAST,
                     p.id
             )
@@ -119,7 +119,7 @@ WITH ranked AS (
         END AS rank
     FROM players p
     LEFT JOIN campaign_standings s ON s.player_id = p.id
-        AND s.season_id = $1
+        AND s.season_id = sqlc.arg('season_id')
     WHERE p.public_tag IS NOT NULL
 )
 SELECT
@@ -130,7 +130,7 @@ SELECT
     wins,
     losses
 FROM ranked
-WHERE id = $3;
+WHERE id = sqlc.arg('player_id');
 
 -- name: ListSeasonStandings :many
 -- nullable: rank
@@ -143,9 +143,9 @@ WITH ranked AS (
         coalesce(s.wins, 0)::integer AS wins,
         coalesce(s.losses, 0)::integer AS losses,
         CASE
-            WHEN s.wins + s.losses >= $2 THEN row_number() OVER (
+            WHEN s.wins + s.losses >= sqlc.arg('placement_matches') THEN row_number() OVER (
                 ORDER BY
-                    coalesce(s.wins + s.losses >= $2, false) DESC,
+                    coalesce(s.wins + s.losses >= sqlc.arg('placement_matches'), false) DESC,
                     s.score DESC NULLS LAST,
                     p.id
             )
@@ -153,7 +153,7 @@ WITH ranked AS (
         END AS rank
     FROM players p
     LEFT JOIN campaign_standings s ON s.player_id = p.id
-        AND s.season_id = $1
+        AND s.season_id = sqlc.arg('season_id')
     WHERE p.public_tag IS NOT NULL
 )
 SELECT
@@ -164,12 +164,12 @@ SELECT
     wins,
     losses
 FROM ranked
-WHERE ($3::text = '' AND rank IS NOT NULL)
-    OR ($3::text <> '' AND ((position('#' IN $3::text) = 0 AND strpos(lower(display_name), lower($3::text)) > 0) OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower($3::text)))
+WHERE (sqlc.arg('search')::text = '' AND rank IS NOT NULL)
+    OR (sqlc.arg('search')::text <> '' AND ((position('#' IN sqlc.arg('search')::text) = 0 AND strpos(lower(display_name), lower(sqlc.arg('search')::text)) > 0) OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower(sqlc.arg('search')::text)))
 ORDER BY
     rank NULLS LAST,
     public_tag
-LIMIT $4::bigint OFFSET $5::bigint;
+LIMIT sqlc.arg('limit')::bigint OFFSET sqlc.arg('offset')::bigint;
 
 -- name: GetPlayerByPublicTag :one
 -- optional
@@ -177,21 +177,21 @@ SELECT
     id,
     display_name
 FROM players
-WHERE public_tag = $1;
+WHERE public_tag = sqlc.narg('public_tag');
 
 -- name: GetPlayerCampaignRecord :one
 SELECT
-    count(*) FILTER (WHERE (array_position(seats, $1::uuid) <= 5) = (winning_team = 0)) AS wins,
-    count(*) FILTER (WHERE (array_position(seats, $1::uuid) <= 5) <> (winning_team = 0)) AS losses
+    count(*) FILTER (WHERE (array_position(seats, sqlc.arg('player_id')::uuid) <= 5) = (winning_team = 0)) AS wins,
+    count(*) FILTER (WHERE (array_position(seats, sqlc.arg('player_id')::uuid) <= 5) <> (winning_team = 0)) AS losses
 FROM match_results m
 JOIN reservations r ON r.id = m.match_id
-WHERE seats @> ARRAY[$1::uuid]::uuid[]
+WHERE seats @> ARRAY[sqlc.arg('player_id')::uuid]::uuid[]
     AND NOT r.arena;
 
 -- name: GetPlayerRecentCampaignStats :one
 SELECT
-    count(*) FILTER (WHERE (array_position(m.seats, $1::uuid) <= 5) = (m.winning_team = 0)) AS recent_wins,
-    count(*) FILTER (WHERE (array_position(m.seats, $1::uuid) <= 5) <> (m.winning_team = 0)) AS recent_losses,
+    count(*) FILTER (WHERE (array_position(m.seats, sqlc.arg('player_id')::uuid) <= 5) = (m.winning_team = 0)) AS recent_wins,
+    count(*) FILTER (WHERE (array_position(m.seats, sqlc.arg('player_id')::uuid) <= 5) <> (m.winning_team = 0)) AS recent_losses,
     count(c.match_id) AS tracked_matches,
     coalesce(sum(c.kills), 0)::bigint AS kills,
     coalesce(sum(c.deaths), 0)::bigint AS deaths,
@@ -199,9 +199,9 @@ SELECT
     coalesce(sum(c.playtime_seconds), 0)::bigint AS playtime_seconds
 FROM match_results m
 JOIN reservations r ON r.id = m.match_id
-LEFT JOIN campaign_combat c ON c.player_id = $1::uuid
+LEFT JOIN campaign_combat c ON c.player_id = sqlc.arg('player_id')::uuid
     AND c.match_id = m.match_id
-WHERE m.seats @> ARRAY[$1::uuid]::uuid[]
+WHERE m.seats @> ARRAY[sqlc.arg('player_id')::uuid]::uuid[]
     AND NOT r.arena
     AND m.recorded_at >= now() - interval '720 hours';
 
@@ -211,15 +211,15 @@ SELECT
     m.winning_team,
     r.season_id,
     to_char(m.recorded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')::text AS recorded_at,
-    ((array_position(m.seats, $1::uuid) <= 5) = (m.winning_team = 0))::bool AS player_won,
+    ((array_position(m.seats, sqlc.arg('player_id')::uuid) <= 5) = (m.winning_team = 0))::bool AS player_won,
     m.map_name,
     c.hero_name,
     r.arena
 FROM match_results m
 JOIN reservations r ON r.id = m.match_id
 LEFT JOIN campaign_combat c ON c.match_id = m.match_id
-    AND c.player_id = $1::uuid
-WHERE m.seats @> ARRAY[$1::uuid]::uuid[]
+    AND c.player_id = sqlc.arg('player_id')::uuid
+WHERE m.seats @> ARRAY[sqlc.arg('player_id')::uuid]::uuid[]
 ORDER BY
     m.recorded_at DESC,
     m.match_id DESC
@@ -239,7 +239,7 @@ SELECT
     r.arena
 FROM match_results m
 JOIN reservations r ON r.id = m.match_id
-WHERE m.match_id = $1;
+WHERE m.match_id = sqlc.arg('match_id');
 
 -- name: ListPublicMatchSeats :many
 SELECT
@@ -259,7 +259,7 @@ LEFT JOIN campaign_score_changes s ON s.match_id = m.match_id
     AND s.player_id = p.id
 LEFT JOIN campaign_combat c ON c.match_id = m.match_id
     AND c.player_id = p.id
-WHERE m.match_id = $1
+WHERE m.match_id = sqlc.arg('match_id')
 ORDER BY seat.position;
 
 -- name: IsMatchPendingForPlayer :one
@@ -267,8 +267,8 @@ SELECT EXISTS (
     SELECT 1
     FROM queue_players q
     JOIN reservations r ON r.id = q.reservation_id
-    WHERE r.id = $1
-        AND q.player_id = $2
+    WHERE r.id = sqlc.arg('match_id')
+        AND q.player_id = sqlc.arg('player_id')
         AND r.state = 'assigned'
         AND NOT r.coop
 )::bool AS pending;

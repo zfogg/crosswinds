@@ -2,7 +2,7 @@ version: "2"
 plugins:
   - name: rust
     process:
-      cmd: sqlc-gen-rust.cmd
+      cmd: sqlc-gen-rust
       format: json
 sql:
   - engine: postgresql

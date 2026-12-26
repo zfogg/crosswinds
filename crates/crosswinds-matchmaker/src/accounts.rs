@@ -111,7 +111,7 @@ async fn claim(
     if owner.is_some() {
         return Ok(None);
     }
-    q::claim_legacy_player_account(&mut **tx, id, Some(identity))
+    q::claim_legacy_player_account(&mut **tx, Some(identity), id)
         .await?
         .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
         .transpose()
@@ -162,7 +162,7 @@ pub async fn rename(
     let Some(display_name) = valid_display_name(display_name) else {
         return Ok(None);
     };
-    q::rename_account_player(pool, player, Some(display_name))
+    q::rename_account_player(pool, Some(display_name), player)
         .await?
         .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
         .transpose()

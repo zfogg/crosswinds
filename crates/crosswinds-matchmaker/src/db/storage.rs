@@ -75,11 +75,11 @@ pub const RECORD_PARTY_OCCASIONS_SQL: &str = "INSERT INTO party_occasions (\n   
 pub async fn record_party_occasions<'e, 'q, E>(
     executor: E,
     party_id: uuid::Uuid,
-    p2: uuid::Uuid,
+    player_id: uuid::Uuid,
     joined_at: i64,
     arena: bool,
     shared: bool,
-    p6: &'q [uuid::Uuid],
+    peers: &'q [uuid::Uuid],
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -91,11 +91,11 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(party_id)
-                .bind(p2)
+                .bind(player_id)
                 .bind(joined_at)
                 .bind(arena)
                 .bind(shared)
-                .bind(p6)
+                .bind(peers)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -162,7 +162,7 @@ where
 }
 
 pub const GET_TICKET_MEMBERSHIP_STATS_NAME: &str = "GetTicketMembershipStats";
-pub const GET_TICKET_MEMBERSHIP_STATS_SQL: &str = "SELECT\n    count(*)::bigint AS count,\n    coalesce(bool_or(coalesce(preferences ->> 'mode', 'Campaign') <> $2::text), false)::bool AS incompatible\nFROM queue_players\nWHERE ticket_id = $1";
+pub const GET_TICKET_MEMBERSHIP_STATS_SQL: &str = "SELECT\n    count(*)::bigint AS count,\n    coalesce(bool_or(coalesce(preferences ->> 'mode', 'Campaign') <> $1::text), false)::bool AS incompatible\nFROM queue_players\nWHERE ticket_id = $2";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct GetTicketMembershipStatsRow {
@@ -172,8 +172,8 @@ pub struct GetTicketMembershipStatsRow {
 
 pub async fn get_ticket_membership_stats<'e, 'q, E>(
     executor: E,
+    mode: &'q str,
     ticket_id: uuid::Uuid,
-    p2: &'q str,
 ) -> sqlx::Result<GetTicketMembershipStatsRow>
 where
     E: PgExecutor<'e>,
@@ -184,8 +184,8 @@ where
         2,
         |sql| async move {
             sqlx::query_as::<_, GetTicketMembershipStatsRow>(sql)
+                .bind(mode)
                 .bind(ticket_id)
-                .bind(p2)
                 .fetch_one(executor)
                 .await
         },
@@ -253,12 +253,12 @@ where
 
 pub const TOUCH_QUEUE_PLAYER_FLUSHED_AT_NAME: &str = "TouchQueuePlayerFlushedAt";
 pub const TOUCH_QUEUE_PLAYER_FLUSHED_AT_SQL: &str =
-    "UPDATE queue_players\nSET flushed_at = $2\nWHERE player_id = $1";
+    "UPDATE queue_players\nSET flushed_at = $1\nWHERE player_id = $2";
 
 pub async fn touch_queue_player_flushed_at<'e, E>(
     executor: E,
-    player_id: uuid::Uuid,
     flushed_at: i64,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -269,8 +269,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(player_id)
                 .bind(flushed_at)
+                .bind(player_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -347,7 +347,10 @@ where
 pub const DELETE_EMPTY_TICKETS_NAME: &str = "DeleteEmptyTickets";
 pub const DELETE_EMPTY_TICKETS_SQL: &str = "DELETE FROM tickets t\nWHERE t.id = ANY($1::uuid[])\n    AND NOT EXISTS (\n        SELECT 1\n        FROM queue_players q\n        WHERE q.ticket_id = t.id\n    )";
 
-pub async fn delete_empty_tickets<'e, 'q, E>(executor: E, p1: &'q [uuid::Uuid]) -> sqlx::Result<()>
+pub async fn delete_empty_tickets<'e, 'q, E>(
+    executor: E,
+    ticket_ids: &'q [uuid::Uuid],
+) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -357,7 +360,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
+                .bind(ticket_ids)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -371,7 +374,7 @@ pub const SHRINK_PARTIAL_TICKETS_SQL: &str = "UPDATE tickets t\nSET\n    expecte
 
 pub async fn shrink_partial_tickets<'e, 'q, E>(
     executor: E,
-    p1: &'q [uuid::Uuid],
+    ticket_ids: &'q [uuid::Uuid],
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -382,7 +385,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
+                .bind(ticket_ids)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -392,12 +395,12 @@ where
 }
 
 pub const RELEASE_RESERVATION_QUEUE_PLAYERS_NAME: &str = "ReleaseReservationQueuePlayers";
-pub const RELEASE_RESERVATION_QUEUE_PLAYERS_SQL: &str = "UPDATE queue_players\nSET\n    reservation_id = NULL,\n    seat = NULL,\n    accepted = false,\n    invitation = NULL,\n    flushed_at = $2\nWHERE reservation_id = $1";
+pub const RELEASE_RESERVATION_QUEUE_PLAYERS_SQL: &str = "UPDATE queue_players\nSET\n    reservation_id = NULL,\n    seat = NULL,\n    accepted = false,\n    invitation = NULL,\n    flushed_at = $1\nWHERE reservation_id = $2";
 
 pub async fn release_reservation_queue_players<'e, E>(
     executor: E,
-    reservation_id: Option<uuid::Uuid>,
     flushed_at: i64,
+    reservation_id: Option<uuid::Uuid>,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -408,8 +411,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(reservation_id)
                 .bind(flushed_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -422,7 +425,7 @@ pub const CANCEL_RESERVATION_NAME: &str = "CancelReservation";
 pub const CANCEL_RESERVATION_SQL: &str =
     "UPDATE reservations\nSET state = 'canceled'\nWHERE id = $1";
 
-pub async fn cancel_reservation<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn cancel_reservation<'e, E>(executor: E, reservation_id: uuid::Uuid) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -432,7 +435,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -474,7 +477,7 @@ where
 pub const DELETE_TICKET_BY_ID_NAME: &str = "DeleteTicketById";
 pub const DELETE_TICKET_BY_ID_SQL: &str = "DELETE FROM tickets\nWHERE id = $1";
 
-pub async fn delete_ticket_by_id<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn delete_ticket_by_id<'e, E>(executor: E, ticket_id: uuid::Uuid) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -484,7 +487,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
+                .bind(ticket_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -550,7 +553,7 @@ where
 pub const DELETE_TICKET_IF_EMPTY_NAME: &str = "DeleteTicketIfEmpty";
 pub const DELETE_TICKET_IF_EMPTY_SQL: &str = "DELETE FROM tickets t\nWHERE t.id = $1\n    AND NOT EXISTS (\n        SELECT 1\n        FROM queue_players q\n        WHERE q.ticket_id = t.id\n    )";
 
-pub async fn delete_ticket_if_empty<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn delete_ticket_if_empty<'e, E>(executor: E, ticket_id: uuid::Uuid) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -560,7 +563,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
+                .bind(ticket_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -575,8 +578,8 @@ pub const FIND_ACTIVE_READY_PLAYER_SQL: &str = "SELECT q.player_id\nFROM queue_p
 pub async fn find_active_ready_player<'e, E>(
     executor: E,
     player_id: uuid::Uuid,
-    id: uuid::Uuid,
-    deadline: i64,
+    reservation_id: uuid::Uuid,
+    now: i64,
 ) -> sqlx::Result<Option<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -588,8 +591,8 @@ where
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
                 .bind(player_id)
-                .bind(id)
-                .bind(deadline)
+                .bind(reservation_id)
+                .bind(now)
                 .fetch_optional(executor)
                 .await
         },
@@ -624,12 +627,12 @@ where
 }
 
 pub const START_RESERVATION_IF_ALL_ACCEPTED_NAME: &str = "StartReservationIfAllAccepted";
-pub const START_RESERVATION_IF_ALL_ACCEPTED_SQL: &str = "UPDATE reservations\nSET\n    state = 'starting',\n    expires_at = $2\nWHERE id = $1\n    AND (\n        SELECT count(*)\n        FROM queue_players\n        WHERE reservation_id = $1\n            AND accepted\n    ) = 10";
+pub const START_RESERVATION_IF_ALL_ACCEPTED_SQL: &str = "UPDATE reservations\nSET\n    state = 'starting',\n    expires_at = $1\nWHERE id = $2\n    AND (\n        SELECT count(*)\n        FROM queue_players\n        WHERE reservation_id = $2\n            AND accepted\n    ) = 10";
 
 pub async fn start_reservation_if_all_accepted<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     expires_at: Option<i64>,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -640,8 +643,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(expires_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -656,7 +659,7 @@ pub const LIST_EXPIRED_READY_RESERVATIONS_SQL: &str =
 
 pub async fn list_expired_ready_reservations<'e, E>(
     executor: E,
-    deadline: i64,
+    now: i64,
 ) -> sqlx::Result<Vec<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -667,7 +670,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
-                .bind(deadline)
+                .bind(now)
                 .fetch_all(executor)
                 .await
         },
@@ -705,7 +708,7 @@ pub const EXPIRE_STALE_TICKETS_WITH_WAIT_SQL: &str = "WITH expired AS (\n    DEL
 
 pub async fn expire_stale_tickets_with_wait<'e, E>(
     executor: E,
-    flushed_at: i64,
+    stale_before: i64,
 ) -> sqlx::Result<Vec<i64>>
 where
     E: PgExecutor<'e>,
@@ -716,7 +719,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, i64>(sql)
-                .bind(flushed_at)
+                .bind(stale_before)
                 .fetch_all(executor)
                 .await
         },
@@ -727,7 +730,7 @@ where
 pub const EXPIRE_STALE_TICKETS_NAME: &str = "ExpireStaleTickets";
 pub const EXPIRE_STALE_TICKETS_SQL: &str = "DELETE FROM tickets\nWHERE id IN (\n    SELECT ticket_id\n    FROM queue_players\n    WHERE reservation_id IS NULL\n        AND flushed_at < $1\n)";
 
-pub async fn expire_stale_tickets<'e, E>(executor: E, flushed_at: i64) -> sqlx::Result<()>
+pub async fn expire_stale_tickets<'e, E>(executor: E, stale_before: i64) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -737,7 +740,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(flushed_at)
+                .bind(stale_before)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -786,10 +789,10 @@ pub const LIST_ELIGIBLE_PLAYERS_FOR_RESERVATION_SQL: &str = "SELECT player_id\nF
 
 pub async fn list_eligible_players_for_reservation<'e, 'q, E>(
     executor: E,
-    p1: &'q [uuid::Uuid],
-    p2: &'q [uuid::Uuid],
-    flushed_at: i64,
-    p4: &'q str,
+    player_ids: &'q [uuid::Uuid],
+    ticket_ids: &'q [uuid::Uuid],
+    fresh_after: i64,
+    mode: &'q str,
 ) -> sqlx::Result<Vec<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -800,10 +803,10 @@ where
         4,
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
-                .bind(p1)
-                .bind(p2)
-                .bind(flushed_at)
-                .bind(p4)
+                .bind(player_ids)
+                .bind(ticket_ids)
+                .bind(fresh_after)
+                .bind(mode)
                 .fetch_all(executor)
                 .await
         },
@@ -850,7 +853,7 @@ pub const ASSIGN_SEATS_TO_RESERVATION_SQL: &str = "UPDATE queue_players AS q\nSE
 pub async fn assign_seats_to_reservation<'e, 'q, E>(
     executor: E,
     reservation_id: Option<uuid::Uuid>,
-    p2: &'q [uuid::Uuid],
+    seats: &'q [uuid::Uuid],
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -862,7 +865,7 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(reservation_id)
-                .bind(p2)
+                .bind(seats)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -932,7 +935,7 @@ pub const LIST_OCCUPIED_PORTS_IN_REGION_SQL: &str = "SELECT port\nFROM reservati
 pub async fn list_occupied_ports_in_region<'e, 'q, E>(
     executor: E,
     region: &'q str,
-    expires_at: Option<i64>,
+    now: Option<i64>,
 ) -> sqlx::Result<Vec<Option<i32>>>
 where
     E: PgExecutor<'e>,
@@ -944,7 +947,7 @@ where
         |sql| async move {
             sqlx::query_scalar::<_, Option<i32>>(sql)
                 .bind(region)
-                .bind(expires_at)
+                .bind(now)
                 .fetch_all(executor)
                 .await
         },
@@ -954,12 +957,12 @@ where
 
 pub const ASSIGN_PORT_TO_RESERVATION_NAME: &str = "AssignPortToReservation";
 pub const ASSIGN_PORT_TO_RESERVATION_SQL: &str =
-    "UPDATE reservations\nSET port = $2\nWHERE id = $1\n    AND state = 'starting'";
+    "UPDATE reservations\nSET port = $1\nWHERE id = $2\n    AND state = 'starting'";
 
 pub async fn assign_port_to_reservation<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     port: Option<i32>,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -970,8 +973,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(port)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -984,7 +987,10 @@ pub const CLEAR_CANCELED_RESERVATION_PORT_NAME: &str = "ClearCanceledReservation
 pub const CLEAR_CANCELED_RESERVATION_PORT_SQL: &str =
     "UPDATE reservations\nSET port = NULL\nWHERE id = $1\n    AND state = 'canceled'";
 
-pub async fn clear_canceled_reservation_port<'e, E>(executor: E, id: uuid::Uuid) -> sqlx::Result<()>
+pub async fn clear_canceled_reservation_port<'e, E>(
+    executor: E,
+    reservation_id: uuid::Uuid,
+) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
 {
@@ -994,7 +1000,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1005,13 +1011,13 @@ where
 
 pub const SET_PLAYER_INVITATION_NAME: &str = "SetPlayerInvitation";
 pub const SET_PLAYER_INVITATION_SQL: &str =
-    "UPDATE queue_players\nSET invitation = $3\nWHERE reservation_id = $1\n    AND seat = $2";
+    "UPDATE queue_players\nSET invitation = $1\nWHERE reservation_id = $2\n    AND seat = $3";
 
 pub async fn set_player_invitation<'e, 'q, E>(
     executor: E,
+    invitation: Option<&'q [u8]>,
     reservation_id: Option<uuid::Uuid>,
     seat: Option<i16>,
-    invitation: Option<&'q [u8]>,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1022,9 +1028,9 @@ where
         3,
         |sql| async move {
             sqlx::query(sql)
+                .bind(invitation)
                 .bind(reservation_id)
                 .bind(seat)
-                .bind(invitation)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1034,12 +1040,12 @@ where
 }
 
 pub const MARK_RESERVATION_ASSIGNED_NAME: &str = "MarkReservationAssigned";
-pub const MARK_RESERVATION_ASSIGNED_SQL: &str = "UPDATE reservations\nSET\n    state = 'assigned',\n    expires_at = $2\nWHERE id = $1\n    AND state = 'starting'";
+pub const MARK_RESERVATION_ASSIGNED_SQL: &str = "UPDATE reservations\nSET\n    state = 'assigned',\n    expires_at = $1\nWHERE id = $2\n    AND state = 'starting'";
 
 pub async fn mark_reservation_assigned<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     expires_at: Option<i64>,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -1050,8 +1056,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(expires_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -1089,7 +1095,7 @@ pub const GET_RESERVATION_COOP_FLAG_SQL: &str = "SELECT coop\nFROM reservations\
 
 pub async fn get_reservation_coop_flag<'e, E>(
     executor: E,
-    id: uuid::Uuid,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<Option<bool>>
 where
     E: PgExecutor<'e>,
@@ -1100,7 +1106,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -1135,12 +1141,12 @@ where
 
 pub const TOUCH_RESERVATION_PLAYERS_FLUSHED_AT_NAME: &str = "TouchReservationPlayersFlushedAt";
 pub const TOUCH_RESERVATION_PLAYERS_FLUSHED_AT_SQL: &str =
-    "UPDATE queue_players\nSET flushed_at = $2\nWHERE reservation_id = $1";
+    "UPDATE queue_players\nSET flushed_at = $1\nWHERE reservation_id = $2";
 
 pub async fn touch_reservation_players_flushed_at<'e, E>(
     executor: E,
-    reservation_id: Option<uuid::Uuid>,
     flushed_at: i64,
+    reservation_id: Option<uuid::Uuid>,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1151,8 +1157,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(reservation_id)
                 .bind(flushed_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1166,7 +1172,7 @@ pub const GET_ASSIGNED_PLAYER_SEAT_SQL: &str = "SELECT q.seat\nFROM queue_player
 
 pub async fn get_assigned_player_seat<'e, E>(
     executor: E,
-    id: uuid::Uuid,
+    reservation_id: uuid::Uuid,
     player_id: uuid::Uuid,
 ) -> sqlx::Result<Option<Option<i16>>>
 where
@@ -1178,7 +1184,7 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, Option<i16>>(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .bind(player_id)
                 .fetch_optional(executor)
                 .await
@@ -1192,8 +1198,8 @@ pub const LIST_ASSIGNED_PLAYERS_BY_SEATS_SQL: &str = "SELECT q.player_id\nFROM q
 
 pub async fn list_assigned_players_by_seats<'e, 'q, E>(
     executor: E,
-    id: uuid::Uuid,
-    p2: &'q [i16],
+    reservation_id: uuid::Uuid,
+    seats: &'q [i16],
 ) -> sqlx::Result<Vec<uuid::Uuid>>
 where
     E: PgExecutor<'e>,
@@ -1204,8 +1210,8 @@ where
         2,
         |sql| async move {
             sqlx::query_scalar::<_, uuid::Uuid>(sql)
-                .bind(id)
-                .bind(p2)
+                .bind(reservation_id)
+                .bind(seats)
                 .fetch_all(executor)
                 .await
         },
@@ -1214,12 +1220,12 @@ where
 }
 
 pub const FINISH_COOP_RESERVATION_NAME: &str = "FinishCoopReservation";
-pub const FINISH_COOP_RESERVATION_SQL: &str = "UPDATE reservations\nSET\n    state = 'finished',\n    expires_at = $2\nWHERE id = $1\n    AND coop\n    AND state = 'assigned'";
+pub const FINISH_COOP_RESERVATION_SQL: &str = "UPDATE reservations\nSET\n    state = 'finished',\n    expires_at = $1\nWHERE id = $2\n    AND coop\n    AND state = 'assigned'";
 
 pub async fn finish_coop_reservation<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     expires_at: Option<i64>,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<u64>
 where
     E: PgExecutor<'e>,
@@ -1230,8 +1236,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(expires_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|r| r.rows_affected())
@@ -1302,7 +1308,7 @@ pub struct ListTeammateRatingsForPlayersRow {
 
 pub async fn list_teammate_ratings_for_players<'e, 'q, E>(
     executor: E,
-    p1: &'q [uuid::Uuid],
+    player_ids: &'q [uuid::Uuid],
 ) -> sqlx::Result<Vec<ListTeammateRatingsForPlayersRow>>
 where
     E: PgExecutor<'e>,
@@ -1313,7 +1319,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, ListTeammateRatingsForPlayersRow>(sql)
-                .bind(p1)
+                .bind(player_ids)
                 .fetch_all(executor)
                 .await
         },
@@ -1326,7 +1332,7 @@ pub const UPSERT_TEAMMATE_RATINGS_SQL: &str = "INSERT INTO teammate_ratings (\n 
 
 pub async fn upsert_teammate_ratings<'e, 'q, E>(
     executor: E,
-    p1: sqlx::types::Json<&'q serde_json::Value>,
+    rows: sqlx::types::Json<&'q serde_json::Value>,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1337,7 +1343,7 @@ where
         1,
         |sql| async move {
             sqlx::query(sql)
-                .bind(p1)
+                .bind(rows)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1389,7 +1395,7 @@ pub struct ListRecentQualitySamplesRow {
 
 pub async fn list_recent_quality_samples<'e, E>(
     executor: E,
-    p1: i64,
+    limit: i64,
 ) -> sqlx::Result<Vec<ListRecentQualitySamplesRow>>
 where
     E: PgExecutor<'e>,
@@ -1400,7 +1406,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, ListRecentQualitySamplesRow>(sql)
-                .bind(p1)
+                .bind(limit)
                 .fetch_all(executor)
                 .await
         },
@@ -1475,7 +1481,7 @@ pub const GET_ASSIGNED_NON_COOP_RESERVATION_ARENA_SQL: &str =
 
 pub async fn get_assigned_non_coop_reservation_arena<'e, E>(
     executor: E,
-    id: uuid::Uuid,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<Option<bool>>
 where
     E: PgExecutor<'e>,
@@ -1486,7 +1492,7 @@ where
         1,
         |sql| async move {
             sqlx::query_scalar::<_, bool>(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .fetch_optional(executor)
                 .await
         },
@@ -1511,7 +1517,7 @@ pub struct ListResultPlayersForReservationRow {
 
 pub async fn list_result_players_for_reservation<'e, E>(
     executor: E,
-    id: uuid::Uuid,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<ListResultPlayersForReservationRow>>
 where
     E: PgExecutor<'e>,
@@ -1522,7 +1528,7 @@ where
         1,
         |sql| async move {
             sqlx::query_as::<_, ListResultPlayersForReservationRow>(sql)
-                .bind(id)
+                .bind(reservation_id)
                 .fetch_all(executor)
                 .await
         },
@@ -1540,7 +1546,7 @@ pub async fn insert_match_result<'e, 'q, E>(
     seats: &'q [uuid::Uuid],
     bridge_story: Option<sqlx::types::Json<&'q serde_json::Value>>,
     map_name: Option<&'q str>,
-    p6: bool,
+    recorded: bool,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1556,7 +1562,7 @@ where
                 .bind(seats)
                 .bind(bridge_story)
                 .bind(map_name)
-                .bind(p6)
+                .bind(recorded)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1600,8 +1606,8 @@ pub const INSERT_CAMPAIGN_RELATIONSHIPS_SQL: &str = "INSERT INTO campaign_relati
 pub async fn insert_campaign_relationships<'e, 'q, E>(
     executor: E,
     match_id: uuid::Uuid,
-    p2: &'q [uuid::Uuid],
-    p3: sqlx::types::Json<&'q serde_json::Value>,
+    seats: &'q [uuid::Uuid],
+    pairs: sqlx::types::Json<&'q serde_json::Value>,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1613,8 +1619,8 @@ where
         |sql| async move {
             sqlx::query(sql)
                 .bind(match_id)
-                .bind(p2)
-                .bind(p3)
+                .bind(seats)
+                .bind(pairs)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1624,14 +1630,14 @@ where
 }
 
 pub const UPDATE_PLAYER_RATING_AND_PROTECTION_NAME: &str = "UpdatePlayerRatingAndProtection";
-pub const UPDATE_PLAYER_RATING_AND_PROTECTION_SQL: &str = "UPDATE players\nSET\n    rating = $2,\n    uncertainty = $3,\n    autofill_protected = coalesce($4::boolean, autofill_protected)\nWHERE id = $1";
+pub const UPDATE_PLAYER_RATING_AND_PROTECTION_SQL: &str = "UPDATE players\nSET\n    rating = $1,\n    uncertainty = $2,\n    autofill_protected = coalesce($3::boolean, autofill_protected)\nWHERE id = $4";
 
 pub async fn update_player_rating_and_protection<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     rating: f64,
     uncertainty: f64,
     autofill_protected: Option<bool>,
+    player_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1642,10 +1648,10 @@ where
         4,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(rating)
                 .bind(uncertainty)
                 .bind(autofill_protected)
+                .bind(player_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
@@ -1656,12 +1662,12 @@ where
 
 pub const MARK_RESERVATION_FINISHED_NAME: &str = "MarkReservationFinished";
 pub const MARK_RESERVATION_FINISHED_SQL: &str =
-    "UPDATE reservations\nSET\n    state = 'finished',\n    expires_at = $2\nWHERE id = $1";
+    "UPDATE reservations\nSET\n    state = 'finished',\n    expires_at = $1\nWHERE id = $2";
 
 pub async fn mark_reservation_finished<'e, E>(
     executor: E,
-    id: uuid::Uuid,
     expires_at: Option<i64>,
+    reservation_id: uuid::Uuid,
 ) -> sqlx::Result<()>
 where
     E: PgExecutor<'e>,
@@ -1672,8 +1678,8 @@ where
         2,
         |sql| async move {
             sqlx::query(sql)
-                .bind(id)
                 .bind(expires_at)
+                .bind(reservation_id)
                 .execute(executor)
                 .await
                 .map(|_| ())
