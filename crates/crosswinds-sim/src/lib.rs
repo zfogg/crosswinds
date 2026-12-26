@@ -30,7 +30,9 @@ pub use grand_opening::{
     DeliveryZoneTransition,
 };
 mod hero_kit;
-pub use hero_kit::{ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta};
+pub use hero_kit::{
+    ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta, SkillId, SkillType,
+};
 mod kestral;
 pub use kestral::{
     KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
@@ -628,6 +630,7 @@ impl MatchState {
         self.advance_terrain_impulses(dt);
         self.advance_body_dashes(dt);
         self.step_kestral(dt);
+        self.tick_passives();
         if let Some(before) = self.map.cover_heights() {
             self.map.update_cover(self.time, None);
             let after = self.map.cover_heights().expect("moving Arena cover");
@@ -1046,7 +1049,11 @@ impl MatchState {
                         transition: DeliveryTransition::Fired,
                     });
                 }
-            } else if attacker_id_kind == HeroId::Ione && self.ione_in_own_zone(id) {
+            } else if attacker_id_kind == HeroId::Ione
+                && self
+                    .hero_instance(id)
+                    .is_some_and(|hero| hero.is_in_own_zone(self, SkillId::IoneStaticCharge))
+            {
                 bolt.speed *= 1.35;
             }
             let now = self.time;
@@ -2237,7 +2244,10 @@ impl MatchState {
                     self.on_sable_slowed_target_hit(source_id);
                 }
                 HeroId::Ione => {
-                    let stacks = if is_basic && self.ione_in_own_zone(source_id) {
+                    let stacks = if is_basic
+                        && self.hero_instance(source_id).is_some_and(|hero| {
+                            hero.is_in_own_zone(self, SkillId::IoneStaticCharge)
+                        }) {
                         2
                     } else {
                         1

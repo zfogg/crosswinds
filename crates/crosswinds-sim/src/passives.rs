@@ -1,11 +1,10 @@
 //! Shared passive traits and per-hero passive implementations.
 
-use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, Combatant, Damageable, HeroId, HeroInstanceId,
-    MatchState, SimEvent, Slowable, StatusEffect, ZoneKind,
+    AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState,
+    SimEvent, Slowable, StatusEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -126,38 +125,37 @@ impl IonePassiveState {
 }
 
 impl MatchState {
+    pub(crate) fn tick_passives(&mut self) {
+        let now = self.time;
+        for hero in [&mut self.hero, &mut self.enemy]
+            .into_iter()
+            .chain(&mut self.other_heroes)
+        {
+            if let Some(state) = hero.brann_state_mut() {
+                state.ballast.tick_decay(now);
+            }
+            if let Some(state) = hero.sable_state_mut()
+                && state.twin_shot_until > 0.0
+                && now > state.twin_shot_until
+            {
+                state.twin_shot_until = 0.0;
+            }
+            if let Some(state) = hero.ione_state_mut() {
+                state.tick_decay(now);
+            }
+        }
+    }
+
     pub fn brann_ballast_stacks(&self, id: HeroInstanceId) -> u8 {
         self.hero_instance(id)
             .and_then(|hero| hero.brann_state())
             .map_or(0, |state| state.ballast.stacks())
     }
 
-    pub fn sable_twin_shot_ready(&self, id: HeroInstanceId) -> bool {
-        self.hero_instance(id)
-            .and_then(|hero| hero.sable_state())
-            .is_some_and(|state| state.twin_shot_until >= self.time)
-    }
-
     pub fn ione_static_stacks(&self, ione_id: HeroInstanceId, target: HeroInstanceId) -> u8 {
         self.hero_instance(ione_id)
             .and_then(|hero| hero.ione_state())
             .map_or(0, |state| state.stacks_for(target, self.time))
-    }
-
-    pub fn ione_in_own_zone(&self, ione_id: HeroInstanceId) -> bool {
-        let Some(hero) = self.hero_instance(ione_id) else {
-            return false;
-        };
-        if hero.definition.id != HeroId::Ione {
-            return false;
-        }
-        let bridge = self.shortcut_active();
-        self.zones().iter().any(|zone| {
-            matches!(zone.owner, Combatant::Hero { id, .. } if id == ione_id)
-                && matches!(zone.kind, ZoneKind::GroundSlow | ZoneKind::Storm)
-                && zone.remaining > 0.0
-                && zone.reaches(&self.map, hero.position - Vec3::Y, bridge)
-        })
     }
 
     pub(crate) fn on_brann_hero_hit(

@@ -554,7 +554,7 @@ fn sync_passive_ready_auras(
                 }
             }
             HeroId::Ione => {
-                if !game.0.ione_in_own_zone(hero.instance) {
+                if !hero.is_in_own_zone(&game.0, crosswinds_sim::SkillId::IoneStaticCharge) {
                     vis.set_if_neq(Visibility::Hidden);
                     continue;
                 }

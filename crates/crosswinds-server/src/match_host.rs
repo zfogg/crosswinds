@@ -95,6 +95,13 @@ fn sim_event_visibility(
         SimEvent::Damage(damage) => (combatant_visible_to(sim, team, damage.target), true),
         SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
         SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
+        SimEvent::PassiveTriggered {
+            owner, position, ..
+        } => {
+            let visible =
+                hero_visible_to(sim, team, owner) && sim.can_scout_point_for_team(team, position);
+            (visible, true)
+        }
         SimEvent::ImpactFeedback { target, .. } => {
             let visible = match target {
                 crosswinds_sim::ImpactFeedbackTarget::Body(combatant) => {
