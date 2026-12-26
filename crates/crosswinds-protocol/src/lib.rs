@@ -12,6 +12,7 @@ mod room;
 #[cfg(feature = "simulation")]
 pub mod sim;
 pub mod social;
+pub mod spectator;
 #[cfg(any(feature = "client", feature = "server"))]
 mod transport;
 

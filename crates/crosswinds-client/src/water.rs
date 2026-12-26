@@ -35,7 +35,12 @@ impl Plugin for GaleWater {
             );
         app.add_plugins((OceanFft, MaterialPlugin::<Sea>::default()))
             .add_systems(Startup, spawn)
-            .add_systems(Update, animate_sea);
+            .add_systems(
+                Update,
+                animate_sea
+                    .after(crate::present_camera)
+                    .after(crate::spectator::apply_spectator_camera),
+            );
     }
 }
 

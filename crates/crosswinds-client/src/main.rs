@@ -60,6 +60,7 @@ mod shoulder;
 mod shutdown;
 mod social;
 mod sound;
+mod spectator;
 mod status_visual;
 mod storm_bridge;
 mod structure_markings;
@@ -79,6 +80,7 @@ pub(crate) use ui::minimap;
 pub(crate) use ui::modal;
 pub(crate) use ui::scoreboard;
 pub(crate) use ui::settings_menu;
+pub(crate) use ui::spectator_hud;
 pub(crate) use ui::team_hud;
 pub(crate) use ui::ui_style;
 pub(crate) use ui::view_transition;
@@ -215,6 +217,13 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             }
         });
     }
+    let start_spectating = cfg!(debug_assertions) && args.get_flag("spectate");
+    let spectate_delay = if cfg!(debug_assertions) {
+        args.get_one::<u32>("spectate-delay").copied().unwrap_or(0)
+    } else {
+        0
+    };
+    let demo_friends = cfg!(debug_assertions) && args.get_flag("demo-friends");
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
     let automated = script.is_automated()
@@ -281,6 +290,11 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         campaign_queue::CampaignQueueMenu,
         ladder::CampaignLadder,
         social::FriendsParty,
+        spectator::SpectatorPlugin {
+            start_spectating,
+            delay_seconds: spectate_delay,
+        },
+        spectator_hud::SpectatorHud,
         player_context::PlayerContexts,
         ui_style::InterfaceStyle,
         too_small::MinimumViewport,
@@ -314,6 +328,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
     app.add_plugins((debug_menu::DebugMenu, script::dashboard::ScriptDashboard));
+    if demo_friends {
+        app.insert_resource(social::DemoFriends);
+    }
     app.add_plugins(net::OnlinePlay {
         invite,
         script: online_script,

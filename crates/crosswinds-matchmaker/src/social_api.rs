@@ -9,7 +9,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use crosswinds_matchmaker::{accounts, auth_api, social, storage};
-use crosswinds_protocol::social::{SocialAction, SocialState};
+use crosswinds_protocol::{
+    social::{SocialAction, SocialState},
+    spectator::{SpectatorTicket, SpectatorTicketRequest},
+};
 use gotel::{
     opentelemetry::{KeyValue, metrics::Counter},
     process::Span,
@@ -171,4 +174,53 @@ pub(super) async fn update(
         .await
         .map(Json)
         .map_err(database_error)
+}
+
+pub(super) async fn spectate(
+    State(service): State<Arc<Service>>,
+    headers: HeaderMap,
+    Json(request): Json<SpectatorTicketRequest>,
+) -> ApiResult<SpectatorTicket> {
+    let viewer = player(&service, &headers).await?;
+    let span = Span::start("social.spectate_ticket");
+    let started = Instant::now();
+    match social::issue_spectator_ticket(&service.pool, viewer, &request.match_id).await {
+        Ok(ticket) => {
+            let policy = match ticket.policy {
+                crosswinds_protocol::social::SpectatePolicy::Live => "live",
+                crosswinds_protocol::social::SpectatePolicy::Delayed => "delayed",
+                crosswinds_protocol::social::SpectatePolicy::Disabled => "disabled",
+            };
+            span.attribute("spectator.policy", policy);
+            finish(span, started, "spectate_ticket", "ok", None);
+            Ok(Json(ticket))
+        }
+        Err(social::Error::Conflict) => {
+            finish(
+                span,
+                started,
+                "spectate_ticket",
+                "rejected",
+                Some("social.spectate_unavailable"),
+            );
+            Err((
+                StatusCode::CONFLICT,
+                "That friend match is not available to spectate.",
+            ))
+        }
+        Err(social::Error::FriendLimit) => {
+            finish(
+                span,
+                started,
+                "spectate_ticket",
+                "rejected",
+                Some("social.conflict"),
+            );
+            Err((StatusCode::CONFLICT, "That action is unavailable."))
+        }
+        Err(social::Error::Database(error)) => {
+            finish(span, started, "spectate_ticket", "failed", Some("db.query"));
+            Err(database_error(error))
+        }
+    }
 }

@@ -299,6 +299,7 @@ fn interact(
     game: Res<Game>,
     time: Res<Time<Real>>,
     seats: Option<Res<ScriptSeats>>,
+    mut spectator: Option<ResMut<crate::spectator::SpectatorState>>,
 ) {
     let scroll = wheel
         .read()
@@ -316,8 +317,10 @@ fn interact(
     let at = pointer
         .position()
         .and_then(|point| hud_input::hit(point, surface.0, surface.1));
+    let spectating = spectator.as_ref().is_some_and(|s| s.active);
     let Some(at) = at.filter(|_| {
-        look.cursor_mode == CursorMode::CombatHud && settings.values().minimap_opacity > 0.0
+        (spectating || look.cursor_mode == CursorMode::CombatHud)
+            && settings.values().minimap_opacity > 0.0
     }) else {
         if view.drag.is_some() {
             view.drag = None;
@@ -354,9 +357,17 @@ fn interact(
     } else if view.drag.is_some() {
         view.drag = None;
     }
-    if over && !mouse.pressed(MouseButton::Middle) && mouse.just_pressed(MouseButton::Left) {
+    if over && !mouse.pressed(MouseButton::Middle) && mouse.pressed(MouseButton::Left) {
         let projection = view.projection(base);
         let world = projection.center + (at - 0.5) * FRAME / projection.scale;
+        if let Some(spec) = spectator.as_mut().filter(|s| s.active) {
+            spec.target_focus = Vec3::new(world.x, spec.target_focus.y, world.y);
+            spec.set_mode(crate::spectator::SpectatorCameraMode::Free);
+            return;
+        }
+        if !mouse.just_pressed(MouseButton::Left) {
+            return;
+        }
         let ping = TeamPing {
             position: Some(world.round().to_array().map(|axis| axis as i16)),
             kind: match map_ping_kind(keys) {
@@ -418,6 +429,7 @@ fn refresh(
     mut hint: Single<&mut Text, (With<PingHint>, Without<BridgeReadout>)>,
     view: Res<MapView>,
     surface: Single<&ComputedNode, With<MapSurface>>,
+    spectator: Option<Res<crate::spectator::SpectatorState>>,
 ) {
     let map = game.0.terrain();
     let arena = map.arena_site();
@@ -439,7 +451,9 @@ fn refresh(
         AnchorState::Open { remaining } => format!("Bridge closes in {:.0}s", remaining.ceil()),
         AnchorState::Cooling { remaining } => format!("Anchor returns in {:.0}s", remaining.ceil()),
     }));
-    hint.set_if_neq(Text::new(if arena.is_some() {
+    hint.set_if_neq(Text::new(if spectator.as_ref().is_some_and(|s| s.active) {
+        "Click to pan camera\nScroll to zoom · Middle drag to pan"
+    } else if arena.is_some() {
         "Alt + click to ping · Z / V\nScroll to zoom · Middle drag to pan"
     } else {
         "Alt + click to ping · Z / X / V\nScroll to zoom · Middle drag to pan"
@@ -567,7 +581,13 @@ fn refresh(
             muted(team_ink(tower.team), 0.65),
         );
     }
-    for unit in game.0.minions() {
+    let active_spec = spectator.as_deref().filter(|s| s.active);
+    for unit in game
+        .0
+        .minions()
+        .iter()
+        .filter(|unit| active_spec.is_none_or(|spec| spec.visible_to_fog(unit.team)))
+    {
         canvas.dot(
             projection.point(unit.position.to_array()),
             1.0,
@@ -593,9 +613,13 @@ fn refresh(
         _ => {}
     }
     for hero in game.0.heroes().filter(|hero| {
-        hero.instance != game.0.hero.instance
-            && hero.health > 0.0
-            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+        hero.health > 0.0
+            && if let Some(spec) = active_spec {
+                spec.visible_to_fog(hero.team)
+            } else {
+                hero.instance != game.0.hero.instance
+                    && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+            }
     }) {
         let marker = projection.hero(hero.position, 4.0, view.zoom);
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
@@ -609,6 +633,56 @@ fn refresh(
         canvas.glow(at, GLOW_RADIUS, PLAYER);
         canvas.dot(at, PLAYER_RADIUS + 1.0, [12, 19, 26, 255]);
         canvas.dot(at, PLAYER_RADIUS, PLAYER);
+    }
+    if let Some(spec) = spectator.as_ref().filter(|s| s.active) {
+        let pulse = 0.5 + 0.5 * (now * 4.2).sin();
+        let tip_time = spec
+            .timeline
+            .iter()
+            .next_back()
+            .map_or(game.0.time, |e| e.time_seconds.max(game.0.time));
+        for event in spec
+            .timeline
+            .iter()
+            .rev()
+            .filter(|e| tip_time - e.time_seconds <= 15.0 || spec.last_jump_key == Some(e.key))
+            .take(3)
+        {
+            let color = match event.kind {
+                crosswinds_protocol::spectator::SpectatorEventKind::Fight
+                | crosswinds_protocol::spectator::SpectatorEventKind::Kill => [255, 130, 148, 255],
+                crosswinds_protocol::spectator::SpectatorEventKind::TowerAttack
+                | crosswinds_protocol::spectator::SpectatorEventKind::TowerFall => {
+                    [255, 201, 171, 255]
+                }
+                crosswinds_protocol::spectator::SpectatorEventKind::Objective => {
+                    [176, 240, 212, 255]
+                }
+            };
+            let pt = projection.point(event.position);
+            canvas.ring(pt, color);
+            if pulse > 0.45 {
+                canvas.dot(pt, 3.0 + pulse * 2.5, color);
+            }
+        }
+        // Camera frustum rectangle centered on spectator focus point.
+        let half_w = (spec.distance * 0.65).clamp(8.0, 42.0);
+        let half_h = (spec.distance * 0.38).clamp(5.0, 25.0);
+        let (sy, cy) = spec.yaw.sin_cos();
+        let right = Vec2::new(cy, -sy);
+        let fwd = Vec2::new(-sy, -cy);
+        let center = Vec2::new(spec.focus_point.x, spec.focus_point.z);
+        let corners = [
+            center - right * half_w - fwd * half_h,
+            center + right * half_w - fwd * half_h,
+            center + right * half_w + fwd * half_h,
+            center - right * half_w + fwd * half_h,
+        ]
+        .map(|p| projection.point([p.x, 0.0, p.y]));
+        let frustum_color = [255, 184, 209, 255];
+        for i in 0..4 {
+            canvas.line(corners[i], corners[(i + 1) % 4], 1.5, frustum_color);
+        }
     }
     if let Some((_, ping)) = signals.visible(time.elapsed_secs_f64()) {
         let color = match ping.kind {

@@ -25,6 +25,9 @@ use crate::{
     ui_style as style,
 };
 
+#[derive(Resource)]
+pub(crate) struct DemoFriends;
+
 pub(crate) struct FriendsParty;
 
 impl Plugin for FriendsParty {
@@ -37,9 +40,16 @@ impl Plugin for FriendsParty {
             .add_systems(
                 Update,
                 (
+                    presence::seed_demo_friends.run_if(resource_exists::<DemoFriends>),
                     presence::render_home.run_if(in_state(Screen::Title)),
+                    #[cfg(debug_assertions)]
+                    presence::capture_home_demo.run_if(in_state(Screen::Title)),
+                    presence::handle_watch.run_if(|screen: Res<State<Screen>>| {
+                        matches!(screen.get(), Screen::Title | Screen::Social)
+                    }),
                     presence::toasts,
                 )
+                    .chain()
                     .after(update),
             )
             .add_systems(
@@ -74,6 +84,7 @@ pub(crate) struct Social {
     cap: u16,
     redraw: bool,
     presence_changes: Vec<(String, String, bool)>,
+    match_started_toast: Option<String>,
 }
 
 impl Social {
@@ -225,6 +236,7 @@ fn request(token: &str, mut action: Option<SocialAction>) -> Reply {
 
 fn update(
     mut social: ResMut<Social>,
+    demo: Option<Res<DemoFriends>>,
     identity: Option<Res<Identity>>,
     time: Res<Time<Real>>,
     screen: Res<State<Screen>>,
@@ -233,6 +245,9 @@ fn update(
     mut next: ResMut<NextState<Screen>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
 ) {
+    if demo.is_some() {
+        return;
+    }
     let identity = identity.as_deref();
     let viewer = identity
         .and_then(Identity::profile)
@@ -954,13 +969,21 @@ fn friends_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &Socia
                 .any(|member| member.leader && Some(&member.player.tag) == social.viewer.as_ref())
     });
     for friend in &state.friends {
+        let active_match = state
+            .active_matches
+            .iter()
+            .find(|active| active.tag == friend.tag);
         friend_row(panel, friend, |row, tag| {
             let online = state.online_friends.contains(&tag);
-            text(
-                row,
-                if online { "Online" } else { "Offline" },
-                if online { style::MINT } else { style::MUTED },
-            );
+            if let Some(active) = active_match {
+                presence::render_watch_button(row, active);
+            } else {
+                text(
+                    row,
+                    if online { "Online" } else { "Offline" },
+                    if online { style::MINT } else { style::MUTED },
+                );
+            }
             if can_invite {
                 operation(
                     row,

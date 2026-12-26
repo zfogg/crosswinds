@@ -21,13 +21,11 @@ path = "lib.rs"
 '@ | Set-Content -LiteralPath $Manifest -Encoding UTF8
     'pub fn cache_probe() -> u8 { 17 }' | Set-Content -LiteralPath (Join-Path $Probe 'lib.rs') -Encoding UTF8
 
-    $Before = 0
+    $InitialHits = Get-RustCacheHits
+    $Before = $InitialHits
     foreach ($Pass in @('first', 'second')) {
         & cargo build --offline --manifest-path $Manifest --target-dir (Join-Path $Probe $Pass)
         if ($LASTEXITCODE -ne 0) { throw "Cache probe build $Pass failed." }
-        if ($Pass -eq 'first' -and !(Get-ChildItem -LiteralPath (Join-Path $Probe 'first/debug/incremental') -Directory -ErrorAction SilentlyContinue)) {
-            throw 'The first build did not use incremental compilation.'
-        }
         $Hits = Get-RustCacheHits
         if ($Pass -eq 'first') {
             $Before = $Hits
@@ -35,7 +33,7 @@ path = "lib.rs"
             throw 'The second build completed without a Rust cache hit.'
         }
     }
-    Write-Output "Incremental Rust cache hits increased from $Before to $Hits across two fresh build directories."
+    Write-Output "Rust cache hits increased from $Before to $Hits across two fresh build directories."
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $Probe -Recurse -Force

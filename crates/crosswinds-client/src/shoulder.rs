@@ -62,8 +62,10 @@ pub(crate) fn apply_shake(
     look: Res<ShoulderLook>,
     mut camera: Query<&mut Transform, With<CameraRig>>,
     seats: Option<Res<crate::script::ScriptSeats>>,
+    spectator: Option<Res<crate::spectator::SpectatorState>>,
 ) {
-    if look.cursor_mode.is_hud()
+    if spectator.is_some_and(|s| s.active)
+        || look.cursor_mode.is_hud()
         || look.orbiting()
         || !settings.values().camera_shake
         || shake.strength == 0.0

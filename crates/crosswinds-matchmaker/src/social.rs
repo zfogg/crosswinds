@@ -1,8 +1,10 @@
 use crosswinds_protocol::{
     matchmaking::QueueEntry,
     social::{
-        FRIEND_LIMIT, Party, PartyMember, PartyMessage, SocialAction, SocialPlayer, SocialState,
+        FRIEND_LIMIT, FriendMatch, Party, PartyMember, PartyMessage, SocialAction, SocialPlayer,
+        SocialState, SpectatePolicy,
     },
+    spectator::SpectatorTicket,
 };
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
@@ -143,6 +145,40 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         };
         list.push(player);
     }
+    let active_matches: Vec<(i64, Uuid, i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT p.public_tag,
+                r.id,
+                COALESCE(q.flushed_at, r.deadline),
+                q.preferences->>'mode',
+                q.preferences->>'hero'
+         FROM friendships f
+         JOIN players p ON p.id = CASE WHEN f.low_player = $1 THEN f.high_player ELSE f.low_player END
+         JOIN queue_players q ON q.player_id = p.id
+         JOIN reservations r ON r.id = q.reservation_id
+         WHERE $1 IN (f.low_player, f.high_player)
+           AND f.accepted
+           AND r.state = 'assigned'
+         ORDER BY COALESCE(q.flushed_at, r.deadline) DESC, p.public_tag",
+    )
+    .bind(player)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (tag, reservation_id, started_at, mode, hero) in active_matches {
+        state.active_matches.push(FriendMatch {
+            tag: format!("{tag:06}"),
+            match_id: reservation_id.to_string(),
+            mode: mode
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "Campaign".into()),
+            hero: hero
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "Live match".into()),
+            started_at,
+            policy: SpectatePolicy::Delayed,
+            delay_seconds: 120,
+            private_room: false,
+        });
+    }
     let invites: Vec<(String, i64)> = sqlx::query_as(
         "SELECT p.display_name,p.public_tag FROM social_invites i JOIN players p ON p.id=i.inviter
          WHERE i.player_id=$1 ORDER BY lower(p.display_name),p.public_tag",
@@ -189,6 +225,101 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
     }
     tx.commit().await?;
     Ok(state)
+}
+
+fn spectator_signing_key() -> [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *KEY.get_or_init(|| {
+        if let Ok(secret) = std::env::var("SPECTATOR_SIGNING_KEY")
+            && !secret.is_empty()
+        {
+            return crosswinds_protocol::spectator::spectator_key_from_secret(&secret);
+        }
+        let seed = format!("{}-{}", Uuid::new_v4(), Uuid::new_v4());
+        crosswinds_protocol::spectator::spectator_key_from_secret(&seed)
+    })
+}
+
+pub fn sign_spectator_token(match_id: &str, delay_seconds: u32, expires_at: i64) -> String {
+    crosswinds_protocol::spectator::sign_spectator_token(
+        &spectator_signing_key(),
+        match_id,
+        delay_seconds,
+        expires_at,
+    )
+}
+
+pub fn verify_spectator_token(token: &str, match_id: &str, now: i64) -> Option<u32> {
+    crosswinds_protocol::spectator::verify_spectator_token(
+        &spectator_signing_key(),
+        token,
+        match_id,
+        now,
+    )
+}
+
+/// Validates friendship and active reservation state, returning a signed read-only spectator ticket.
+/// Never issues a player seat invitation.
+pub async fn issue_spectator_ticket(
+    pool: &PgPool,
+    viewer: Uuid,
+    match_id: &str,
+) -> Result<SpectatorTicket, Error> {
+    let reservation_id = Uuid::parse_str(match_id).map_err(|_| Error::Conflict)?;
+    let row: Option<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT r.region, r.port
+         FROM reservations r
+         WHERE r.id = $1
+           AND r.state = 'assigned'
+           AND r.port IS NOT NULL
+           AND EXISTS (
+               SELECT 1
+               FROM queue_players q
+               JOIN friendships f ON f.accepted
+                 AND ((f.low_player = $2 AND f.high_player = q.player_id)
+                   OR (f.high_player = $2 AND f.low_player = q.player_id))
+               WHERE q.reservation_id = r.id
+           )",
+    )
+    .bind(reservation_id)
+    .bind(viewer)
+    .fetch_optional(pool)
+    .await?;
+    let Some((region, Some(port))) = row else {
+        return Err(Error::Conflict);
+    };
+    let port = u16::try_from(port).map_err(|_| Error::Conflict)?;
+    let now = storage::now();
+    let delay_seconds = 120;
+    let expires_at = now + 300;
+    let match_id_str = reservation_id.to_string();
+    let token = sign_spectator_token(&match_id_str, delay_seconds, expires_at);
+    Ok(SpectatorTicket {
+        match_id: match_id_str,
+        region,
+        port,
+        policy: SpectatePolicy::Delayed,
+        delay_seconds,
+        token,
+        expires_at,
+    })
+}
+
+#[cfg(test)]
+mod spectator_token_tests {
+    use super::*;
+
+    #[test]
+    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let now = 1_700_000_000;
+        let token = sign_spectator_token(match_id, 120, now + 300);
+        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
+        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
+        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
+        let tampered = format!("{token}0");
+        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
+    }
 }
 
 async fn chat_history(

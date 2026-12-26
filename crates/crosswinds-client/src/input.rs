@@ -22,12 +22,21 @@ pub(crate) fn sample_input(
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
-    (seats, device): (
+    (seats, device, spectator): (
         Option<Res<script::ScriptSeats>>,
         Option<Res<script::ScriptDevice>>,
+        Option<Res<spectator::SpectatorState>>,
     ),
     (previous, fixed): (Res<PreviousPositions>, Res<Time<Fixed>>),
 ) {
+    if spectator.is_some_and(|s| s.active) {
+        input.movement = Vec3::ZERO;
+        input.held_ground_slots = [false; 4];
+        input.selected_cast = None;
+        input.placement = None;
+        input.pending.clear();
+        return;
+    }
     let (keys, mouse) = device
         .as_deref()
         .filter(|device| device.fixed)
