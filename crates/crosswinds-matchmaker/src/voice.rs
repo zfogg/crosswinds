@@ -61,16 +61,8 @@ async fn access(
     let Some(account) = accounts::authenticate(&service.pool, token, storage::now()).await? else {
         return Ok(None);
     };
-    let row = sqlx::query_as::<_, (Uuid, i64, Vec<Uuid>)>(
-        "SELECT m.party_id,p.public_tag,ARRAY(
-           SELECT CASE WHEN player_id=$1 THEN blocked_player ELSE player_id END
-           FROM party_chat_blocks WHERE $1 IN (player_id,blocked_player))
-         FROM social_members m JOIN players p ON p.id=m.player_id WHERE m.player_id=$1",
-    )
-    .bind(account.id)
-    .fetch_optional(&service.pool)
-    .await?;
-    Ok(row.map(|(party, tag, blocks)| (party, account.id, tag, blocks)))
+    let row = crosswinds_matchmaker::db::rooms::get_voice_access(&service.pool, account.id).await?;
+    Ok(row.and_then(|row| Some((row.party_id, account.id, row.public_tag?, row.blocks))))
 }
 
 pub(super) async fn upgrade(

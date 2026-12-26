@@ -1,0 +1,18 @@
+version: "2"
+plugins:
+  - name: rust
+    process:
+      cmd: sqlc-gen-rust.cmd
+      format: json
+sql:
+  - engine: postgresql
+    schema: crates/crosswinds-matchmaker/migrations
+    queries: crates/crosswinds-matchmaker/queries
+    codegen:
+      - out: crates/crosswinds-matchmaker/src/db
+        plugin: rust
+        options:
+          module: db
+          namespace: campaign
+          prefix: postgresql
+          rustfmt: true

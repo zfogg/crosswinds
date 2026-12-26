@@ -1,7 +1,7 @@
 {
   "lineWidth": 100,
   "newLineKind": "lf",
-  "includes": ["**/*.{rs,md,toml,json,jsonc,yml,yaml,py,sh,sql}", "git-hooks/pre-commit"],
+  "includes": ["**/*.{rs,md,toml,json,jsonc,yml,yaml,py,sh}", "git-hooks/pre-commit"],
   "excludes": ["**/migrations/**", "target/**", "deps/dprint-pre-commit/**", "vendor/**"],
   "exec": {
     "cwd": "${configDir}",
@@ -14,9 +14,6 @@
   "shfmt": {
     "associations": ["**/*.sh", "git-hooks/pre-commit"]
   },
-  "sql": {
-    "dialect": "postgresql"
-  },
   "toml": {
     "cargo.applyConventions": false
   },
@@ -27,7 +24,6 @@
     "npm:@dprint/toml@0.11.2",
     "npm:dprint-plugin-yaml@0.6.0",
     "npm:@dprint/ruff@0.12.5",
-    "npm:@dprint/shfmt@0.3.0",
-    "npm:@dprint/sql@0.6.2"
+    "npm:@dprint/shfmt@0.3.0"
   ]
 }

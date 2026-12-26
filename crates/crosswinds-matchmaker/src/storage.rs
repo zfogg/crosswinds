@@ -12,6 +12,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use crate::{
+    db::storage as q,
     pairing::{Pairing, Player, Ticket},
     ratings::{self, MATCH_SIZE, RoleRating},
     teammates::{GroupRating, History},
@@ -81,55 +82,17 @@ pub(crate) async fn edit(pool: &PgPool) -> sqlx::Result<Transaction<'_, Postgres
         begun.as_ref().err().map(|_| "db.begin"),
     );
     let mut tx = begun?;
-    sqlx::query("SELECT pg_advisory_xact_lock(43524401760411)")
-        .execute(&mut *tx)
-        .await?;
+    q::acquire_queue_write_lock(&mut *tx).await?;
     Ok(tx)
 }
 
 pub async fn identify(pool: &PgPool, bearer: Uuid) -> sqlx::Result<Uuid> {
-    use gotel::{opentelemetry::Context, sequel::Dialect, tracers::sqlx09::Tracer};
-    use sqlx::{SqlSafeStr, SqlStr};
-    use std::sync::OnceLock;
-
-    const FIND: &str = "SELECT id FROM players WHERE credential = $1";
-    const UPSERT: &str = "INSERT INTO players (id, credential) VALUES ($1, $2)
-         ON CONFLICT (credential) DO UPDATE SET credential = excluded.credential RETURNING id";
-    static TRACER: OnceLock<Tracer> = OnceLock::new();
-
     let digest = blake3::hash(bearer.as_bytes());
-    let find = |sql: SqlStr| {
-        sqlx::query_scalar(sql)
-            .bind(digest.as_bytes().as_slice())
-            .fetch_optional(pool)
-    };
-    let upsert = |sql: SqlStr| {
-        sqlx::query_scalar(sql)
-            .bind(Uuid::new_v4())
-            .bind(digest.as_bytes().as_slice())
-            .fetch_one(pool)
-    };
-    if let Some(app) = gotel::process::application() {
-        let tracer = TRACER.get_or_init(|| {
-            Tracer::new(app, "postgresql", Dialect::PostgreSql, "campaign")
-                .expect("static database naming")
-        });
-        let context = Context::current();
-        if let Some(id) = tracer
-            .query(&context, "PlayerByCredential", FIND, 1, find)
-            .await?
-        {
-            return Ok(id);
-        }
-        return tracer
-            .query(&context, "UpsertPlayerCredential", UPSERT, 2, upsert)
-            .await;
-    }
-
-    if let Some(id) = find(FIND.into_sql_str()).await? {
+    if let Some(id) = q::find_player_by_credential(pool, Some(digest.as_bytes().as_slice())).await?
+    {
         return Ok(id);
     }
-    upsert(UPSERT.into_sql_str()).await
+    q::upsert_player_by_credential(pool, Uuid::new_v4(), Some(digest.as_bytes().as_slice())).await
 }
 
 pub fn party_code(code: &str) -> Option<(i16, Uuid)> {
@@ -153,25 +116,21 @@ pub(crate) async fn record_party_join(
     }
     let event = gotel::process::Span::start("party.membership_recorded");
     event.attribute("game.mode", mode.map_or("shared", RoomMode::name));
-    let result = sqlx::query(
-        "INSERT INTO party_occasions (party_id,low_player,high_player,joined_at,arena,shared)
-         SELECT $1,least($2,peer),greatest($2,peer),$3,$4,$5
-         FROM unnest($6::uuid[]) AS members(peer) WHERE peer<>$2
-         ON CONFLICT DO NOTHING",
+    let result = q::record_party_occasions(
+        &mut **tx,
+        party,
+        player,
+        now(),
+        mode == Some(RoomMode::Arena),
+        mode.is_none(),
+        peers,
     )
-    .bind(party)
-    .bind(player)
-    .bind(now())
-    .bind(mode == Some(RoomMode::Arena))
-    .bind(mode.is_none())
-    .bind(peers)
-    .execute(&mut **tx)
     .await;
     match result {
-        Ok(result) => {
-            event.attribute("party.pairs_added", result.rows_affected() as i64);
+        Ok(rows_affected) => {
+            event.attribute("party.pairs_added", rows_affected as i64);
             event.finish(
-                if result.rows_affected() > 0 {
+                if rows_affected > 0 {
                     "recorded"
                 } else {
                     "existing"
@@ -199,95 +158,43 @@ pub async fn join_with_trace(
     admission_traceparent: Option<&str>,
 ) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
-    let existing: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM queue_players WHERE player_id = $1)")
-            .bind(player)
-            .fetch_one(&mut *tx)
-            .await?;
+    let existing = q::player_exists_in_queue(&mut *tx, player).await?;
     if existing {
         return Ok(true);
     }
     let party = entry.party.as_deref().and_then(party_code);
     let (expected, code) = party.map_or((1, None), |(size, id)| (size, Some(id)));
     let time = now();
-    let (ticket, expected_size): (Uuid, i16) = sqlx::query_as(
-        "INSERT INTO tickets (id, party_code, expected_size, queued_at)
-         VALUES ($1,$2,$3,$4) ON CONFLICT (party_code) DO UPDATE SET party_code = excluded.party_code
-         RETURNING id, expected_size",
-    )
-    .bind(Uuid::new_v4())
-    .bind(code)
-    .bind(expected)
-    .bind(time)
-    .fetch_one(&mut *tx)
-    .await?;
-    let (count, incompatible): (i64, bool) = sqlx::query_as(
-        "SELECT count(*),coalesce(bool_or(coalesce(preferences->>'mode','Campaign')<>$2),false)
-         FROM queue_players WHERE ticket_id=$1",
-    )
-    .bind(ticket)
-    .bind(entry.mode.name())
-    .fetch_one(&mut *tx)
-    .await?;
-    if expected != expected_size || count >= i64::from(expected) || incompatible {
+    let ticket_row =
+        q::upsert_ticket_for_party(&mut *tx, Uuid::new_v4(), code, expected, time).await?;
+    let (ticket, expected_size) = (ticket_row.id, ticket_row.expected_size);
+    let stats = q::get_ticket_membership_stats(&mut *tx, ticket, entry.mode.name()).await?;
+    if expected != expected_size || stats.count >= i64::from(expected) || stats.incompatible {
         return Ok(false);
     }
     if let Some(code) = code {
-        let peers: Vec<Uuid> =
-            sqlx::query_scalar("SELECT player_id FROM queue_players WHERE ticket_id=$1")
-                .bind(ticket)
-                .fetch_all(&mut *tx)
-                .await?;
+        let peers = q::list_ticket_player_ids(&mut *tx, ticket).await?;
         record_party_join(&mut tx, code, player, &peers, Some(entry.mode)).await?;
     }
-    sqlx::query(
-        "INSERT INTO queue_players (player_id,ticket_id,preferences,flushed_at,admission_traceparent) VALUES ($1,$2,$3,$4,$5)",
+    let entry_json =
+        serde_json::to_value(entry).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+    q::insert_queue_player(
+        &mut *tx,
+        player,
+        ticket,
+        Json(&entry_json),
+        time,
+        admission_traceparent,
     )
-    .bind(player)
-    .bind(ticket)
-    .bind(Json(entry))
-    .bind(time)
-    .bind(admission_traceparent)
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(true)
 }
 
-#[derive(sqlx::FromRow)]
-struct EntryStatus {
-    queued_at: i64,
-    expected_size: i16,
-    joined: i64,
-    reservation_id: Option<Uuid>,
-    state: Option<String>,
-    deadline: Option<i64>,
-    seat: Option<i16>,
-    accepted: bool,
-    accepted_count: i64,
-    invitation: Option<Vec<u8>>,
-    arena: bool,
-}
-
 pub async fn status(pool: &PgPool, player: Uuid) -> sqlx::Result<QueueStatus> {
     let time = now();
-    sqlx::query("UPDATE queue_players SET flushed_at = $2 WHERE player_id = $1")
-        .bind(player)
-        .bind(time)
-        .execute(pool)
-        .await?;
-    let row: Option<EntryStatus> = sqlx::query_as(
-        "SELECT t.queued_at,t.expected_size,
-           (SELECT count(*) FROM queue_players WHERE ticket_id=q.ticket_id) joined,
-           q.reservation_id,r.state,r.deadline,q.seat,q.accepted,q.invitation,coalesce(r.arena,q.preferences->>'mode'='Arena',false) AS arena,
-           (SELECT count(*) FROM queue_players WHERE reservation_id=q.reservation_id AND accepted) accepted_count
-         FROM queue_players q JOIN tickets t ON t.id=q.ticket_id
-         LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.player_id=$1",
-    )
-    .bind(player)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
+    q::touch_queue_player_flushed_at(pool, player, time).await?;
+    let Some(row) = q::get_queue_entry_status(pool, player).await? else {
         return Ok(QueueStatus::Idle);
     };
     let age_secs = time.saturating_sub(row.queued_at).max(0) as u64;
@@ -332,46 +239,13 @@ async fn release(
     remove: &[Uuid],
 ) -> sqlx::Result<()> {
     if !remove.is_empty() {
-        let affected: Vec<Uuid> = sqlx::query_scalar(
-            "DELETE FROM queue_players WHERE reservation_id=$1 AND (player_id=ANY($2)
-                OR ticket_id IN (SELECT party.queue_ticket FROM social_parties party
-                    JOIN queue_players declined ON declined.ticket_id=party.queue_ticket
-                    WHERE declined.reservation_id=$1 AND declined.player_id=ANY($2)))
-             RETURNING ticket_id",
-        )
-        .bind(reservation)
-        .bind(remove)
-        .fetch_all(&mut **tx)
-        .await?;
-        sqlx::query(
-            "DELETE FROM tickets t WHERE t.id=ANY($1)
-             AND NOT EXISTS (SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id)",
-        )
-        .bind(&affected)
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE tickets t SET expected_size=remaining.size, party_code=NULL
-             FROM (SELECT ticket_id, count(*)::smallint AS size FROM queue_players
-                   WHERE ticket_id=ANY($1) GROUP BY ticket_id) remaining
-             WHERE t.id=remaining.ticket_id",
-        )
-        .bind(&affected)
-        .execute(&mut **tx)
-        .await?;
+        let affected =
+            q::delete_declined_reservation_players(&mut **tx, reservation, remove).await?;
+        q::delete_empty_tickets(&mut **tx, &affected).await?;
+        q::shrink_partial_tickets(&mut **tx, &affected).await?;
     }
-    sqlx::query(
-        "UPDATE queue_players SET reservation_id=NULL, seat=NULL, accepted=false, invitation=NULL, flushed_at=$2
-         WHERE reservation_id=$1",
-    )
-    .bind(reservation)
-    .bind(now())
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query("UPDATE reservations SET state='canceled' WHERE id=$1")
-        .bind(reservation)
-        .execute(&mut **tx)
-        .await?;
+    q::release_reservation_queue_players(&mut **tx, Some(reservation), now()).await?;
+    q::cancel_reservation(&mut **tx, reservation).await?;
     Ok(())
 }
 
@@ -379,28 +253,18 @@ pub(crate) async fn cancel_social_ticket(
     tx: &mut Transaction<'_, Postgres>,
     ticket: Uuid,
 ) -> sqlx::Result<()> {
-    let assignment: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT q.reservation_id,r.state FROM queue_players q
-         LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.ticket_id=$1 LIMIT 1",
-    )
-    .bind(ticket)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if matches!(&assignment, Some((Some(_), Some(state))) if state == "assigned") {
+    let assignment = q::get_ticket_reservation_state(&mut **tx, ticket).await?;
+    if matches!(&assignment, Some(row) if row.reservation_id.is_some() && row.state.as_deref() == Some("assigned"))
+    {
         return Ok(());
     }
-    if let Some((Some(reservation), _)) = assignment {
-        let players: Vec<Uuid> =
-            sqlx::query_scalar("SELECT player_id FROM queue_players WHERE ticket_id=$1")
-                .bind(ticket)
-                .fetch_all(&mut **tx)
-                .await?;
+    if let Some(row) = assignment
+        && let Some(reservation) = row.reservation_id
+    {
+        let players = q::list_ticket_player_ids(&mut **tx, ticket).await?;
         release(tx, reservation, &players).await?;
     }
-    sqlx::query("DELETE FROM tickets WHERE id=$1")
-        .bind(ticket)
-        .execute(&mut **tx)
-        .await?;
+    q::delete_ticket_by_id(&mut **tx, ticket).await?;
     Ok(())
 }
 
@@ -413,32 +277,16 @@ pub async fn cancel(pool: &PgPool, player: Uuid) -> sqlx::Result<bool> {
 /// Return the enqueue timestamp when this cancellation actually removes an entry.
 pub async fn cancel_with_wait(pool: &PgPool, player: Uuid) -> sqlx::Result<(bool, Option<i64>)> {
     let mut tx = edit(pool).await?;
-    let row: Option<(Uuid, Option<Uuid>, Option<String>, i64)> = sqlx::query_as(
-        "SELECT q.ticket_id,q.reservation_id,r.state,t.queued_at FROM queue_players q
-         JOIN tickets t ON t.id=q.ticket_id
-         LEFT JOIN reservations r ON r.id=q.reservation_id WHERE q.player_id=$1",
-    )
-    .bind(player)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let row = q::get_queue_cancellation_info(&mut *tx, player).await?;
     let queued_at = match row {
-        Some((_, Some(reservation), Some(state), queued_at)) if state == "ready" => {
-            release(&mut tx, reservation, &[player]).await?;
-            queued_at
+        Some(row) if row.reservation_id.is_some() && row.state.as_deref() == Some("ready") => {
+            release(&mut tx, row.reservation_id.unwrap(), &[player]).await?;
+            row.queued_at
         }
-        Some((ticket, None, _, queued_at)) => {
-            sqlx::query("DELETE FROM queue_players WHERE player_id=$1")
-                .bind(player)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "DELETE FROM tickets t WHERE t.id=$1
-                 AND NOT EXISTS (SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id)",
-            )
-            .bind(ticket)
-            .execute(&mut *tx)
-            .await?;
-            queued_at
+        Some(row) if row.reservation_id.is_none() => {
+            q::delete_queue_player(&mut *tx, player).await?;
+            q::delete_ticket_if_empty(&mut *tx, row.ticket_id).await?;
+            row.queued_at
         }
         Some(_) => return Ok((false, None)),
         None => return Ok((true, None)),
@@ -455,32 +303,19 @@ pub async fn answer(
 ) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     let time = now();
-    let ready: Option<Uuid> = sqlx::query_scalar(
-        "SELECT q.player_id FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
-         WHERE q.player_id=$1 AND r.id=$2 AND r.state='ready' AND r.deadline>$3",
-    )
-    .bind(player)
-    .bind(reservation)
-    .bind(time)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let ready = q::find_active_ready_player(&mut *tx, player, reservation, time).await?;
     if ready.is_none() {
         return Ok(false);
     }
     if !accept {
         release(&mut tx, reservation, &[player]).await?;
     } else {
-        sqlx::query("UPDATE queue_players SET accepted=true WHERE player_id=$1")
-            .bind(player)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "UPDATE reservations SET state='starting',expires_at=$2 WHERE id=$1 AND
-             (SELECT count(*) FROM queue_players WHERE reservation_id=$1 AND accepted)=10",
+        q::accept_ready_check_player(&mut *tx, player).await?;
+        q::start_reservation_if_all_accepted(
+            &mut *tx,
+            reservation,
+            Some(time + STARTUP_LEASE_SECONDS),
         )
-        .bind(reservation)
-        .bind(time + STARTUP_LEASE_SECONDS)
-        .execute(&mut *tx)
         .await?;
     }
     tx.commit().await?;
@@ -495,41 +330,15 @@ pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
 pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<i64>> {
     let mut tx = edit(pool).await?;
     let time = now();
-    let expired: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM reservations WHERE state='ready' AND deadline <= $1")
-            .bind(time)
-            .fetch_all(&mut *tx)
-            .await?;
+    let expired = q::list_expired_ready_reservations(&mut *tx, time).await?;
     for &reservation in &expired {
-        let unready: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT player_id FROM queue_players WHERE reservation_id=$1 AND NOT accepted",
-        )
-        .bind(reservation)
-        .fetch_all(&mut *tx)
-        .await?;
+        let unready = q::list_unready_reservation_players(&mut *tx, Some(reservation)).await?;
         release(&mut tx, reservation, &unready).await?;
     }
     let queued = if observe {
-        sqlx::query_scalar(
-            "WITH expired AS (
-                DELETE FROM tickets WHERE id IN (
-                    SELECT ticket_id FROM queue_players WHERE reservation_id IS NULL AND flushed_at < $1
-                ) RETURNING queued_at
-             )
-             SELECT queued_at FROM expired ORDER BY queued_at LIMIT 100",
-        )
-        .bind(time - QUEUE_LEASE_SECONDS)
-        .fetch_all(&mut *tx)
-        .await?
+        q::expire_stale_tickets_with_wait(&mut *tx, time - QUEUE_LEASE_SECONDS).await?
     } else {
-        sqlx::query(
-            "DELETE FROM tickets WHERE id IN (
-                SELECT ticket_id FROM queue_players WHERE reservation_id IS NULL AND flushed_at < $1
-             )",
-        )
-        .bind(time - QUEUE_LEASE_SECONDS)
-        .execute(&mut *tx)
-        .await?;
+        q::expire_stale_tickets(&mut *tx, time - QUEUE_LEASE_SECONDS).await?;
         Vec::new()
     };
     crate::ladder::finalize_seasons(&mut tx).await?;
@@ -543,38 +352,14 @@ pub async fn expire_with_wait(pool: &PgPool, observe: bool) -> sqlx::Result<Vec<
     Ok(queued)
 }
 
-#[derive(sqlx::FromRow)]
-struct QueueRow {
-    ticket_id: Uuid,
-    queued_at: i64,
-    player_id: Uuid,
-    rating: f64,
-    uncertainty: f64,
-    preferences: Json<QueueEntry>,
-    locked_role: Option<i16>,
-    autofill_protected: bool,
-    role_ratings: Json<BTreeMap<usize, RoleRating>>,
-}
-
 pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
-    let rows: Vec<QueueRow> = sqlx::query_as(
-        "WITH eligible AS (
-            SELECT t.id,t.queued_at FROM tickets t JOIN queue_players q ON q.ticket_id=t.id
-            GROUP BY t.id HAVING count(*)=t.expected_size AND bool_and(q.reservation_id IS NULL)
-         )
-         SELECT q.ticket_id,e.queued_at,q.player_id,CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0 ELSE p.rating END AS rating, CASE WHEN q.preferences->>'mode'='Arena' THEN 25.0/3 ELSE p.uncertainty END AS uncertainty,q.preferences,q.locked_role,p.autofill_protected,
-            COALESCE((
-                SELECT jsonb_object_agg(rr.role, jsonb_build_object(
-                    'rating', rr.rating, 'uncertainty', rr.uncertainty, 'games', rr.games))
-                FROM player_role_ratings rr WHERE rr.player_id=p.id
-            ), '{}'::jsonb) AS role_ratings
-         FROM eligible e JOIN queue_players q ON q.ticket_id=e.id JOIN players p ON p.id=q.player_id
-         ORDER BY q.player_id",
-    )
-    .fetch_all(pool)
-    .await?;
+    let rows = q::list_waiting_queue_rows(pool).await?;
     let mut tickets = BTreeMap::new();
     for row in rows {
+        let entry: QueueEntry = serde_json::from_value(row.preferences.0)
+            .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+        let role_ratings: BTreeMap<usize, RoleRating> = serde_json::from_value(row.role_ratings.0)
+            .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
         let ticket = tickets.entry(row.ticket_id).or_insert_with(|| Ticket {
             id: row.ticket_id,
             queued_at: row.queued_at,
@@ -584,10 +369,10 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
             id: row.player_id,
             rating: row.rating,
             uncertainty: row.uncertainty,
-            entry: row.preferences.0,
+            entry,
             locked_role: row.locked_role.map(|role| role as u8),
             autofill_protected: row.autofill_protected,
-            role_ratings: std::array::from_fn(|i| row.role_ratings.0.get(&(i + 1)).copied()),
+            role_ratings: std::array::from_fn(|i| role_ratings.get(&(i + 1)).copied()),
         });
     }
     Ok(tickets.into_values().collect())
@@ -595,16 +380,13 @@ pub async fn waiting(pool: &PgPool) -> sqlx::Result<Vec<Ticket>> {
 
 pub async fn reserve(pool: &PgPool, pair: &Pairing) -> sqlx::Result<Option<Uuid>> {
     let mut tx = edit(pool).await?;
-    let eligible: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT player_id FROM queue_players WHERE player_id=ANY($1)
-         AND ticket_id=ANY($2) AND reservation_id IS NULL AND flushed_at >= $3
-         AND coalesce(preferences->>'mode','Campaign')=$4",
+    let eligible = q::list_eligible_players_for_reservation(
+        &mut *tx,
+        &pair.seats[..],
+        &pair.tickets,
+        now() - QUEUE_LEASE_SECONDS,
+        pair.mode.name(),
     )
-    .bind(&pair.seats[..])
-    .bind(&pair.tickets)
-    .bind(now() - QUEUE_LEASE_SECONDS)
-    .bind(pair.mode.name())
-    .fetch_all(&mut *tx)
     .await?;
     if eligible.len() != pair.seats.len() {
         return Ok(None);
@@ -616,25 +398,16 @@ pub async fn reserve(pool: &PgPool, pair: &Pairing) -> sqlx::Result<Option<Uuid>
     } else {
         Some(crate::ladder::current_season(&mut tx).await?)
     };
-    sqlx::query(
-        "INSERT INTO reservations (id,region,deadline,state,season_id,arena) VALUES ($1,$2,$3,'ready',$4,$5)",
+    q::create_ready_reservation(
+        &mut *tx,
+        reservation,
+        &pair.region,
+        now() + READY_SECONDS,
+        season,
+        arena,
     )
-        .bind(reservation)
-        .bind(&pair.region)
-        .bind(now() + READY_SECONDS)
-        .bind(season)
-        .bind(arena)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "UPDATE queue_players AS q SET reservation_id=$1, seat=assignment.seat-1
-         FROM unnest($2::uuid[]) WITH ORDINALITY AS assignment(player,seat)
-         WHERE q.player_id=assignment.player",
-    )
-    .bind(reservation)
-    .bind(&pair.seats[..])
-    .execute(&mut *tx)
     .await?;
+    q::assign_seats_to_reservation(&mut *tx, Some(reservation), &pair.seats[..]).await?;
     tx.commit().await?;
     Ok(Some(reservation))
 }
@@ -663,36 +436,34 @@ impl Room {
 }
 
 pub async fn rooms(pool: &PgPool) -> sqlx::Result<Vec<Room>> {
-    sqlx::query_as(
-        "SELECT id,region,state,port,expires_at,arena,coop FROM reservations
-         WHERE state IN ('starting','assigned') OR (state='canceled' AND port IS NOT NULL)
-         ORDER BY deadline,id",
-    )
-    .fetch_all(pool)
-    .await
+    q::list_active_rooms(pool).await.map(|rows| {
+        rows.into_iter()
+            .map(|row| Room {
+                id: row.id,
+                region: row.region,
+                state: row.state,
+                port: row.port,
+                expires_at: row.expires_at.unwrap_or(0),
+                arena: row.arena,
+                coop: row.coop,
+            })
+            .collect()
+    })
 }
 
 pub async fn admission_contexts(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT admission_traceparent FROM queue_players
-         WHERE reservation_id=$1 AND admission_traceparent IS NOT NULL
-         ORDER BY seat LIMIT 10",
-    )
-    .bind(room)
-    .fetch_all(pool)
-    .await
+    q::list_admission_traceparents(pool, Some(room))
+        .await
+        .map(|rows| rows.into_iter().flatten().collect())
 }
 
 pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Result<Option<u16>> {
     let mut tx = edit(pool).await?;
-    let occupied: Vec<i32> = sqlx::query_scalar(
-        "SELECT port FROM reservations WHERE region=$1 AND port IS NOT NULL
-         AND (state IN ('starting','assigned','canceled') OR (state='finished' AND expires_at > $2))",
-    )
-    .bind(&room.region)
-    .bind(now())
-    .fetch_all(&mut *tx)
-    .await?;
+    let occupied: Vec<i32> = q::list_occupied_ports_in_region(&mut *tx, &room.region, Some(now()))
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     let Some(port) = ports
         .iter()
         .copied()
@@ -700,22 +471,15 @@ pub async fn assign_port(pool: &PgPool, room: &Room, ports: &[u16]) -> sqlx::Res
     else {
         return Ok(None);
     };
-    let leased = sqlx::query("UPDATE reservations SET port=$2 WHERE id=$1 AND state='starting'")
-        .bind(room.id)
-        .bind(i32::from(port))
-        .execute(&mut *tx)
-        .await?;
+    let leased = q::assign_port_to_reservation(&mut *tx, room.id, Some(i32::from(port))).await?;
     tx.commit().await?;
-    Ok((leased.rows_affected() != 0).then_some(port))
+    Ok((leased != 0).then_some(port))
 }
 
 /// Release the port of a canceled reservation after its room process has stopped.
 pub async fn clear_canceled_port(pool: &PgPool, room: Uuid) -> sqlx::Result<()> {
     let mut tx = edit(pool).await?;
-    sqlx::query("UPDATE reservations SET port=NULL WHERE id=$1 AND state='canceled'")
-        .bind(room)
-        .execute(&mut *tx)
-        .await?;
+    q::clear_canceled_reservation_port(&mut *tx, room).await?;
     tx.commit().await
 }
 
@@ -731,83 +495,51 @@ pub async fn publish_room(
 ) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
     for (seat, invitation) in invitations.iter().enumerate() {
-        sqlx::query("UPDATE queue_players SET invitation=$3 WHERE reservation_id=$1 AND seat=$2")
-            .bind(room)
-            .bind(seat as i16)
-            .bind(invitation)
-            .execute(&mut *tx)
-            .await?;
+        q::set_player_invitation(
+            &mut *tx,
+            Some(room),
+            Some(seat as i16),
+            Some(invitation.as_slice()),
+        )
+        .await?;
     }
-    let assigned = sqlx::query(
-        "UPDATE reservations SET state='assigned',expires_at=$2 WHERE id=$1 AND state='starting'",
-    )
-    .bind(room)
-    .bind(now() + ROOM_LEASE_SECONDS)
-    .execute(&mut *tx)
-    .await?;
+    let assigned =
+        q::mark_reservation_assigned(&mut *tx, room, Some(now() + ROOM_LEASE_SECONDS)).await?;
     tx.commit().await?;
-    Ok(assigned.rows_affected() != 0)
+    Ok(assigned != 0)
 }
 
 pub async fn published_ticket_times(pool: &PgPool, room: Uuid) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar(
-        "SELECT t.queued_at FROM tickets t WHERE EXISTS (
-            SELECT 1 FROM queue_players q WHERE q.ticket_id=t.id AND q.reservation_id=$1
-        )",
-    )
-    .bind(room)
-    .fetch_all(pool)
-    .await
+    q::list_published_ticket_times(pool, Some(room)).await
 }
 
 pub async fn failed_room(pool: &PgPool, room: Uuid, requeue: bool) -> sqlx::Result<()> {
     let mut tx = edit(pool).await?;
-    let coop: bool = sqlx::query_scalar("SELECT coop FROM reservations WHERE id=$1")
-        .bind(room)
-        .fetch_optional(&mut *tx)
+    let coop = q::get_reservation_coop_flag(&mut *tx, room)
         .await?
         .unwrap_or(false);
     let requeue = requeue && !coop;
     let remove = if requeue {
         Vec::new()
     } else {
-        sqlx::query_scalar("SELECT player_id FROM queue_players WHERE reservation_id=$1")
-            .bind(room)
-            .fetch_all(&mut *tx)
-            .await?
+        q::list_reservation_player_ids(&mut *tx, Some(room)).await?
     };
     if requeue {
-        sqlx::query("UPDATE queue_players SET flushed_at=$2 WHERE reservation_id=$1")
-            .bind(room)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
+        q::touch_reservation_players_flushed_at(&mut *tx, Some(room), now()).await?;
     }
     release(&mut tx, room, &remove).await?;
     tx.commit().await
 }
 
 pub async fn assigned_seat(pool: &PgPool, room: Uuid, player: Uuid) -> sqlx::Result<Option<i16>> {
-    sqlx::query_scalar(
-        "SELECT q.seat FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
-         WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned'",
-    )
-    .bind(room)
-    .bind(player)
-    .fetch_optional(pool)
-    .await
+    q::get_assigned_player_seat(pool, room, player)
+        .await
+        .map(Option::flatten)
 }
 
 pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Result<()> {
     let mut tx = edit(pool).await?;
-    let players: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT q.player_id FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
-         WHERE r.id=$1 AND q.seat=ANY($2) AND r.state='assigned'",
-    )
-    .bind(room)
-    .bind(seats)
-    .fetch_all(&mut *tx)
-    .await?;
+    let players = q::list_assigned_players_by_seats(&mut *tx, room, seats).await?;
     if !players.is_empty() {
         release(&mut tx, room, &players).await?;
     }
@@ -816,11 +548,12 @@ pub async fn abandon_room(pool: &PgPool, room: Uuid, seats: &[i16]) -> sqlx::Res
 
 pub async fn finish_coop(pool: &PgPool, room: Uuid) -> sqlx::Result<bool> {
     let mut tx = edit(pool).await?;
-    let changed = sqlx::query("UPDATE reservations SET state='finished',expires_at=$2 WHERE id=$1 AND coop AND state='assigned'")
-        .bind(room).bind(now()+RESULTS_PORT_LEASE_SECONDS).execute(&mut *tx).await?.rows_affected() != 0;
+    let changed =
+        q::finish_coop_reservation(&mut *tx, room, Some(now() + RESULTS_PORT_LEASE_SECONDS))
+            .await?
+            != 0;
     if changed {
-        sqlx::query("DELETE FROM tickets WHERE id IN (SELECT ticket_id FROM queue_players WHERE reservation_id=$1)")
-            .bind(room).execute(&mut *tx).await?;
+        q::delete_tickets_for_reservation(&mut *tx, Some(room)).await?;
     }
     tx.commit().await?;
     Ok(changed)
@@ -830,35 +563,34 @@ fn seat_role(seat: usize) -> i16 {
     (seat % TEAM_SIZE + 1) as i16
 }
 
+#[derive(serde::Serialize)]
+struct RoleRatingRow {
+    player_id: Uuid,
+    role: i16,
+    rating: f64,
+    uncertainty: f64,
+    games: i64,
+}
+
 async fn save_role_ratings(
     tx: &mut Transaction<'_, Postgres>,
     rows: impl IntoIterator<Item = (Uuid, i16, RoleRating)>,
 ) -> sqlx::Result<()> {
-    let mut ids = Vec::new();
-    let mut roles = Vec::new();
-    let mut ratings = Vec::new();
-    let mut uncertainties = Vec::new();
-    let mut games = Vec::new();
-    for (id, role, rating) in rows {
-        ids.push(id);
-        roles.push(role);
-        ratings.push(rating.rating);
-        uncertainties.push(rating.uncertainty);
-        games.push(rating.games);
+    let payload: Vec<_> = rows
+        .into_iter()
+        .map(|(player_id, role, rating)| RoleRatingRow {
+            player_id,
+            role,
+            rating: rating.rating,
+            uncertainty: rating.uncertainty,
+            games: rating.games,
+        })
+        .collect();
+    if payload.is_empty() {
+        return Ok(());
     }
-    sqlx::query(
-        "INSERT INTO player_role_ratings (player_id,role,rating,uncertainty,games)
-         SELECT * FROM unnest($1::uuid[], $2::smallint[], $3::float8[], $4::float8[], $5::bigint[])
-         ON CONFLICT (player_id,role) DO UPDATE SET
-            rating=EXCLUDED.rating, uncertainty=EXCLUDED.uncertainty, games=EXCLUDED.games",
-    )
-    .bind(ids)
-    .bind(roles)
-    .bind(ratings)
-    .bind(uncertainties)
-    .bind(games)
-    .execute(&mut **tx)
-    .await?;
+    let json = serde_json::to_value(payload).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+    q::upsert_player_role_ratings(&mut **tx, Json(&json)).await?;
     Ok(())
 }
 
@@ -875,16 +607,19 @@ pub async fn teammate_history(pool: &PgPool, tickets: &[Ticket]) -> sqlx::Result
 }
 
 async fn load_teammates<'a>(db: impl sqlx::PgExecutor<'a>, ids: &[Uuid]) -> sqlx::Result<History> {
-    let rows: Vec<(Vec<Uuid>, f64, i64)> = sqlx::query_as(
-        "SELECT members,effect,games FROM teammate_ratings WHERE members <@ $1::uuid[]",
-    )
-    .bind(ids)
-    .fetch_all(db)
-    .await?;
+    let rows = q::list_teammate_ratings_for_players(db, ids).await?;
     Ok(History {
         groups: rows
             .into_iter()
-            .map(|(members, effect, games)| (members, GroupRating { effect, games }))
+            .map(|row| {
+                (
+                    row.members,
+                    GroupRating {
+                        effect: row.effect,
+                        games: row.games,
+                    },
+                )
+            })
             .collect(),
     })
 }
@@ -907,15 +642,8 @@ async fn save_teammates(tx: &mut Transaction<'_, Postgres>, history: &History) -
         if rows.is_empty() {
             return Ok(());
         }
-        sqlx::query(
-            "INSERT INTO teammate_ratings (members,effect,games)
-             SELECT members,effect,games FROM jsonb_to_recordset($1::jsonb)
-                 AS ratings(members uuid[], effect float8, games bigint)
-             ON CONFLICT (members) DO UPDATE SET effect=EXCLUDED.effect,games=EXCLUDED.games",
-        )
-        .bind(Json(rows))
-        .execute(&mut **tx)
-        .await?;
+        let json = serde_json::to_value(rows).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+        q::upsert_teammate_ratings(&mut **tx, Json(&json)).await?;
     }
 }
 
@@ -967,13 +695,7 @@ async fn save_calibration(
     sample: Option<(f64, f64, Vec<Uuid>)>,
 ) -> sqlx::Result<()> {
     if let Some((odds, gap, seats)) = sample {
-        sqlx::query(
-            "INSERT INTO matchmaking_quality_samples (match_id, win_odds_gap, role_gap, players)
-             VALUES ($1,$2,$3,$4) ON CONFLICT (match_id) DO UPDATE
-             SET win_odds_gap=EXCLUDED.win_odds_gap, role_gap=EXCLUDED.role_gap, players=EXCLUDED.players",
-        )
-        .bind(room).bind(odds).bind(gap).bind(seats)
-        .execute(&mut **tx).await?;
+        q::upsert_quality_sample(&mut **tx, room, odds, gap, &seats).await?;
     }
     Ok(())
 }
@@ -983,23 +705,16 @@ async fn save_calibration(
 pub async fn automatic_quality_limits(
     pool: &PgPool,
 ) -> sqlx::Result<crate::pairing::QualityLimits> {
-    let rows: Vec<(f64, f64, Vec<Uuid>)> = sqlx::query_as(
-        "SELECT s.win_odds_gap,s.role_gap,s.players
-         FROM matchmaking_quality_samples s JOIN match_results r ON r.match_id=s.match_id
-         ORDER BY r.recorded_at DESC,r.match_id DESC LIMIT $1",
-    )
-    .bind(CALIBRATION_SAMPLE as i64)
-    .fetch_all(pool)
-    .await?;
+    let rows = q::list_recent_quality_samples(pool, CALIBRATION_SAMPLE as i64).await?;
     let players: std::collections::BTreeSet<_> = rows
         .iter()
-        .flat_map(|(_, _, players)| players.iter().copied())
+        .flat_map(|row| row.players.iter().copied())
         .collect();
     if rows.len() < CALIBRATION_MIN_MATCHES || players.len() < CALIBRATION_MIN_PLAYERS {
         return Ok(crate::pairing::QualityLimits::default());
     }
-    let mut odds: Vec<_> = rows.iter().map(|row| row.0).collect();
-    let mut gaps: Vec<_> = rows.iter().map(|row| row.1).collect();
+    let mut odds: Vec<_> = rows.iter().map(|row| row.win_odds_gap).collect();
+    let mut gaps: Vec<_> = rows.iter().map(|row| row.role_gap).collect();
     odds.sort_by(f64::total_cmp);
     gaps.sort_by(f64::total_cmp);
     // A generous 90th percentile avoids a feedback loop that steadily tightens
@@ -1046,24 +761,15 @@ impl RoleReplay {
 /// and single commit make the rebuild safe to retry after a failure.
 pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
     let mut tx = edit(pool).await?;
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM match_results m JOIN reservations r ON r.id=m.match_id
-           WHERE NOT r.arena AND NOT r.coop AND (NOT role_ratings_recorded OR NOT teammate_ratings_recorded OR NOT quality_sample_recorded))",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let pending = q::has_pending_role_backfill(&mut *tx).await?;
     let mut report = RoleReplay::default();
     if pending {
-        let results: Vec<(Uuid, i16, Vec<Uuid>)> = sqlx::query_as(
-            "SELECT m.match_id,m.winning_team,m.seats FROM match_results m JOIN reservations r ON r.id=m.match_id
-             WHERE NOT r.arena AND NOT r.coop ORDER BY m.recorded_at,m.match_id",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
+        let results = q::list_campaign_results_for_backfill(&mut *tx).await?;
         let mut overall = BTreeMap::new();
         let mut roles = BTreeMap::new();
         let mut teammates = History::default();
-        for (match_id, winner, seats) in results {
+        for row in results {
+            let (match_id, winner, seats) = (row.match_id, row.winning_team, row.seats);
             let baseline =
                 std::array::from_fn(|i| overall.get(&seats[i]).copied().unwrap_or_default());
             let history = std::array::from_fn(|i| roles.get(&(seats[i], seat_role(i))).copied());
@@ -1097,44 +803,19 @@ pub async fn backfill_role_ratings(pool: &PgPool) -> sqlx::Result<RoleReplay> {
         }
         save_teammates(&mut tx, &teammates).await?;
         report.teammate_groups = teammates.groups.len();
-        sqlx::query(
-            "UPDATE match_results m SET role_ratings_recorded=true, teammate_ratings_recorded=true, quality_sample_recorded=true
-             FROM reservations r WHERE r.id=m.match_id AND NOT r.arena AND NOT r.coop
-             AND (NOT role_ratings_recorded OR NOT teammate_ratings_recorded OR NOT quality_sample_recorded)",
-        )
-        .execute(&mut *tx)
-        .await?;
+        q::mark_results_ratings_recorded(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(report)
 }
 
-#[derive(sqlx::FromRow)]
-struct ResultPlayer {
-    id: Uuid,
-    seat: i16,
-    rating: f64,
-    uncertainty: f64,
-    preferences: Json<QueueEntry>,
-    #[sqlx(flatten)]
-    role: RoleColumns,
-}
-
-#[derive(sqlx::FromRow)]
-struct RoleColumns {
-    role_rating: Option<f64>,
-    role_uncertainty: Option<f64>,
-    role_games: Option<i64>,
-}
-
-impl RoleColumns {
-    fn history(&self) -> Option<RoleRating> {
-        Some(RoleRating {
-            rating: self.role_rating?,
-            uncertainty: self.role_uncertainty?,
-            games: self.role_games?,
-        })
-    }
+#[derive(serde::Serialize)]
+struct CombatSeatRow<'a> {
+    player_id: Uuid,
+    kills: i64,
+    deaths: i64,
+    assists: i64,
+    hero_name: Option<&'a str>,
 }
 
 pub async fn result(pool: &PgPool, room: Uuid, winner: i16) -> sqlx::Result<bool> {
@@ -1161,94 +842,57 @@ pub async fn result_with_details(
         return Ok(false);
     }
     let mut tx = edit(pool).await?;
-    let existing: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM match_results WHERE match_id=$1)")
-            .bind(room)
-            .fetch_one(&mut *tx)
-            .await?;
+    let existing = crate::db::ladder::match_result_exists(&mut *tx, room).await?;
     if existing {
         return Ok(false);
     }
-    let Some(arena) = sqlx::query_scalar::<_, bool>(
-        "SELECT arena FROM reservations WHERE id=$1 AND state='assigned' AND NOT coop",
-    )
-    .bind(room)
-    .fetch_optional(&mut *tx)
-    .await?
-    else {
+    let Some(arena) = q::get_assigned_non_coop_reservation_arena(&mut *tx, room).await? else {
         return Ok(false);
     };
-    let players: Vec<ResultPlayer> = sqlx::query_as(
-        "SELECT p.id,q.seat,p.rating,p.uncertainty,q.preferences,rr.rating AS role_rating,
-            rr.uncertainty AS role_uncertainty,rr.games AS role_games
-         FROM queue_players q JOIN players p ON q.player_id=p.id
-         JOIN reservations r ON r.id=q.reservation_id
-         LEFT JOIN player_role_ratings rr ON rr.player_id=p.id AND rr.role=q.seat % 5 + 1
-         WHERE r.id=$1 AND r.state='assigned' AND q.seat IS NOT NULL
-         ORDER BY q.seat",
-    )
-    .bind(room)
-    .fetch_all(&mut *tx)
-    .await?;
+    let players = q::list_result_players_for_reservation(&mut *tx, room).await?;
     if players.len() != MATCH_SIZE {
         return Ok(false);
     }
     let seats: Vec<_> = players.iter().map(|row| row.id).collect();
-    sqlx::query(
-        "INSERT INTO match_results (match_id,winning_team,seats,bridge_story,map_name,role_ratings_recorded,teammate_ratings_recorded,quality_sample_recorded) VALUES ($1,$2,$3,$4,$5,$6,$6,$6)",
+    let story_value = story
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+    q::insert_match_result(
+        &mut *tx,
+        room,
+        winner,
+        &seats,
+        story_value.as_ref().map(Json),
+        combat.and_then(|combat| combat.map_name.as_deref()),
+        !arena,
     )
-    .bind(room)
-    .bind(winner)
-    .bind(&seats)
-    .bind(story.map(Json))
-    .bind(combat.and_then(|combat| combat.map_name.as_deref()))
-    .bind(!arena)
-    .execute(&mut *tx)
     .await?;
     if let Some(combat) = combat {
-        let kills = combat.seats.each_ref().map(|stats| i64::from(stats.kills));
-        let deaths = combat.seats.each_ref().map(|stats| i64::from(stats.deaths));
-        let assists = combat
-            .seats
-            .each_ref()
-            .map(|stats| i64::from(stats.assists));
-        let names = combat
-            .seats
-            .each_ref()
-            .map(|stats| stats.hero_name.as_deref());
-        sqlx::query(
-            "INSERT INTO campaign_combat (match_id,player_id,kills,deaths,assists,playtime_seconds,hero_name)
-             SELECT $1,player_id,kills,deaths,assists,$6,hero_name FROM
-                 unnest($2::uuid[],$3::bigint[],$4::bigint[],$5::bigint[],$7::text[])
-                 AS seat(player_id,kills,deaths,assists,hero_name)",
+        let combat_rows: Vec<_> = seats
+            .iter()
+            .zip(combat.seats.iter())
+            .map(|(&player_id, stats)| CombatSeatRow {
+                player_id,
+                kills: i64::from(stats.kills),
+                deaths: i64::from(stats.deaths),
+                assists: i64::from(stats.assists),
+                hero_name: stats.hero_name.as_deref(),
+            })
+            .collect();
+        let combat_json =
+            serde_json::to_value(combat_rows).map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+        q::insert_campaign_combat_rows(
+            &mut *tx,
+            room,
+            i64::from(combat.duration_seconds),
+            Json(&combat_json),
         )
-        .bind(room)
-        .bind(&seats)
-        .bind(kills.as_slice())
-        .bind(deaths.as_slice())
-        .bind(assists.as_slice())
-        .bind(i64::from(combat.duration_seconds))
-        .bind(names.as_slice())
-        .execute(&mut *tx)
         .await?;
         if !combat.pairs.is_empty() {
-            sqlx::query(
-                "INSERT INTO campaign_relationships
-                 (match_id,first_player,second_player,shared_assists,first_kills,second_kills)
-                 SELECT $1, ($2::uuid[])[pair.first+1], ($2::uuid[])[pair.second+1],
-                     pair.shared_assists,pair.first_kills,pair.second_kills
-                 FROM jsonb_to_recordset($3) AS pair(
-                     first int,second int,shared_assists bigint,first_kills bigint,second_kills bigint)
-                 WHERE pair.first >= 0 AND pair.first < pair.second AND pair.second < 10
-                   AND ((pair.first/5 = pair.second/5 AND pair.first_kills=0 AND pair.second_kills=0)
-                       OR (pair.first/5 <> pair.second/5 AND pair.shared_assists=0))
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(room)
-            .bind(&seats)
-            .bind(Json(&combat.pairs))
-            .execute(&mut *tx)
-            .await?;
+            let pairs_json = serde_json::to_value(&combat.pairs)
+                .map_err(|err| sqlx::Error::Encode(Box::new(err)))?;
+            q::insert_campaign_relationships(&mut *tx, room, &seats, Json(&pairs_json)).await?;
         }
     }
     if !arena {
@@ -1257,7 +901,13 @@ pub async fn result_with_details(
             rating: players[i].rating,
             uncertainty: players[i].uncertainty,
         });
-        let history = std::array::from_fn(|i| players[i].role.history());
+        let history = std::array::from_fn(|i| {
+            Some(RoleRating {
+                rating: players[i].role_rating?,
+                uncertainty: players[i].role_uncertainty?,
+                games: players[i].role_games?,
+            })
+        });
         let mut teammates = load_teammates(&mut *tx, &seats).await?;
         let teams = match_teams(&seats);
         let effects = teams.map(|team| teammates.team(team));
@@ -1283,39 +933,34 @@ pub async fn result_with_details(
         save_teammates(&mut tx, &teammates).await?;
         save_role_ratings(
             &mut tx,
-            players
-                .iter()
-                .zip(updated_roles)
-                .map(|(player, role)| (player.id, seat_role(player.seat as usize), role)),
+            players.iter().zip(updated_roles).map(|(player, role)| {
+                (
+                    player.id,
+                    seat_role(player.seat.unwrap_or(0) as usize),
+                    role,
+                )
+            }),
         )
         .await?;
         for (player, rating) in players.iter().zip(updated) {
-            let pref = &player.preferences.0;
-            let role = Some(seat_role(player.seat as usize) as u8);
+            let pref: QueueEntry = serde_json::from_value(player.preferences.0.clone())
+                .map_err(|err| sqlx::Error::Decode(Box::new(err)))?;
+            let role = Some(seat_role(player.seat.unwrap_or(0) as usize) as u8);
             // Completing a preferred role clears protection. Flex preserves it.
             let protection = (pref.primary.is_some() || pref.secondary.is_some())
                 .then_some(pref.primary != role && pref.secondary != role);
-            sqlx::query(
-                "UPDATE players SET rating=$2,uncertainty=$3,
-                autofill_protected=COALESCE($4,autofill_protected) WHERE id=$1",
+            q::update_player_rating_and_protection(
+                &mut *tx,
+                player.id,
+                rating.rating,
+                rating.uncertainty,
+                protection,
             )
-            .bind(player.id)
-            .bind(rating.rating)
-            .bind(rating.uncertainty)
-            .bind(protection)
-            .execute(&mut *tx)
             .await?;
         }
     }
-    sqlx::query(
-        "DELETE FROM tickets WHERE id IN (SELECT ticket_id FROM queue_players WHERE reservation_id=$1)",
-    )
-    .bind(room).execute(&mut *tx).await?;
-    sqlx::query("UPDATE reservations SET state='finished',expires_at=$2 WHERE id=$1")
-        .bind(room)
-        .bind(now() + RESULTS_PORT_LEASE_SECONDS)
-        .execute(&mut *tx)
-        .await?;
+    q::delete_tickets_for_reservation(&mut *tx, Some(room)).await?;
+    q::mark_reservation_finished(&mut *tx, room, Some(now() + RESULTS_PORT_LEASE_SECONDS)).await?;
     tx.commit().await?;
     Ok(true)
 }

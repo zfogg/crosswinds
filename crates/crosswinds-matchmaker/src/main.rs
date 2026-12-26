@@ -202,9 +202,7 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             storage::migrate(&pool).await?;
             let mut lock = pool.acquire().await?;
             let owns_worker: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_lock(43524401760412)")
-                    .fetch_one(&mut *lock)
-                    .await?;
+                crosswinds_matchmaker::db::rooms::try_acquire_worker_lock(&mut *lock).await?;
             if !owns_worker {
                 return Err("Another matchmaker is already running against this database".into());
             }
@@ -656,7 +654,7 @@ async fn worker(
             queue.pool_size.record(u64::from(service.pool.size()), &[]);
             queue.pool_idle.record(service.pool.num_idle() as u64, &[]);
         }
-        if let Err(error) = sqlx::query("SELECT 1").execute(&mut *lock).await {
+        if let Err(error) = crosswinds_matchmaker::db::rooms::ping_worker_lock(&mut *lock).await {
             cycle_failure("db.worker_lock");
             return Err(error.into());
         }

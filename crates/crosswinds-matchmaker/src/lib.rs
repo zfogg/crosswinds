@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod auth_api;
+pub mod db;
 pub mod ladder;
 pub mod ladder_api;
 #[path = "../../logging.rs"]

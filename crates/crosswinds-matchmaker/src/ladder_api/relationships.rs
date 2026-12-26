@@ -9,6 +9,7 @@ use gotel::process::Span;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::db::relationships as q;
 use crate::storage;
 
 const DAY: i64 = 86_400;
@@ -43,69 +44,36 @@ pub(super) async fn for_player(
     let span = Span::start("ladder.relationships");
     span.attribute("mode", mode.name());
     let now = storage::now();
-    let rows = sqlx::query_as::<_, EvidenceRow>(
-        "WITH played AS (
-             SELECT match_id,seats,array_position(seats,$1) AS own_position,
-                    extract(epoch FROM recorded_at)::bigint AS observed,
-                    row_number() OVER (ORDER BY recorded_at DESC, match_id DESC) AS ordinal
-             FROM match_results JOIN reservations ON reservations.id=match_results.match_id
-             WHERE seats @> ARRAY[$1]::uuid[] AND recorded_at >= to_timestamp($2::bigint) AND reservations.arena=$5
-         ), activity AS (
-             SELECT count(*) FILTER (WHERE observed >= $3) AS recent_matches FROM played
-         ), evidence AS (
-             SELECT seat.player AS other, m.observed, m.ordinal,
-                    coalesce(pair.shared_assists,0) AS shared_assists, 0 AS parties,
-                    (((m.own_position-1)/5) <> ((seat.position-1)/5))::int AS oppositions,
-                    CASE WHEN m.own_position < seat.position
-                         THEN coalesce(pair.first_kills,0) ELSE coalesce(pair.second_kills,0) END AS kills,
-                    CASE WHEN m.own_position < seat.position
-                         THEN coalesce(pair.second_kills,0) ELSE coalesce(pair.first_kills,0) END AS deaths
-             FROM played m
-             CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player,position)
-             LEFT JOIN campaign_relationships pair ON pair.match_id=m.match_id
-                AND pair.first_player=CASE WHEN m.own_position < seat.position THEN $1 ELSE seat.player END
-                AND pair.second_player=CASE WHEN m.own_position < seat.position THEN seat.player ELSE $1 END
-             WHERE seat.position<>m.own_position
-               AND (pair.shared_assists>0 OR ((m.own_position-1)/5) <> ((seat.position-1)/5))
-             UNION ALL
-             SELECT high_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE low_player=$1 AND joined_at >= $2 AND (shared OR arena=$5)
-             UNION ALL
-             SELECT low_player,joined_at,NULL,0,1,0,0,0 FROM party_occasions WHERE high_player=$1 AND joined_at >= $2 AND (shared OR arena=$5)
-         ), runs AS (
-             SELECT other,shared_assists>0 AS allies,
-                    ordinal - row_number() OVER (PARTITION BY other,(shared_assists>0) ORDER BY ordinal) AS run
-             FROM evidence
-             WHERE observed >= $4 AND ordinal IS NOT NULL
-               AND (shared_assists>0 OR kills>0 OR deaths>0)
-         ), streaks AS (
-             SELECT other,
-                    coalesce(max(length) FILTER (WHERE allies),0) AS besties,
-                    coalesce(max(length) FILTER (WHERE NOT allies),0) AS haters
-             FROM (SELECT other,allies,count(*) AS length FROM runs GROUP BY other,allies,run) runs_by_pair
-             GROUP BY other
-         )
-         SELECT p.public_tag AS tag,p.display_name AS name,e.observed/86400 AS day,
-                sum(e.shared_assists)::bigint AS assists,sum(e.parties)::bigint AS parties,
-                sum(e.oppositions)::bigint AS matches,sum(e.kills)::bigint AS kills,sum(e.deaths)::bigint AS deaths,
-                a.recent_matches,
-                count(*) FILTER (WHERE e.observed >= $3 AND (e.shared_assists>0 OR e.parties>0)) AS recent_besties,
-                count(*) FILTER (WHERE e.observed >= $3 AND (e.kills>0 OR e.deaths>0)) AS recent_haters,
-                coalesce(s.besties,0) AS streak_besties,
-                coalesce(s.haters,0) AS streak_haters
-         FROM evidence e JOIN players p ON p.id=e.other
-         CROSS JOIN activity a
-         LEFT JOIN streaks s ON s.other=e.other
-         WHERE p.public_tag IS NOT NULL
-         GROUP BY p.public_tag,p.display_name,day,a.recent_matches,s.besties,s.haters
-         ORDER BY p.public_tag,day",
+    let rows = q::list_player_relationship_evidence(
+        pool,
+        player,
+        now - RELATIONSHIP_WINDOW_DAYS * DAY,
+        now - RECENT_DAYS * DAY,
+        now - STREAK_DAYS * DAY,
+        mode == RoomMode::Arena,
     )
-    .bind(player)
-    .bind(now - RELATIONSHIP_WINDOW_DAYS * DAY)
-    .bind(now - RECENT_DAYS * DAY)
-    .bind(now - STREAK_DAYS * DAY)
-    .bind(mode == RoomMode::Arena)
-    .fetch_all(pool)
-    .await;
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .filter_map(|row| {
+                Some(EvidenceRow {
+                    tag: row.tag?,
+                    name: row.name?,
+                    day: row.day,
+                    assists: row.assists,
+                    parties: row.parties,
+                    matches: row.matches,
+                    kills: row.kills,
+                    deaths: row.deaths,
+                    recent_matches: row.recent_matches,
+                    recent_besties: row.recent_besties,
+                    recent_haters: row.recent_haters,
+                    streak_besties: row.streak_besties,
+                    streak_haters: row.streak_haters,
+                })
+            })
+            .collect::<Vec<_>>()
+    });
     span.finish(
         if rows.is_ok() { "ok" } else { "failed" },
         rows.as_ref().err().map(|_| "ladder.relationships"),

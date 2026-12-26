@@ -436,3 +436,79 @@ panels:
       w: 12
       h: 1
     position: 12
+
+  - title: Database p95 by named query
+    display_type: bar
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."gotel.db.query.name"') AS label,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND kind = 3
+        AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
+      GROUP BY 1
+      ORDER BY value DESC
+      LIMIT 25
+    settings:
+      unit: ms
+    layout:
+      x: 1
+      y: 10
+      w: 6
+      h: 1
+    position: 13
+
+  - title: Database total time by named query
+    display_type: table
+    query: |
+      SELECT
+        json_extract_string(attributes, '$."gotel.db.query.name"') AS query_name,
+        json_extract_string(attributes, '$."db.operation.name"') AS verb,
+        count(*) AS calls,
+        sum(duration_ns) / 1000000.0 AS total_ms,
+        quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms,
+        count(*) FILTER (WHERE status_code = 2) AS errors
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND kind = 3
+        AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
+      GROUP BY 1, 2
+      ORDER BY total_ms DESC
+      LIMIT 30
+    settings: {}
+    layout:
+      x: 7
+      y: 10
+      w: 6
+      h: 1
+    position: 14
+
+  - title: Database query analysis health
+    display_type: table
+    query: |
+      SELECT
+        coalesce(json_extract_string(attributes, '$."gotel.db.query.name"'), name) AS query_name,
+        json_extract_string(attributes, '$."gotel.db.query.analysis_status"') AS analysis_status,
+        json_extract_string(attributes, '$."gotel.db.query.text_reason"') AS reason,
+        count(*) AS events
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-matchmaker'
+        AND kind = 3
+        AND (
+          json_extract_string(attributes, '$."gotel.db.query.analysis_status"') <> 'ok'
+          OR coalesce(try_cast(json_extract_string(attributes, '$."gotel.db.query.truncated"') AS BOOLEAN), false)
+        )
+      GROUP BY 1, 2, 3
+      ORDER BY events DESC
+      LIMIT 25
+    settings: {}
+    layout:
+      x: 1
+      y: 11
+      w: 12
+      h: 1
+    position: 15
