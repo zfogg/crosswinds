@@ -2,12 +2,16 @@ version: 1
 id: 9b2e4c1f-3a77-4e65-8d21-6c4b2a9f0e13
 name: Crosswinds named database query p95 latency high
 query: |
-  SELECT coalesce(quantile_cont(duration_ns / 1000000.0, 0.95), 0.0) AS value
-  FROM telemetry_spans
-  WHERE service_name = 'crosswinds-matchmaker'
-    AND kind = 3
-    AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
-    AND start_ns > epoch_ns(current_timestamp) - 300000000000
+  SELECT coalesce(max(p95_ms), 0.0) AS value
+  FROM (
+    SELECT quantile_cont(duration_ns / 1000000.0, 0.95) AS p95_ms
+    FROM telemetry_spans
+    WHERE service_name = 'crosswinds-matchmaker'
+      AND kind = 3
+      AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
+      AND start_ns > epoch_ns(current_timestamp) - 300000000000
+    GROUP BY json_extract_string(attributes, '$."gotel.db.query.name"')
+  ) AS query_p95
 condition:
   kind: threshold
   operator: ">"

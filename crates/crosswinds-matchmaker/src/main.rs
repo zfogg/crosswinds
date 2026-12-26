@@ -199,8 +199,10 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             validate_regions(&regions)?;
             let pool = db_exec::pool_from_url_with_max_size(&database_url, 12)?;
             storage::migrate(&pool).await?;
-            if let Some(otel) = gotel::process::application() {
-                let _ = db_exec::init_tracer(otel, "matchmaker");
+            if let Some(otel) = gotel::process::application()
+                && let Err(error) = db_exec::init_tracer(otel, "matchmaker")
+            {
+                bevy_log::warn!("Failed to initialize PostgreSQL telemetry tracer: {error}");
             }
             let lock = get_client(&pool).await?;
             let owns_worker: bool = traced("try_acquire_worker_lock", 0, || async {
@@ -351,6 +353,7 @@ pub(crate) async fn db<T>(
     let error = result.as_ref().err().map(|error| match error {
         error if error.is_timeout() => "db.pool_timeout",
         error if error.is_closed() => "db.pool_closed",
+        DbError::InvalidData(_) => "db.invalid_data",
         _ => "db.query",
     });
     finish_span!(
@@ -631,7 +634,14 @@ async fn ready(
 }
 
 fn database_error(error: DbError) -> (StatusCode, &'static str) {
-    bevy_log::warn!("Campaign database request failed: {error}");
+    match error {
+        DbError::InvalidData(_) => {
+            bevy_log::warn!("Campaign database returned invalid data: {error}");
+        }
+        _ => {
+            bevy_log::warn!("Campaign database request failed: {error}");
+        }
+    }
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "Campaign queue is temporarily unavailable",

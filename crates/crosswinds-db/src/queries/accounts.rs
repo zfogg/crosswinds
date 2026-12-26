@@ -1171,7 +1171,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct AuthenticateAccountSessionStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn authenticate_account_session() -> AuthenticateAccountSessionStmt {
     AuthenticateAccountSessionStmt(
-        "SELECT p.id, p.display_name, p.public_tag FROM account_sessions s JOIN players p ON p.id = s.player_id WHERE s.token_digest = $1 AND s.expires_at > $2",
+        "SELECT p.id, p.display_name, p.public_tag FROM account_sessions s JOIN players p ON p.id = s.player_id WHERE s.token_digest = $1 AND s.expires_at > $2 AND p.playfab_id IS NOT NULL",
         None,
     )
 }

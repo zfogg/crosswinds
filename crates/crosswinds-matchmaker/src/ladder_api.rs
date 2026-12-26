@@ -310,12 +310,18 @@ async fn standings(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let placement = ladder::PLACEMENT_MATCHES;
+    let viewer_id = if query.around_me == Some(true) {
+        Some(
+            viewer(&pool, &headers)
+                .await?
+                .ok_or(ApiError(StatusCode::UNAUTHORIZED))?,
+        )
+    } else {
+        None
+    };
     let client = get_client(&pool).await?;
     let mut me = None;
-    if query.around_me == Some(true) {
-        let id = viewer(&pool, &headers)
-            .await?
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    if let Some(id) = viewer_id {
         me = traced_opt("get_player_standing_in_season", 3, || async {
             let stmt = q::get_player_standing_in_season();
             stmt.bind(&client, &placement, &season, &id).opt().await
@@ -375,48 +381,53 @@ async fn player(
     Path(tag): Path<i64>,
     Query(query): Query<SeasonQuery>,
 ) -> Result<Json<PublicPlayer>, ApiError> {
-    let client = get_client(&pool).await?;
-    let player_row = traced_opt("get_player_by_public_tag", 1, || async {
-        let stmt = q::get_player_by_public_tag();
-        stmt.bind(&client, &Some(tag)).opt().await
-    })
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let id = player_row.id;
-    let name = player_row.display_name;
+    let (id, name) = {
+        let client = get_client(&pool).await?;
+        let player_row = traced_opt("get_player_by_public_tag", 1, || async {
+            let stmt = q::get_player_by_public_tag();
+            stmt.bind(&client, &Some(tag)).opt().await
+        })
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        (player_row.id, player_row.display_name)
+    };
     let season = current_season(&pool, query.season).await?;
     let placement = ladder::PLACEMENT_MATCHES;
-    let standing = traced_opt("get_player_standing_in_season", 3, || async {
-        let stmt = q::get_player_standing_in_season();
-        stmt.bind(&client, &placement, &season, &id).opt().await
-    })
-    .await?
-    .map(|row| {
-        Ranked::from_parts(
-            row.public_tag,
-            row.display_name,
-            row.rank,
-            row.score,
-            row.wins,
-            row.losses,
-        )
-    });
-    let record = traced("get_player_campaign_record", 1, || async {
-        let stmt = q::get_player_campaign_record();
-        stmt.bind(&client, &id).one().await
-    })
-    .await?;
-    let (wins, losses) = (record.wins, record.losses);
-    let recent = traced("get_player_recent_campaign_stats", 1, || async {
-        let stmt = q::get_player_recent_campaign_stats();
-        stmt.bind(&client, &id).one().await
-    })
-    .await?;
-    let matches = traced("list_player_match_history", 1, || async {
-        let stmt = q::list_player_match_history();
-        stmt.bind(&client, &id).all().await
-    })
-    .await?;
+    let (standing, wins, losses, recent, matches) = {
+        let client = get_client(&pool).await?;
+        let standing = traced_opt("get_player_standing_in_season", 3, || async {
+            let stmt = q::get_player_standing_in_season();
+            stmt.bind(&client, &placement, &season, &id).opt().await
+        })
+        .await?
+        .map(|row| {
+            Ranked::from_parts(
+                row.public_tag,
+                row.display_name,
+                row.rank,
+                row.score,
+                row.wins,
+                row.losses,
+            )
+        });
+        let record = traced("get_player_campaign_record", 1, || async {
+            let stmt = q::get_player_campaign_record();
+            stmt.bind(&client, &id).one().await
+        })
+        .await?;
+        let (wins, losses) = (record.wins, record.losses);
+        let recent = traced("get_player_recent_campaign_stats", 1, || async {
+            let stmt = q::get_player_recent_campaign_stats();
+            stmt.bind(&client, &id).one().await
+        })
+        .await?;
+        let matches = traced("list_player_match_history", 1, || async {
+            let stmt = q::list_player_match_history();
+            stmt.bind(&client, &id).all().await
+        })
+        .await?;
+        (standing, wins, losses, recent, matches)
+    };
     let public_tag = format!("{tag:06}");
     let relationships = relationships::for_player(&pool, id, RoomMode::Campaign).await?;
     let arena_relationships = relationships::for_player(&pool, id, RoomMode::Arena).await?;
@@ -493,7 +504,11 @@ async fn match_result(
         .await?;
         let bridge_story = row
             .bridge_story
-            .and_then(|value| serde_json::from_value::<Vec<BridgeOpening>>(value).ok());
+            .map(serde_json::from_value::<Vec<BridgeOpening>>)
+            .transpose()
+            .map_err(|err| {
+                crate::db_exec::DbError::InvalidData(format!("invalid bridge_story JSON: {err}"))
+            })?;
         return Ok(Json(PublicMatch {
             summary: summary(
                 id,

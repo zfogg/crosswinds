@@ -16,7 +16,7 @@ use skillratings::weng_lin::{WengLinConfig, WengLinRating, expected_score_two_te
 use uuid::Uuid;
 
 use crate::{
-    db_exec::{self, DbClient, DbPool, DbResult, DbTx},
+    db_exec::{self, DbClient, DbError, DbPool, DbResult, DbTx},
     pairing::{Pairing, Player, Ticket},
     ratings::{self, MATCH_SIZE, RoleRating},
     teammates::{GroupRating, History},
@@ -56,7 +56,7 @@ pub(crate) async fn edit(client: &mut DbClient) -> DbResult<DbTx<'_>> {
         begun.as_ref().err().map(|_| "db.begin"),
     );
     let tx = begun?;
-    db_exec::traced("AcquireQueueWriteLock", 0, || async {
+    db_exec::traced("acquire_queue_write_lock", 0, || async {
         let stmt = q::acquire_queue_write_lock();
         stmt.bind(&tx).one().await
     })
@@ -68,7 +68,7 @@ pub async fn identify(pool: &DbPool, bearer: Uuid) -> DbResult<Uuid> {
     let digest = blake3::hash(bearer.as_bytes());
     let credential = Some(digest.as_bytes().as_slice());
     let client = db_exec::get_client(pool).await?;
-    if let Some(id) = db_exec::traced_opt("FindPlayerByCredential", 1, || async {
+    if let Some(id) = db_exec::traced_opt("find_player_by_credential", 1, || async {
         let stmt = q::find_player_by_credential();
         stmt.bind(&client, &credential).opt().await
     })
@@ -77,7 +77,7 @@ pub async fn identify(pool: &DbPool, bearer: Uuid) -> DbResult<Uuid> {
         return Ok(id);
     }
     let id = Uuid::new_v4();
-    Ok(db_exec::traced("UpsertPlayerByCredential", 2, || async {
+    Ok(db_exec::traced("upsert_player_by_credential", 2, || async {
         let stmt = q::upsert_player_by_credential();
         stmt.bind(&client, &id, &credential).one().await
     })
@@ -108,7 +108,7 @@ pub(crate) async fn record_party_join(
     let joined_at = now();
     let arena = mode == Some(RoomMode::Arena);
     let shared = mode.is_none();
-    let result = db_exec::traced("RecordPartyOccasions", 6, || async {
+    let result = db_exec::traced("record_party_occasions", 6, || async {
         let stmt = q::record_party_occasions();
         stmt.bind(tx, &party, &player, &joined_at, &arena, &shared, &peers)
             .await
@@ -147,7 +147,7 @@ pub async fn join_with_trace(
 ) -> DbResult<bool> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    let existing = db_exec::traced("PlayerExistsInQueue", 1, || async {
+    let existing = db_exec::traced("player_exists_in_queue", 1, || async {
         let stmt = q::player_exists_in_queue();
         stmt.bind(&tx, &player).one().await
     })
@@ -159,7 +159,7 @@ pub async fn join_with_trace(
     let (expected, code) = party.map_or((1, None), |(size, id)| (size, Some(id)));
     let time = now();
     let new_ticket_id = Uuid::new_v4();
-    let ticket_row = db_exec::traced("UpsertTicketForParty", 4, || async {
+    let ticket_row = db_exec::traced("upsert_ticket_for_party", 4, || async {
         let stmt = q::upsert_ticket_for_party();
         stmt.bind(&tx, &new_ticket_id, &code, &expected, &time)
             .one()
@@ -168,7 +168,7 @@ pub async fn join_with_trace(
     .await?;
     let (ticket, expected_size) = (ticket_row.id, ticket_row.expected_size);
     let mode_name = entry.mode.name();
-    let stats = db_exec::traced("GetTicketMembershipStats", 2, || async {
+    let stats = db_exec::traced("get_ticket_membership_stats", 2, || async {
         let stmt = q::get_ticket_membership_stats();
         stmt.bind(&tx, &mode_name, &ticket).one().await
     })
@@ -177,15 +177,16 @@ pub async fn join_with_trace(
         return Ok(false);
     }
     if let Some(code) = code {
-        let peers = db_exec::traced("ListTicketPlayerIds", 1, || async {
+        let peers = db_exec::traced("list_ticket_player_ids", 1, || async {
             let stmt = q::list_ticket_player_ids();
             stmt.bind(&tx, &ticket).all().await
         })
         .await?;
         record_party_join(&tx, code, player, &peers, Some(entry.mode)).await?;
     }
-    let entry_json = serde_json::to_value(entry).expect("QueueEntry serializes to JSON");
-    db_exec::traced("InsertQueuePlayer", 5, || async {
+    let entry_json = serde_json::to_value(entry)
+        .map_err(|err| DbError::InvalidData(format!("QueueEntry serialize failed: {err}")))?;
+    db_exec::traced("insert_queue_player", 5, || async {
         let stmt = q::insert_queue_player();
         let json_arg = Json(&entry_json);
         stmt.bind(
@@ -206,12 +207,12 @@ pub async fn join_with_trace(
 pub async fn status(pool: &DbPool, player: Uuid) -> DbResult<QueueStatus> {
     let time = now();
     let client = db_exec::get_client(pool).await?;
-    db_exec::traced("TouchQueuePlayerFlushedAt", 2, || async {
+    db_exec::traced("touch_queue_player_flushed_at", 2, || async {
         let stmt = q::touch_queue_player_flushed_at();
         stmt.bind(&client, &time, &player).await
     })
     .await?;
-    let Some(row) = db_exec::traced_opt("GetQueueEntryStatus", 1, || async {
+    let Some(row) = db_exec::traced_opt("get_queue_entry_status", 1, || async {
         let stmt = q::get_queue_entry_status();
         stmt.bind(&client, &player).opt().await
     })
@@ -257,17 +258,17 @@ pub async fn status(pool: &DbPool, player: Uuid) -> DbResult<QueueStatus> {
 
 async fn release(tx: &DbTx<'_>, reservation: Uuid, remove: &[Uuid]) -> DbResult<()> {
     if !remove.is_empty() {
-        let affected = db_exec::traced("DeleteDeclinedReservationPlayers", 2, || async {
+        let affected = db_exec::traced("delete_declined_reservation_players", 2, || async {
             let stmt = q::delete_declined_reservation_players();
             stmt.bind(tx, &reservation, &remove).all().await
         })
         .await?;
-        db_exec::traced("DeleteEmptyTickets", 1, || async {
+        db_exec::traced("delete_empty_tickets", 1, || async {
             let stmt = q::delete_empty_tickets();
             stmt.bind(tx, &affected).await
         })
         .await?;
-        db_exec::traced("ShrinkPartialTickets", 1, || async {
+        db_exec::traced("shrink_partial_tickets", 1, || async {
             let stmt = q::shrink_partial_tickets();
             stmt.bind(tx, &affected).await
         })
@@ -275,12 +276,12 @@ async fn release(tx: &DbTx<'_>, reservation: Uuid, remove: &[Uuid]) -> DbResult<
     }
     let flushed_at = now();
     let res_opt = Some(reservation);
-    db_exec::traced("ReleaseReservationQueuePlayers", 2, || async {
+    db_exec::traced("release_reservation_queue_players", 2, || async {
         let stmt = q::release_reservation_queue_players();
         stmt.bind(tx, &flushed_at, &res_opt).await
     })
     .await?;
-    db_exec::traced("CancelReservation", 1, || async {
+    db_exec::traced("cancel_reservation", 1, || async {
         let stmt = q::cancel_reservation();
         stmt.bind(tx, &reservation).await
     })
@@ -289,7 +290,7 @@ async fn release(tx: &DbTx<'_>, reservation: Uuid, remove: &[Uuid]) -> DbResult<
 }
 
 pub(crate) async fn cancel_social_ticket(tx: &DbTx<'_>, ticket: Uuid) -> DbResult<()> {
-    let assignment = db_exec::traced_opt("GetTicketReservationState", 1, || async {
+    let assignment = db_exec::traced_opt("get_ticket_reservation_state", 1, || async {
         let stmt = q::get_ticket_reservation_state();
         stmt.bind(tx, &ticket).opt().await
     })
@@ -301,14 +302,14 @@ pub(crate) async fn cancel_social_ticket(tx: &DbTx<'_>, ticket: Uuid) -> DbResul
     if let Some(row) = assignment
         && let Some(reservation) = row.reservation_id
     {
-        let players = db_exec::traced("ListTicketPlayerIds", 1, || async {
+        let players = db_exec::traced("list_ticket_player_ids", 1, || async {
             let stmt = q::list_ticket_player_ids();
             stmt.bind(tx, &ticket).all().await
         })
         .await?;
         release(tx, reservation, &players).await?;
     }
-    db_exec::traced("DeleteTicketById", 1, || async {
+    db_exec::traced("delete_ticket_by_id", 1, || async {
         let stmt = q::delete_ticket_by_id();
         stmt.bind(tx, &ticket).await
     })
@@ -326,7 +327,7 @@ pub async fn cancel(pool: &DbPool, player: Uuid) -> DbResult<bool> {
 pub async fn cancel_with_wait(pool: &DbPool, player: Uuid) -> DbResult<(bool, Option<i64>)> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    let row = db_exec::traced_opt("GetQueueCancellationInfo", 1, || async {
+    let row = db_exec::traced_opt("get_queue_cancellation_info", 1, || async {
         let stmt = q::get_queue_cancellation_info();
         stmt.bind(&tx, &player).opt().await
     })
@@ -337,12 +338,12 @@ pub async fn cancel_with_wait(pool: &DbPool, player: Uuid) -> DbResult<(bool, Op
             row.queued_at
         }
         Some(row) if row.reservation_id.is_none() => {
-            db_exec::traced("DeleteQueuePlayer", 1, || async {
+            db_exec::traced("delete_queue_player", 1, || async {
                 let stmt = q::delete_queue_player();
                 stmt.bind(&tx, &player).await
             })
             .await?;
-            db_exec::traced("DeleteTicketIfEmpty", 1, || async {
+            db_exec::traced("delete_ticket_if_empty", 1, || async {
                 let stmt = q::delete_ticket_if_empty();
                 stmt.bind(&tx, &row.ticket_id).await
             })
@@ -365,7 +366,7 @@ pub async fn answer(
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
     let time = now();
-    let ready = db_exec::traced_opt("FindActiveReadyPlayer", 3, || async {
+    let ready = db_exec::traced_opt("find_active_ready_player", 3, || async {
         let stmt = q::find_active_ready_player();
         stmt.bind(&tx, &player, &reservation, &time).opt().await
     })
@@ -376,13 +377,13 @@ pub async fn answer(
     if !accept {
         release(&tx, reservation, &[player]).await?;
     } else {
-        db_exec::traced("AcceptReadyCheckPlayer", 1, || async {
+        db_exec::traced("accept_ready_check_player", 1, || async {
             let stmt = q::accept_ready_check_player();
             stmt.bind(&tx, &player).await
         })
         .await?;
         let expires_at = Some(time + STARTUP_LEASE_SECONDS);
-        db_exec::traced("StartReservationIfAllAccepted", 2, || async {
+        db_exec::traced("start_reservation_if_all_accepted", 2, || async {
             let stmt = q::start_reservation_if_all_accepted();
             stmt.bind(&tx, &expires_at, &reservation).await
         })
@@ -401,14 +402,14 @@ pub async fn expire_with_wait(pool: &DbPool, observe: bool) -> DbResult<Vec<i64>
     let mut client = db_exec::get_client(pool).await?;
     let mut tx = edit(&mut client).await?;
     let time = now();
-    let expired = db_exec::traced("ListExpiredReadyReservations", 1, || async {
+    let expired = db_exec::traced("list_expired_ready_reservations", 1, || async {
         let stmt = q::list_expired_ready_reservations();
         stmt.bind(&tx, &time).all().await
     })
     .await?;
     for &reservation in &expired {
         let res_opt = Some(reservation);
-        let unready = db_exec::traced("ListUnreadyReservationPlayers", 1, || async {
+        let unready = db_exec::traced("list_unready_reservation_players", 1, || async {
             let stmt = q::list_unready_reservation_players();
             stmt.bind(&tx, &res_opt).all().await
         })
@@ -417,13 +418,13 @@ pub async fn expire_with_wait(pool: &DbPool, observe: bool) -> DbResult<Vec<i64>
     }
     let stale_before = time - QUEUE_LEASE_SECONDS;
     let queued = if observe {
-        db_exec::traced("ExpireStaleTicketsWithWait", 1, || async {
+        db_exec::traced("expire_stale_tickets_with_wait", 1, || async {
             let stmt = q::expire_stale_tickets_with_wait();
             stmt.bind(&tx, &stale_before).all().await
         })
         .await?
     } else {
-        db_exec::traced("ExpireStaleTickets", 1, || async {
+        db_exec::traced("expire_stale_tickets", 1, || async {
             let stmt = q::expire_stale_tickets();
             stmt.bind(&tx, &stale_before).await
         })
@@ -443,17 +444,17 @@ pub async fn expire_with_wait(pool: &DbPool, observe: bool) -> DbResult<Vec<i64>
 
 pub async fn waiting(pool: &DbPool) -> DbResult<Vec<Ticket>> {
     let client = db_exec::get_client(pool).await?;
-    let rows = db_exec::traced("ListWaitingQueueRows", 0, || async {
+    let rows = db_exec::traced("list_waiting_queue_rows", 0, || async {
         let stmt = q::list_waiting_queue_rows();
         stmt.bind(&client).all().await
     })
     .await?;
     let mut tickets = BTreeMap::new();
     for row in rows {
-        let entry: QueueEntry =
-            serde_json::from_value(row.preferences).expect("valid QueueEntry JSON in DB");
-        let role_ratings: BTreeMap<usize, RoleRating> =
-            serde_json::from_value(row.role_ratings).expect("valid RoleRating JSON in DB");
+        let entry: QueueEntry = serde_json::from_value(row.preferences)
+            .map_err(|err| DbError::InvalidData(format!("invalid QueueEntry JSON in DB: {err}")))?;
+        let role_ratings: BTreeMap<usize, RoleRating> = serde_json::from_value(row.role_ratings)
+            .map_err(|err| DbError::InvalidData(format!("invalid RoleRating JSON in DB: {err}")))?;
         let ticket = tickets.entry(row.ticket_id).or_insert_with(|| Ticket {
             id: row.ticket_id,
             queued_at: row.queued_at,
@@ -478,7 +479,7 @@ pub async fn reserve(pool: &DbPool, pair: &Pairing) -> DbResult<Option<Uuid>> {
     let seats = &pair.seats[..];
     let fresh_after = now() - QUEUE_LEASE_SECONDS;
     let mode_name = pair.mode.name();
-    let eligible = db_exec::traced("ListEligiblePlayersForReservation", 4, || async {
+    let eligible = db_exec::traced("list_eligible_players_for_reservation", 4, || async {
         let stmt = q::list_eligible_players_for_reservation();
         stmt.bind(&tx, &seats, &pair.tickets, &fresh_after, &mode_name)
             .all()
@@ -496,14 +497,14 @@ pub async fn reserve(pool: &DbPool, pair: &Pairing) -> DbResult<Option<Uuid>> {
         Some(crate::ladder::current_season(&mut tx).await?)
     };
     let deadline = now() + READY_SECONDS;
-    db_exec::traced("CreateReadyReservation", 5, || async {
+    db_exec::traced("create_ready_reservation", 5, || async {
         let stmt = q::create_ready_reservation();
         stmt.bind(&tx, &reservation, &pair.region, &deadline, &season, &arena)
             .await
     })
     .await?;
     let res_opt = Some(reservation);
-    db_exec::traced("AssignSeatsToReservation", 2, || async {
+    db_exec::traced("assign_seats_to_reservation", 2, || async {
         let stmt = q::assign_seats_to_reservation();
         stmt.bind(&tx, &res_opt, &seats).await
     })
@@ -536,7 +537,7 @@ impl Room {
 
 pub async fn rooms(pool: &DbPool) -> DbResult<Vec<Room>> {
     let client = db_exec::get_client(pool).await?;
-    let rows = db_exec::traced("ListActiveRooms", 0, || async {
+    let rows = db_exec::traced("list_active_rooms", 0, || async {
         let stmt = q::list_active_rooms();
         stmt.bind(&client).all().await
     })
@@ -558,7 +559,7 @@ pub async fn rooms(pool: &DbPool) -> DbResult<Vec<Room>> {
 pub async fn admission_contexts(pool: &DbPool, room: Uuid) -> DbResult<Vec<String>> {
     let client = db_exec::get_client(pool).await?;
     let res_opt = Some(room);
-    Ok(db_exec::traced("ListAdmissionTraceparents", 1, || async {
+    Ok(db_exec::traced("list_admission_traceparents", 1, || async {
         let stmt = q::list_admission_traceparents();
         stmt.bind(&client, &res_opt).all().await
     })
@@ -569,7 +570,7 @@ pub async fn assign_port(pool: &DbPool, room: &Room, ports: &[u16]) -> DbResult<
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
     let now_opt = Some(now());
-    let occupied = db_exec::traced("ListOccupiedPortsInRegion", 2, || async {
+    let occupied = db_exec::traced("list_occupied_ports_in_region", 2, || async {
         let stmt = q::list_occupied_ports_in_region();
         stmt.bind(&tx, &room.region, &now_opt).all().await
     })
@@ -582,7 +583,7 @@ pub async fn assign_port(pool: &DbPool, room: &Room, ports: &[u16]) -> DbResult<
         return Ok(None);
     };
     let port_opt = Some(i32::from(port));
-    let leased = db_exec::traced("AssignPortToReservation", 2, || async {
+    let leased = db_exec::traced("assign_port_to_reservation", 2, || async {
         let stmt = q::assign_port_to_reservation();
         stmt.bind(&tx, &port_opt, &room.id).await
     })
@@ -595,7 +596,7 @@ pub async fn assign_port(pool: &DbPool, room: &Room, ports: &[u16]) -> DbResult<
 pub async fn clear_canceled_port(pool: &DbPool, room: Uuid) -> DbResult<()> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    db_exec::traced("ClearCanceledReservationPort", 1, || async {
+    db_exec::traced("clear_canceled_reservation_port", 1, || async {
         let stmt = q::clear_canceled_reservation_port();
         stmt.bind(&tx, &room).await
     })
@@ -616,14 +617,14 @@ pub async fn publish_room(pool: &DbPool, room: Uuid, invitations: &[Vec<u8>]) ->
     for (seat, invitation) in invitations.iter().enumerate() {
         let inv_opt = Some(invitation.as_slice());
         let seat_opt = Some(seat as i16);
-        db_exec::traced("SetPlayerInvitation", 3, || async {
+        db_exec::traced("set_player_invitation", 3, || async {
             let stmt = q::set_player_invitation();
             stmt.bind(&tx, &inv_opt, &res_opt, &seat_opt).await
         })
         .await?;
     }
     let expires_at = Some(now() + ROOM_LEASE_SECONDS);
-    let assigned = db_exec::traced("MarkReservationAssigned", 2, || async {
+    let assigned = db_exec::traced("mark_reservation_assigned", 2, || async {
         let stmt = q::mark_reservation_assigned();
         stmt.bind(&tx, &expires_at, &room).await
     })
@@ -635,7 +636,7 @@ pub async fn publish_room(pool: &DbPool, room: Uuid, invitations: &[Vec<u8>]) ->
 pub async fn published_ticket_times(pool: &DbPool, room: Uuid) -> DbResult<Vec<i64>> {
     let client = db_exec::get_client(pool).await?;
     let res_opt = Some(room);
-    Ok(db_exec::traced("ListPublishedTicketTimes", 1, || async {
+    Ok(db_exec::traced("list_published_ticket_times", 1, || async {
         let stmt = q::list_published_ticket_times();
         stmt.bind(&client, &res_opt).all().await
     })
@@ -645,7 +646,7 @@ pub async fn published_ticket_times(pool: &DbPool, room: Uuid) -> DbResult<Vec<i
 pub async fn failed_room(pool: &DbPool, room: Uuid, requeue: bool) -> DbResult<()> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    let coop = db_exec::traced_opt("GetReservationCoopFlag", 1, || async {
+    let coop = db_exec::traced_opt("get_reservation_coop_flag", 1, || async {
         let stmt = q::get_reservation_coop_flag();
         stmt.bind(&tx, &room).opt().await
     })
@@ -656,7 +657,7 @@ pub async fn failed_room(pool: &DbPool, room: Uuid, requeue: bool) -> DbResult<(
     let remove = if requeue {
         Vec::new()
     } else {
-        db_exec::traced("ListReservationPlayerIds", 1, || async {
+        db_exec::traced("list_reservation_player_ids", 1, || async {
             let stmt = q::list_reservation_player_ids();
             stmt.bind(&tx, &res_opt).all().await
         })
@@ -664,7 +665,7 @@ pub async fn failed_room(pool: &DbPool, room: Uuid, requeue: bool) -> DbResult<(
     };
     if requeue {
         let flushed_at = now();
-        db_exec::traced("TouchReservationPlayersFlushedAt", 2, || async {
+        db_exec::traced("touch_reservation_players_flushed_at", 2, || async {
             let stmt = q::touch_reservation_players_flushed_at();
             stmt.bind(&tx, &flushed_at, &res_opt).await
         })
@@ -677,17 +678,19 @@ pub async fn failed_room(pool: &DbPool, room: Uuid, requeue: bool) -> DbResult<(
 
 pub async fn assigned_seat(pool: &DbPool, room: Uuid, player: Uuid) -> DbResult<Option<i16>> {
     let client = db_exec::get_client(pool).await?;
-    Ok(db_exec::traced_opt("GetAssignedPlayerSeat", 2, || async {
-        let stmt = q::get_assigned_player_seat();
-        stmt.bind(&client, &room, &player).opt().await
-    })
-    .await?)
+    Ok(
+        db_exec::traced_opt("get_assigned_player_seat", 2, || async {
+            let stmt = q::get_assigned_player_seat();
+            stmt.bind(&client, &room, &player).opt().await
+        })
+        .await?,
+    )
 }
 
 pub async fn abandon_room(pool: &DbPool, room: Uuid, seats: &[i16]) -> DbResult<()> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    let players = db_exec::traced("ListAssignedPlayersBySeats", 2, || async {
+    let players = db_exec::traced("list_assigned_players_by_seats", 2, || async {
         let stmt = q::list_assigned_players_by_seats();
         stmt.bind(&tx, &room, &seats).all().await
     })
@@ -703,7 +706,7 @@ pub async fn finish_coop(pool: &DbPool, room: Uuid) -> DbResult<bool> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
     let expires_at = Some(now() + RESULTS_PORT_LEASE_SECONDS);
-    let changed = db_exec::traced("FinishCoopReservation", 2, || async {
+    let changed = db_exec::traced("finish_coop_reservation", 2, || async {
         let stmt = q::finish_coop_reservation();
         stmt.bind(&tx, &expires_at, &room).await
     })
@@ -711,7 +714,7 @@ pub async fn finish_coop(pool: &DbPool, room: Uuid) -> DbResult<bool> {
         != 0;
     if changed {
         let res_opt = Some(room);
-        db_exec::traced("DeleteTicketsForReservation", 1, || async {
+        db_exec::traced("delete_tickets_for_reservation", 1, || async {
             let stmt = q::delete_tickets_for_reservation();
             stmt.bind(&tx, &res_opt).await
         })
@@ -751,8 +754,9 @@ async fn save_role_ratings(
     if payload.is_empty() {
         return Ok(());
     }
-    let json = serde_json::to_value(payload).expect("RoleRatingRow serializes to JSON");
-    db_exec::traced("UpsertPlayerRoleRatings", 1, || async {
+    let json = serde_json::to_value(payload)
+        .map_err(|err| DbError::InvalidData(format!("RoleRatingRow serialize failed: {err}")))?;
+    db_exec::traced("upsert_player_role_ratings", 1, || async {
         let stmt = q::upsert_player_role_ratings();
         let json_arg = Json(&json);
         stmt.bind(tx, &json_arg).await
@@ -775,7 +779,7 @@ pub async fn teammate_history(pool: &DbPool, tickets: &[Ticket]) -> DbResult<His
 }
 
 async fn load_teammates<C: GenericClient>(db: &C, ids: &[Uuid]) -> DbResult<History> {
-    let rows = db_exec::traced("ListTeammateRatingsForPlayers", 1, || async {
+    let rows = db_exec::traced("list_teammate_ratings_for_players", 1, || async {
         let stmt = q::list_teammate_ratings_for_players();
         stmt.bind(db, &ids).all().await
     })
@@ -814,8 +818,9 @@ async fn save_teammates(tx: &DbTx<'_>, history: &History) -> DbResult<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        let json = serde_json::to_value(rows).expect("GroupRow serializes to JSON");
-        db_exec::traced("UpsertTeammateRatings", 1, || async {
+        let json = serde_json::to_value(rows)
+            .map_err(|err| DbError::InvalidData(format!("GroupRow serialize failed: {err}")))?;
+        db_exec::traced("upsert_teammate_ratings", 1, || async {
             let stmt = q::upsert_teammate_ratings();
             let json_arg = Json(&json);
             stmt.bind(tx, &json_arg).await
@@ -872,7 +877,7 @@ async fn save_calibration(
     sample: Option<(f64, f64, Vec<Uuid>)>,
 ) -> DbResult<()> {
     if let Some((odds, gap, seats)) = sample {
-        db_exec::traced("UpsertQualitySample", 4, || async {
+        db_exec::traced("upsert_quality_sample", 4, || async {
             let stmt = q::upsert_quality_sample();
             stmt.bind(tx, &room, &odds, &gap, &seats).await
         })
@@ -886,7 +891,7 @@ async fn save_calibration(
 pub async fn automatic_quality_limits(pool: &DbPool) -> DbResult<crate::pairing::QualityLimits> {
     let client = db_exec::get_client(pool).await?;
     let limit = CALIBRATION_SAMPLE as i64;
-    let rows = db_exec::traced("ListRecentQualitySamples", 1, || async {
+    let rows = db_exec::traced("list_recent_quality_samples", 1, || async {
         let stmt = q::list_recent_quality_samples();
         stmt.bind(&client, &limit).all().await
     })
@@ -947,14 +952,14 @@ impl RoleReplay {
 pub async fn backfill_role_ratings(pool: &DbPool) -> DbResult<RoleReplay> {
     let mut client = db_exec::get_client(pool).await?;
     let tx = edit(&mut client).await?;
-    let pending = db_exec::traced("HasPendingRoleBackfill", 0, || async {
+    let pending = db_exec::traced("has_pending_role_backfill", 0, || async {
         let stmt = q::has_pending_role_backfill();
         stmt.bind(&tx).one().await
     })
     .await?;
     let mut report = RoleReplay::default();
     if pending {
-        let results = db_exec::traced("ListCampaignResultsForBackfill", 0, || async {
+        let results = db_exec::traced("list_campaign_results_for_backfill", 0, || async {
             let stmt = q::list_campaign_results_for_backfill();
             stmt.bind(&tx).all().await
         })
@@ -997,7 +1002,7 @@ pub async fn backfill_role_ratings(pool: &DbPool) -> DbResult<RoleReplay> {
         }
         save_teammates(&tx, &teammates).await?;
         report.teammate_groups = teammates.groups.len();
-        db_exec::traced("MarkResultsRatingsRecorded", 0, || async {
+        db_exec::traced("mark_results_ratings_recorded", 0, || async {
             let stmt = q::mark_results_ratings_recorded();
             stmt.bind(&tx).await
         })
@@ -1041,7 +1046,7 @@ pub async fn result_with_details(
     }
     let mut client = db_exec::get_client(pool).await?;
     let mut tx = edit(&mut client).await?;
-    let existing = db_exec::traced("MatchResultExists", 1, || async {
+    let existing = db_exec::traced("match_result_exists", 1, || async {
         let stmt = ladder_q::match_result_exists();
         stmt.bind(&tx, &room).one().await
     })
@@ -1049,7 +1054,7 @@ pub async fn result_with_details(
     if existing {
         return Ok(false);
     }
-    let Some(arena) = db_exec::traced_opt("GetAssignedNonCoopReservationArena", 1, || async {
+    let Some(arena) = db_exec::traced_opt("get_assigned_non_coop_reservation_arena", 1, || async {
         let stmt = q::get_assigned_non_coop_reservation_arena();
         stmt.bind(&tx, &room).opt().await
     })
@@ -1057,7 +1062,7 @@ pub async fn result_with_details(
     else {
         return Ok(false);
     };
-    let players = db_exec::traced("ListResultPlayersForReservation", 1, || async {
+    let players = db_exec::traced("list_result_players_for_reservation", 1, || async {
         let stmt = q::list_result_players_for_reservation();
         stmt.bind(&tx, &room).all().await
     })
@@ -1067,12 +1072,14 @@ pub async fn result_with_details(
     }
     let seats: Vec<_> = players.iter().map(|row| row.id).collect();
     let seats_slice = seats.as_slice();
-    let story_value =
-        story.map(|s| serde_json::to_value(s).expect("BridgeOpening serializes to JSON"));
+    let story_value = story
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|err| DbError::InvalidData(format!("BridgeOpening serialize failed: {err}")))?;
     let story_opt = story_value.as_ref().map(Json);
     let map_name = combat.and_then(|combat| combat.map_name.as_deref());
     let recorded = !arena;
-    db_exec::traced("InsertMatchResult", 6, || async {
+    db_exec::traced("insert_match_result", 6, || async {
         let stmt = q::insert_match_result();
         stmt.bind(
             &tx,
@@ -1098,19 +1105,21 @@ pub async fn result_with_details(
                 hero_name: stats.hero_name.as_deref(),
             })
             .collect();
-        let combat_json =
-            serde_json::to_value(combat_rows).expect("CombatSeatRow serializes to JSON");
+        let combat_json = serde_json::to_value(combat_rows).map_err(|err| {
+            DbError::InvalidData(format!("CombatSeatRow serialize failed: {err}"))
+        })?;
         let playtime = i64::from(combat.duration_seconds);
-        db_exec::traced("InsertCampaignCombatRows", 3, || async {
+        db_exec::traced("insert_campaign_combat_rows", 3, || async {
             let stmt = q::insert_campaign_combat_rows();
             let json_arg = Json(&combat_json);
             stmt.bind(&tx, &room, &playtime, &json_arg).await
         })
         .await?;
         if !combat.pairs.is_empty() {
-            let pairs_json =
-                serde_json::to_value(&combat.pairs).expect("combat pairs serialize to JSON");
-            db_exec::traced("InsertCampaignRelationships", 3, || async {
+            let pairs_json = serde_json::to_value(&combat.pairs).map_err(|err| {
+                DbError::InvalidData(format!("combat pairs serialize failed: {err}"))
+            })?;
+            db_exec::traced("insert_campaign_relationships", 3, || async {
                 let stmt = q::insert_campaign_relationships();
                 let json_arg = Json(&pairs_json);
                 stmt.bind(&tx, &room, &seats_slice, &json_arg).await
@@ -1163,13 +1172,13 @@ pub async fn result_with_details(
         )
         .await?;
         for (player, rating) in players.iter().zip(updated) {
-            let pref: QueueEntry =
-                serde_json::from_value(player.preferences.clone()).expect("valid QueueEntry JSON");
+            let pref: QueueEntry = serde_json::from_value(player.preferences.clone())
+                .map_err(|err| DbError::InvalidData(format!("invalid QueueEntry JSON: {err}")))?;
             let role = Some(seat_role(player.seat as usize) as u8);
             // Completing a preferred role clears protection. Flex preserves it.
             let protection = (pref.primary.is_some() || pref.secondary.is_some())
                 .then_some(pref.primary != role && pref.secondary != role);
-            db_exec::traced("UpdatePlayerRatingAndProtection", 4, || async {
+            db_exec::traced("update_player_rating_and_protection", 4, || async {
                 let stmt = q::update_player_rating_and_protection();
                 stmt.bind(
                     &tx,
@@ -1184,13 +1193,13 @@ pub async fn result_with_details(
         }
     }
     let res_opt = Some(room);
-    db_exec::traced("DeleteTicketsForReservation", 1, || async {
+    db_exec::traced("delete_tickets_for_reservation", 1, || async {
         let stmt = q::delete_tickets_for_reservation();
         stmt.bind(&tx, &res_opt).await
     })
     .await?;
     let expires_at = Some(now() + RESULTS_PORT_LEASE_SECONDS);
-    db_exec::traced("MarkReservationFinished", 2, || async {
+    db_exec::traced("mark_reservation_finished", 2, || async {
         let stmt = q::mark_reservation_finished();
         stmt.bind(&tx, &expires_at, &room).await
     })

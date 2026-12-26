@@ -8,7 +8,7 @@ use axum::{
 };
 use crosswinds_matchmaker::{
     accounts, auth_api,
-    db_exec::{DbResult, get_client, traced_opt},
+    db_exec::{DbError, DbResult, get_client, traced_opt},
     storage,
 };
 use gotel::{
@@ -68,7 +68,13 @@ async fn access(service: &Service, token: &str) -> DbResult<Option<(Uuid, Uuid, 
         stmt.bind(&client, &account.id).opt().await
     })
     .await?;
-    Ok(row.and_then(|row| Some((row.party_id, account.id, row.public_tag?, row.blocks))))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let public_tag = row
+        .public_tag
+        .ok_or_else(|| DbError::InvalidData("voice access row missing public_tag".to_owned()))?;
+    Ok(Some((row.party_id, account.id, public_tag, row.blocks)))
 }
 
 pub(super) async fn upgrade(

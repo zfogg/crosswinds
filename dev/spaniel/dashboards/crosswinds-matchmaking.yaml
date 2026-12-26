@@ -445,6 +445,20 @@ panels:
         quantile_cont(duration_ns / 1000000.0, 0.95) AS value
       FROM telemetry_spans
       WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(last_seen)
+          FROM (
+            SELECT max(end_ns) AS last_seen
+            FROM telemetry_spans
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+            UNION ALL
+            SELECT max(timestamp_ns) AS last_seen
+            FROM telemetry_metrics
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          ) AS session_bounds
+        ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
         AND kind = 3
         AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
@@ -472,6 +486,20 @@ panels:
         count(*) FILTER (WHERE status_code = 2) AS errors
       FROM telemetry_spans
       WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(last_seen)
+          FROM (
+            SELECT max(end_ns) AS last_seen
+            FROM telemetry_spans
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+            UNION ALL
+            SELECT max(timestamp_ns) AS last_seen
+            FROM telemetry_metrics
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          ) AS session_bounds
+        ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
         AND kind = 3
         AND json_extract_string(attributes, '$."gotel.db.query.name"') IS NOT NULL
@@ -496,10 +524,24 @@ panels:
         count(*) AS events
       FROM telemetry_spans
       WHERE session_id = $session_id
+        AND start_ns > (
+          SELECT max(last_seen)
+          FROM (
+            SELECT max(end_ns) AS last_seen
+            FROM telemetry_spans
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+            UNION ALL
+            SELECT max(timestamp_ns) AS last_seen
+            FROM telemetry_metrics
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          ) AS session_bounds
+        ) - 1800000000000
         AND service_name = 'crosswinds-matchmaker'
         AND kind = 3
         AND (
-          json_extract_string(attributes, '$."gotel.db.query.analysis_status"') <> 'ok'
+          json_extract_string(attributes, '$."gotel.db.query.analysis_status"') IS DISTINCT FROM 'ok'
           OR coalesce(try_cast(json_extract_string(attributes, '$."gotel.db.query.truncated"') AS BOOLEAN), false)
         )
       GROUP BY 1, 2, 3

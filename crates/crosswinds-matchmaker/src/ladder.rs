@@ -5,7 +5,7 @@ use skillratings::{
 };
 use uuid::Uuid;
 
-use crate::db_exec::{DbResult, DbTx, traced, traced_opt};
+use crate::db_exec::{DbError, DbResult, DbTx, traced, traced_opt};
 
 pub const PLACEMENT_MATCHES: i32 = 10;
 
@@ -32,12 +32,12 @@ pub(crate) async fn record_scores(
     seats: &[Uuid],
     winner: i16,
 ) -> DbResult<()> {
-    let season: Option<i32> = traced_opt("get_reservation_season", 1, || async {
+    let season = traced_opt("get_reservation_season", 1, || async {
         let stmt = q::get_reservation_season();
         stmt.bind(&**tx, &match_id).opt().await
     })
     .await?
-    .flatten();
+    .ok_or_else(|| DbError::InvalidData(format!("missing reservation {match_id}")))?;
     let Some(season) = season else {
         return Ok(());
     };

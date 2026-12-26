@@ -199,9 +199,9 @@ pub async fn room_profiles(pool: &DbPool, reservation: Uuid) -> DbResult<RoomPro
     .await?;
     let mut profiles = RoomProfiles::default();
     for row in rows {
-        let slot = profiles
-            .get_mut(row.seat as usize)
-            .ok_or_else(|| db_exec::DbError::Pool(deadpool_postgres::PoolError::Closed))?;
+        let slot = profiles.get_mut(row.seat as usize).ok_or_else(|| {
+            db_exec::DbError::InvalidData(format!("invalid room seat index: {}", row.seat))
+        })?;
         *slot = Some(RoomProfile {
             display_name: row.display_name,
             public_tag: format!("{:06}", row.public_tag),

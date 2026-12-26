@@ -1,4 +1,4 @@
-use std::{fmt, future::Future, sync::OnceLock};
+use std::{fmt, future::Future, sync::OnceLock, time::Duration};
 
 use gotel::{opentelemetry::Context, tracers::tokio_postgres::Tracer};
 
@@ -13,6 +13,7 @@ pub enum DbError {
     Postgres(tokio_postgres::Error),
     Pool(deadpool_postgres::PoolError),
     Io(std::io::Error),
+    InvalidData(String),
 }
 
 impl DbError {
@@ -20,7 +21,7 @@ impl DbError {
         match self {
             Self::Postgres(err) => err.as_db_error(),
             Self::Pool(deadpool_postgres::PoolError::Backend(err)) => err.as_db_error(),
-            Self::Pool(_) | Self::Io(_) => None,
+            Self::Pool(_) | Self::Io(_) | Self::InvalidData(_) => None,
         }
     }
 
@@ -33,7 +34,7 @@ impl DbError {
             Self::Postgres(err) => err.is_closed(),
             Self::Pool(deadpool_postgres::PoolError::Closed) => true,
             Self::Pool(deadpool_postgres::PoolError::Backend(err)) => err.is_closed(),
-            Self::Pool(_) | Self::Io(_) => false,
+            Self::Pool(_) | Self::Io(_) | Self::InvalidData(_) => false,
         }
     }
 
@@ -48,6 +49,7 @@ impl fmt::Display for DbError {
             Self::Postgres(err) => fmt::Display::fmt(err, f),
             Self::Pool(err) => fmt::Display::fmt(err, f),
             Self::Io(err) => fmt::Display::fmt(err, f),
+            Self::InvalidData(message) => f.write_str(message),
         }
     }
 }
@@ -58,6 +60,7 @@ impl std::error::Error for DbError {
             Self::Postgres(err) => Some(err),
             Self::Pool(err) => Some(err),
             Self::Io(err) => Some(err),
+            Self::InvalidData(_) => None,
         }
     }
 }
@@ -107,34 +110,60 @@ fn tracer() -> Option<&'static Tracer> {
         return Some(tracer);
     }
     let app = gotel::process::application()?;
-    let tracer = Tracer::new(app, "storage.postgres", "matchmaker").ok()?;
+    let tracer = match Tracer::new(app, "storage.postgres", "matchmaker") {
+        Ok(tracer) => tracer,
+        Err(err) => {
+            bevy_log::warn!("Failed to initialize PostgreSQL telemetry tracer: {err}");
+            return None;
+        }
+    };
     let _ = DB_TRACER.set(tracer);
     DB_TRACER.get()
 }
 
-pub fn pool_from_url(url: &str) -> Result<DbPool, Box<dyn std::error::Error + Send + Sync>> {
+const POOL_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const POOL_CREATE_TIMEOUT: Duration = Duration::from_secs(5);
+const POOL_RECYCLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn build_pool(
+    url: &str,
+    max_size: Option<usize>,
+) -> Result<DbPool, Box<dyn std::error::Error + Send + Sync>> {
     let config: tokio_postgres::Config = url.parse()?;
+    if config.get_ssl_mode() == tokio_postgres::config::SslMode::Require {
+        return Err(
+            "PostgreSQL TLS (sslmode=require) is not supported without a TLS connector configured"
+                .into(),
+        );
+    }
     let mgr_config = deadpool_postgres::ManagerConfig {
         recycling_method: deadpool_postgres::RecyclingMethod::Fast,
     };
     let mgr = deadpool_postgres::Manager::from_config(config, tokio_postgres::NoTls, mgr_config);
-    let pool = deadpool_postgres::Pool::builder(mgr).build()?;
+    let timeouts = deadpool_postgres::Timeouts {
+        wait: Some(POOL_WAIT_TIMEOUT),
+        create: Some(POOL_CREATE_TIMEOUT),
+        recycle: Some(POOL_RECYCLE_TIMEOUT),
+    };
+    let mut builder = deadpool_postgres::Pool::builder(mgr)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .timeouts(timeouts);
+    if let Some(max_size) = max_size {
+        builder = builder.max_size(max_size);
+    }
+    let pool = builder.build()?;
     Ok(pool)
+}
+
+pub fn pool_from_url(url: &str) -> Result<DbPool, Box<dyn std::error::Error + Send + Sync>> {
+    build_pool(url, None)
 }
 
 pub fn pool_from_url_with_max_size(
     url: &str,
     max_size: usize,
 ) -> Result<DbPool, Box<dyn std::error::Error + Send + Sync>> {
-    let config: tokio_postgres::Config = url.parse()?;
-    let mgr_config = deadpool_postgres::ManagerConfig {
-        recycling_method: deadpool_postgres::RecyclingMethod::Fast,
-    };
-    let mgr = deadpool_postgres::Manager::from_config(config, tokio_postgres::NoTls, mgr_config);
-    let pool = deadpool_postgres::Pool::builder(mgr)
-        .max_size(max_size)
-        .build()?;
-    Ok(pool)
+    build_pool(url, Some(max_size))
 }
 
 pub async fn get_client(pool: &DbPool) -> DbResult<DbClient> {
@@ -224,7 +253,17 @@ async fn import_sqlx_migrations(
     tx: &DbTx<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let has_sqlx: bool = tx
-        .query_one("SELECT to_regclass('_sqlx_migrations') IS NOT NULL", &[])
+        .query_one(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema()
+                  AND c.relname = '_sqlx_migrations'
+                  AND c.relkind IN ('r', 'p')
+            )",
+            &[],
+        )
         .await?
         .get(0);
     if !has_sqlx {
@@ -328,4 +367,49 @@ where
     F: Future<Output = PgResult<Option<T>>>,
 {
     traced(name, bind_count, driver).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    #[test]
+    fn invalid_data_error_contract() {
+        let err = DbError::InvalidData("corrupt row".to_owned());
+        assert!(err.as_db_error().is_none());
+        assert!(err.code().is_none());
+        assert!(!err.is_closed());
+        assert!(!err.is_timeout());
+        assert!(err.source().is_none());
+        assert_eq!(err.to_string(), "corrupt row");
+    }
+
+    #[test]
+    fn lookup_matches_snake_case_query_names() {
+        let sql = lookup("begin_repeatable_read_only_transaction");
+        assert!(
+            sql.contains("REPEATABLE READ READ ONLY"),
+            "unexpected SQL for begin_repeatable_read_only_transaction: {sql:?}"
+        );
+        assert!(
+            !lookup("try_acquire_worker_lock").is_empty(),
+            "expected non-empty SQL for try_acquire_worker_lock"
+        );
+        assert!(
+            !lookup("ping_worker_lock").is_empty(),
+            "expected non-empty SQL for ping_worker_lock"
+        );
+        assert!(
+            !lookup("list_player_mutes").is_empty(),
+            "expected non-empty SQL for list_player_mutes"
+        );
+    }
+
+    #[test]
+    fn pool_rejects_sslmode_require_without_tls() {
+        let result = pool_from_url("postgres://user:pass@127.0.0.1:5432/db?sslmode=require");
+        assert!(result.is_err());
+    }
 }

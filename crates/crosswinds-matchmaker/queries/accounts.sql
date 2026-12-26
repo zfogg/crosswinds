@@ -78,7 +78,8 @@ SELECT
 FROM account_sessions s
 JOIN players p ON p.id = s.player_id
 WHERE s.token_digest = :token_digest
-    AND s.expires_at > :now;
+    AND s.expires_at > :now
+    AND p.playfab_id IS NOT NULL;
 
 --! revoke_account_session
 DELETE FROM account_sessions

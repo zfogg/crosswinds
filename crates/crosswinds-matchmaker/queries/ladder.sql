@@ -162,7 +162,20 @@ SELECT
     losses
 FROM ranked
 WHERE (:search::text = '' AND rank IS NOT NULL)
-    OR (:search::text <> '' AND ((position('#' IN :search::text) = 0 AND strpos(lower(display_name), lower(:search::text)) > 0) OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower(:search::text)))
+    OR (
+        :search::text <> ''
+        AND (
+            (
+                position('#' IN :search::text) = 0
+                AND strpos(lower(display_name), lower(:search::text)) > 0
+            )
+            OR lower(
+                display_name
+                || '#'
+                || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')
+            ) = lower(:search::text)
+        )
+    )
 ORDER BY
     rank NULLS LAST,
     public_tag
