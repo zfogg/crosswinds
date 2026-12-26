@@ -116,15 +116,10 @@ fn population(tickets: &[Ticket]) -> ([u64; 5], f64) {
 // recorded role history. Player IDs stay inside the SQL query.
 async fn standings(pool: &DbPool) -> DbResult<q::GetQueueLeaderboardStandings> {
     let client = get_client(pool).await?;
-    Ok(traced(
-        "get_queue_leaderboard_standings",
-        "WITH recent AS MATERIALIZED (...), today AS (...), ratings AS (...) SELECT ... FROM today CROSS JOIN ratings",
-        0,
-        || async {
-            let stmt = q::get_queue_leaderboard_standings();
-            stmt.bind(&client).one().await
-        },
-    )
+    Ok(traced("get_queue_leaderboard_standings", 0, || async {
+        let stmt = q::get_queue_leaderboard_standings();
+        stmt.bind(&client).one().await
+    })
     .await?)
 }
 

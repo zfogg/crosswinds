@@ -203,15 +203,10 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
                 let _ = db_exec::init_tracer(otel, "matchmaker");
             }
             let lock = get_client(&pool).await?;
-            let owns_worker: bool = traced(
-                "try_acquire_worker_lock",
-                "SELECT pg_try_advisory_lock(43524401760412)::bool AS acquired",
-                0,
-                || async {
-                    let stmt = crosswinds_db::queries::rooms::try_acquire_worker_lock();
-                    stmt.bind(&lock).one().await
-                },
-            )
+            let owns_worker: bool = traced("try_acquire_worker_lock", 0, || async {
+                let stmt = crosswinds_db::queries::rooms::try_acquire_worker_lock();
+                stmt.bind(&lock).one().await
+            })
             .await?;
             if !owns_worker {
                 return Err("Another matchmaker is already running against this database".into());
@@ -664,7 +659,7 @@ async fn worker(
             queue.pool_size.record(pool_status.size as u64, &[]);
             queue.pool_idle.record(pool_status.available as u64, &[]);
         }
-        if let Err(error) = traced("ping_worker_lock", "SELECT 1", 0, || async {
+        if let Err(error) = traced("ping_worker_lock", 0, || async {
             let stmt = crosswinds_db::queries::rooms::ping_worker_lock();
             stmt.bind(&lock).one().await
         })

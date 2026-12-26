@@ -299,9 +299,10 @@ pub async fn migrate(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + Se
     Ok(())
 }
 
+include!(concat!(env!("OUT_DIR"), "/query_sql.rs"));
+
 pub async fn traced<T, F>(
     name: &'static str,
-    sql: &'static str,
     bind_count: usize,
     driver: impl FnOnce() -> F,
 ) -> PgResult<T>
@@ -310,7 +311,9 @@ where
 {
     if let Some(tracer) = tracer() {
         let parent = Context::current();
-        tracer.run(&parent, name, sql, bind_count, driver).await
+        tracer
+            .run(&parent, name, lookup(name), bind_count, driver)
+            .await
     } else {
         driver().await
     }
@@ -318,12 +321,11 @@ where
 
 pub async fn traced_opt<T, F>(
     name: &'static str,
-    sql: &'static str,
     bind_count: usize,
     driver: impl FnOnce() -> F,
 ) -> PgResult<Option<T>>
 where
     F: Future<Output = PgResult<Option<T>>>,
 {
-    traced(name, sql, bind_count, driver).await
+    traced(name, bind_count, driver).await
 }

@@ -183,15 +183,10 @@ async fn web_page() -> Html<&'static str> {
 
 async fn web_match(State(pool): State<DbPool>, Path(id): Path<Uuid>) -> Result<Response, ApiError> {
     let client = get_client(&pool).await?;
-    let published = traced(
-        "match_result_exists",
-        "SELECT EXISTS (SELECT 1 FROM match_results WHERE match_id = $1)::bool AS exists",
-        1,
-        || async {
-            let stmt = q::match_result_exists();
-            stmt.bind(&client, &id).one().await
-        },
-    )
+    let published = traced("match_result_exists", 1, || async {
+        let stmt = q::match_result_exists();
+        stmt.bind(&client, &id).one().await
+    })
     .await?;
     let status = if published {
         StatusCode::OK
@@ -287,15 +282,10 @@ async fn viewer(pool: &DbPool, headers: &HeaderMap) -> DbResult<Option<Uuid>> {
 async fn seasons(State(pool): State<DbPool>) -> Result<Json<Vec<Season>>, ApiError> {
     current_season(&pool, None).await?;
     let client = get_client(&pool).await?;
-    let seasons = traced(
-        "list_campaign_seasons",
-        "SELECT id, (finalized_at IS NOT NULL)::bool AS finalized FROM campaign_seasons ORDER BY starts_at DESC",
-        0,
-        || async {
-            let stmt = q::list_campaign_seasons();
-            stmt.bind(&client).all().await
-        },
-    )
+    let seasons = traced("list_campaign_seasons", 0, || async {
+        let stmt = q::list_campaign_seasons();
+        stmt.bind(&client).all().await
+    })
     .await?;
     Ok(Json(
         seasons
@@ -326,15 +316,10 @@ async fn standings(
         let id = viewer(&pool, &headers)
             .await?
             .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        me = traced_opt(
-            "get_player_standing_in_season",
-            "WITH ranked AS (...) SELECT public_tag, display_name, rank, score, wins, losses FROM ranked WHERE id = $3",
-            3,
-            || async {
-                let stmt = q::get_player_standing_in_season();
-                stmt.bind(&client, &placement, &season, &id).opt().await
-            },
-        )
+        me = traced_opt("get_player_standing_in_season", 3, || async {
+            let stmt = q::get_player_standing_in_season();
+            stmt.bind(&client, &placement, &season, &id).opt().await
+        })
         .await?
         .map(|row| {
             Ranked::from_parts(
@@ -352,17 +337,12 @@ async fn standings(
             .map_or(0, |rank| (rank - 1 - PAGE_SIZE / 2).max(0));
     }
     let limit = PAGE_SIZE + 1;
-    let mut rows = traced(
-        "list_season_standings",
-        "WITH ranked AS (...) SELECT public_tag, display_name, rank, score, wins, losses FROM ranked WHERE ... ORDER BY rank NULLS LAST, public_tag LIMIT $4 OFFSET $5",
-        5,
-        || async {
-            let stmt = q::list_season_standings();
-            stmt.bind(&client, &placement, &season, &search, &limit, &offset)
-                .all()
-                .await
-        },
-    )
+    let mut rows = traced("list_season_standings", 5, || async {
+        let stmt = q::list_season_standings();
+        stmt.bind(&client, &placement, &season, &search, &limit, &offset)
+            .all()
+            .await
+    })
     .await?
     .into_iter()
     .map(|row| {
@@ -396,30 +376,20 @@ async fn player(
     Query(query): Query<SeasonQuery>,
 ) -> Result<Json<PublicPlayer>, ApiError> {
     let client = get_client(&pool).await?;
-    let player_row = traced_opt(
-        "get_player_by_public_tag",
-        "SELECT id, display_name FROM players WHERE public_tag = $1",
-        1,
-        || async {
-            let stmt = q::get_player_by_public_tag();
-            stmt.bind(&client, &Some(tag)).opt().await
-        },
-    )
+    let player_row = traced_opt("get_player_by_public_tag", 1, || async {
+        let stmt = q::get_player_by_public_tag();
+        stmt.bind(&client, &Some(tag)).opt().await
+    })
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let id = player_row.id;
     let name = player_row.display_name;
     let season = current_season(&pool, query.season).await?;
     let placement = ladder::PLACEMENT_MATCHES;
-    let standing = traced_opt(
-        "get_player_standing_in_season",
-        "WITH ranked AS (...) SELECT public_tag, display_name, rank, score, wins, losses FROM ranked WHERE id = $3",
-        3,
-        || async {
-            let stmt = q::get_player_standing_in_season();
-            stmt.bind(&client, &placement, &season, &id).opt().await
-        },
-    )
+    let standing = traced_opt("get_player_standing_in_season", 3, || async {
+        let stmt = q::get_player_standing_in_season();
+        stmt.bind(&client, &placement, &season, &id).opt().await
+    })
     .await?
     .map(|row| {
         Ranked::from_parts(
@@ -431,36 +401,21 @@ async fn player(
             row.losses,
         )
     });
-    let record = traced(
-        "get_player_campaign_record",
-        "SELECT count(*) FILTER (...) AS wins, count(*) FILTER (...) AS losses FROM match_results m JOIN reservations r ON r.id = m.match_id WHERE seats @> ARRAY[$1::uuid]::uuid[] AND NOT r.arena",
-        1,
-        || async {
-            let stmt = q::get_player_campaign_record();
-            stmt.bind(&client, &id).one().await
-        },
-    )
+    let record = traced("get_player_campaign_record", 1, || async {
+        let stmt = q::get_player_campaign_record();
+        stmt.bind(&client, &id).one().await
+    })
     .await?;
     let (wins, losses) = (record.wins, record.losses);
-    let recent = traced(
-        "get_player_recent_campaign_stats",
-        "SELECT ... FROM match_results m JOIN reservations r ON r.id = m.match_id LEFT JOIN campaign_combat c ON c.player_id = $1::uuid AND c.match_id = m.match_id WHERE ...",
-        1,
-        || async {
-            let stmt = q::get_player_recent_campaign_stats();
-            stmt.bind(&client, &id).one().await
-        },
-    )
+    let recent = traced("get_player_recent_campaign_stats", 1, || async {
+        let stmt = q::get_player_recent_campaign_stats();
+        stmt.bind(&client, &id).one().await
+    })
     .await?;
-    let matches = traced(
-        "list_player_match_history",
-        "SELECT m.match_id, m.winning_team, r.season_id, ..., m.map_name, c.hero_name, r.arena FROM match_results m JOIN reservations r ON r.id = m.match_id LEFT JOIN campaign_combat c ... ORDER BY m.recorded_at DESC, m.match_id DESC LIMIT 20",
-        1,
-        || async {
-            let stmt = q::list_player_match_history();
-            stmt.bind(&client, &id).all().await
-        },
-    )
+    let matches = traced("list_player_match_history", 1, || async {
+        let stmt = q::list_player_match_history();
+        stmt.bind(&client, &id).all().await
+    })
     .await?;
     let public_tag = format!("{tag:06}");
     let relationships = relationships::for_player(&pool, id, RoomMode::Campaign).await?;
@@ -515,25 +470,15 @@ async fn match_result(
     let participant = viewer(&pool, &headers).await?;
     let mut client = get_client(&pool).await?;
     let tx = client.transaction().await?;
-    traced(
-        "begin_repeatable_read_only_transaction",
-        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
-        0,
-        || async {
-            let stmt = q::begin_repeatable_read_only_transaction();
-            stmt.bind(&tx).await
-        },
-    )
+    traced("begin_repeatable_read_only_transaction", 0, || async {
+        let stmt = q::begin_repeatable_read_only_transaction();
+        stmt.bind(&tx).await
+    })
     .await?;
-    let row = traced_opt(
-        "get_public_match_result",
-        "SELECT m.winning_team, r.season_id, ..., m.bridge_story, m.map_name, r.arena FROM match_results m JOIN reservations r ON r.id = m.match_id WHERE m.match_id = $1",
-        1,
-        || async {
-            let stmt = q::get_public_match_result();
-            stmt.bind(&tx, &id).opt().await
-        },
-    )
+    let row = traced_opt("get_public_match_result", 1, || async {
+        let stmt = q::get_public_match_result();
+        stmt.bind(&tx, &id).opt().await
+    })
     .await?;
     if let Some(row) = row {
         let mode = if row.arena {
@@ -541,15 +486,10 @@ async fn match_result(
         } else {
             RoomMode::Campaign
         };
-        let seats = traced(
-            "list_public_match_seats",
-            "SELECT seat.position, p.public_tag, p.display_name, s.score_before, s.score_after, c.hero_name, c.kills, c.deaths, c.assists FROM match_results m ... ORDER BY seat.position",
-            1,
-            || async {
-                let stmt = q::list_public_match_seats();
-                stmt.bind(&tx, &id).all().await
-            },
-        )
+        let seats = traced("list_public_match_seats", 1, || async {
+            let stmt = q::list_public_match_seats();
+            stmt.bind(&tx, &id).all().await
+        })
         .await?;
         let bridge_story = row
             .bridge_story
@@ -597,15 +537,10 @@ async fn match_result(
         .into_response());
     }
     if let Some(player) = participant {
-        let pending = traced(
-            "is_match_pending_for_player",
-            "SELECT EXISTS (SELECT 1 FROM queue_players q JOIN reservations r ON r.id = q.reservation_id WHERE r.id = $1 AND q.player_id = $2 AND r.state = 'assigned' AND NOT r.coop)::bool AS pending",
-            2,
-            || async {
-                let stmt = q::is_match_pending_for_player();
-                stmt.bind(&tx, &id, &player).one().await
-            },
-        )
+        let pending = traced("is_match_pending_for_player", 2, || async {
+            let stmt = q::is_match_pending_for_player();
+            stmt.bind(&tx, &id, &player).one().await
+        })
         .await?;
         if pending {
             return Ok((

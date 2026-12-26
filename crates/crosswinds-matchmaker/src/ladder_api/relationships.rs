@@ -49,24 +49,19 @@ pub(super) async fn for_player(
     let recent_start = now - RECENT_DAYS * DAY;
     let streak_start = now - STREAK_DAYS * DAY;
     let client = get_client(pool).await?;
-    let rows = traced(
-        "list_player_relationship_evidence",
-        "WITH played AS (...), activity AS (...), evidence AS (...), runs AS (...), streaks AS (...) SELECT ... FROM evidence e JOIN players p ON p.id = e.other ...",
-        5,
-        || async {
-            let stmt = q::list_player_relationship_evidence();
-            stmt.bind(
-                &client,
-                &player,
-                &window_start,
-                &is_arena,
-                &recent_start,
-                &streak_start,
-            )
-            .all()
-            .await
-        },
-    )
+    let rows = traced("list_player_relationship_evidence", 5, || async {
+        let stmt = q::list_player_relationship_evidence();
+        stmt.bind(
+            &client,
+            &player,
+            &window_start,
+            &is_arena,
+            &recent_start,
+            &streak_start,
+        )
+        .all()
+        .await
+    })
     .await
     .map(|rows| {
         rows.into_iter()

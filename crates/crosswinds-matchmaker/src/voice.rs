@@ -63,15 +63,10 @@ async fn access(service: &Service, token: &str) -> DbResult<Option<(Uuid, Uuid, 
         return Ok(None);
     };
     let client = get_client(&service.pool).await?;
-    let row = traced_opt(
-        "get_voice_access",
-        "SELECT m.party_id, p.public_tag, ARRAY(...)::uuid[] AS blocks FROM social_members m JOIN players p ON p.id = m.player_id WHERE m.player_id = $1",
-        1,
-        || async {
-            let stmt = crosswinds_db::queries::rooms::get_voice_access();
-            stmt.bind(&client, &account.id).opt().await
-        },
-    )
+    let row = traced_opt("get_voice_access", 1, || async {
+        let stmt = crosswinds_db::queries::rooms::get_voice_access();
+        stmt.bind(&client, &account.id).opt().await
+    })
     .await?;
     Ok(row.and_then(|row| Some((row.party_id, account.id, row.public_tag?, row.blocks))))
 }
