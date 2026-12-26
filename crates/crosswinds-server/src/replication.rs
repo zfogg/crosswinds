@@ -31,9 +31,27 @@ impl Visibility {
         tick: ServerTick,
         last_input: Option<u32>,
     ) -> Snapshot {
+        self.build_snapshot(round, Some(player), tick, last_input)
+    }
+
+    /// Omniscient snapshot for read-only spectators (never leaks any player's `last_input`
+    /// acknowledgment or hides team-scoped objectives/vitals).
+    pub fn spectator_snapshot(&self, round: &LiveRound, tick: ServerTick) -> Snapshot {
+        self.build_snapshot(round, None, tick, None)
+    }
+
+    fn build_snapshot(
+        &self,
+        round: &LiveRound,
+        viewer: Option<PlayerId>,
+        tick: ServerTick,
+        last_input: Option<u32>,
+    ) -> Snapshot {
         let sim = &round.sim;
-        let viewer_team = sim.hero_instance(player.into()).map(Friend::team);
-        let visible = |entity| (self.visible)(player, entity);
+        let omniscient = viewer.is_none();
+        let viewer_team =
+            viewer.and_then(|player| sim.hero_instance(player.into()).map(Friend::team));
+        let visible = |entity| viewer.is_none_or(|player| (self.visible)(player, entity));
         let event_visible = |entity| {
             visible(entity)
                 && match entity {
@@ -48,7 +66,8 @@ impl Visibility {
             .pushable_walls()
             .iter()
             .filter(|wall| {
-                wall.folding_screen().is_none()
+                omniscient
+                    || wall.folding_screen().is_none()
                     || viewer_team.is_some_and(|team| sim.can_scout_screen(team, wall))
             })
             .collect();
@@ -59,14 +78,18 @@ impl Visibility {
         let delivery_zones: Vec<_> = sim
             .delivery_zones()
             .iter()
-            .filter(|zone| viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone)))
+            .filter(|zone| {
+                omniscient
+                    || viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone))
+            })
             .map(Into::into)
             .collect();
         let tempest_moorings: Vec<_> = sim
             .tempest_moorings()
             .iter()
             .filter(|zone| {
-                viewer_team.is_some_and(|team| sim.can_scout_tempest_mooring(team, zone))
+                omniscient
+                    || viewer_team.is_some_and(|team| sim.can_scout_tempest_mooring(team, zone))
             })
             .map(crosswinds_sim::TempestMooring::frame)
             .collect();
@@ -87,7 +110,8 @@ impl Visibility {
                 .wind_ribbons()
                 .iter()
                 .filter(|ribbon| {
-                    viewer_team.is_some_and(|team| sim.can_scout_wind_ribbon(team, ribbon))
+                    omniscient
+                        || viewer_team.is_some_and(|team| sim.can_scout_wind_ribbon(team, ribbon))
                 })
                 .map(Into::into)
                 .collect(),
@@ -147,13 +171,17 @@ impl Visibility {
                         ),
                         revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
                         hidden_in_bush,
-                        vitals: viewer_team
-                            .filter(|&team| sim.can_scout_hero(team, hero))
-                            .map(|_| HeroVitals {
+                        vitals: if omniscient
+                            || viewer_team.is_some_and(|team| sim.can_scout_hero(team, hero))
+                        {
+                            Some(HeroVitals {
                                 health: hero.health(),
                                 mana: hero.current_mana(),
                                 shield: hero.shield_amount(),
-                            }),
+                            })
+                        } else {
+                            None
+                        },
                         stats: hero.stats(),
                         level: hero.level(),
                         xp: hero.xp(),
@@ -281,7 +309,9 @@ impl Visibility {
                             visible(*source) && event_visible(*target)
                         }
                         GameplayEvent::CastRequest { player: caster, .. }
-                        | GameplayEvent::CastEnded { player: caster, .. } => *caster == player,
+                        | GameplayEvent::CastEnded { player: caster, .. } => {
+                            omniscient || viewer == Some(*caster)
+                        }
                         GameplayEvent::AbilityStarted { player: caster, .. }
                         | GameplayEvent::AbilityReleased { player: caster, .. }
                         | GameplayEvent::PriorityParcelReady { player: caster, .. } => {

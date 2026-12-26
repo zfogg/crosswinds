@@ -896,14 +896,18 @@ pub(crate) fn apply_spectator_camera(
         }
     }
 
-    // Exponential damping for silky LoL / Smite 2 camera feel
-    let pos_alpha = 1.0 - (-9.5 * dt).exp();
+    // Exponential damping for silky LoL / Smite 2 camera feel; snap long cross-map jumps.
+    if spectator.focus_point.distance(spectator.target_focus) > 65.0 {
+        spectator.focus_point = spectator.target_focus;
+    } else {
+        let pos_alpha = 1.0 - (-9.5 * dt).exp();
+        spectator.focus_point = spectator
+            .focus_point
+            .lerp(spectator.target_focus, pos_alpha);
+    }
     let angle_alpha = 1.0 - (-12.0 * dt).exp();
     let zoom_alpha = 1.0 - (-11.0 * dt).exp();
 
-    spectator.focus_point = spectator
-        .focus_point
-        .lerp(spectator.target_focus, pos_alpha);
     spectator.yaw = lerp_angle(spectator.yaw, spectator.target_yaw, angle_alpha);
     spectator.pitch = spectator.pitch + (spectator.target_pitch - spectator.pitch) * angle_alpha;
     spectator.distance =
@@ -915,7 +919,12 @@ pub(crate) fn apply_spectator_camera(
         -spectator.pitch.sin() * spectator.distance,
         spectator.yaw.cos() * horiz,
     );
-    let pos = spectator.focus_point + offset;
+    let pos = crosswinds_sim::script::clip_boom(
+        game.0.terrain(),
+        spectator.focus_point,
+        offset,
+        matches!(game.0.anchor, crosswinds_sim::AnchorState::Open { .. }),
+    );
     if let Ok(mut transform) = camera.single_mut() {
         transform.translation = pos;
         transform.look_at(spectator.focus_point, Vec3::Y);

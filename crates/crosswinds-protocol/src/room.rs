@@ -157,6 +157,10 @@ pub enum ClientRoomMessage {
         compatibility: Compatibility,
         reconnect: Option<[u8; 32]>,
     },
+    SpectatorJoin {
+        match_id: String,
+        token: String,
+    },
     Pick(HeroPick),
     Ready(bool),
     Loaded(MatchId),

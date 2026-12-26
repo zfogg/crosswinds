@@ -55,6 +55,7 @@ struct Room {
     key: Key,
     lobby: Lobby,
     sessions: [Session; SEAT_COUNT],
+    spectators: std::collections::HashMap<Entity, crate::spectator_host::SpectatorId>,
     grace: Duration,
     tick: ServerTick,
     seed: u64,
@@ -251,6 +252,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
             .with_profiles(profiles)
             .with_bots(bots),
         sessions: std::array::from_fn(|_| Session::default()),
+        spectators: std::collections::HashMap::new(),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
         seed,
@@ -333,6 +335,37 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         };
         let slot = usize::from(player.0);
         for message in messages.iter_mut().flat_map(|receiver| receiver.receive()) {
+            if let ClientRoomMessage::SpectatorJoin { match_id, token } = message {
+                let Some(round) = &mut room.round else {
+                    sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                    continue;
+                };
+                let secret = std::env::var("SPECTATOR_SIGNING_KEY").ok();
+                let verified_delay = secret.as_deref().and_then(|s| {
+                    let key = crosswinds_protocol::spectator::spectator_key_from_secret(s);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs() as i64;
+                    crosswinds_protocol::spectator::verify_spectator_token(
+                        &key, &token, &match_id, now,
+                    )
+                });
+                let Some(delay_seconds) = verified_delay else {
+                    sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                    continue;
+                };
+                let policy = if delay_seconds == 0 {
+                    crosswinds_protocol::social::SpectatePolicy::Live
+                } else {
+                    crosswinds_protocol::social::SpectatePolicy::Delayed
+                };
+                let delay_ticks = u64::from(delay_seconds) * u64::from(MATCH_TICK_HZ);
+                let spec_id = round.spectator_host.connect(policy, delay_ticks);
+                room.spectators.insert(entity, spec_id);
+                sender.send::<RoomChannel>(ServerRoomMessage::Roster(room.lobby.roster().clone()));
+                continue;
+            }
             if let ClientRoomMessage::Hello {
                 compatibility,
                 reconnect: proof,
@@ -470,11 +503,19 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     }
                     None
                 }
-                ClientRoomMessage::Hello { .. } => unreachable!(),
+                ClientRoomMessage::Hello { .. } | ClientRoomMessage::SpectatorJoin { .. } => {
+                    unreachable!()
+                }
             };
             transition = next.or(transition);
         }
         for input in inputs.iter_mut().flat_map(|receiver| receiver.receive()) {
+            if let Some(&spec_id) = room.spectators.get(&entity) {
+                if let Some(round) = &room.round {
+                    let _ = round.spectator_host.reject_input(spec_id, &input);
+                }
+                continue;
+            }
             if let RoomPhase::Playing { match_id } = room.lobby.roster().phase
                 && room.sessions[slot].connection == Some(entity)
             {
@@ -676,12 +717,44 @@ fn tick_room(
         rate != new_rate || now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
     if finished || (snapshot_due && matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
     {
-        if let Some(mut snapshot) = room.snapshot(0)
+        if let Some(snapshot) = room.spectator_snapshot()
             && let Some(round) = &mut room.round
         {
-            // Never leak seat 0's private input acknowledgment to spectators.
-            snapshot.last_input = None;
             round.spectator_host.push_snapshot(snapshot);
+        }
+        let stale: Vec<Entity> = room
+            .spectators
+            .keys()
+            .copied()
+            .filter(|entity| connections.get(*entity).is_err())
+            .collect();
+        for entity in stale {
+            if let Some(spec_id) = room.spectators.remove(&entity)
+                && let Some(round) = &mut room.round
+            {
+                round.spectator_host.disconnect(spec_id);
+            }
+        }
+        if let Some(round) = &mut room.round {
+            let spectator_targets: Vec<(Entity, crate::spectator_host::SpectatorId)> = room
+                .spectators
+                .iter()
+                .map(|(&entity, &id)| (entity, id))
+                .collect();
+            for (entity, spec_id) in spectator_targets {
+                let Some(snap) = round.spectator_host.next_snapshot_for(spec_id, now) else {
+                    continue;
+                };
+                if let Ok((_, _, _, _, _, mut baselines, mut snapshots)) =
+                    connections.get_mut(entity)
+                {
+                    if finished {
+                        baselines.send::<RoomChannel>(Baseline(snap));
+                    } else {
+                        snapshots.send::<SnapshotChannel>(snap);
+                    }
+                }
+            }
         }
         for (i, session) in room.sessions.iter().enumerate() {
             let Some(entity) = session.connection else {
@@ -850,6 +923,13 @@ impl Room {
             self.tick,
             self.sessions[i].input.last_processed(),
         ))
+    }
+
+    fn spectator_snapshot(&self) -> Option<Snapshot> {
+        Some(
+            self.visibility
+                .spectator_snapshot(self.round.as_ref()?, self.tick),
+        )
     }
 }
 
