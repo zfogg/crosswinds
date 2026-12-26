@@ -297,7 +297,7 @@ async fn standings(
         let id = viewer(&pool, &headers)
             .await?
             .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        me = q::get_player_standing_in_season(&pool, season, placement, id)
+        me = q::get_player_standing_in_season(&pool, placement, season, id)
             .await?
             .map(|row| {
                 Ranked::from_parts(
@@ -316,7 +316,7 @@ async fn standings(
             .map_or(0, |rank| (rank - 1 - PAGE_SIZE / 2).max(0));
     }
     let mut rows =
-        q::list_season_standings(&pool, season, placement, search, PAGE_SIZE + 1, offset)
+        q::list_season_standings(&pool, placement, season, search, PAGE_SIZE + 1, offset)
             .await?
             .into_iter()
             .map(|row| {
@@ -357,7 +357,7 @@ async fn player(
         .display_name
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let season = current_season(&pool, query.season).await?;
-    let standing = q::get_player_standing_in_season(&pool, season, ladder::PLACEMENT_MATCHES, id)
+    let standing = q::get_player_standing_in_season(&pool, ladder::PLACEMENT_MATCHES, season, id)
         .await?
         .map(|row| {
             Ranked::from_parts(

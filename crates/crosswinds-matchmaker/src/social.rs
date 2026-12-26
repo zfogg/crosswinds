@@ -270,7 +270,7 @@ async fn chat_history(
     party: Uuid,
     viewer: Uuid,
 ) -> sqlx::Result<Vec<PartyMessage>> {
-    let rows = q::list_party_chat_history(&mut **tx, party, viewer).await?;
+    let rows = q::list_party_chat_history(&mut **tx, viewer, party).await?;
     Ok(rows
         .into_iter()
         .rev()
@@ -303,7 +303,7 @@ async fn report_chat(
     player: Uuid,
     message: i64,
 ) -> Result<(), Error> {
-    let report = q::insert_party_chat_report(&mut **tx, party, player, message).await?;
+    let report = q::insert_party_chat_report(&mut **tx, player, party, message).await?;
     if report == 0 {
         return Err(Error::Conflict);
     }
@@ -642,7 +642,7 @@ async fn party_action(
         }
         SocialAction::Promote { tag } if leader => {
             let other = target(tx, &tag).await?;
-            let changed = q::promote_party_member_if_in_party(&mut **tx, party.id, other).await?;
+            let changed = q::promote_party_member_if_in_party(&mut **tx, other, party.id).await?;
             if changed == 0 {
                 return Err(Error::Conflict);
             }
