@@ -1,7 +1,7 @@
 CARGO ?= cargo
 DPRINT ?= dprint
 SEQUEL ?= sequel
-SQL_FILES := $(wildcard crates/crosswinds-matchmaker/queries/*.sql crates/crosswinds-matchmaker/tests/queries/*.sql dev/postgres/*.sql)
+SQL_FILES := $(wildcard crates/crosswinds-matchmaker/migrations/*.sql crates/crosswinds-matchmaker/queries/*.sql crates/crosswinds-matchmaker/tests/queries/*.sql dev/postgres/*.sql)
 ifeq ($(OS),Windows_NT)
 HOOK_INSTALLER = powershell.exe -NoProfile -File deps/dprint-pre-commit/scripts/install.ps1
 else

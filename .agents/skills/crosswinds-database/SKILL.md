@@ -63,8 +63,8 @@ The generator emits statically typed Rust parameter signatures, `sqlx::FromRow` 
 
 - Run `make format` (which invokes `make format-sql`) or `make format-sql` directly.
 - Run `make format-check` / `make format-sql-check` to verify formatting without modifying files.
-- `sequel format --dialect postgresql --edit-file` formats `queries/*.sql`, `tests/queries/*.sql`, and `dev/postgres/*.sql`.
-- **Migrations:** Already-applied migrations are excluded from `make format-sql` because SQLx validates exact SHA-384 byte checksums in `_sqlx_migrations`. Format **new** migration files with `sequel format --dialect postgresql --edit-file <path>` before applying or committing them, and never reformat an already-applied migration.
+- `sequel format --dialect postgresql --edit-file` is the single formatting engine for all SQL in the repo.
+- Because SQLx validates exact migration byte checksums, reformatting already-applied migration files changes their checksums and requires resetting local DBs or updating `_sqlx_migrations` before running `migrate()`.
 
 ## Telemetry, Spaniel dashboards, and alerts
 
