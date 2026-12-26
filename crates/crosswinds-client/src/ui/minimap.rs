@@ -357,12 +357,15 @@ fn interact(
     } else if view.drag.is_some() {
         view.drag = None;
     }
-    if over && !mouse.pressed(MouseButton::Middle) && mouse.just_pressed(MouseButton::Left) {
+    if over && !mouse.pressed(MouseButton::Middle) && mouse.pressed(MouseButton::Left) {
         let projection = view.projection(base);
         let world = projection.center + (at - 0.5) * FRAME / projection.scale;
         if let Some(spec) = spectator.as_mut().filter(|s| s.active) {
             spec.target_focus = Vec3::new(world.x, spec.target_focus.y, world.y);
             spec.set_mode(crate::spectator::SpectatorCameraMode::Free);
+            return;
+        }
+        if !mouse.just_pressed(MouseButton::Left) {
             return;
         }
         let ping = TeamPing {

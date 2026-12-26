@@ -688,16 +688,18 @@ fn spawn(mut commands: Commands, assets: Option<Res<AssetServer>>, game: Option<
                                     ));
                                     for i in 0..8 {
                                         track.spawn((
+                                            Button,
+                                            Hovered::default(),
                                             TimelinePip(i),
                                             BackgroundColor(style::LOSS),
                                             Node {
                                                 display: Display::None,
                                                 position_type: PositionType::Absolute,
-                                                top: Val::Px(-4.0),
+                                                top: Val::Px(-2.0),
                                                 left: Val::Percent(0.0),
-                                                width: Val::Px(10.0),
-                                                height: Val::Px(10.0),
-                                                border_radius: BorderRadius::all(Val::Px(5.0)),
+                                                width: Val::Px(12.0),
+                                                height: Val::Px(12.0),
+                                                border_radius: BorderRadius::all(Val::Px(6.0)),
                                                 ..default()
                                             },
                                         ));
@@ -812,9 +814,13 @@ fn handle_timeline_scrub(
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     track: Single<(&ComputedNode, &bevy::ui::UiGlobalTransform, &Hovered), With<TimelineTrack>>,
+    pips: Query<&Hovered, (With<TimelinePip>, Without<TimelineTrack>)>,
     mut spectator: ResMut<SpectatorState>,
 ) {
     if !spectator.active || !mouse.pressed(MouseButton::Left) {
+        return;
+    }
+    if pips.iter().any(|hovered| hovered.get()) {
         return;
     }
     let (node, transform, hovered) = *track;
@@ -824,9 +830,11 @@ fn handle_timeline_scrub(
     let Ok(window) = windows.single() else {
         return;
     };
-    let Some(cursor) = window.cursor_position() else {
+    let Some(cursor_logical) = window.cursor_position() else {
         return;
     };
+    let scale = window.scale_factor();
+    let cursor = cursor_logical * scale;
     let size = node.size();
     if size.x <= 1.0 {
         return;
@@ -977,18 +985,47 @@ fn refresh_visibility_and_ribbon(
     policy_bg.0 = if is_live { style::MINT } else { style::PEACH };
 
     for (field, mut text) in &mut ribbon_text {
-        let next = match field {
-            RibbonText::TideScore => format!("Tide {tide_kills}"),
-            RibbonText::Center => {
-                format!("{map_name} · {:02}:{:02}", total_secs / 60, total_secs % 60)
+        let next = if let Some(tickets) = game.0.arena_tickets() {
+            match field {
+                RibbonText::TideScore => format!("Tide {}", tickets.tide),
+                RibbonText::Center => {
+                    format!(
+                        "The Bellring · {:02}:{:02}",
+                        total_secs / 60,
+                        total_secs % 60
+                    )
+                }
+                RibbonText::GaleScore => format!("{} Gale", tickets.gale),
+                RibbonText::Details => {
+                    if tickets.sudden_death {
+                        "Sudden death · Barge live".into()
+                    } else {
+                        "Arena Tickets · Barge objective".into()
+                    }
+                }
+                RibbonText::PolicyBadge => badge_text.clone(),
             }
-            RibbonText::GaleScore => format!("{gale_kills} Gale"),
-            RibbonText::Details => format!(
-                "Towers {tide_towers}–{gale_towers} · Cores {:.0}% / {:.0}%",
-                (game.0.tide_core / 10.0).clamp(0.0, 100.0),
-                (game.0.gale_core / 10.0).clamp(0.0, 100.0),
-            ),
-            RibbonText::PolicyBadge => badge_text.clone(),
+        } else {
+            let anchor_note = match game.0.anchor {
+                crosswinds_sim::AnchorState::Ready => "Anchor ready",
+                crosswinds_sim::AnchorState::Capturing { .. } => "Anchor capturing",
+                crosswinds_sim::AnchorState::Scheduled { .. } => "Bridge opening",
+                crosswinds_sim::AnchorState::Open { .. } => "Bridge open",
+                crosswinds_sim::AnchorState::Cooling { .. } => "Anchor cooling",
+            };
+            match field {
+                RibbonText::TideScore => format!("Tide {tide_kills}"),
+                RibbonText::Center => {
+                    format!("{map_name} · {:02}:{:02}", total_secs / 60, total_secs % 60)
+                }
+                RibbonText::GaleScore => format!("{gale_kills} Gale"),
+                RibbonText::Details => format!(
+                    "Towers {tide_towers}–{gale_towers} · Cores {:.0}% / {:.0}% · {anchor_note}",
+                    (game.0.tide_core / 10.0).clamp(0.0, 100.0),
+                    (game.0.gale_core / 10.0).clamp(0.0, 100.0),
+                ),
+                RibbonText::PolicyBadge => badge_text.clone(),
+            }
         };
         text.set_if_neq(Text::new(next));
     }
@@ -1109,7 +1146,7 @@ fn refresh_team_cards(
 fn refresh_transport_and_events(
     screen: Res<State<Screen>>,
     game: Res<Game>,
-    spectator: Res<SpectatorState>,
+    mut spectator: ResMut<SpectatorState>,
     mut pause_label: Single<&mut Text, With<PauseLabel>>,
     mut fog_label: Single<&mut Text, (With<FogLabel>, Without<PauseLabel>)>,
     mut speed_chips: Query<(&SpeedChip, &mut BackgroundColor, &Children)>,
@@ -1136,7 +1173,13 @@ fn refresh_transport_and_events(
     >,
     mut progress: Single<&mut Node, (With<TimelineProgress>, Without<EventChip>)>,
     mut pips: Query<
-        (&TimelinePip, &mut Node, &mut BackgroundColor),
+        (
+            &TimelinePip,
+            &mut Node,
+            &mut BackgroundColor,
+            &Hovered,
+            Option<Ref<Pressed>>,
+        ),
         (
             Without<TimelineProgress>,
             Without<EventChip>,
@@ -1223,7 +1266,9 @@ fn refresh_transport_and_events(
 
     progress.width = Val::Percent((spectator.scrub_fraction * 100.0).clamp(0.0, 100.0));
     let timeline_events: Vec<_> = spectator.timeline.iter().rev().take(8).collect();
-    for (pip, mut node, mut bg) in &mut pips {
+    let mut hovered_pip_event = None;
+    let mut clicked_pip_event = None;
+    for (pip, mut node, mut bg, hovered, pressed) in &mut pips {
         if let Some(event) = timeline_events.get(pip.0) {
             node.display = Display::Flex;
             node.left = Val::Percent(((event.time_seconds / max_time) * 96.0).clamp(0.0, 96.0));
@@ -1232,8 +1277,19 @@ fn refresh_transport_and_events(
                 SpectatorEventKind::TowerAttack | SpectatorEventKind::TowerFall => style::PEACH,
                 SpectatorEventKind::Objective => style::MINT,
             };
+            if hovered.get() {
+                hovered_pip_event = Some((*event).clone());
+            }
+            if pressed.is_some_and(|p| p.is_added()) {
+                clicked_pip_event = Some((*event).clone());
+            }
         } else {
             node.display = Display::None;
         }
+    }
+    if let Some(event) = clicked_pip_event {
+        spectator.jump_to(event, max_time);
+    } else if let Some(event) = hovered_pip_event {
+        spectator.hovered_event = Some(event);
     }
 }

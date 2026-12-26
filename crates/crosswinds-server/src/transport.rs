@@ -676,6 +676,13 @@ fn tick_room(
         rate != new_rate || now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
     if finished || (snapshot_due && matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
     {
+        if let Some(mut snapshot) = room.snapshot(0)
+            && let Some(round) = &mut room.round
+        {
+            // Never leak seat 0's private input acknowledgment to spectators.
+            snapshot.last_input = None;
+            round.spectator_host.push_snapshot(snapshot);
+        }
         for (i, session) in room.sessions.iter().enumerate() {
             let Some(entity) = session.connection else {
                 continue;

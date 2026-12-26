@@ -14,6 +14,14 @@ pub(super) struct HomeFriends;
 #[derive(Component)]
 pub(super) struct WatchButton(FriendMatch);
 
+#[derive(Resource, Default)]
+pub(super) struct WatchTicketPending(
+    Option<(
+        FriendMatch,
+        Mutex<mpsc::Receiver<Result<crosswinds_protocol::spectator::SpectatorTicket, String>>>,
+    )>,
+);
+
 pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bool>) {
     if *seeded {
         return;
@@ -78,9 +86,33 @@ pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bo
 
 pub(super) fn handle_watch(
     buttons: Query<(&WatchButton, Option<Ref<Pressed>>), With<Button>>,
+    demo: Option<Res<DemoFriends>>,
+    identity: Option<Res<Identity>>,
+    mut pending: Local<WatchTicketPending>,
+    mut social: ResMut<Social>,
     mut spectator: ResMut<crate::spectator::SpectatorState>,
     mut next: ResMut<NextState<Screen>>,
 ) {
+    if let Some((active_match, receiver)) = pending.0.take() {
+        match receiver.lock().ok().and_then(|rx| rx.try_recv().ok()) {
+            Some(Ok(ticket)) => {
+                spectator.pending_friend_match = Some(active_match);
+                let policy = ticket.policy;
+                let delay = ticket.delay_seconds;
+                spectator.active_ticket = Some(ticket);
+                spectator.enter(policy, delay);
+                next.set_if_different(Screen::Playing);
+                return;
+            }
+            Some(Err(err)) => {
+                social.message = Some(err);
+                return;
+            }
+            None => {
+                pending.0 = Some((active_match, receiver));
+            }
+        }
+    }
     for (watch, pressed) in &buttons {
         if !pressed.is_some_and(|state| state.is_added()) {
             continue;
@@ -94,15 +126,31 @@ pub(super) fn handle_watch(
             crate::spectator::policy_label(watch.0.policy),
         );
         span.finish("ok", None);
-        spectator.pending_friend_match = Some(watch.0.clone());
-        spectator.enter(watch.0.policy, watch.0.delay_seconds);
-        spectator.seed_demo_timeline();
-        next.set_if_different(Screen::Playing);
+        if demo.is_some() {
+            spectator.pending_friend_match = Some(watch.0.clone());
+            spectator.enter(watch.0.policy, watch.0.delay_seconds);
+            spectator.seed_demo_timeline();
+            next.set_if_different(Screen::Playing);
+            continue;
+        }
+        let Some(token) = identity
+            .as_deref()
+            .and_then(Identity::token)
+            .map(str::to_owned)
+        else {
+            social.message = Some("Sign in through Campaign to spectate friends.".into());
+            continue;
+        };
+        let match_id = watch.0.match_id.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(request_spectator_ticket(&token, &match_id));
+        });
+        pending.0 = Some((watch.0.clone(), Mutex::new(rx)));
     }
 }
 
 /// Calls `POST /v1/social/spectate` to request a read-only spectator ticket for a friend's match.
-#[allow(dead_code)]
 pub(crate) fn request_spectator_ticket(
     token: &str,
     match_id: &str,

@@ -4,6 +4,55 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ServerTick, Team, social::SpectatePolicy};
 
+/// Signs a read-only spectator ticket token using a shared 32-byte BLAKE3 key.
+/// Format: `spec.<match_id>.<delay_seconds>.<expires_at>.<hex_tag>`.
+pub fn sign_spectator_token(
+    key: &[u8; 32],
+    match_id: &str,
+    delay_seconds: u32,
+    expires_at: i64,
+) -> String {
+    let payload = format!("{match_id}.{delay_seconds}.{expires_at}");
+    let tag = blake3::keyed_hash(key, payload.as_bytes());
+    format!("spec.{payload}.{}", tag.to_hex())
+}
+
+/// Verifies a signed spectator ticket token against a shared 32-byte BLAKE3 key.
+/// Returns `Some(delay_seconds)` if authentic, scoped to `match_id`, and unexpired.
+pub fn verify_spectator_token(
+    key: &[u8; 32],
+    token: &str,
+    match_id: &str,
+    now: i64,
+) -> Option<u32> {
+    let rest = token.strip_prefix("spec.")?;
+    let mut parts = rest.split('.');
+    let tok_match = parts.next()?;
+    let delay_str = parts.next()?;
+    let exp_str = parts.next()?;
+    let sig_hex = parts.next()?;
+    if parts.next().is_some() || tok_match != match_id {
+        return None;
+    }
+    let delay_seconds: u32 = delay_str.parse().ok()?;
+    let expires_at: i64 = exp_str.parse().ok()?;
+    if now > expires_at {
+        return None;
+    }
+    let payload = format!("{tok_match}.{delay_str}.{exp_str}");
+    let expected = blake3::keyed_hash(key, payload.as_bytes());
+    if expected.to_hex().as_str() == sig_hex {
+        Some(delay_seconds)
+    } else {
+        None
+    }
+}
+
+/// Derives a 32-byte BLAKE3 signing key from a shared secret string.
+pub fn spectator_key_from_secret(secret: &str) -> [u8; 32] {
+    *blake3::hash(secret.as_bytes()).as_bytes()
+}
+
 /// Default maximum number of spectator timeline events kept in memory per match.
 pub const SPECTATOR_TIMELINE_CAPACITY: usize = 512;
 

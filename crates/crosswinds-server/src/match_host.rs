@@ -140,7 +140,6 @@ pub(crate) struct LiveRound {
     pub bridge_effective_tick: ServerTick,
     pub events: VecDeque<RecordedEvent>,
     pub spectator_timeline: SpectatorTimeline,
-    #[allow(dead_code)]
     pub spectator_host: crate::spectator_host::SpectatorHost,
     last_spectator_fight_tick: Option<ServerTick>,
     last_spectator_tower_tick: Option<ServerTick>,

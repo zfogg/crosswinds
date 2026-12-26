@@ -66,7 +66,7 @@ panels:
           WHERE session_id = $session_id
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
-        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND service_name IN ('crosswinds-client', 'crosswinds-server', 'crosswinds-matchmaker')
         AND name IN ('game.started', 'game.objective', 'game.result', 'game.ability', 'settings.changed', 'screen.transition', 'window.presented', 'script.started', 'script.error', 'script.console.submit', 'script.level', 'hud.skill.feedback', 'minion.visuals.prepare', 'foliage.prepare', 'spectator.enter', 'spectator.exit', 'spectator.mode_change', 'spectator.jump', 'spectator.follow_style', 'social.spectate_watch', 'social.spectate_ticket', 'server.spectator.connect', 'server.spectator.disconnect', 'server.spectator.input_rejected')
       ORDER BY start_ns DESC
       LIMIT 50
@@ -95,7 +95,7 @@ panels:
           WHERE session_id = $session_id
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
-        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND service_name IN ('crosswinds-client', 'crosswinds-server', 'crosswinds-matchmaker')
         AND name = 'script.run'
       GROUP BY 1, 2
       ORDER BY executor, outcome
@@ -128,7 +128,7 @@ panels:
           WHERE session_id = $session_id
             AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
         ) - 1800000000000
-        AND service_name IN ('crosswinds-client', 'crosswinds-server')
+        AND service_name IN ('crosswinds-client', 'crosswinds-server', 'crosswinds-matchmaker')
         AND name = 'script.run'
         AND json_extract_string(attributes, '$."outcome"') IN ('failed', 'rejected', 'cancelled')
       ORDER BY start_ns DESC

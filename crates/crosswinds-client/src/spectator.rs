@@ -118,6 +118,7 @@ pub(crate) struct SpectatorState {
     pub(crate) last_jump_key: Option<SpectatorEventKey>,
     pub(crate) hovered_event: Option<SpectatorEvent>,
     pub(crate) pending_friend_match: Option<FriendMatch>,
+    pub(crate) active_ticket: Option<crosswinds_protocol::spectator::SpectatorTicket>,
     pub(crate) hud_hidden: bool,
     pub(crate) auto_switch_at: f64,
     pub(crate) seeded_demo_timeline: bool,
@@ -155,6 +156,7 @@ impl Default for SpectatorState {
             last_jump_key: None,
             hovered_event: None,
             pending_friend_match: None,
+            active_ticket: None,
             hud_hidden: false,
             auto_switch_at: 0.0,
             seeded_demo_timeline: false,
@@ -193,12 +195,14 @@ impl SpectatorState {
         span.finish("ok", None);
         self.active = false;
         self.pending_friend_match = None;
+        self.active_ticket = None;
         self.hovered_event = None;
     }
 
     pub(crate) fn set_mode(&mut self, mode: SpectatorCameraMode) {
         if let SpectatorCameraMode::Follow(id) = mode {
             self.last_followed = id;
+            self.manual_pitch = false;
         }
         if self.camera_mode == mode {
             return;
@@ -396,7 +400,10 @@ impl PlaybackBuffer {
         }
     }
 
-    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     pub(crate) fn push(&mut self, snapshot: crosswinds_protocol::Snapshot) {
         if self
             .frames
@@ -421,7 +428,6 @@ impl PlaybackBuffer {
         self.frames.len().saturating_sub(1)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn advance(&mut self, dt_seconds: f32, paused: bool, speed: f32) {
         if paused || self.frames.is_empty() {
             return;
@@ -525,7 +531,12 @@ impl Plugin for SpectatorPlugin {
             .add_systems(OnExit(crate::menu::LiveMatch), exit_on_leave_match)
             .add_systems(
                 Update,
-                (enter_cursor_mode, spectator_controls, record_local_events)
+                (
+                    enter_cursor_mode,
+                    spectator_controls,
+                    sync_playback_buffer,
+                    record_local_events,
+                )
                     .chain()
                     .run_if(in_state(Screen::Playing)),
             )
@@ -729,7 +740,7 @@ fn spectator_controls(
         }
     }
 
-    // Right-mouse drag: smooth orbit (yaw + pitch)
+    // Right-mouse drag: smooth orbit (yaw + pitch); relaxes behind shoulder on release in Chase
     if mouse.pressed(MouseButton::Right) {
         let delta = motion.delta;
         if delta.length_squared() > 0.0 {
@@ -738,6 +749,10 @@ fn spectator_controls(
                 (spectator.target_pitch - delta.y * 0.0045).clamp(MIN_PITCH, MAX_PITCH);
             spectator.manual_pitch = true;
         }
+    } else if spectator.follow_style == FollowStyle::Chase
+        && matches!(spectator.camera_mode, SpectatorCameraMode::Follow(_))
+    {
+        spectator.manual_pitch = false;
     }
 
     // Middle-mouse drag: LoL ground-plane pan
@@ -766,25 +781,63 @@ fn spectator_controls(
         }
     }
 
-    // Auto / Directed camera: tracks active fights & objectives with dwell cooldown
+    // Auto / Directed camera: interest-scored event selection with dwell hysteresis & dynamic framing
     if spectator.camera_mode == SpectatorCameraMode::Auto
         && time.elapsed_secs_f64() >= spectator.auto_switch_at
-        && let Some(event) = spectator
-            .timeline
-            .latest_of_kind(&[
-                SpectatorEventKind::Fight,
-                SpectatorEventKind::Kill,
-                SpectatorEventKind::Objective,
-                SpectatorEventKind::TowerAttack,
-            ])
-            .cloned()
+        && let Some((event, score)) = select_director_event(&spectator.timeline, sim_time)
     {
         spectator.target_focus = Vec3::from_array(event.position);
-        spectator.target_distance = 28.0;
+        let dynamic_distance = if score >= 8.0 { 34.0 } else { 26.0 };
+        spectator.target_distance = dynamic_distance;
         if !spectator.manual_pitch {
-            spectator.target_pitch = pitch_for_distance(28.0);
+            spectator.target_pitch = pitch_for_distance(dynamic_distance);
         }
-        spectator.auto_switch_at = time.elapsed_secs_f64() + 4.5;
+        spectator.last_jump_key = Some(event.key);
+        spectator.auto_switch_at = time.elapsed_secs_f64() + 5.0;
+    }
+
+    // Clamp free-cam focus inside playable map bounds so panning cannot drift into empty void.
+    let [bound_x, bound_z] = game.0.terrain().bounds;
+    let max_x = (bound_x * 0.55).max(40.0);
+    let max_z = (bound_z * 0.55).max(40.0);
+    spectator.target_focus.x = spectator.target_focus.x.clamp(-max_x, max_x);
+    spectator.target_focus.z = spectator.target_focus.z.clamp(-max_z, max_z);
+}
+
+fn select_director_event(
+    timeline: &SpectatorTimeline,
+    now_time: f32,
+) -> Option<(SpectatorEvent, f32)> {
+    timeline
+        .iter()
+        .rev()
+        .take(12)
+        .map(|event| {
+            let base = match event.kind {
+                SpectatorEventKind::Kill => 10.0,
+                SpectatorEventKind::Objective => 9.0,
+                SpectatorEventKind::TowerFall => 8.5,
+                SpectatorEventKind::Fight => 7.0,
+                SpectatorEventKind::TowerAttack => 4.5,
+            };
+            let age = (now_time - event.time_seconds).max(0.0);
+            let recency = (-age / 18.0).exp();
+            (event, base * (0.35 + 0.65 * recency))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(event, score)| (event.clone(), score))
+}
+
+fn sync_playback_buffer(time: Res<Time<Real>>, mut spectator: ResMut<SpectatorState>) {
+    if !spectator.active {
+        return;
+    }
+    let dt = time.delta_secs();
+    let paused = spectator.paused;
+    let speed = spectator.speed;
+    spectator.playback.advance(dt, paused, speed);
+    if !spectator.playback.is_empty() {
+        spectator.scrub_fraction = spectator.playback.fraction();
     }
 }
 
@@ -991,5 +1044,37 @@ mod tests {
         assert!(state.can_cycle_fog());
         state.cycle_fog();
         assert_eq!(state.fog_view, FogView::Tide);
+    }
+
+    #[test]
+    fn director_prefers_high_interest_recent_events_over_tower_pokes() {
+        let mut timeline = SpectatorTimeline::new(16);
+        timeline.push(SpectatorEvent {
+            key: SpectatorEventKey {
+                tick: 600,
+                ordinal: 0,
+            },
+            time_seconds: 10.0,
+            kind: SpectatorEventKind::Kill,
+            label: "Elimination".into(),
+            location: "Center".into(),
+            position: [1.0, 0.0, 2.0],
+            team: Some(Team::Tide),
+        });
+        timeline.push(SpectatorEvent {
+            key: SpectatorEventKey {
+                tick: 660,
+                ordinal: 0,
+            },
+            time_seconds: 11.0,
+            kind: SpectatorEventKind::TowerAttack,
+            label: "Tower under attack".into(),
+            location: "Docks".into(),
+            position: [20.0, 0.0, 30.0],
+            team: Some(Team::Gale),
+        });
+        let (picked, score) = select_director_event(&timeline, 12.0).unwrap();
+        assert_eq!(picked.kind, SpectatorEventKind::Kill);
+        assert!(score > 8.0);
     }
 }
