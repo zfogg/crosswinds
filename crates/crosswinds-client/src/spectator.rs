@@ -11,7 +11,7 @@ use crosswinds_protocol::{
         SpectatorTimeline,
     },
 };
-use crosswinds_sim::{HeroInstanceId, Player, TeamRole};
+use crosswinds_sim::{CombatBody, Friend, HeroInstanceId, Player, Slowable, TeamRole};
 use gotel::process::Span;
 
 use crate::{CameraRig, Game, ShoulderLook, menu::Screen, present_camera, shoulder};
@@ -276,6 +276,19 @@ impl SpectatorState {
     pub(crate) fn cycle_fog(&mut self) {
         if self.can_cycle_fog() {
             self.fog_view = self.fog_view.next();
+        }
+    }
+
+    /// Returns whether entities belonging to `team` are visible under the current `FogView`.
+    pub(crate) fn visible_to_fog(&self, team: crosswinds_sim::Team) -> bool {
+        if !self.can_cycle_fog() {
+            return true;
+        }
+        match (self.fog_view, team) {
+            (FogView::Both, _) => true,
+            (FogView::Tide, crosswinds_sim::Team::Tide) => true,
+            (FogView::Gale, crosswinds_sim::Team::Gale) => true,
+            _ => false,
         }
     }
 
@@ -828,16 +841,108 @@ fn select_director_event(
         .map(|(event, score)| (event.clone(), score))
 }
 
-fn sync_playback_buffer(time: Res<Time<Real>>, mut spectator: ResMut<SpectatorState>) {
+fn sync_playback_buffer(
+    game: Res<Game>,
+    time: Res<Time<Real>>,
+    mut spectator: ResMut<SpectatorState>,
+    mut last_capture: Local<f32>,
+) {
     if !spectator.active {
         return;
     }
     let dt = time.delta_secs();
+    let sim_time = game.0.time;
+    if !spectator.paused && (sim_time - *last_capture).abs() >= 0.1 {
+        *last_capture = sim_time;
+        let snapshot = local_snapshot_from_game(&game.0);
+        spectator.playback.push(snapshot);
+    }
     let paused = spectator.paused;
     let speed = spectator.speed;
     spectator.playback.advance(dt, paused, speed);
     if !spectator.playback.is_empty() {
         spectator.scrub_fraction = spectator.playback.fraction();
+    }
+}
+
+fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_protocol::Snapshot {
+    let tick = (sim.time.max(0.0) * 60.0) as u64;
+    crosswinds_protocol::Snapshot {
+        match_id: crosswinds_protocol::MatchId(0),
+        tick,
+        simulation_rate: 1.0,
+        scripted_seats: 0,
+        time: sim.time,
+        last_input: None,
+        heroes: sim
+            .heroes()
+            .map(|hero| crosswinds_protocol::HeroFrame {
+                player: hero.instance_id().into(),
+                pick: hero.definition().id.into(),
+                team: hero.team().into(),
+                position: hero.position().to_array(),
+                facing: hero.facing().to_array(),
+                alive: hero.is_alive(),
+                priority_parcel_ready: false,
+                revealed_to_viewer: false,
+                hidden_in_bush: false,
+                vitals: Some(crosswinds_protocol::HeroVitals {
+                    health: hero.health(),
+                    mana: hero.current_mana(),
+                    shield: hero.shield_amount(),
+                }),
+                stats: hero.stats(),
+                level: hero.level(),
+                xp: hero.xp(),
+                skill_points: hero.skill_points(),
+                attack_cooldown: hero.attack_cooldown(),
+                attack_pose: hero.attack_pose(0.0),
+                attack_serial: hero.attack_serial,
+                respawn_seconds: hero.respawn_time_remaining(sim.time),
+                slowed: hero.is_slowed(),
+                speed_multiplier: hero.speed_multiplier(),
+                dashing: sim.is_express_dashing(hero.instance_id()),
+                abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
+                cast: None,
+            })
+            .collect(),
+        minions: Vec::new(),
+        towers: sim
+            .towers()
+            .iter()
+            .map(|tower| crosswinds_protocol::TowerFrame {
+                id: tower.id,
+                health: tower.health,
+                telegraph: None,
+            })
+            .collect(),
+        pushable_walls: Vec::new(),
+        dynamic_pushables: Vec::new(),
+        wind_ribbons: Vec::new(),
+        delivery_zones: Vec::new(),
+        tempest_moorings: Vec::new(),
+        pushable_latched: Vec::new(),
+        pushable_cooldowns: Vec::new(),
+        cores: [
+            crosswinds_protocol::CoreFrame {
+                team: crosswinds_protocol::Team::Tide,
+                health: sim.tide_core,
+                protected: sim.core_is_protected(crosswinds_sim::Team::Tide),
+            },
+            crosswinds_protocol::CoreFrame {
+                team: crosswinds_protocol::Team::Gale,
+                health: sim.gale_core,
+                protected: sim.core_is_protected(crosswinds_sim::Team::Gale),
+            },
+        ],
+        arena: None,
+        anchor: sim.anchor.into(),
+        bridge_effective_tick: 0,
+        projectiles: Vec::new(),
+        zones: Vec::new(),
+        shockwaves: Vec::new(),
+        events: Vec::new(),
+        objectives: Vec::new(),
     }
 }
 

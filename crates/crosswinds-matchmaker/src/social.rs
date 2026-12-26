@@ -145,8 +145,12 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         };
         list.push(player);
     }
-    let active_matches: Vec<(i64, Uuid, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT p.public_tag, r.id, r.deadline, r.expires_at
+    let active_matches: Vec<(i64, Uuid, i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT p.public_tag,
+                r.id,
+                COALESCE(q.flushed_at, r.deadline),
+                q.preferences->>'mode',
+                q.preferences->>'hero'
          FROM friendships f
          JOIN players p ON p.id = CASE WHEN f.low_player = $1 THEN f.high_player ELSE f.low_player END
          JOIN queue_players q ON q.player_id = p.id
@@ -154,18 +158,22 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
          WHERE $1 IN (f.low_player, f.high_player)
            AND f.accepted
            AND r.state = 'assigned'
-         ORDER BY r.deadline DESC, p.public_tag",
+         ORDER BY COALESCE(q.flushed_at, r.deadline) DESC, p.public_tag",
     )
     .bind(player)
     .fetch_all(&mut *tx)
     .await?;
-    for (tag, reservation_id, deadline, _expires_at) in active_matches {
+    for (tag, reservation_id, started_at, mode, hero) in active_matches {
         state.active_matches.push(FriendMatch {
             tag: format!("{tag:06}"),
             match_id: reservation_id.to_string(),
-            mode: "Campaign".into(),
-            hero: "In match".into(),
-            started_at: deadline,
+            mode: mode
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "Campaign".into()),
+            hero: hero
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "Live match".into()),
+            started_at,
             policy: SpectatePolicy::Delayed,
             delay_seconds: 120,
             private_room: false,

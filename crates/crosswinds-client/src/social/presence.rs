@@ -14,6 +14,61 @@ pub(super) struct HomeFriends;
 #[derive(Component)]
 pub(super) struct WatchButton(FriendMatch);
 
+pub(super) fn render_watch_button(parent: &mut ChildSpawnerCommands, active: &FriendMatch) {
+    let watch_enabled = active.policy != SpectatePolicy::Disabled;
+    let badge = match active.policy {
+        SpectatePolicy::Live => "LIVE".into(),
+        SpectatePolicy::Delayed => format!("{}m delay", (active.delay_seconds / 60).max(1)),
+        SpectatePolicy::Disabled => "OFF".into(),
+    };
+    let badge_bg = match active.policy {
+        SpectatePolicy::Live => style::MINT,
+        SpectatePolicy::Delayed => style::PEACH,
+        SpectatePolicy::Disabled => style::SURFACE,
+    };
+    parent
+        .spawn((
+            BackgroundColor(badge_bg),
+            Node {
+                padding: UiRect::axes(Val::Px(6.0), Val::Px(1.5)),
+                border_radius: BorderRadius::all(Val::Px(4.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ))
+        .with_children(|pill| {
+            pill.spawn((Text::new(badge), style::heading(9.5), TextColor(style::INK)));
+        });
+    parent
+        .spawn((
+            Button,
+            style::HoverMotion::button(watch_enabled),
+            WatchButton(active.clone()),
+            BackgroundColor(if watch_enabled {
+                style::PINK
+            } else {
+                style::SURFACE
+            }),
+            Node {
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                border_radius: BorderRadius::all(Val::Px(7.0)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ))
+        .with_children(|btn| {
+            btn.spawn((
+                Text::new(if watch_enabled { "Watch" } else { "Off" }),
+                style::heading(11.5),
+                TextColor(if watch_enabled {
+                    style::INK
+                } else {
+                    style::MUTED
+                }),
+            ));
+        });
+}
+
 #[derive(Resource, Default)]
 pub(super) struct WatchTicketPending(
     Option<(

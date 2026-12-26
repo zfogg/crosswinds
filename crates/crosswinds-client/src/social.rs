@@ -44,7 +44,9 @@ impl Plugin for FriendsParty {
                     presence::render_home.run_if(in_state(Screen::Title)),
                     #[cfg(debug_assertions)]
                     presence::capture_home_demo.run_if(in_state(Screen::Title)),
-                    presence::handle_watch.run_if(in_state(Screen::Title)),
+                    presence::handle_watch.run_if(|screen: Res<State<Screen>>| {
+                        matches!(screen.get(), Screen::Title | Screen::Social)
+                    }),
                     presence::toasts,
                 )
                     .chain()
@@ -967,13 +969,21 @@ fn friends_view(panel: &mut ChildSpawnerCommands, social: &Social, state: &Socia
                 .any(|member| member.leader && Some(&member.player.tag) == social.viewer.as_ref())
     });
     for friend in &state.friends {
+        let active_match = state
+            .active_matches
+            .iter()
+            .find(|active| active.tag == friend.tag);
         friend_row(panel, friend, |row, tag| {
             let online = state.online_friends.contains(&tag);
-            text(
-                row,
-                if online { "Online" } else { "Offline" },
-                if online { style::MINT } else { style::MUTED },
-            );
+            if let Some(active) = active_match {
+                presence::render_watch_button(row, active);
+            } else {
+                text(
+                    row,
+                    if online { "Online" } else { "Offline" },
+                    if online { style::MINT } else { style::MUTED },
+                );
+            }
             if can_invite {
                 operation(
                     row,

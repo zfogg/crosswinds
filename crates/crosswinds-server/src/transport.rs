@@ -735,12 +735,12 @@ fn tick_room(
                 round.spectator_host.disconnect(spec_id);
             }
         }
+        let spectator_targets: Vec<(Entity, crate::spectator_host::SpectatorId)> = room
+            .spectators
+            .iter()
+            .map(|(&entity, &id)| (entity, id))
+            .collect();
         if let Some(round) = &mut room.round {
-            let spectator_targets: Vec<(Entity, crate::spectator_host::SpectatorId)> = room
-                .spectators
-                .iter()
-                .map(|(&entity, &id)| (entity, id))
-                .collect();
             for (entity, spec_id) in spectator_targets {
                 let Some(snap) = round.spectator_host.next_snapshot_for(spec_id, now) else {
                     continue;

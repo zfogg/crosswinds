@@ -581,7 +581,13 @@ fn refresh(
             muted(team_ink(tower.team), 0.65),
         );
     }
-    for unit in game.0.minions() {
+    let active_spec = spectator.as_deref().filter(|s| s.active);
+    for unit in game
+        .0
+        .minions()
+        .iter()
+        .filter(|unit| active_spec.is_none_or(|spec| spec.visible_to_fog(unit.team)))
+    {
         canvas.dot(
             projection.point(unit.position.to_array()),
             1.0,
@@ -607,9 +613,13 @@ fn refresh(
         _ => {}
     }
     for hero in game.0.heroes().filter(|hero| {
-        hero.instance != game.0.hero.instance
-            && hero.health > 0.0
-            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+        hero.health > 0.0
+            && if let Some(spec) = active_spec {
+                spec.visible_to_fog(hero.team)
+            } else {
+                hero.instance != game.0.hero.instance
+                    && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+            }
     }) {
         let marker = projection.hero(hero.position, 4.0, view.zoom);
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
