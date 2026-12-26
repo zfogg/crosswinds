@@ -827,18 +827,16 @@ fn handle_buttons(
                 spectator.paused = !spectator.paused;
             }
             Control::StepBack => {
-                spectator.scrub_fraction = (spectator.scrub_fraction - 0.05).clamp(0.0, 1.0);
+                spectator.step_playback(false);
             }
             Control::StepForward => {
-                spectator.scrub_fraction = (spectator.scrub_fraction + 0.05).clamp(0.0, 1.0);
+                spectator.step_playback(true);
             }
             Control::Speed(idx) => {
                 spectator.speed = SPEEDS[usize::from(idx).min(SPEEDS.len() - 1)];
             }
             Control::GoLive => {
-                spectator.scrub_fraction = 1.0;
-                spectator.paused = false;
-                spectator.speed = 1.0;
+                spectator.go_live();
             }
             Control::CameraMode(CameraButton::Free) => {
                 spectator.set_mode(SpectatorCameraMode::Free);
@@ -852,7 +850,7 @@ fn handle_buttons(
                 spectator.set_mode(SpectatorCameraMode::Auto);
             }
             Control::CycleFog => {
-                spectator.fog_view = spectator.fog_view.next();
+                spectator.cycle_fog();
             }
             Control::ToggleScoreboard => {
                 look.cursor_mode = if look.cursor_mode == CursorMode::Scoreboard {
@@ -1097,7 +1095,12 @@ fn refresh_transport_and_events(
     }
 
     pause_label.set_if_neq(Text::new(if spectator.paused { "Play" } else { "Pause" }));
-    fog_label.set_if_neq(Text::new(spectator.fog_view.label()));
+    let fog_text = if spectator.can_cycle_fog() {
+        spectator.fog_view.label()
+    } else {
+        "Fog: Locked"
+    };
+    fog_label.set_if_neq(Text::new(fog_text));
 
     for (chip, mut bg) in &mut speed_chips {
         let active = (spectator.speed - SPEEDS[usize::from(chip.0)]).abs() < 0.01;

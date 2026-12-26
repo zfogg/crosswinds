@@ -306,6 +306,7 @@ fn campaign_router(
             "/v1/social",
             get(social_api::status).post(social_api::update),
         )
+        .route("/v1/social/spectate", post(social_api::spectate))
         .route("/v1/social/voice", get(voice::upgrade))
         .route("/v1/queue", get(status).post(join).delete(cancel))
         .route("/v1/ready", post(ready))

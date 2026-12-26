@@ -7,6 +7,24 @@ use crate::{ServerTick, Team, social::SpectatePolicy};
 /// Default maximum number of spectator timeline events kept in memory per match.
 pub const SPECTATOR_TIMELINE_CAPACITY: usize = 512;
 
+/// Request to obtain a read-only spectator ticket for a friend's active match.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SpectatorTicketRequest {
+    pub match_id: String,
+}
+
+/// Read-only spectator ticket issued by the matchmaker (separate from player seat invites).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SpectatorTicket {
+    pub match_id: String,
+    pub region: String,
+    pub port: u16,
+    pub policy: SpectatePolicy,
+    pub delay_seconds: u32,
+    pub token: String,
+    pub expires_at: i64,
+}
+
 /// Explicit connection role separating read-only spectators from player seats.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -101,6 +101,49 @@ pub(super) fn handle_watch(
     }
 }
 
+/// Calls `POST /v1/social/spectate` to request a read-only spectator ticket for a friend's match.
+#[allow(dead_code)]
+pub(crate) fn request_spectator_ticket(
+    token: &str,
+    match_id: &str,
+) -> Result<crosswinds_protocol::spectator::SpectatorTicket, String> {
+    let endpoint = matchmaker_endpoint()?.ok_or("Campaign matchmaking is not configured.")?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(5)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let url = format!("{endpoint}/v1/social/spectate");
+    let auth = format!("Bearer {token}");
+    let span = Span::start("social.spectate_ticket_request");
+    let context = span.context();
+    let response = gotel::tracers::ureq::inject(agent.post(&url), &context)
+        .header("Authorization", &auth)
+        .send_json(crosswinds_protocol::spectator::SpectatorTicketRequest {
+            match_id: match_id.into(),
+        });
+    let result = match response {
+        Ok(mut response) if response.status().as_u16() == 200 => response
+            .body_mut()
+            .read_json()
+            .map_err(|_| "Could not read spectator ticket.".into()),
+        Ok(mut response) if response.status().as_u16() == 409 => response
+            .body_mut()
+            .read_to_string()
+            .ok()
+            .filter(|text| !text.is_empty())
+            .map_or_else(|| Err("That match cannot be spectated.".into()), Err),
+        Ok(_) => Err("Spectating is temporarily unavailable.".into()),
+        Err(_) => Err("Could not reach the Campaign matchmaker.".into()),
+    };
+    span.finish(
+        if result.is_ok() { "ok" } else { "failed" },
+        result.as_ref().err().map(|_| "social.spectate_ticket"),
+    );
+    result
+}
+
 pub(crate) fn home_friends(root: &mut ChildSpawnerCommands) {
     root.spawn((
         HomeFriends,

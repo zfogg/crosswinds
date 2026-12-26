@@ -99,6 +99,7 @@ pub(crate) struct SpectatorState {
     pub(crate) camera_mode: SpectatorCameraMode,
     pub(crate) follow_style: FollowStyle,
     pub(crate) last_followed: HeroInstanceId,
+    pub(crate) playback: PlaybackBuffer,
     // Current smoothed camera pose
     pub(crate) focus_point: Vec3,
     pub(crate) yaw: f32,
@@ -137,6 +138,7 @@ impl Default for SpectatorState {
             camera_mode: SpectatorCameraMode::Free,
             follow_style: FollowStyle::Tactical,
             last_followed: TeamRole::ALL[0].hero(crosswinds_sim::Team::Tide),
+            playback: PlaybackBuffer::default(),
             focus_point: default_focus,
             yaw: default_yaw,
             pitch: default_pitch,
@@ -260,6 +262,28 @@ impl SpectatorState {
         self.scrub_fraction = 1.0;
         self.paused = false;
         self.speed = 1.0;
+        self.playback.go_live();
+    }
+
+    /// Competitive delayed spectators cannot freely toggle team-only fog views.
+    pub(crate) fn can_cycle_fog(&self) -> bool {
+        self.policy == SpectatePolicy::Live
+    }
+
+    pub(crate) fn cycle_fog(&mut self) {
+        if self.can_cycle_fog() {
+            self.fog_view = self.fog_view.next();
+        }
+    }
+
+    pub(crate) fn step_playback(&mut self, forward: bool) {
+        let delta = if forward { 1 } else { -1 };
+        if self.playback.step(delta) {
+            self.scrub_fraction = self.playback.fraction();
+        } else {
+            self.scrub_fraction =
+                (self.scrub_fraction + if forward { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
+        }
     }
 
     pub(crate) fn seed_demo_timeline(&mut self) {
@@ -344,6 +368,107 @@ impl SpectatorState {
             }
             SpectatePolicy::Disabled => ("OFF".into(), false),
         }
+    }
+}
+
+/// Timestamped snapshot ring driving real Play/Pause, step, speed, scrub, and LIVE snap.
+#[derive(Clone, Debug)]
+pub(crate) struct PlaybackBuffer {
+    frames: std::collections::VecDeque<crosswinds_protocol::Snapshot>,
+    #[allow(dead_code)]
+    capacity: usize,
+    cursor: f32,
+    at_live: bool,
+}
+
+impl Default for PlaybackBuffer {
+    fn default() -> Self {
+        Self::new(9_000)
+    }
+}
+
+impl PlaybackBuffer {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            frames: std::collections::VecDeque::with_capacity(capacity.min(256)),
+            capacity: capacity.max(1),
+            cursor: 0.0,
+            at_live: true,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn push(&mut self, snapshot: crosswinds_protocol::Snapshot) {
+        if self
+            .frames
+            .back()
+            .is_some_and(|last| last.tick == snapshot.tick)
+        {
+            return;
+        }
+        self.frames.push_back(snapshot);
+        if self.frames.len() > self.capacity {
+            self.frames.pop_front();
+            if self.cursor > 0.0 {
+                self.cursor = (self.cursor - 1.0).max(0.0);
+            }
+        }
+        if self.at_live {
+            self.cursor = self.max_index() as f32;
+        }
+    }
+
+    fn max_index(&self) -> usize {
+        self.frames.len().saturating_sub(1)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn advance(&mut self, dt_seconds: f32, paused: bool, speed: f32) {
+        if paused || self.frames.is_empty() {
+            return;
+        }
+        let max = self.max_index() as f32;
+        self.cursor = (self.cursor + dt_seconds * 60.0 * speed).clamp(0.0, max);
+        self.at_live = self.cursor >= max - 0.5;
+    }
+
+    pub(crate) fn step(&mut self, delta: isize) -> bool {
+        if self.frames.is_empty() {
+            return false;
+        }
+        let max = self.max_index() as f32;
+        self.cursor = (self.cursor + delta as f32).clamp(0.0, max);
+        self.at_live = self.cursor >= max - 0.5;
+        true
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn seek_fraction(&mut self, fraction: f32) {
+        if self.frames.is_empty() {
+            return;
+        }
+        let max = self.max_index() as f32;
+        self.cursor = (fraction.clamp(0.0, 1.0) * max).clamp(0.0, max);
+        self.at_live = self.cursor >= max - 0.5;
+    }
+
+    pub(crate) fn go_live(&mut self) {
+        self.at_live = true;
+        self.cursor = self.max_index() as f32;
+    }
+
+    pub(crate) fn fraction(&self) -> f32 {
+        let max = self.max_index();
+        if max == 0 {
+            1.0
+        } else {
+            (self.cursor / max as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn current(&self) -> Option<&crosswinds_protocol::Snapshot> {
+        self.frames.get(self.cursor.round() as usize)
     }
 }
 
@@ -786,5 +911,76 @@ mod tests {
         assert!(far < close, "far zoom should look steeper downward");
         assert!(close > -0.4);
         assert!(far < -0.9);
+    }
+
+    #[test]
+    fn playback_buffer_supports_pause_step_speed_scrub_and_live() {
+        let make = |tick| crosswinds_protocol::Snapshot {
+            match_id: crosswinds_protocol::MatchId(1),
+            tick,
+            simulation_rate: 1.0,
+            scripted_seats: 0,
+            time: tick as f32 / 60.0,
+            last_input: None,
+            heroes: Vec::new(),
+            minions: Vec::new(),
+            towers: Vec::new(),
+            pushable_walls: Vec::new(),
+            dynamic_pushables: Vec::new(),
+            wind_ribbons: Vec::new(),
+            delivery_zones: Vec::new(),
+            tempest_moorings: Vec::new(),
+            pushable_latched: Vec::new(),
+            pushable_cooldowns: Vec::new(),
+            cores: [
+                crosswinds_protocol::CoreFrame {
+                    team: crosswinds_protocol::Team::Tide,
+                    health: 1000.0,
+                    protected: true,
+                },
+                crosswinds_protocol::CoreFrame {
+                    team: crosswinds_protocol::Team::Gale,
+                    health: 1000.0,
+                    protected: true,
+                },
+            ],
+            arena: None,
+            anchor: crosswinds_protocol::AnchorFrame::Ready,
+            bridge_effective_tick: 0,
+            projectiles: Vec::new(),
+            zones: Vec::new(),
+            shockwaves: Vec::new(),
+            events: Vec::new(),
+            objectives: Vec::new(),
+        };
+        let mut buf = PlaybackBuffer::new(10);
+        for tick in 1..=6 {
+            buf.push(make(tick));
+        }
+        assert_eq!(buf.current().map(|s| s.tick), Some(6));
+        assert!(buf.step(-2));
+        assert_eq!(buf.current().map(|s| s.tick), Some(4));
+        buf.advance(1.0 / 60.0, true, 1.0); // paused does not advance
+        assert_eq!(buf.current().map(|s| s.tick), Some(4));
+        buf.advance(1.0 / 60.0, false, 2.0); // 2x speed advances 2 frames
+        assert_eq!(buf.current().map(|s| s.tick), Some(6));
+        buf.seek_fraction(0.0);
+        assert_eq!(buf.current().map(|s| s.tick), Some(1));
+        buf.go_live();
+        assert_eq!(buf.current().map(|s| s.tick), Some(6));
+        assert_eq!(buf.fraction(), 1.0);
+    }
+
+    #[test]
+    fn fog_cycling_is_locked_under_delayed_policy() {
+        let mut state = SpectatorState::default();
+        state.enter(SpectatePolicy::Delayed, 120);
+        assert!(!state.can_cycle_fog());
+        state.cycle_fog();
+        assert_eq!(state.fog_view, FogView::Both);
+        state.enter(SpectatePolicy::Live, 0);
+        assert!(state.can_cycle_fog());
+        state.cycle_fog();
+        assert_eq!(state.fog_view, FogView::Tide);
     }
 }
