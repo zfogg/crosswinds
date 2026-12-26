@@ -141,7 +141,7 @@ pub async fn get_client(pool: &DbPool) -> DbResult<DbClient> {
     pool.get().await.map_err(DbError::Pool)
 }
 
-const MIGRATIONS: &[(&str, &str)] = &[
+pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0001_campaign.sql",
         include_str!("../migrations/0001_campaign.sql"),
@@ -212,6 +212,75 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 
+// Pre-LF Windows checkouts applied migration 1 with mixed line endings.
+const LEGACY_MIGRATION_1_CHECKSUM: [u8; 48] = [
+    0x91, 0x6f, 0x35, 0x4d, 0xec, 0x71, 0xba, 0x9a, 0x3d, 0x04, 0x16, 0x1c, 0xa1, 0x7b, 0xd1, 0xd6,
+    0xa8, 0x62, 0x08, 0x2a, 0x5c, 0x2a, 0x0f, 0x4f, 0xb0, 0x92, 0x48, 0xa7, 0x68, 0xbf, 0xff, 0xca,
+    0x79, 0x96, 0xca, 0x62, 0xb8, 0x81, 0x1b, 0xc8, 0x73, 0xba, 0x12, 0xfd, 0x98, 0xfb, 0x4c, 0x34,
+];
+
+fn migration_version(filename: &str) -> Result<i64, String> {
+    filename
+        .split('_')
+        .next()
+        .and_then(|prefix| prefix.parse::<i64>().ok())
+        .ok_or_else(|| format!("Invalid migration filename: {filename}"))
+}
+
+fn migration_checksum(sql: &str) -> [u8; 48] {
+    use sha2::{Digest, Sha384};
+    Sha384::digest(sql.as_bytes()).into()
+}
+
+fn checksum_matches(version: i64, expected: &[u8; 48], actual: &[u8]) -> bool {
+    actual == expected.as_slice() || (version == 1 && actual == LEGACY_MIGRATION_1_CHECKSUM)
+}
+
+async fn import_sqlx_migrations(
+    tx: &DbTx<'_>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let has_sqlx: bool = tx
+        .query_one("SELECT to_regclass('_sqlx_migrations') IS NOT NULL", &[])
+        .await?
+        .get(0);
+    if !has_sqlx {
+        return Ok(());
+    }
+
+    let mut by_version = std::collections::HashMap::with_capacity(MIGRATIONS.len());
+    for &(filename, sql) in MIGRATIONS {
+        by_version.insert(migration_version(filename)?, (filename, sql));
+    }
+
+    let rows = tx
+        .query(
+            "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
+            &[],
+        )
+        .await?;
+    for row in rows {
+        let version: i64 = row.get(0);
+        let success: bool = row.get(1);
+        let checksum: Vec<u8> = row.get(2);
+        if !success {
+            return Err(format!("SQLx migration {version} did not succeed").into());
+        }
+        let Some(&(filename, sql)) = by_version.get(&version) else {
+            return Err(format!("Unknown SQLx migration version {version}").into());
+        };
+        let expected = migration_checksum(sql);
+        if !checksum_matches(version, &expected, &checksum) {
+            return Err(format!("SQLx migration checksum mismatch for {filename}").into());
+        }
+        tx.execute(
+            "INSERT INTO _crosswinds_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
+            &[&filename],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn migrate(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
@@ -225,6 +294,8 @@ pub async fn migrate(pool: &DbPool) -> Result<(), Box<dyn std::error::Error + Se
         );",
     )
     .await?;
+
+    import_sqlx_migrations(&tx).await?;
 
     let rows = tx
         .query("SELECT version FROM _crosswinds_migrations", &[])
