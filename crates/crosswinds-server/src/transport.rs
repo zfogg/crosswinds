@@ -88,6 +88,74 @@ type Connections<'w, 's> = Query<
     With<Connected>,
 >;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpectatorAdmission {
+    Allow,
+    AlreadyJoined,
+    Reject,
+}
+
+fn admit_spectator_role(is_player: bool, is_spectator: bool) -> SpectatorAdmission {
+    if is_player {
+        SpectatorAdmission::Reject
+    } else if is_spectator {
+        SpectatorAdmission::AlreadyJoined
+    } else {
+        SpectatorAdmission::Allow
+    }
+}
+
+#[cfg(test)]
+mod spectator_isolation_tests {
+    use super::*;
+    use crate::spectator_host::SpectatorHost;
+    use crosswinds_protocol::social::SpectatePolicy;
+    use std::collections::HashMap;
+
+    #[test]
+    fn role_transitions_repeat_admission_and_disconnect_cleanup() {
+        let mut host = SpectatorHost::new(8);
+        let mut spectators = HashMap::new();
+        let mut player_seat: Option<Entity> = None;
+
+        let e1 = Entity::from_raw_u32(1).unwrap();
+        let e2 = Entity::from_raw_u32(2).unwrap();
+
+        // Player cannot also join as spectator.
+        player_seat = Some(e1);
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e1), spectators.contains_key(&e1)),
+            SpectatorAdmission::Reject
+        );
+
+        // Fresh entity can join as spectator once.
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::Allow
+        );
+        let spec_id = host.connect(SpectatePolicy::Live, 0);
+        spectators.insert(e2, spec_id);
+        assert_eq!(host.len(), 1);
+
+        // Repeat spectator join is idempotent and does not leak a second session.
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::AlreadyJoined
+        );
+        assert_eq!(host.len(), 1);
+
+        // Disconnect removes spectator session and allows clean future admission.
+        if let Some(removed) = spectators.remove(&e2) {
+            assert!(host.disconnect(removed));
+        }
+        assert!(host.is_empty());
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::Allow
+        );
+    }
+}
+
 fn fresh_key() -> io::Result<Key> {
     try_generate_key().map_err(|error| io::Error::other(error.to_string()))
 }
@@ -338,6 +406,21 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         let slot = usize::from(player.0);
         for message in messages.iter_mut().flat_map(|receiver| receiver.receive()) {
             if let ClientRoomMessage::SpectatorJoin { match_id, token } = message {
+                let is_player = room.sessions.iter().any(|s| s.connection == Some(entity));
+                let is_spectator = room.spectators.contains_key(&entity);
+                match admit_spectator_role(is_player, is_spectator) {
+                    SpectatorAdmission::Reject => {
+                        sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                        continue;
+                    }
+                    SpectatorAdmission::AlreadyJoined => {
+                        sender.send::<RoomChannel>(ServerRoomMessage::Roster(
+                            room.lobby.roster().clone(),
+                        ));
+                        continue;
+                    }
+                    SpectatorAdmission::Allow => {}
+                }
                 let verified_delay = room.spectator_signing_key.as_deref().and_then(|s| {
                     let key = crosswinds_protocol::spectator::spectator_key_from_secret(s);
                     let now = std::time::SystemTime::now()
