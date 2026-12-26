@@ -50,8 +50,8 @@ impl DeliveryStreak {
 mod tests {
     use super::*;
     use crate::{
-        CombatBody, DeliveryTransition, HeroId, MatchState, SimEvent, StatusEffect, Team,
-        test_arena,
+        CombatBody, DeliveryTransition, HeroId, MatchState, SimEvent, SkillId, SkillType,
+        StatusEffect, Team, test_arena,
     };
     use glam::Vec3;
 
@@ -94,9 +94,16 @@ mod tests {
     fn pip_charges_on_two_hero_hits_and_priority_hit_reveals() {
         let mut game = match_with_pip();
         shoot(&mut game, Vec3::Z);
-        assert!(!game.hero.priority_parcel_ready());
+        assert!(
+            !game
+                .hero
+                .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive)
+        );
         shoot(&mut game, Vec3::Z);
-        assert!(game.hero.priority_parcel_ready());
+        assert!(
+            game.hero
+                .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive)
+        );
         assert!(game.events.iter().any(|event| matches!(
             event,
             SimEvent::PriorityParcel {
@@ -105,10 +112,17 @@ mod tests {
             }
         )));
         game.time += 10.0;
-        assert!(game.hero.priority_parcel_ready());
+        assert!(
+            game.hero
+                .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive)
+        );
         let health = game.enemy.health;
         shoot(&mut game, Vec3::Z);
-        assert!(!game.hero.priority_parcel_ready());
+        assert!(
+            !game
+                .hero
+                .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive)
+        );
         assert!(
             (health - game.enemy.health - game.hero.definition.attack_damage * 1.5).abs() < 0.01
         );
@@ -132,7 +146,11 @@ mod tests {
             }
         )));
         shoot(&mut game, Vec3::Z);
-        assert!(!game.hero.priority_parcel_ready());
+        assert!(
+            !game
+                .hero
+                .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive)
+        );
     }
 
     #[test]

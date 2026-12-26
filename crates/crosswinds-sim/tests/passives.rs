@@ -78,7 +78,10 @@ fn sable_rigging_rhythm_fires_twin_shot_and_grants_tailwind_on_slowed_target() {
         game.tick(1.0 / 60.0);
     }
     assert!(game.enemy.is_slowed());
-    assert!(game.sable_twin_shot_ready(game.hero.instance));
+    assert!(game.hero.skill_is_ready(
+        crosswinds_sim::SkillId::SableRiggingRhythm,
+        crosswinds_sim::SkillType::SkillPassive,
+    ));
 
     let hp_before = game.enemy.health;
     assert!(game.apply_command(MatchCommand::BasicAttack {}));
@@ -129,6 +132,19 @@ fn ione_static_charge_detonates_arc_flash_and_doubles_in_own_zone() {
     for _ in 0..15 {
         game.tick(1.0 / 60.0);
     }
+    assert!(
+        game.hero
+            .is_in_own_zone(&game, crosswinds_sim::SkillId::IoneGroundSlow)
+    );
+    assert!(
+        game.hero
+            .is_in_own_zone(&game, crosswinds_sim::SkillId::IoneStaticCharge)
+    );
+    assert!(
+        !game
+            .hero
+            .is_in_own_zone(&game, crosswinds_sim::SkillId::IoneStormZone)
+    );
     game.hero.mana = 200.0;
 
     // 1st basic inside own zone grants 2 Static stacks.

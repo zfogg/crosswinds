@@ -152,12 +152,42 @@ impl MatchState {
         &self.tempest_moorings
     }
 
-    pub fn set_replica_tempest_moorings(&mut self, frames: &[TempestMooringFrame]) {
-        self.tempest_moorings = frames
-            .iter()
-            .copied()
-            .map(TempestMooring::from_frame)
-            .collect();
+    pub fn can_scout_tempest_mooring(&self, team: Team, zone: &TempestMooring) -> bool {
+        self.can_scout_point(team, zone.center + Vec3::Y, None)
+    }
+
+    /// Validate the entire snapshot before replacing any visible mooring state.
+    pub fn set_replica_tempest_moorings(&mut self, frames: &[TempestMooringFrame]) -> bool {
+        if frames.len() > crate::CAMPAIGN_TEAM_SIZE * 2 {
+            return false;
+        }
+        let mut owners = std::collections::HashSet::new();
+        let mut moorings = Vec::with_capacity(frames.len());
+        for frame in frames {
+            let owner = HeroInstanceId(frame.owner);
+            let center = Vec3::from_array(frame.center);
+            if !owners.insert(owner)
+                || owner.team_role().is_none_or(|(team, _)| team != frame.team)
+                || !center.is_finite()
+                || !frame.radius.is_finite()
+                || frame.radius <= 0.0
+                || frame.radius > MOORING_RADIUS * 1.5
+                || !frame.max_health.is_finite()
+                || frame.max_health <= 0.0
+                || frame.max_health > MOORING_HEALTH * 4.0
+                || !frame.health.is_finite()
+                || frame.health <= 0.0
+                || frame.health > frame.max_health
+                || !frame.remaining.is_finite()
+                || frame.remaining <= 0.0
+                || frame.remaining > MOORING_DURATION
+            {
+                return false;
+            }
+            moorings.push(TempestMooring::from_frame(*frame));
+        }
+        self.tempest_moorings = moorings;
+        true
     }
 
     pub fn is_belay_zipping(&self, owner: HeroInstanceId) -> bool {
@@ -853,5 +883,55 @@ impl MatchState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_arena;
+
+    #[test]
+    fn set_replica_tempest_moorings_validates_bounds_and_uniqueness() {
+        let mut game = MatchState::on_map(HeroId::Kestral, test_arena());
+        let valid = TempestMooringFrame {
+            owner: 0,
+            team: Team::Tide,
+            center: [1.0, 0.0, 2.0],
+            radius: MOORING_RADIUS,
+            health: MOORING_HEALTH,
+            max_health: MOORING_HEALTH,
+            remaining: MOORING_DURATION,
+        };
+        assert!(game.set_replica_tempest_moorings(&[valid]));
+        assert_eq!(game.tempest_moorings().len(), 1);
+
+        // Reject NaN center, wrong team for owner slot, duplicate owners, out-of-bounds health/remaining/radius
+        let mut bad_nan = valid;
+        bad_nan.center[0] = f32::NAN;
+        assert!(!game.set_replica_tempest_moorings(&[bad_nan]));
+
+        let mut wrong_team = valid;
+        wrong_team.team = Team::Gale;
+        assert!(!game.set_replica_tempest_moorings(&[wrong_team]));
+
+        assert!(!game.set_replica_tempest_moorings(&[valid, valid]));
+
+        let mut bad_health = valid;
+        bad_health.health = bad_health.max_health + 1.0;
+        assert!(!game.set_replica_tempest_moorings(&[bad_health]));
+
+        let mut bad_remaining = valid;
+        bad_remaining.remaining = MOORING_DURATION + 1.0;
+        assert!(!game.set_replica_tempest_moorings(&[bad_remaining]));
+
+        let mut bad_radius = valid;
+        bad_radius.radius = 0.0;
+        assert!(!game.set_replica_tempest_moorings(&[bad_radius]));
+
+        // Previous valid state was preserved across rejected snapshots
+        assert_eq!(game.tempest_moorings().len(), 1);
+        assert!(game.set_replica_tempest_moorings(&[]));
+        assert!(game.tempest_moorings().is_empty());
     }
 }

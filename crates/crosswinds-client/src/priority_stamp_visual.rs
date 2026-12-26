@@ -58,7 +58,10 @@ fn sync(
     for (entity, stamp, mut transform) in &mut stamps {
         let Some(hero) = game.0.hero_instance(stamp.0).filter(|hero| {
             hero.is_alive()
-                && hero.priority_parcel_ready()
+                && hero.skill_is_ready(
+                    crosswinds_sim::SkillId::PipPriorityParcel,
+                    crosswinds_sim::SkillType::SkillPassive,
+                )
                 && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
                 && game.0.can_scout_hero(game.0.hero.team, *hero)
         }) else {
@@ -73,7 +76,10 @@ fn sync(
     }
     for hero in game.0.visible_heroes(game.0.hero.team).filter(|hero| {
         hero.is_alive()
-            && hero.priority_parcel_ready()
+            && hero.skill_is_ready(
+                crosswinds_sim::SkillId::PipPriorityParcel,
+                crosswinds_sim::SkillType::SkillPassive,
+            )
             && game.0.can_scout_hero(game.0.hero.team, *hero)
     }) {
         if stamps.iter().any(|(_, stamp, _)| stamp.0 == hero.instance) {

@@ -62,6 +62,14 @@ impl Visibility {
             .filter(|zone| viewer_team.is_some_and(|team| sim.can_scout_delivery_zone(team, zone)))
             .map(Into::into)
             .collect();
+        let tempest_moorings: Vec<_> = sim
+            .tempest_moorings()
+            .iter()
+            .filter(|zone| {
+                viewer_team.is_some_and(|team| sim.can_scout_tempest_mooring(team, zone))
+            })
+            .map(crosswinds_sim::TempestMooring::frame)
+            .collect();
         let team_index = viewer_team.map(|team| match team {
             Team::Tide => 0,
             Team::Gale => 1,
@@ -84,6 +92,7 @@ impl Visibility {
                 .map(Into::into)
                 .collect(),
             delivery_zones: delivery_zones.clone(),
+            tempest_moorings,
             pushable_latched: walls.iter().map(|wall| wall.is_latched()).collect(),
             pushable_cooldowns: walls.iter().map(|wall| wall.is_cooling_down()).collect(),
             arena: sim.arena_tickets().map(|tickets| ArenaFrame {
@@ -132,7 +141,10 @@ impl Visibility {
                         position: hero.position().to_array(),
                         facing: hero.facing().to_array(),
                         alive: hero.is_alive(),
-                        priority_parcel_ready: hero.priority_parcel_ready(),
+                        priority_parcel_ready: hero.skill_is_ready(
+                            crosswinds_sim::SkillId::PipPriorityParcel,
+                            crosswinds_sim::SkillType::SkillPassive,
+                        ),
                         revealed_to_viewer: viewer_team.is_some_and(|team| hero.statuses().iter().any(|status| matches!(status, crosswinds_sim::StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))),
                         hidden_in_bush,
                         vitals: viewer_team
@@ -275,6 +287,19 @@ impl Visibility {
                         | GameplayEvent::PriorityParcelReady { player: caster, .. } => {
                             event_visible(NetEntityId::Hero(*caster))
                         }
+                        GameplayEvent::PassiveTriggered {
+                            player: caster,
+                            position,
+                            ..
+                        } => {
+                            event_visible(NetEntityId::Hero(*caster))
+                                && viewer_team.is_none_or(|team| {
+                                    sim.can_scout_point_for_team(
+                                        team,
+                                        glam::Vec3::from_array(*position),
+                                    )
+                                })
+                        }
                         GameplayEvent::ImpactFeedback { target, .. } => match *target {
                             ImpactFeedbackRecipient::Body { id, .. } => event_visible(id),
                             ImpactFeedbackRecipient::Movable(id) => {
@@ -361,6 +386,15 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             transition: crosswinds_sim::DeliveryTransition::Ready,
         } => Some(GameplayEvent::PriorityParcelReady {
             player: owner.into(),
+            position: position.to_array(),
+        }),
+        SimEvent::PassiveTriggered {
+            owner,
+            kind,
+            position,
+        } => Some(GameplayEvent::PassiveTriggered {
+            player: owner.into(),
+            kind,
             position: position.to_array(),
         }),
         SimEvent::AttackStarted { source, position } => Some(GameplayEvent::Attack {
@@ -2157,5 +2191,249 @@ mod tests {
         assert!(!frame.dashing);
         assert_eq!(frame.abilities, [AbilityFrame::default(); 4]);
         assert!(frame.cast.is_none());
+    }
+
+    #[test]
+    fn tempest_moorings_and_passive_events_replicate_and_respect_bush_concealment() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(
+                player,
+                if i == 5 {
+                    HeroPick::Kestral
+                } else {
+                    HeroPick::Brann
+                }
+            ));
+        }
+        let mut round = LiveRound::new(MatchId(79), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+
+        // Conceal Gale Kestral (seat 5) inside a bush and plant a Tempest Mooring there.
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+        assert!(
+            round
+                .sim
+                .set_replica_tempest_moorings(&[crosswinds_sim::TempestMooringFrame {
+                    owner: 5,
+                    team: Team::Gale,
+                    center: bush.center.to_array(),
+                    radius: crosswinds_sim::MOORING_RADIUS,
+                    health: 220.0,
+                    max_health: 220.0,
+                    remaining: 7.5,
+                }])
+        );
+
+        // Owner's team (Gale, seat 5) sees the mooring; Tide (seat 0) outside the bush does not.
+        let own_snap = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+        assert_eq!(own_snap.tempest_moorings.len(), 1);
+        let hidden_snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert!(hidden_snap.tempest_moorings.is_empty());
+
+        // Move Tide hero into the bush to scout the mooring.
+        round.sim.hero.position = bush.center + glam::Vec3::Y;
+        let seen_snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+        assert_eq!(seen_snap.tempest_moorings.len(), 1);
+
+        // Damage and destroy the mooring, verifying both teams see health drop then disappear.
+        assert!(
+            round
+                .sim
+                .set_replica_tempest_moorings(&[crosswinds_sim::TempestMooringFrame {
+                    owner: 5,
+                    team: Team::Gale,
+                    center: bush.center.to_array(),
+                    radius: crosswinds_sim::MOORING_RADIUS,
+                    health: 110.0,
+                    max_health: 220.0,
+                    remaining: 6.0,
+                }])
+        );
+        for viewer in [PlayerId(0), PlayerId(5)] {
+            let damaged = Visibility::default().snapshot(&round, viewer, 2, None);
+            assert_eq!(damaged.tempest_moorings.len(), 1);
+            assert_eq!(damaged.tempest_moorings[0].health, 110.0);
+        }
+        assert!(round.sim.set_replica_tempest_moorings(&[]));
+        for viewer in [PlayerId(0), PlayerId(5)] {
+            let gone = Visibility::default().snapshot(&round, viewer, 3, None);
+            assert!(gone.tempest_moorings.is_empty());
+        }
+
+        // Verify PassiveTriggered event conversion and bush concealment filtering through Visibility::snapshot.
+        let passive_event = event(SimEvent::PassiveTriggered {
+            owner: crosswinds_sim::HeroInstanceId(5),
+            kind: crosswinds_sim::PassiveTriggerKind::BrannAnchorSlam,
+            position: bush.center + glam::Vec3::Y,
+        })
+        .expect("PassiveTriggered maps to GameplayEvent");
+        assert!(matches!(
+            passive_event,
+            GameplayEvent::PassiveTriggered {
+                player: PlayerId(5),
+                kind: crosswinds_sim::PassiveTriggerKind::BrannAnchorSlam,
+                ..
+            }
+        ));
+        round
+            .events
+            .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+                tick: 4,
+                ordinal: 0,
+                effect: passive_event,
+            }));
+
+        // Enemy outside the bush must not receive the concealed hero's PassiveTriggered event.
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+        let concealed_snap = Visibility::default().snapshot(&round, PlayerId(0), 4, None);
+        assert!(
+            !concealed_snap
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+        );
+
+        // Owner's team and an enemy inside the bush both receive it.
+        let allied_snap = Visibility::default().snapshot(&round, PlayerId(5), 4, None);
+        assert_eq!(
+            allied_snap
+                .events
+                .iter()
+                .filter(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+                .count(),
+            1
+        );
+        round.sim.hero.position = bush.center + glam::Vec3::Y;
+        let scouted_snap = Visibility::default().snapshot(&round, PlayerId(0), 4, None);
+        assert_eq!(
+            scouted_snap
+                .events
+                .iter()
+                .filter(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn passive_event_visibility_is_captured_at_event_tick_including_position() {
+        use crate::lobby::{Lobby, SEAT_COUNT};
+        use crate::match_host::LiveRound;
+        use crosswinds_protocol::{HeroPick, MatchId, PlayerId};
+
+        let mut lobby = Lobby::new(60);
+        for i in 0..SEAT_COUNT {
+            let player = PlayerId(i as u8);
+            assert!(lobby.connect(player));
+            assert!(lobby.pick(
+                player,
+                if i == 5 {
+                    HeroPick::Sable
+                } else {
+                    HeroPick::Brann
+                }
+            ));
+        }
+        let mut round = LiveRound::new(MatchId(80), lobby.roster(), None);
+        let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+            .next()
+            .expect("campaign bush");
+
+        // Conceal Gale Sable (seat 5) inside a bush; Tide (seat 0) is outside.
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+
+        // Rank up and cast Sable's Sidestep inside the bush, triggering SableTwinRigArmed on tick 1.
+        let mut rank_inputs = [None; SEAT_COUNT];
+        rank_inputs[5] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(80),
+            tick: 1,
+            sequence: 1,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(crosswinds_protocol::Action::RankUp(
+                crosswinds_protocol::AbilitySlot::Second,
+            )),
+        });
+        round.step(1, rank_inputs);
+        round.sim.enemy.position = bush.center + glam::Vec3::Y;
+        let mut cast_inputs = [None; SEAT_COUNT];
+        cast_inputs[5] = Some(crosswinds_protocol::InputFrame {
+            match_id: MatchId(80),
+            tick: 2,
+            sequence: 2,
+            movement: [0.0; 2],
+            facing: [1.0, 0.0],
+            aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+            attack_held: false,
+            action: Some(crosswinds_protocol::Action::Cast(
+                crosswinds_protocol::AbilitySlot::Second,
+            )),
+        });
+        round.step(2, cast_inputs);
+        for tick in 3..=20 {
+            round.sim.enemy.position = bush.center + glam::Vec3::Y;
+            round.step(tick, [None; SEAT_COUNT]);
+            if round
+                .events
+                .iter()
+                .any(|rec| matches!(rec.event.effect, GameplayEvent::PassiveTriggered { .. }))
+            {
+                break;
+            }
+        }
+        assert!(
+            round
+                .events
+                .iter()
+                .any(|rec| matches!(rec.event.effect, GameplayEvent::PassiveTriggered { .. })),
+            "expected SableTwinRigArmed passive event to be recorded"
+        );
+
+        // Now move Gale Sable OUT of the bush into plain sight of Tide.
+        round.sim.enemy.position = round.sim.hero.position + glam::Vec3::Z * 3.0;
+        let after_reveal = Visibility::default().snapshot(&round, PlayerId(0), 21, None);
+        assert!(
+            !after_reveal
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
+            "retained passive event from a concealed tick must not flip visible after caster leaves bush"
+        );
+
+        // Also verify an event whose caster is visible outside a bush but whose position is inside
+        // an unscouted bush is hidden from the viewer.
+        round.events.clear();
+        round
+            .events
+            .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+                tick: 22,
+                ordinal: 0,
+                effect: GameplayEvent::PassiveTriggered {
+                    player: PlayerId(5),
+                    kind: crosswinds_sim::PassiveTriggerKind::IoneArcFlash,
+                    position: (bush.center + glam::Vec3::Y).to_array(),
+                },
+            }));
+        let pos_hidden = Visibility::default().snapshot(&round, PlayerId(0), 22, None);
+        assert!(
+            !pos_hidden
+                .events
+                .iter()
+                .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
+            "passive event at an unscouted bush position must stay hidden even when caster is visible"
+        );
     }
 }
