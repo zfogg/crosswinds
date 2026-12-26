@@ -41,11 +41,22 @@ pub fn verify_spectator_token(
     }
     let payload = format!("{tok_match}.{delay_str}.{exp_str}");
     let expected = blake3::keyed_hash(key, payload.as_bytes());
-    if expected.to_hex().as_str() == sig_hex {
+    if ct_eq_bytes(expected.to_hex().as_bytes(), sig_hex.as_bytes()) {
         Some(delay_seconds)
     } else {
         None
     }
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Derives a 32-byte BLAKE3 signing key from a shared secret string.

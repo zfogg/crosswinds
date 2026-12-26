@@ -20,6 +20,7 @@ pub struct SpectatorSession {
     pub id: SpectatorId,
     pub role: ConnectionRole,
     pub last_sent_tick: Option<ServerTick>,
+    pub rejected_logged: bool,
 }
 
 /// Bounded ring of match snapshots + spectator host registry for read-only viewing.
@@ -62,6 +63,20 @@ impl SpectatorHost {
 
     /// Registers a new read-only spectator outside player seats.
     pub fn connect(&mut self, policy: SpectatePolicy, delay_ticks: u64) -> SpectatorId {
+        self.connect_with_context(
+            policy,
+            delay_ticks,
+            &gotel::opentelemetry::Context::current(),
+        )
+    }
+
+    /// Registers a new read-only spectator, parenting the telemetry span to `parent`.
+    pub fn connect_with_context(
+        &mut self,
+        policy: SpectatePolicy,
+        delay_ticks: u64,
+        parent: &gotel::opentelemetry::Context,
+    ) -> SpectatorId {
         let id = SpectatorId(self.next_id);
         self.next_id += 1;
         let role = ConnectionRole::Spectator {
@@ -74,9 +89,15 @@ impl SpectatorHost {
                 id,
                 role,
                 last_sent_tick: None,
+                rejected_logged: false,
             },
         );
-        let span = Span::start("server.spectator.connect");
+        let span = Span::at(
+            "server.spectator.connect",
+            gotel::opentelemetry::trace::SpanKind::Server,
+            parent,
+            std::time::SystemTime::now(),
+        );
         span.attribute("spectator.policy", policy_str(policy));
         span.finish("ok", None);
         id
@@ -91,11 +112,19 @@ impl SpectatorHost {
     }
 
     /// Spectators are strictly read-only and may never submit player input frames.
-    pub fn reject_input(&self, id: SpectatorId, _input: &InputFrame) -> Result<(), &'static str> {
-        if self.sessions.contains_key(&id) {
-            let span = Span::start("server.spectator.input_rejected");
-            span.attribute("reason", "read_only_role");
-            span.finish("rejected", None);
+    /// Rate-limits rejection telemetry to once per spectator session.
+    pub fn reject_input(
+        &mut self,
+        id: SpectatorId,
+        _input: &InputFrame,
+    ) -> Result<(), &'static str> {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            if !session.rejected_logged {
+                session.rejected_logged = true;
+                let span = Span::start("server.spectator.input_rejected");
+                span.attribute("reason", "read_only_role");
+                span.finish("rejected", None);
+            }
             Err("Spectator connections are read-only and cannot submit inputs")
         } else {
             Err("Unknown spectator connection")
@@ -241,6 +270,7 @@ mod tests {
             action: None,
         };
         assert!(host.reject_input(id, &input).is_err());
+        assert!(host.reject_input(id, &input).is_err()); // rate-limited span on repeat
         assert!(host.disconnect(id));
         assert!(host.is_empty());
     }

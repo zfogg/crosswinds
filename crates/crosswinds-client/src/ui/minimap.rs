@@ -361,7 +361,14 @@ fn interact(
         let projection = view.projection(base);
         let world = projection.center + (at - 0.5) * FRAME / projection.scale;
         if let Some(spec) = spectator.as_mut().filter(|s| s.active) {
-            spec.target_focus = Vec3::new(world.x, spec.target_focus.y, world.y);
+            let [bound_x, bound_z] = map.bounds;
+            let max_x = (bound_x * 0.55).max(40.0);
+            let max_z = (bound_z * 0.55).max(40.0);
+            spec.target_focus = Vec3::new(
+                world.x.clamp(-max_x, max_x),
+                spec.target_focus.y,
+                world.y.clamp(-max_z, max_z),
+            );
             spec.set_mode(crate::spectator::SpectatorCameraMode::Free);
             return;
         }

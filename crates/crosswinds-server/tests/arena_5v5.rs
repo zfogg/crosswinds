@@ -5,6 +5,7 @@ use std::{
     net::{SocketAddr, UdpSocket},
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -36,11 +37,14 @@ impl Server {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap();
         drop(socket);
+        static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
         let unique = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("crosswinds-arena-{unique}"));
+        let seq = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let directory = std::env::temp_dir().join(format!("crosswinds-arena-{pid}-{unique}-{seq}"));
         let invites = if managed {
             directory.join("invites")
         } else {

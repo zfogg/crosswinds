@@ -242,6 +242,7 @@ impl SpectatorState {
         self.hovered_event = Some(event.clone());
         if sim_time > 0.0 {
             self.scrub_fraction = (event.time_seconds / sim_time).clamp(0.0, 1.0);
+            self.playback.seek_fraction(self.scrub_fraction);
         }
         let span = Span::start("spectator.jump");
         span.attribute("spectator.jump_kind", event.kind.telemetry_name());
@@ -630,6 +631,7 @@ fn spectator_controls(
         .map_or(game.0.time, |e| e.time_seconds.max(game.0.time))
         .max(1.0);
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
 
     // HUD / playback / mode hotkeys (LoL + Smite + Smite 2)
     if keys.just_pressed(KeyCode::KeyH) || keys.just_pressed(KeyCode::KeyU) {
@@ -666,9 +668,10 @@ fn spectator_controls(
         spectator.set_mode(next);
     }
 
-    // Hero follow: F1–F5 or 1–5 for Tide, 6–0 (or Shift+1–5) for Gale
+    // Hero follow: F1–F5 (without Ctrl, reserved by role_camera) or 1–5 for Tide, 6–0 (or Shift+1–5) for Gale
     for idx in 0..5 {
-        if keys.just_pressed(TIDE_KEYS[idx]) || (!shift && keys.just_pressed(TIDE_DIGIT_KEYS[idx]))
+        if (!ctrl && keys.just_pressed(TIDE_KEYS[idx]))
+            || (!shift && !ctrl && keys.just_pressed(TIDE_DIGIT_KEYS[idx]))
         {
             let hero = TeamRole::ALL[idx].hero(crosswinds_sim::Team::Tide);
             spectator.set_mode(SpectatorCameraMode::Follow(hero));
@@ -797,16 +800,35 @@ fn spectator_controls(
     // Auto / Directed camera: interest-scored event selection with dwell hysteresis & dynamic framing
     if spectator.camera_mode == SpectatorCameraMode::Auto
         && time.elapsed_secs_f64() >= spectator.auto_switch_at
-        && let Some((event, score)) = select_director_event(&spectator.timeline, sim_time)
     {
-        spectator.target_focus = Vec3::from_array(event.position);
-        let dynamic_distance = if score >= 8.0 { 34.0 } else { 26.0 };
-        spectator.target_distance = dynamic_distance;
-        if !spectator.manual_pitch {
-            spectator.target_pitch = pitch_for_distance(dynamic_distance);
+        if let Some((event, score)) = select_director_event(&spectator.timeline, sim_time) {
+            spectator.target_focus = Vec3::from_array(event.position);
+            let dynamic_distance = if score >= 8.0 { 34.0 } else { 26.0 };
+            spectator.target_distance = dynamic_distance;
+            if !spectator.manual_pitch {
+                spectator.target_pitch = pitch_for_distance(dynamic_distance);
+            }
+            spectator.last_jump_key = Some(event.key);
+            spectator.auto_switch_at = time.elapsed_secs_f64() + 5.0;
+        } else {
+            // Fallback when timeline is empty: gently cycle alive heroes.
+            let next_hero = game
+                .0
+                .heroes()
+                .filter(|h| h.is_alive())
+                .map(|h| h.instance)
+                .find(|&id| id != spectator.last_followed)
+                .or(Some(spectator.last_followed));
+            if let Some(hero_id) = next_hero
+                && let Some(hero) = game.0.hero_instance(hero_id)
+            {
+                spectator.last_followed = hero_id;
+                spectator.target_focus =
+                    Vec3::from_array(hero.position().to_array()) + Vec3::Y * 1.5;
+                spectator.target_distance = 30.0;
+                spectator.auto_switch_at = time.elapsed_secs_f64() + 6.0;
+            }
         }
-        spectator.last_jump_key = Some(event.key);
-        spectator.auto_switch_at = time.elapsed_secs_f64() + 5.0;
     }
 
     // Clamp free-cam focus inside playable map bounds so panning cannot drift into empty void.
