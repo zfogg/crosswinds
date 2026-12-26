@@ -7,11 +7,14 @@ use std::{
     time::Duration,
 };
 
-use crosswinds_matchmaker::storage;
-use sqlx::{
-    AssertSqlSafe, PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
+use crosswinds_matchmaker::{
+    db_exec::{self, DbPool, DbResult},
+    storage,
 };
+use deadpool_postgres::{
+    Config, ManagerConfig, PoolConfig, RecyclingMethod, Runtime, SslMode, Timeouts,
+};
+use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 const DEVELOPMENT_DATABASE: &str = "crosswinds";
@@ -20,11 +23,11 @@ const DATABASE_NAME_VARIABLE: &str = "CROSSWINDS_DATABASE_NAME";
 const DEFAULT_POSTGRES_PORT: u16 = 55432;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
-type TestTaskResult = Result<sqlx::Result<()>, tokio::task::JoinError>;
+type TestTaskResult = Result<DbResult<()>, tokio::task::JoinError>;
 
-pub async fn run<F>(test: impl FnOnce(PgPool) -> F) -> TestResult
+pub async fn run<F>(test: impl FnOnce(DbPool) -> F) -> TestResult
 where
-    F: Future<Output = sqlx::Result<()>> + Send + 'static,
+    F: Future<Output = DbResult<()>> + Send + 'static,
 {
     check_configuration()?;
     let port = match std::env::var("CROSSWINDS_TEST_POSTGRES_PORT") {
@@ -36,41 +39,60 @@ where
         Err(std::env::VarError::NotPresent) => DEFAULT_POSTGRES_PORT,
         Err(error) => return Err(error.into()),
     };
-    let options = PgConnectOptions::new_without_pgpass()
-        .host("127.0.0.1")
-        .hostaddr(Ipv4Addr::LOCALHOST)
-        .port(port)
-        .username(TEST_DATABASE)
-        .password("crosswinds-test-local")
-        .database(TEST_DATABASE)
-        .ssl_mode(PgSslMode::Disable);
-    let pool = connect(options.clone(), "public").await.map_err(|error| {
+    let mut options = Config::default();
+    options.host = Some("127.0.0.1".to_owned());
+    options.hostaddr = Some(Ipv4Addr::LOCALHOST.into());
+    options.port = Some(port);
+    options.user = Some(TEST_DATABASE.to_owned());
+    options.password = Some("crosswinds-test-local".to_owned());
+    options.dbname = Some(TEST_DATABASE.to_owned());
+    options.ssl_mode = Some(SslMode::Disable);
+    options.manager = Some(ManagerConfig {
+        recycling_method: RecyclingMethod::Fast,
+    });
+    options.pool = Some(PoolConfig {
+        max_size: 4,
+        timeouts: Timeouts {
+            wait: Some(Duration::from_secs(3)),
+            create: Some(Duration::from_secs(3)),
+            recycle: Some(Duration::from_secs(3)),
+        },
+        ..Default::default()
+    });
+    let pool = connect(options.clone(), "public")?;
+    let client = db_exec::get_client(&pool).await.map_err(|error| {
         format!(
             "Cannot connect to {TEST_DATABASE} on 127.0.0.1:{port}. Start PostgreSQL with docker compose up -d --wait postgres. {error}"
         )
     })?;
-    let (database, user): (String, String) =
-        sqlx::query_as("SELECT current_database()::text, current_user::text")
-            .fetch_one(&pool)
-            .await?;
+    let row = client
+        .query_one("SELECT current_database()::text, current_user::text", &[])
+        .await?;
+    let database: String = row.get(0);
+    let user: String = row.get(1);
+    drop(client);
     if database != TEST_DATABASE || user != TEST_DATABASE {
         return Err(
             format!("Expected database and role {TEST_DATABASE}, got {database}/{user}").into(),
         );
     }
 
-    storage::migrate(&pool).await?;
     // The generated identifier contains only a fixed prefix and hexadecimal digits.
     // Each test gets its own tables even across concurrent Cargo invocations.
     let schema = format!("test_{}", Uuid::new_v4().simple());
-    sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-        .execute(&pool)
+    db_exec::get_client(&pool)
+        .await?
+        .batch_execute(&format!("CREATE SCHEMA {schema}"))
         .await?;
     let result = run_in_schema(options, &schema, test).await;
-    let cleanup = sqlx::query(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-        .execute(&pool)
-        .await;
-    pool.close().await;
+    let cleanup = match db_exec::get_client(&pool).await {
+        Ok(client) => client
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+            .await
+            .map_err(db_exec::DbError::from),
+        Err(error) => Err(error),
+    };
+    pool.close();
     cleanup?;
     match result? {
         Ok(result) => Ok(result?),
@@ -80,28 +102,28 @@ where
 }
 
 async fn run_in_schema<F>(
-    options: PgConnectOptions,
+    options: Config,
     schema: &str,
-    test: impl FnOnce(PgPool) -> F,
+    test: impl FnOnce(DbPool) -> F,
 ) -> Result<TestTaskResult, Box<dyn std::error::Error + Send + Sync>>
 where
-    F: Future<Output = sqlx::Result<()>> + Send + 'static,
+    F: Future<Output = DbResult<()>> + Send + 'static,
 {
-    let pool = connect(options, schema).await?;
+    let pool = connect(options, schema)?;
     let result = match storage::migrate(&pool).await {
         Ok(()) => Ok(tokio::spawn(test(pool.clone())).await),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     };
-    pool.close().await;
+    pool.close();
     result
 }
 
-async fn connect(options: PgConnectOptions, schema: &str) -> sqlx::Result<PgPool> {
-    PgPoolOptions::new()
-        .max_connections(4)
-        .acquire_timeout(Duration::from_secs(3))
-        .connect_with(options.options([("search_path", schema)]))
-        .await
+fn connect(
+    mut options: Config,
+    schema: &str,
+) -> Result<DbPool, Box<dyn std::error::Error + Send + Sync>> {
+    options.options = Some(format!("-c search_path={schema}"));
+    Ok(options.create_pool(Some(Runtime::Tokio1), NoTls)?)
 }
 
 fn check_configuration() -> TestResult {

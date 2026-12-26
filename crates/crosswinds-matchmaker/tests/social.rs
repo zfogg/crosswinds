@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crosswinds_matchmaker::{accounts, social, storage};
+use crosswinds_matchmaker::{accounts, db_exec, social, storage};
 use crosswinds_protocol::{matchmaking::QueueEntry, social::SocialAction as A};
 
 #[path = "support/postgres.rs"]
@@ -16,19 +16,20 @@ async fn postgres_friend_capacity_is_atomic_and_presence_is_private() {
             .account;
         let id = center.id;
         let center = center.profile();
-        sqlx::query(
-            "WITH seed AS (
-               INSERT INTO players (id,playfab_id,display_name,public_tag)
-               SELECT gen_random_uuid(),'seed-'||i,'Sprite '||i,nextval('player_public_tags')
-               FROM generate_series(1,$2) AS i RETURNING id
-             )
-             INSERT INTO friendships (low_player,high_player,requester,accepted)
-             SELECT least($1,id),greatest($1,id),$1,true FROM seed",
-        )
-        .bind(id)
-        .bind((FRIEND_LIMIT - 1) as i32)
-        .execute(&pool)
-        .await?;
+        let limit = (FRIEND_LIMIT - 1) as i32;
+        db_exec::get_client(&pool)
+            .await?
+            .execute(
+                "WITH seed AS (
+                   INSERT INTO players (id,playfab_id,display_name,public_tag)
+                   SELECT gen_random_uuid(),'seed-'||i,'Sprite '||i,nextval('player_public_tags')
+                   FROM generate_series(1,$2) AS i RETURNING id
+                 )
+                 INSERT INTO friendships (low_player,high_player,requester,accepted)
+                 SELECT least($1,id),greatest($1,id),$1,true FROM seed",
+                &[&id, &limit],
+            )
+            .await?;
         let first = accounts::issue_session(&pool, "first", None, storage::now())
             .await?
             .unwrap()
@@ -74,10 +75,13 @@ async fn postgres_friend_capacity_is_atomic_and_presence_is_private() {
         let state = social::view(&pool, id).await?;
         assert_eq!(state.friends.len(), FRIEND_LIMIT);
         assert_eq!(state.online_friends, [winner]);
-        sqlx::query("UPDATE players SET social_seen_at=$2 WHERE id=$1")
-            .bind(winner_id)
-            .bind(storage::now() - 46)
-            .execute(&pool)
+        let seen_at = storage::now() - 46;
+        db_exec::get_client(&pool)
+            .await?
+            .execute(
+                "UPDATE players SET social_seen_at=$2 WHERE id=$1",
+                &[&winner_id, &seen_at],
+            )
             .await?;
         assert!(social::view(&pool, id).await?.online_friends.is_empty());
         Ok(())
@@ -145,13 +149,14 @@ async fn postgres_player_reports_and_mutes_are_private_idempotent_and_channel_sp
             .await
             .unwrap();
         }
-        let reports: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM player_reports WHERE player_id=$1 AND target_id=$2",
-        )
-        .bind(actor.id)
-        .bind(other_id)
-        .fetch_one(&pool)
-        .await?;
+        let reports: i64 = db_exec::get_client(&pool)
+            .await?
+            .query_one(
+                "SELECT count(*) FROM player_reports WHERE player_id=$1 AND target_id=$2",
+                &[&actor.id, &other_id],
+            )
+            .await?
+            .get(0);
         assert_eq!(reports, 1);
         assert!(matches!(
             social::apply(
@@ -242,9 +247,14 @@ async fn postgres_party_requires_mutual_friends_and_launches_the_ready_roster_on
         social::apply(&pool, bob_id, A::AcceptInvite { tag: alice_tag }, None)
             .await
             .unwrap();
-        let occasions: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM party_occasions WHERE low_player=least($1::uuid,$2::uuid) AND high_player=greatest($1::uuid,$2::uuid)",
-        ).bind(alice_id).bind(bob_id).fetch_one(&pool).await?;
+        let occasions: i64 = db_exec::get_client(&pool)
+            .await?
+            .query_one(
+                "SELECT count(*) FROM party_occasions WHERE low_player=least($1::uuid,$2::uuid) AND high_player=greatest($1::uuid,$2::uuid)",
+                &[&alice_id, &bob_id],
+            )
+            .await?
+            .get(0);
         assert_eq!(occasions, 1);
 
         social::apply(&pool, alice_id, A::StartCheck, None)
@@ -389,9 +399,12 @@ async fn postgres_party_requires_mutual_friends_and_launches_the_ready_roster_on
         social::apply(&pool, alice_id, A::Claim { role: 5 }, None)
             .await
             .unwrap();
-        sqlx::query("UPDATE social_members SET seen_at=0 WHERE player_id=$1")
-            .bind(bob_id)
-            .execute(&pool)
+        db_exec::get_client(&pool)
+            .await?
+            .execute(
+                "UPDATE social_members SET seen_at=0 WHERE player_id=$1",
+                &[&bob_id],
+            )
             .await?;
         assert!(social::observe_presence(&pool, alice_id).await?);
         assert!(
@@ -565,17 +578,20 @@ async fn postgres_coop_launch_is_unrated_and_chat_is_party_scoped() {
         assert!(storage::finish_coop(&pool, room.id).await?);
         assert!(!storage::finish_coop(&pool, room.id).await?);
         assert!(!social::view(&pool, alice_id).await?.party.unwrap().queued);
-        let results: i64 = sqlx::query_scalar("SELECT count(*) FROM match_results")
-            .fetch_one(&pool)
-            .await?;
-        let standings: i64 = sqlx::query_scalar("SELECT count(*) FROM campaign_standings")
-            .fetch_one(&pool)
-            .await?;
+        let client = db_exec::get_client(&pool).await?;
+        let results: i64 = client
+            .query_one("SELECT count(*) FROM match_results", &[])
+            .await?
+            .get(0);
+        let standings: i64 = client
+            .query_one("SELECT count(*) FROM campaign_standings", &[])
+            .await?
+            .get(0);
         assert_eq!((results, standings), (0, 0));
-        let rating: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id=$1")
-            .bind(alice_id)
-            .fetch_one(&pool)
-            .await?;
+        let rating: f64 = client
+            .query_one("SELECT rating FROM players WHERE id=$1", &[&alice_id])
+            .await?
+            .get(0);
         assert_eq!(rating, 25.0);
         Ok(())
     })
@@ -608,41 +624,40 @@ async fn postgres_active_matches_and_spectator_ticket_enforce_friendship() {
         } else {
             (bob, alice)
         };
-        sqlx::query(
-            "INSERT INTO friendships (low_player, high_player, requester, accepted)
-             VALUES ($1, $2, $3, true)",
-        )
-        .bind(low)
-        .bind(high)
-        .bind(alice)
-        .execute(&pool)
-        .await?;
+        let client = db_exec::get_client(&pool).await?;
+        client
+            .execute(
+                "INSERT INTO friendships (low_player, high_player, requester, accepted)
+                 VALUES ($1, $2, $3, true)",
+                &[&low, &high, &alice],
+            )
+            .await?;
         let ticket_id = Uuid::new_v4();
         let res_id = Uuid::new_v4();
-        sqlx::query("INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, $2)")
-            .bind(ticket_id)
-            .bind(now - 60)
-            .execute(&pool)
+        let queued_at = now - 60;
+        let deadline = now - 30;
+        let expires_at = now + 600;
+        client
+            .execute(
+                "INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, $2)",
+                &[&ticket_id, &queued_at],
+            )
             .await?;
-        sqlx::query(
-            "INSERT INTO reservations (id, region, deadline, state, port, expires_at)
-             VALUES ($1, 'us-east', $2, 'assigned', 7777, $3)",
-        )
-        .bind(res_id)
-        .bind(now - 30)
-        .bind(now + 600)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            "INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat, accepted)
-             VALUES ($1, $2, '{}'::jsonb, $3, $4, 0, true)",
-        )
-        .bind(bob)
-        .bind(ticket_id)
-        .bind(now - 30)
-        .bind(res_id)
-        .execute(&pool)
-        .await?;
+        client
+            .execute(
+                "INSERT INTO reservations (id, region, deadline, state, port, expires_at)
+                 VALUES ($1, 'us-east', $2, 'assigned', 7777, $3)",
+                &[&res_id, &deadline, &expires_at],
+            )
+            .await?;
+        client
+            .execute(
+                "INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat, accepted)
+                 VALUES ($1, $2, '{}'::jsonb, $3, $4, 0, true)",
+                &[&bob, &ticket_id, &deadline, &res_id],
+            )
+            .await?;
+        drop(client);
 
         // Accepted friend sees the active match and receives a verifiable signed ticket.
         let alice_view = social::view(&pool, alice).await?;

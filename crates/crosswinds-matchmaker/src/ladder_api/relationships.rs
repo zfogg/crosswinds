@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 
+use crosswinds_db::queries::relationships as q;
 use crosswinds_protocol::{
     RoomMode,
     campaign_result::{PlayerRelationship, Relationships},
 };
 use crosswinds_sim::bodies::{Besties, Haters, RELATIONSHIP_WINDOW_DAYS, RelationshipEvidence};
 use gotel::process::Span;
-use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::relationships as q;
+use crate::db_exec::{DbPool, DbResult, get_client, traced};
 use crate::storage;
 
 const DAY: i64 = 86_400;
@@ -19,7 +19,7 @@ const RECENT_MATCHES_REQUIRED: i64 = 10;
 const PAIR_OCCASIONS_REQUIRED: i64 = 3;
 const STREAK_MATCHES: i64 = 5;
 
-#[derive(Default, sqlx::FromRow)]
+#[derive(Default)]
 struct EvidenceRow {
     tag: i64,
     name: String,
@@ -37,40 +37,53 @@ struct EvidenceRow {
 }
 
 pub(super) async fn for_player(
-    pool: &PgPool,
+    pool: &DbPool,
     player: Uuid,
     mode: RoomMode,
-) -> sqlx::Result<Relationships> {
+) -> DbResult<Relationships> {
     let span = Span::start("ladder.relationships");
     span.attribute("mode", mode.name());
     let now = storage::now();
-    let rows = q::list_player_relationship_evidence(
-        pool,
-        player,
-        now - RELATIONSHIP_WINDOW_DAYS * DAY,
-        mode == RoomMode::Arena,
-        now - RECENT_DAYS * DAY,
-        now - STREAK_DAYS * DAY,
+    let window_start = now - RELATIONSHIP_WINDOW_DAYS * DAY;
+    let is_arena = mode == RoomMode::Arena;
+    let recent_start = now - RECENT_DAYS * DAY;
+    let streak_start = now - STREAK_DAYS * DAY;
+    let client = get_client(pool).await?;
+    let rows = traced(
+        "list_player_relationship_evidence",
+        "WITH played AS (...), activity AS (...), evidence AS (...), runs AS (...), streaks AS (...) SELECT ... FROM evidence e JOIN players p ON p.id = e.other ...",
+        5,
+        || async {
+            let stmt = q::list_player_relationship_evidence();
+            stmt.bind(
+                &client,
+                &player,
+                &window_start,
+                &is_arena,
+                &recent_start,
+                &streak_start,
+            )
+            .all()
+            .await
+        },
     )
     .await
     .map(|rows| {
         rows.into_iter()
-            .filter_map(|row| {
-                Some(EvidenceRow {
-                    tag: row.tag?,
-                    name: row.name?,
-                    day: row.day,
-                    assists: row.assists,
-                    parties: row.parties,
-                    matches: row.matches,
-                    kills: row.kills,
-                    deaths: row.deaths,
-                    recent_matches: row.recent_matches,
-                    recent_besties: row.recent_besties,
-                    recent_haters: row.recent_haters,
-                    streak_besties: row.streak_besties,
-                    streak_haters: row.streak_haters,
-                })
+            .map(|row| EvidenceRow {
+                tag: row.tag,
+                name: row.name,
+                day: row.day,
+                assists: row.assists,
+                parties: row.parties,
+                matches: row.matches,
+                kills: row.kills,
+                deaths: row.deaths,
+                recent_matches: row.recent_matches,
+                recent_besties: row.recent_besties,
+                recent_haters: row.recent_haters,
+                streak_besties: row.streak_besties,
+                streak_haters: row.streak_haters,
             })
             .collect::<Vec<_>>()
     });

@@ -1,5 +1,4 @@
--- name: GetQueueLeaderboardStandings :one
--- nullable: median_rating, central_spread, tide_win_fraction
+--! get_queue_leaderboard_standings : (median_rating?, central_spread?, tide_win_fraction?)
 WITH recent AS MATERIALIZED (
     SELECT
         seats,

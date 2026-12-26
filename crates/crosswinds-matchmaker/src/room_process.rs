@@ -617,15 +617,14 @@ mod tests {
                 pairing_mode: crate::PairingMode::Role,
                 quality_limits: crate::pairing::QualityLimits::default(),
             };
-            sqlx::query(
-                "INSERT INTO reservations (id,region,deadline,state,port,expires_at)
-                         VALUES ($1,'local',0,'canceled',$2,0), ($3,'local',0,'starting',NULL,0)",
-            )
-            .bind(canceled)
-            .bind(i32::from(bind.port()))
-            .bind(replacement)
-            .execute(&pool)
-            .await?;
+            let client = pool.get().await?;
+            client
+                .execute(
+                    "INSERT INTO reservations (id,region,deadline,state,port,expires_at)
+                             VALUES ($1,'local',0,'canceled',$2,0), ($3,'local',0,'starting',NULL,0)",
+                    &[&canceled, &i32::from(bind.port()), &replacement],
+                )
+                .await?;
             let rows = storage::rooms(&pool).await?;
             let old = rows.iter().find(|row| row.id == canceled).unwrap();
             let next = rows.iter().find(|row| row.id == replacement).unwrap();

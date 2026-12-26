@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
-use crosswinds_matchmaker::{accounts, ladder_api, pairing, storage};
+use crosswinds_matchmaker::{accounts, db_exec, ladder_api, pairing, storage};
 use crosswinds_protocol::{
     RoomMode, Team,
     campaign_result::{
@@ -198,9 +198,11 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
                 assert!(result.seats.iter().all(|seat| seat.score_after.is_none()));
             }
         }
-        let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating<>25")
-            .fetch_one(&pool)
-            .await?;
+        let changed: i64 = db_exec::get_client(&pool)
+            .await?
+            .query_one("SELECT count(*) FROM players WHERE rating<>25", &[])
+            .await?
+            .get(0);
         assert_eq!(changed, 0);
         server.abort();
         Ok(())
@@ -245,14 +247,21 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             assert!(storage::answer(&pool, *id, match_id, true).await?);
         }
         storage::publish(&pool, match_id, &vec![vec![42]; 10]).await?;
-        let season: i32 = sqlx::query_scalar("SELECT season_id FROM reservations WHERE id=$1")
-            .bind(match_id).fetch_one(&pool).await?;
+        let client = db_exec::get_client(&pool).await?;
+        let season: i32 = client
+            .query_one("SELECT season_id FROM reservations WHERE id=$1", &[&match_id])
+            .await?
+            .get(0);
         for (id, _, _) in &players {
-            sqlx::query(
-                "INSERT INTO campaign_standings (season_id, player_id, rating, uncertainty, score, wins, losses)
-                 VALUES ($1,$2,25,5,1000,9,0)",
-            ).bind(season).bind(id).execute(&pool).await?;
+            client
+                .execute(
+                    "INSERT INTO campaign_standings (season_id, player_id, rating, uncertainty, score, wins, losses)
+                     VALUES ($1,$2,25,5,1000,9,0)",
+                    &[&season, id],
+                )
+                .await?;
         }
+        drop(client);
 
         let path = format!("/v1/matches/{match_id}");
         assert_eq!(get(&endpoint, &path, None).await.0, StatusCode::NOT_FOUND);
@@ -273,9 +282,16 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             crossings: Vec::new(), towers: Vec::new(),
         }];
         let mut combat = CampaignCombat { duration_seconds: 925, map_name: Some("Gale Reach".into()), seats: std::array::from_fn(|_| CombatRecord::default()), pairs: Vec::new() };
-        let ordered: Vec<uuid::Uuid> = sqlx::query_scalar(
-            "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
-        ).bind(match_id).fetch_all(&pool).await?;
+        let client = db_exec::get_client(&pool).await?;
+        let ordered: Vec<uuid::Uuid> = client
+            .query(
+                "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
+                &[&match_id],
+            )
+            .await?
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect();
         let seat = ordered.iter().position(|id| *id == players[0].0).unwrap();
         let ally = seat / 5 * 5 + (seat + 1) % 5;
         let rival = (1 - seat / 5) * 5;
@@ -291,10 +307,16 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
             },
         ];
         for _ in 0..3 {
-            sqlx::query("INSERT INTO party_occasions VALUES ($1,least($2::uuid,$3::uuid),greatest($2::uuid,$3::uuid),$4)")
-                .bind(uuid::Uuid::new_v4()).bind(ordered[seat]).bind(ordered[ally])
-                .bind(storage::now()).execute(&pool).await?;
+            let occasion = uuid::Uuid::new_v4();
+            let now = storage::now();
+            client
+                .execute(
+                    "INSERT INTO party_occasions VALUES ($1,least($2::uuid,$3::uuid),greatest($2::uuid,$3::uuid),$4)",
+                    &[&occasion, &ordered[seat], &ordered[ally], &now],
+                )
+                .await?;
         }
+        drop(client);
         combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12, hero_name: Some("Sable".into()) };
         assert!(storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?);
         assert!(!storage::result(&pool, match_id, 1).await?);
@@ -350,30 +372,58 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(profile.recent.tracked_matches, 1);
         assert_eq!((profile.recent.kills, profile.recent.deaths, profile.recent.assists), (5, 2, 12));
         assert_eq!(profile.recent.playtime_seconds, 925);
-        sqlx::query("UPDATE match_results SET recorded_at=now()-interval '31 days' WHERE match_id=$1")
-            .bind(match_id).execute(&pool).await?;
+        db_exec::get_client(&pool)
+            .await?
+            .execute(
+                "UPDATE match_results SET recorded_at=now()-interval '31 days' WHERE match_id=$1",
+                &[&match_id],
+            )
+            .await?;
         let older: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
         assert_eq!(older.matches.len(), 1);
         assert_eq!(older.wins + older.losses, 1);
         assert_eq!(older.recent.wins + older.recent.losses, 0);
         assert_eq!(older.recent.playtime_seconds, 0);
         let profile_path = format!("/v1/players/{}", players[0].1.public_tag);
-        sqlx::query("UPDATE match_results SET recorded_at=now()-interval '1 day' WHERE match_id=$1")
-            .bind(match_id).execute(&pool).await?;
+        db_exec::get_client(&pool)
+            .await?
+            .execute(
+                "UPDATE match_results SET recorded_at=now()-interval '1 day' WHERE match_id=$1",
+                &[&match_id],
+            )
+            .await?;
         for step in 1..=9_i32 {
             let copy = uuid::Uuid::new_v4();
-            sqlx::query("INSERT INTO reservations(id,region,deadline,state,season_id) SELECT $1,region,0,'finished',season_id FROM reservations WHERE id=$2")
-                .bind(copy).bind(match_id).execute(&pool).await?;
-            sqlx::query("INSERT INTO match_results(match_id,winning_team,seats,recorded_at) SELECT $1,winning_team,seats,recorded_at + ($3::int * interval '1 hour') FROM match_results WHERE match_id=$2")
-                .bind(copy).bind(match_id).bind(step).execute(&pool).await?;
+            let client = db_exec::get_client(&pool).await?;
+            client
+                .execute(
+                    "INSERT INTO reservations(id,region,deadline,state,season_id) SELECT $1,region,0,'finished',season_id FROM reservations WHERE id=$2",
+                    &[&copy, &match_id],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO match_results(match_id,winning_team,seats,recorded_at) SELECT $1,winning_team,seats,recorded_at + ($3::int * interval '1 hour') FROM match_results WHERE match_id=$2",
+                    &[&copy, &match_id, &step],
+                )
+                .await?;
             if step <= 4 {
-                sqlx::query("INSERT INTO campaign_relationships SELECT $1,first_player,second_player,shared_assists,first_kills,second_kills FROM campaign_relationships WHERE match_id=$2")
-                    .bind(copy).bind(match_id).execute(&pool).await?;
+                client
+                    .execute(
+                        "INSERT INTO campaign_relationships SELECT $1,first_player,second_player,shared_assists,first_kills,second_kills FROM campaign_relationships WHERE match_id=$2",
+                        &[&copy, &match_id],
+                    )
+                    .await?;
             }
             if step == 7 {
-                sqlx::query("UPDATE match_results SET recorded_at=now()-interval '8 days' WHERE match_id=$1")
-                    .bind(match_id).execute(&pool).await?;
+                client
+                    .execute(
+                        "UPDATE match_results SET recorded_at=now()-interval '8 days' WHERE match_id=$1",
+                        &[&match_id],
+                    )
+                    .await?;
             }
+            drop(client);
             let connections = json::<PublicPlayer>(&endpoint, &profile_path, None).await.relationships;
             if matches!(step, 4..=6 | 9) {
                 let bestie = &connections.besties[0];

@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use crosswinds_matchmaker::db::queue_statistics as q;
+use crosswinds_db::queries::queue_statistics as q;
+use crosswinds_matchmaker::db_exec::{DbPool, DbResult, get_client, traced};
 use crosswinds_matchmaker::pairing::{Pairing, Ticket};
 use gotel::opentelemetry::{
     KeyValue,
     metrics::{Counter, Gauge, Histogram, Meter},
 };
-use sqlx::PgPool;
 
 pub(crate) struct QueueStatistics {
     tickets: Gauge<u64>,
@@ -114,11 +114,21 @@ fn population(tickets: &[Ticket]) -> ([u64; 5], f64) {
 
 // Measure recently completed ranked matches and ratings for players with
 // recorded role history. Player IDs stay inside the SQL query.
-async fn standings(pool: &PgPool) -> sqlx::Result<q::GetQueueLeaderboardStandingsRow> {
-    q::get_queue_leaderboard_standings(pool).await
+async fn standings(pool: &DbPool) -> DbResult<q::GetQueueLeaderboardStandings> {
+    let client = get_client(pool).await?;
+    Ok(traced(
+        "get_queue_leaderboard_standings",
+        "WITH recent AS MATERIALIZED (...), today AS (...), ratings AS (...) SELECT ... FROM today CROSS JOIN ratings",
+        0,
+        || async {
+            let stmt = q::get_queue_leaderboard_standings();
+            stmt.bind(&client).one().await
+        },
+    )
+    .await?)
 }
 
-pub(crate) async fn observe_leaderboard(pool: &PgPool) {
+pub(crate) async fn observe_leaderboard(pool: &DbPool) {
     let Some(meter) = gotel::process::meter("crosswinds") else {
         return std::future::pending::<()>().await;
     };
@@ -178,28 +188,25 @@ mod tests {
     async fn postgres_leaderboard_distinguishes_ranked_population_and_recent_activity()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         crate::test_database::run(|pool| async move {
-            sqlx::query(
-                "INSERT INTO players (id, credential, rating)
-                 SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
-                        convert_to(n::text, 'UTF8'), 10 + n * 10
-                 FROM generate_series(1, 11) AS n",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO player_role_ratings (player_id, role, rating, uncertainty, games)
-                 SELECT id, 1, rating, 5, 1 FROM players WHERE rating IN (20, 30)",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO reservations (id, region, deadline, state)
-                 VALUES ('00000000-0000-0000-0001-000000000001', 'local', 0, 'finished'),
-                        ('00000000-0000-0000-0001-000000000002', 'local', 0, 'finished')",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO match_results (match_id, winning_team, recorded_at, seats)
-                 SELECT id, CASE WHEN id::text LIKE '%001' THEN 0 ELSE 1 END,
-                        CASE WHEN id::text LIKE '%001' THEN now() ELSE now() - interval '2 days' END,
-                        (SELECT array_agg(id ORDER BY id) FROM players WHERE rating <= 110)
-                 FROM reservations",
-            ).execute(&pool).await?;
+            let client = pool.get().await?;
+            client
+                .batch_execute(
+                    "INSERT INTO players (id, credential, rating)
+                     SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+                            convert_to(n::text, 'UTF8'), 10 + n * 10
+                     FROM generate_series(1, 11) AS n;
+                     INSERT INTO player_role_ratings (player_id, role, rating, uncertainty, games)
+                     SELECT id, 1, rating, 5, 1 FROM players WHERE rating IN (20, 30);
+                     INSERT INTO reservations (id, region, deadline, state)
+                     VALUES ('00000000-0000-0000-0001-000000000001', 'local', 0, 'finished'),
+                            ('00000000-0000-0000-0001-000000000002', 'local', 0, 'finished');
+                     INSERT INTO match_results (match_id, winning_team, recorded_at, seats)
+                     SELECT id, CASE WHEN id::text LIKE '%001' THEN 0 ELSE 1 END,
+                            CASE WHEN id::text LIKE '%001' THEN now() ELSE now() - interval '2 days' END,
+                            (SELECT array_agg(id ORDER BY id) FROM players WHERE rating <= 110)
+                     FROM reservations;",
+                )
+                .await?;
             let row = standings(&pool).await?;
             assert_eq!((row.rated_players, row.active_players, row.matches_today), (2, 10, 1));
             assert_eq!((row.median_rating, row.central_spread, row.tide_win_fraction), (Some(25.0), Some(8.0), Some(1.0)));

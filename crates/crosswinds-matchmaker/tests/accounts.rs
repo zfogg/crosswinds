@@ -5,7 +5,7 @@ use axum::{
     response::Response,
 };
 use crosswinds_matchmaker::auth_api::{self, TicketVerifier, Verification, VerificationError};
-use crosswinds_matchmaker::{accounts, storage};
+use crosswinds_matchmaker::{accounts, db_exec, storage};
 use crosswinds_protocol::accounts::{AccountError, AccountSession, PlayerProfile};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -25,16 +25,30 @@ async fn postgres_room_snapshot_contains_only_public_identity_in_the_correct_sea
             .profile();
         let other = storage::identify(&pool, Uuid::new_v4()).await?;
         let reservation = Uuid::new_v4();
-        sqlx::query("INSERT INTO reservations (id, region, deadline, state) VALUES ($1, 'test', 0, 'starting')")
-            .bind(reservation).execute(&pool).await?;
+        let client = db_exec::get_client(&pool).await?;
+        client
+            .execute(
+                "INSERT INTO reservations (id, region, deadline, state) VALUES ($1, 'test', 0, 'starting')",
+                &[&reservation],
+            )
+            .await?;
         for (id, seat) in [(other, 1_i16), (session.account.id, 8)] {
             let ticket = Uuid::new_v4();
-            sqlx::query("INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, 0)")
-                .bind(ticket).execute(&pool).await?;
-            sqlx::query("INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat)
-                         VALUES ($1, $2, '{}'::jsonb, 0, $3, $4)")
-                .bind(id).bind(ticket).bind(reservation).bind(seat).execute(&pool).await?;
+            client
+                .execute(
+                    "INSERT INTO tickets (id, expected_size, queued_at) VALUES ($1, 1, 0)",
+                    &[&ticket],
+                )
+                .await?;
+            client
+                .execute(
+                    "INSERT INTO queue_players (player_id, ticket_id, preferences, flushed_at, reservation_id, seat)
+                     VALUES ($1, $2, '{}'::jsonb, 0, $3, $4)",
+                    &[&id, &ticket, &reservation, &seat],
+                )
+                .await?;
         }
+        drop(client);
         let snapshot = accounts::room_profiles(&pool, reservation).await?;
         assert_eq!(snapshot.iter().flatten().count(), 1);
         assert!(snapshot[1].is_none());
@@ -127,9 +141,11 @@ async fn postgres_session_cleanup_removes_expired_rows_and_keeps_current_session
                 .id,
             expired.account.id
         );
-        let players: i64 = sqlx::query_scalar("SELECT count(*) FROM players")
-            .fetch_one(&pool)
-            .await?;
+        let players: i64 = db_exec::get_client(&pool)
+            .await?
+            .query_one("SELECT count(*) FROM players", &[])
+            .await?
+            .get(0);
         assert_eq!(players, 2);
         Ok(())
     })
@@ -179,9 +195,11 @@ async fn postgres_live_playfab_tickets_issue_sessions_for_one_profile() {
         }
         assert_eq!(sessions[0].player, sessions[1].player);
         assert!(sessions[0].access_token != sessions[1].access_token);
-        let players: i64 = sqlx::query_scalar("SELECT count(*) FROM players")
-            .fetch_one(&pool)
-            .await?;
+        let players: i64 = db_exec::get_client(&pool)
+            .await?
+            .query_one("SELECT count(*) FROM players", &[])
+            .await?
+            .get(0);
         assert_eq!(players, 1);
 
         let revoked = Some(sessions[0].access_token.as_str());
@@ -212,9 +230,7 @@ async fn postgres_live_playfab_tickets_issue_sessions_for_one_profile() {
 
 #[tokio::test]
 async fn malformed_and_rejected_tickets_return_structured_errors_without_opening_a_database() {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy("postgres://127.0.0.1:1/unused")
-        .unwrap();
+    let pool = db_exec::pool_from_url("postgres://127.0.0.1:1/unused").unwrap();
     let app = auth_api::router(pool, StubPlayFab);
     for (payload, status, code) in [
         (json!({}), StatusCode::BAD_REQUEST, "invalid_input"),
@@ -329,23 +345,28 @@ async fn postgres_claim_preserves_rating_and_match_history_and_rejects_other_own
     test_database::run(|pool| async move {
         let legacy = Uuid::new_v4();
         let id = storage::identify(&pool, legacy).await?;
-        sqlx::query("UPDATE players SET rating = 32.5 WHERE id = $1")
-            .bind(id)
-            .execute(&pool)
+        let client = db_exec::get_client(&pool).await?;
+        client
+            .execute("UPDATE players SET rating = 32.5 WHERE id = $1", &[&id])
             .await?;
 
         let match_id = Uuid::new_v4();
         let mut seats = std::array::from_fn::<_, 10, _>(|_| Uuid::new_v4());
         seats[0] = id;
-        sqlx::query("INSERT INTO reservations (id, region, deadline, state) VALUES ($1, 'test', 0, 'finished')")
-            .bind(match_id)
-            .execute(&pool)
+        let seats_slice = seats.as_slice();
+        client
+            .execute(
+                "INSERT INTO reservations (id, region, deadline, state) VALUES ($1, 'test', 0, 'finished')",
+                &[&match_id],
+            )
             .await?;
-        sqlx::query("INSERT INTO match_results (match_id, winning_team, seats) VALUES ($1, 0, $2)")
-            .bind(match_id)
-            .bind(seats.as_slice())
-            .execute(&pool)
+        client
+            .execute(
+                "INSERT INTO match_results (match_id, winning_team, seats) VALUES ($1, 0, $2)",
+                &[&match_id, &seats_slice],
+            )
             .await?;
+        drop(client);
 
         let (first, retry) = tokio::join!(
             accounts::issue_session(&pool, "original", Some(legacy), 10),
@@ -363,15 +384,19 @@ async fn postgres_claim_preserves_rating_and_match_history_and_rejects_other_own
         storage::identify(&pool, other).await?;
         assert!(accounts::issue_session(&pool, "original", Some(other), 10).await?.is_none());
 
-        let rating: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id = $1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await?;
+        let client = db_exec::get_client(&pool).await?;
+        let rating: f64 = client
+            .query_one("SELECT rating FROM players WHERE id = $1", &[&id])
+            .await?
+            .get(0);
         assert_eq!(rating, 32.5);
-        let recorded: Vec<Uuid> = sqlx::query_scalar("SELECT seats FROM match_results WHERE match_id = $1")
-            .bind(match_id)
-            .fetch_one(&pool)
-            .await?;
+        let recorded: Vec<Uuid> = client
+            .query_one(
+                "SELECT seats FROM match_results WHERE match_id = $1",
+                &[&match_id],
+            )
+            .await?
+            .get(0);
         assert_eq!(recorded, seats);
         Ok(())
     })
@@ -399,13 +424,16 @@ async fn postgres_two_playfab_accounts_racing_one_installation_have_one_owner() 
                 .await?
                 .is_none()
         );
-        let (stored_owner, total_players, total_sessions): (String, i64, i64) = sqlx::query_as(
-            "SELECT playfab_id, (SELECT COUNT(*) FROM players),
-             (SELECT COUNT(*) FROM account_sessions) FROM players WHERE id=$1",
-        )
-        .bind(player)
-        .fetch_one(&pool)
-        .await?;
+        let row = db_exec::get_client(&pool)
+            .await?
+            .query_one(
+                "SELECT playfab_id, (SELECT COUNT(*) FROM players),
+                 (SELECT COUNT(*) FROM account_sessions) FROM players WHERE id=$1",
+                &[&player],
+            )
+            .await?;
+        let (stored_owner, total_players, total_sessions): (String, i64, i64) =
+            (row.get(0), row.get(1), row.get(2));
         assert_eq!(
             (stored_owner.as_str(), total_players, total_sessions),
             (winner, 1, 1)

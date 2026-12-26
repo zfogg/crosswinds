@@ -8,7 +8,7 @@ else
 HOOK_INSTALLER = sh deps/dprint-pre-commit/scripts/install.sh
 endif
 
-.PHONY: build setup format format-sql format-check format-sql-check sqlc test
+.PHONY: build setup format format-sql format-check format-sql-check cornucopia test
 
 build:
 	$(CARGO) build --locked --workspace
@@ -31,25 +31,13 @@ format-sql-check:
 		$(SEQUEL) format --dialect postgresql "$$f" | cmp -s - "$$f" || { echo "SQL needs formatting: $$f" >&2; exit 1; }; \
 	done
 
-sqlc:
-	@command -v bash >/dev/null 2>&1 || { \
-		echo "Error: bash is required to run the sqlc Rust plugin wrapper." >&2; \
-		echo "On Windows, install Git Bash: https://git-scm.com/downloads/win" >&2; \
+cornucopia:
+	@command -v cornucopia >/dev/null 2>&1 || { \
+		echo "Error: cornucopia v1.1.0 is required. Install with: cargo install cornucopia --version 1.1.0 --locked" >&2; \
 		exit 1; \
 	}
-	@bash -c 'set -euo pipefail; \
-		dir="$(CURDIR)/tools"; \
-		py="$$(command -v python3 || command -v python || true)"; \
-		if [ -z "$$py" ]; then echo "Error: python3 or python is required for tools/sqlc-gen-rust.py" >&2; exit 1; fi; \
-		bash_bin="$$(command -v bash)"; \
-		if command -v cygpath >/dev/null 2>&1; then \
-			printf "BASH_EXE=%s\nPYTHON_EXE=%s\n" "$$(cygpath -w "$$bash_bin")" "$$(cygpath -w "$$py")" > "$$dir/.sqlc-env"; \
-			dir="$$(cygpath -u "$$dir")"; \
-		else \
-			printf "BASH_EXE=%s\nPYTHON_EXE=%s\n" "$$bash_bin" "$$py" > "$$dir/.sqlc-env"; \
-		fi; \
-		export PATH="$$dir:$$PATH"; \
-		sqlc generate'
+	@url="$${DATABASE_URL:-postgres://crosswinds_test:crosswinds-test-local@127.0.0.1:55432/crosswinds_test}"; \
+	printf 'y\n' | cornucopia live "$$url"
 
 test: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
 test:

@@ -16,11 +16,10 @@ use crosswinds_protocol::accounts::{
 };
 use gotel::{opentelemetry::trace::FutureExt, process::Span};
 use serde::Deserialize;
-use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::{accounts, storage};
+use crate::{accounts, db_exec::DbPool, storage};
 
 const _: () = assert!(
     (log::STATIC_MAX_LEVEL as usize) <= (log::LevelFilter::Debug as usize),
@@ -173,11 +172,11 @@ fn verified_player(
 
 #[derive(Clone)]
 struct AuthState {
-    pool: PgPool,
+    pool: DbPool,
     verifier: Arc<dyn TicketVerifier>,
 }
 
-pub fn router(pool: PgPool, verifier: impl TicketVerifier + 'static) -> Router {
+pub fn router(pool: DbPool, verifier: impl TicketVerifier + 'static) -> Router {
     Router::new()
         .route(
             "/v1/auth/session",

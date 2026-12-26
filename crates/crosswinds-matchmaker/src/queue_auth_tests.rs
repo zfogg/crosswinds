@@ -24,7 +24,7 @@ impl auth_api::TicketVerifier for StubVerifier {
     }
 }
 
-fn app(pool: PgPool, allow_legacy_credentials: bool) -> Router {
+fn app(pool: DbPool, allow_legacy_credentials: bool) -> Router {
     campaign_router(
         Arc::new(Service {
             pool,
@@ -157,10 +157,15 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
         )
         .await;
         assert!(matches!(status, QueueStatus::Searching { .. }));
-        let counts: (i64, i64) =
-            sqlx::query_as("SELECT COUNT(*), COUNT(DISTINCT ticket_id) FROM queue_players")
-                .fetch_one(&pool)
-                .await?;
+        let row = pool
+            .get()
+            .await?
+            .query_one(
+                "SELECT COUNT(*), COUNT(DISTINCT ticket_id) FROM queue_players",
+                &[],
+            )
+            .await?;
+        let counts: (i64, i64) = (row.get(0), row.get(1));
         assert_eq!(counts, (2, 1));
 
         let mut guests = Vec::new();
@@ -246,11 +251,15 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
         assert_eq!(seats[0] / 5, seats[2] / 5);
         assert!(storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
         assert!(!storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
-        let history: Vec<Uuid> =
-            sqlx::query_scalar("SELECT seats FROM match_results WHERE match_id=$1")
-                .bind(room)
-                .fetch_one(&pool)
-                .await?;
+        let history: Vec<Uuid> = pool
+            .get()
+            .await?
+            .query_one(
+                "SELECT seats FROM match_results WHERE match_id=$1",
+                &[&room],
+            )
+            .await?
+            .get(0);
         assert_eq!(history.len(), 10);
         for (profile, seat) in same_name.iter().zip([seats[0], seats[2]]) {
             assert_eq!(history[usize::from(seat)].to_string(), profile.player_id);
@@ -319,9 +328,12 @@ async fn postgres_queue_rejects_missing_revoked_and_expired_sessions_on_every_ro
                 .status(),
             StatusCode::OK
         );
-        let entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_players")
-            .fetch_one(&pool)
-            .await?;
+        let entries: i64 = pool
+            .get()
+            .await?
+            .query_one("SELECT COUNT(*) FROM queue_players", &[])
+            .await?
+            .get(0);
         assert_eq!(entries, 0);
         Ok(())
     })
@@ -360,9 +372,12 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
         )
         .await;
         assert!(matches!(old_status, QueueStatus::Searching { .. }));
-        let old_id: Uuid = sqlx::query_scalar("SELECT player_id FROM queue_players")
-            .fetch_one(&pool)
-            .await?;
+        let old_id: Uuid = pool
+            .get()
+            .await?
+            .query_one("SELECT player_id FROM queue_players", &[])
+            .await?
+            .get(0);
         let strict = app(pool.clone(), false);
         let claim: AccountSession = decode(
             request(

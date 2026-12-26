@@ -1,6 +1,6 @@
 ---
 name: crosswinds-database
-description: Crosswinds PostgreSQL, sqlc codegen, sequel formatting, named query telemetry in Spaniel, and query performance conventions. Use when writing, editing, debugging, or benchmarking SQL queries, migrations, sqlc codegen, or Spaniel database dashboards and alerts.
+description: Crosswinds PostgreSQL, Cornucopia v1.1.0 codegen, deadpool-postgres, tokio-postgres, sequel formatting, named query telemetry in Spaniel, and query performance conventions. Use when writing, editing, debugging, or benchmarking SQL queries, migrations, Cornucopia codegen, or Spaniel database dashboards and alerts.
 ---
 
 # Crosswinds Database
@@ -19,23 +19,23 @@ docker compose up -d --wait postgres
 - **Test database:** `crosswinds_test`
   - Run tests with `make test` (sets `CROSSWINDS_DATABASE_NAME=crosswinds_test`).
   - Unset `DATABASE_URL` before running database tests.
-  - Database tests use `crates/crosswinds-matchmaker/tests/support/postgres.rs`, apply migrations, and isolate each test in its own schema.
+  - Database tests use `crates/crosswinds-matchmaker/tests/support/postgres.rs`, apply migrations via `db_exec::migrate` (`_crosswinds_migrations`), and isolate each test in its own schema.
   - Prefix new database test names with `postgres_` so CI runners without Docker skip them.
 
-## `sqlc` + Rust codegen setup
+## Cornucopia v1.1.0 + `deadpool-postgres` codegen setup
 
-- Config: `sqlc.yaml` at the repo root.
-- Plugin: `tools/sqlc-gen-rust.py` (invoked as a `sqlc` JSON process plugin).
-- Generated Rust modules (committed to git; do not edit by hand):
-  - Production queries: `crates/crosswinds-matchmaker/src/db/`
-  - Test queries: `crates/crosswinds-matchmaker/tests/db/`
+- CLI: `cornucopia v1.1.0` (`cargo install cornucopia --version 1.1.0 --locked`).
+- Config: `cornucopia.toml` at the repo root.
+- Stack: `deadpool-postgres` `0.15` (with `serde`), `tokio-postgres` `0.7` (with `with-chrono-0_4`, `with-uuid-1`, `with-serde_json-1`).
+- Generated Rust crate (committed to git; do not edit by hand): `crates/crosswinds-db` (workspace member).
+  - Modules: `src/queries/{accounts,ladder,queue_statistics,relationships,rooms,social,storage}.rs`, `src/client/async_/{deadpool,generic_client}.rs`, `src/types.rs`.
 - Regenerate after adding or editing any `.sql` file:
 
 ```sh
-make sqlc
+make cornucopia
 ```
 
-The generator emits statically typed Rust parameter signatures, `sqlx::FromRow` row structs, and PostgreSQL enum types (`db::types`). Every generated function automatically executes through `gotel::tracers::sqlx09::Tracer` with the query's static name and bind count, preserving `sqlx::Error::RowNotFound => Outcome::Success` and keeping bind values out of telemetry.
+`crosswinds-matchmaker` wraps every `crosswinds_db::queries::*` call in `db_exec::traced` / `db_exec::traced_opt` (`gotel::tracers::tokio_postgres::Tracer` via Cargo feature `db-tokio-postgres`), passing the query's static name, SQL string, and bind count. This emits `gotel.db.query.name` on spans and metrics while mapping `Error::is_closed()` to `Outcome::Cancelled`, `Ok(None)` to `Outcome::Success`, and keeping bind values out of telemetry.
 
 ## Where queries live
 
@@ -48,27 +48,28 @@ The generator emits statically typed Rust parameter signatures, `sqlx::FromRow` 
   - `social.sql` — friends, mutes, blocks, parties, chat, spectator tickets
   - `storage.sql` — queue state, tickets, reservations, ratings, match results, backfill
 - **Test queries:** `crates/crosswinds-matchmaker/tests/queries/`
-- You have permission to create **new domain `.sql` files** in either directory when adding a distinct feature or when a file gets unwieldy. `sqlc` and `make format-sql` pick them up automatically.
+- You have permission to create **new domain `.sql` files** in either directory when adding a distinct feature or when a file gets unwieldy. `make cornucopia` and `make format-sql` pick them up automatically.
 
 ## Query & naming conventions
 
-1. **Every query must be named** with `-- name: PascalCaseName :one | :many | :exec | :execrows`.
-   - Add `-- optional` on `:one` queries that should return `Option<T>` (`fetch_optional`).
-   - Add `-- nullable: col1, col2` when `sqlc` infers `NOT NULL` for a nullable expression (e.g., `CASE WHEN ... THEN row_number() ... ELSE NULL END`).
-2. **Name every query parameter** using `sqlc.arg('name')` or `sqlc.narg('name')` (with explicit PostgreSQL casts when needed, e.g., `sqlc.arg('player_id')::uuid`). Never use anonymous positional `$1`, `$2` parameters.
-3. **Avoid dynamic SQL** (`format!` / `AssertSqlSafe`). Inline CTEs or split into distinct named queries.
-4. **Keep schema columns `NOT NULL`** unless nullability is genuinely required by the domain. Do not add nullable columns just for convenience.
+1. **Every query must be named** using Cornucopia syntax: `--! query_name (nullable_params?) : (nullable_cols?)`.
+   - Use `.opt()` on queries that should return `Option<T>`, `.one()` for required single-row results, and `.all()` for multi-row results.
+   - Mark nullable input parameters in `(param?)` and nullable output columns in `: (col?)`.
+2. **Name every query parameter** using `:param` (with explicit PostgreSQL casts when needed, e.g., `:player_id::uuid`). Never use anonymous positional `$1`, `$2` parameters.
+3. **Avoid `void`-returning `SELECT` queries**: Cornucopia rejects `void` columns (e.g., wrap `pg_advisory_xact_lock(...)` in `WITH lock AS (SELECT pg_advisory_xact_lock(...)) SELECT true AS locked FROM lock;`).
+4. **Avoid dynamic SQL** (`format!`). Inline CTEs or split into distinct named queries.
+5. **Keep schema columns `NOT NULL`** unless nullability is genuinely required by the domain. Do not add nullable columns just for convenience.
 
 ## Formatting SQL with `zfogg/sequel`
 
 - Run `make format` (which invokes `make format-sql`) or `make format-sql` directly.
 - Run `make format-check` / `make format-sql-check` to verify formatting without modifying files.
-- `sequel format --dialect postgresql --edit-file` is the single formatting engine for all SQL in the repo.
-- Because SQLx validates exact migration byte checksums, reformatting already-applied migration files changes their checksums and requires resetting local DBs or updating `_sqlx_migrations` before running `migrate()`.
+- `sequel format --dialect postgresql --edit-file` is the single formatting engine for all SQL in the repo, including `crates/crosswinds-matchmaker/migrations/*.sql`.
+- Because migrations are now formatted with `make format-sql` (and the local DB was reset when moving off SQLx checksum validation to `_crosswinds_migrations`), `make format-sql` formats migrations, production queries, test queries, and `dev/postgres/*.sql` uniformly.
 
 ## Telemetry, Spaniel dashboards, and alerts
 
-- Every generated query emits `gotel.db.query.name` on:
+- Every generated query executed through `db_exec::traced` / `db_exec::traced_opt` emits `gotel.db.query.name` on:
   - SQL client spans (`telemetry_spans`, `kind = 3`, alongside span `name` and SQL verb `db.operation.name`)
   - Metrics `db.client.operation.duration` (histogram, unit `s`) and `gotel.db.query.count` (counter)
 - Keep `dev/spaniel/dashboards/` and `dev/spaniel/alerts/` aligned whenever you add critical queries, rename queries, or change DB telemetry attributes.

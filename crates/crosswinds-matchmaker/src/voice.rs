@@ -6,7 +6,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use crosswinds_matchmaker::{accounts, auth_api, storage};
+use crosswinds_matchmaker::{
+    accounts, auth_api,
+    db_exec::{DbResult, get_client, traced_opt},
+    storage,
+};
 use gotel::{
     opentelemetry::{KeyValue, metrics::Counter},
     process::Span,
@@ -54,14 +58,21 @@ impl VoiceHub {
     }
 }
 
-async fn access(
-    service: &Service,
-    token: &str,
-) -> sqlx::Result<Option<(Uuid, Uuid, i64, Vec<Uuid>)>> {
+async fn access(service: &Service, token: &str) -> DbResult<Option<(Uuid, Uuid, i64, Vec<Uuid>)>> {
     let Some(account) = accounts::authenticate(&service.pool, token, storage::now()).await? else {
         return Ok(None);
     };
-    let row = crosswinds_matchmaker::db::rooms::get_voice_access(&service.pool, account.id).await?;
+    let client = get_client(&service.pool).await?;
+    let row = traced_opt(
+        "get_voice_access",
+        "SELECT m.party_id, p.public_tag, ARRAY(...)::uuid[] AS blocks FROM social_members m JOIN players p ON p.id = m.player_id WHERE m.player_id = $1",
+        1,
+        || async {
+            let stmt = crosswinds_db::queries::rooms::get_voice_access();
+            stmt.bind(&client, &account.id).opt().await
+        },
+    )
+    .await?;
     Ok(row.and_then(|row| Some((row.party_id, account.id, row.public_tag?, row.blocks))))
 }
 

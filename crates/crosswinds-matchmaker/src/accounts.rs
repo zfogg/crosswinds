@@ -1,8 +1,8 @@
 //! Durable Campaign profiles and opaque matchmaker sessions.
 
-use crate::db::accounts as q;
+use crate::db_exec::{self, DbPool, DbResult, DbTx, get_client, traced, traced_opt};
+use crosswinds_db::queries::accounts as q;
 use crosswinds_protocol::{RoomProfile, RoomProfiles, accounts::PlayerProfile};
-use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 const SESSION_SECONDS: i64 = 12 * 60 * 60;
@@ -18,20 +18,12 @@ impl Account {
         PlayerProfile::new(self.id.to_string(), self.display_name, self.public_tag)
     }
 
-    fn from_row(
-        id: Uuid,
-        display_name: Option<String>,
-        public_tag: Option<i64>,
-    ) -> sqlx::Result<Self> {
-        let display_name = display_name
-            .ok_or_else(|| sqlx::Error::Protocol("Account player missing display_name".into()))?;
-        let public_tag = public_tag
-            .ok_or_else(|| sqlx::Error::Protocol("Account player missing public_tag".into()))?;
-        Ok(Self {
+    fn from_row(id: Uuid, display_name: String, public_tag: i64) -> Self {
+        Self {
             id,
             display_name,
             public_tag,
-        })
+        }
     }
 }
 
@@ -43,18 +35,35 @@ pub struct IssuedSession {
 
 /// A missing result means the installation claim conflicted or did not exist.
 pub async fn issue_session(
-    pool: &PgPool,
+    pool: &DbPool,
     playfab_id: &str,
     legacy: Option<Uuid>,
     now: i64,
-) -> sqlx::Result<Option<IssuedSession>> {
-    let mut tx = pool.begin().await?;
+) -> DbResult<Option<IssuedSession>> {
+    let mut client = get_client(pool).await?;
+    let mut tx = client.transaction().await?;
     // Serialize first sign-ins for this identity. A legacy claim also locks its player row.
-    q::lock_playfab_sign_in(&mut *tx, playfab_id).await?;
-    let existing = q::get_player_by_playfab_id(&mut *tx, Some(playfab_id))
-        .await?
-        .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
-        .transpose()?;
+    traced(
+        "lock_playfab_sign_in",
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 43524401760413))",
+        1,
+        || async {
+            let stmt = q::lock_playfab_sign_in();
+            stmt.bind(&tx, &playfab_id).one().await
+        },
+    )
+    .await?;
+    let existing = traced_opt(
+        "get_player_by_playfab_id",
+        "SELECT id, display_name, public_tag FROM players WHERE playfab_id = $1",
+        1,
+        || async {
+            let stmt = q::get_player_by_playfab_id();
+            stmt.bind(&tx, &Some(playfab_id)).opt().await
+        },
+    )
+    .await?
+    .map(|r| Account::from_row(r.id, r.display_name, r.public_tag));
 
     let account = match legacy {
         Some(legacy) => {
@@ -66,9 +75,18 @@ pub async fn issue_session(
         None => match existing {
             Some(account) => account,
             None => {
-                let r =
-                    q::create_account_player(&mut *tx, Uuid::new_v4(), Some(playfab_id)).await?;
-                Account::from_row(r.id, r.display_name, r.public_tag)?
+                let new_id = Uuid::new_v4();
+                let r = traced(
+                    "create_account_player",
+                    "INSERT INTO players (id, playfab_id, display_name, public_tag) VALUES ($1, $2, ...) RETURNING id, display_name, public_tag",
+                    2,
+                    || async {
+                        let stmt = q::create_account_player();
+                        stmt.bind(&tx, &new_id, &Some(playfab_id)).one().await
+                    },
+                )
+                .await?;
+                Account::from_row(r.id, r.display_name, r.public_tag)
             }
         },
     };
@@ -76,11 +94,16 @@ pub async fn issue_session(
     let token = format!("cw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let digest = blake3::hash(token.as_bytes());
     let expires_at = now + SESSION_SECONDS;
-    q::create_account_session(
-        &mut *tx,
-        digest.as_bytes().as_slice(),
-        account.id,
-        expires_at,
+    let digest_slice = digest.as_bytes().as_slice();
+    traced(
+        "create_account_session",
+        "INSERT INTO account_sessions (token_digest, player_id, expires_at) VALUES ($1, $2, $3)",
+        3,
+        || async {
+            let stmt = q::create_account_session();
+            stmt.bind(&tx, &digest_slice, &account.id, &expires_at)
+                .await
+        },
     )
     .await?;
     tx.commit().await?;
@@ -92,15 +115,23 @@ pub async fn issue_session(
 }
 
 async fn claim(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut DbTx<'_>,
     identity: &str,
     legacy: Uuid,
     existing: Option<Account>,
-) -> sqlx::Result<Option<Account>> {
+) -> DbResult<Option<Account>> {
     let digest = blake3::hash(legacy.as_bytes());
-    let legacy_row =
-        q::lock_player_by_credential_for_claim(&mut **tx, Some(digest.as_bytes().as_slice()))
-            .await?;
+    let digest_slice = digest.as_bytes().as_slice();
+    let legacy_row = traced_opt(
+        "lock_player_by_credential_for_claim",
+        "SELECT id, playfab_id FROM players WHERE credential = $1 FOR UPDATE",
+        1,
+        || async {
+            let stmt = q::lock_player_by_credential_for_claim();
+            stmt.bind(&**tx, &Some(digest_slice)).opt().await
+        },
+    )
+    .await?;
     let Some(legacy_row) = legacy_row else {
         return Ok(None);
     };
@@ -111,10 +142,17 @@ async fn claim(
     if owner.is_some() {
         return Ok(None);
     }
-    q::claim_legacy_player_account(&mut **tx, Some(identity), id)
-        .await?
-        .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
-        .transpose()
+    Ok(traced_opt(
+        "claim_legacy_player_account",
+        "UPDATE players SET playfab_id = $1, display_name = ..., public_tag = ... WHERE id = $2 RETURNING id, display_name, public_tag",
+        2,
+        || async {
+            let stmt = q::claim_legacy_player_account();
+            stmt.bind(&**tx, &Some(identity), &id).opt().await
+        },
+    )
+    .await?
+    .map(|r| Account::from_row(r.id, r.display_name, r.public_tag)))
 }
 
 fn session_digest(token: &str) -> Option<blake3::Hash> {
@@ -123,26 +161,56 @@ fn session_digest(token: &str) -> Option<blake3::Hash> {
         .then(|| blake3::hash(token.as_bytes()))
 }
 
-pub async fn authenticate(pool: &PgPool, token: &str, now: i64) -> sqlx::Result<Option<Account>> {
+pub async fn authenticate(pool: &DbPool, token: &str, now: i64) -> DbResult<Option<Account>> {
     let Some(digest) = session_digest(token) else {
         return Ok(None);
     };
-    q::authenticate_account_session(pool, digest.as_bytes().as_slice(), now)
-        .await?
-        .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
-        .transpose()
+    let client = get_client(pool).await?;
+    let digest_slice = digest.as_bytes().as_slice();
+    Ok(traced_opt(
+        "authenticate_account_session",
+        "SELECT p.id, p.display_name, p.public_tag FROM account_sessions s JOIN players p ON p.id = s.player_id WHERE s.token_digest = $1 AND s.expires_at > $2",
+        2,
+        || async {
+            let stmt = q::authenticate_account_session();
+            stmt.bind(&client, &digest_slice, &now).opt().await
+        },
+    )
+    .await?
+    .map(|r| Account::from_row(r.id, r.display_name, r.public_tag)))
 }
 
-pub async fn revoke(pool: &PgPool, token: &str, now: i64) -> sqlx::Result<bool> {
+pub async fn revoke(pool: &DbPool, token: &str, now: i64) -> DbResult<bool> {
     let Some(digest) = session_digest(token) else {
         return Ok(false);
     };
-    let rows = q::revoke_account_session(pool, digest.as_bytes().as_slice(), now).await?;
+    let client = get_client(pool).await?;
+    let digest_slice = digest.as_bytes().as_slice();
+    let rows = traced(
+        "revoke_account_session",
+        "DELETE FROM account_sessions WHERE token_digest = $1 AND expires_at > $2",
+        2,
+        || async {
+            let stmt = q::revoke_account_session();
+            stmt.bind(&client, &digest_slice, &now).await
+        },
+    )
+    .await?;
     Ok(rows != 0)
 }
 
-pub async fn expire_sessions(pool: &PgPool, now: i64) -> sqlx::Result<u64> {
-    q::expire_account_sessions(pool, now).await
+pub async fn expire_sessions(pool: &DbPool, now: i64) -> DbResult<u64> {
+    let client = get_client(pool).await?;
+    Ok(traced(
+        "expire_account_sessions",
+        "DELETE FROM account_sessions WHERE expires_at <= $1",
+        1,
+        || async {
+            let stmt = q::expire_account_sessions();
+            stmt.bind(&client, &now).await
+        },
+    )
+    .await?)
 }
 
 pub fn valid_display_name(value: &str) -> Option<&str> {
@@ -154,39 +222,44 @@ pub fn valid_display_name(value: &str) -> Option<&str> {
     .then_some(trimmed)
 }
 
-pub async fn rename(
-    pool: &PgPool,
-    player: Uuid,
-    display_name: &str,
-) -> sqlx::Result<Option<Account>> {
+pub async fn rename(pool: &DbPool, player: Uuid, display_name: &str) -> DbResult<Option<Account>> {
     let Some(display_name) = valid_display_name(display_name) else {
         return Ok(None);
     };
-    q::rename_account_player(pool, Some(display_name), player)
-        .await?
-        .map(|r| Account::from_row(r.id, r.display_name, r.public_tag))
-        .transpose()
+    let client = get_client(pool).await?;
+    Ok(traced_opt(
+        "rename_account_player",
+        "UPDATE players SET display_name = $1 WHERE id = $2 AND playfab_id IS NOT NULL RETURNING id, display_name, public_tag",
+        2,
+        || async {
+            let stmt = q::rename_account_player();
+            stmt.bind(&client, &Some(display_name), &player).opt().await
+        },
+    )
+    .await?
+    .map(|r| Account::from_row(r.id, r.display_name, r.public_tag)))
 }
 
-pub async fn room_profiles(pool: &PgPool, reservation: Uuid) -> sqlx::Result<RoomProfiles> {
-    let rows = q::list_room_profiles(pool, Some(reservation)).await?;
+pub async fn room_profiles(pool: &DbPool, reservation: Uuid) -> DbResult<RoomProfiles> {
+    let client = get_client(pool).await?;
+    let rows = traced(
+        "list_room_profiles",
+        "SELECT q.seat, p.display_name, p.public_tag FROM queue_players q JOIN players p ON p.id = q.player_id WHERE q.reservation_id = $1 AND q.seat IS NOT NULL AND p.playfab_id IS NOT NULL",
+        1,
+        || async {
+            let stmt = q::list_room_profiles();
+            stmt.bind(&client, &Some(reservation)).all().await
+        },
+    )
+    .await?;
     let mut profiles = RoomProfiles::default();
     for row in rows {
-        let seat = row
-            .seat
-            .ok_or_else(|| sqlx::Error::Protocol("Managed room profile missing seat".into()))?;
-        let display_name = row.display_name.ok_or_else(|| {
-            sqlx::Error::Protocol("Managed room profile missing display_name".into())
-        })?;
-        let tag = row.public_tag.ok_or_else(|| {
-            sqlx::Error::Protocol("Managed room profile missing public_tag".into())
-        })?;
-        let slot = profiles.get_mut(seat as usize).ok_or_else(|| {
-            sqlx::Error::Protocol("Managed room profile has an invalid seat".into())
-        })?;
+        let slot = profiles
+            .get_mut(row.seat as usize)
+            .ok_or_else(|| db_exec::DbError::Pool(deadpool_postgres::PoolError::Closed))?;
         *slot = Some(RoomProfile {
-            display_name,
-            public_tag: format!("{tag:06}"),
+            display_name: row.display_name,
+            public_tag: format!("{:06}", row.public_tag),
         });
     }
     Ok(profiles)
