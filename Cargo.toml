@@ -6,6 +6,7 @@ members = [
   "crates/crosswinds-client",
   "crates/crosswinds-server",
   "crates/crosswinds-db",
+  "crates/crosswinds-db-test",
   "crates/crosswinds-matchmaker",
 ]
 

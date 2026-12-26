@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
+use crosswinds_db_test::queries::ladder as test_queries;
 use crosswinds_matchmaker::{accounts, db_exec, ladder_api, pairing, storage};
 use crosswinds_protocol::{
     RoomMode, Team,
@@ -198,11 +199,11 @@ async fn postgres_arena_results_rank_connections_without_changing_campaign() {
                 assert!(result.seats.iter().all(|seat| seat.score_after.is_none()));
             }
         }
-        let changed: i64 = db_exec::get_client(&pool)
-            .await?
-            .query_one("SELECT count(*) FROM players WHERE rating<>25", &[])
-            .await?
-            .get(0);
+        let client = db_exec::get_client(&pool).await?;
+        let changed: i64 = test_queries::count_players_with_changed_rating()
+            .bind(&client)
+            .one()
+            .await?;
         assert_eq!(changed, 0);
         server.abort();
         Ok(())
@@ -226,19 +227,34 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut players = Vec::new();
         for index in 0..10 {
-            let session = accounts::issue_session(&pool, &format!("test-{index}"), None, storage::now())
-                .await?.unwrap();
+            let session =
+                accounts::issue_session(&pool, &format!("test-{index}"), None, storage::now())
+                    .await?
+                    .unwrap();
             let id = session.account.id;
             let profile = if index < 2 {
-                accounts::rename(&pool, id, "Stormcrow").await?.unwrap().profile()
+                accounts::rename(&pool, id, "Stormcrow")
+                    .await?
+                    .unwrap()
+                    .profile()
             } else {
                 session.account.profile()
             };
-            assert!(storage::join(&pool, id, QueueEntry {
-                mode: crosswinds_protocol::RoomMode::Campaign,
-                primary: Some(index % 5 + 1), secondary: None, max_ping_ms: 100,
-                region_ping_ms: BTreeMap::from([("local".into(), 25)]), party: None,
-            }).await?);
+            assert!(
+                storage::join(
+                    &pool,
+                    id,
+                    QueueEntry {
+                        mode: crosswinds_protocol::RoomMode::Campaign,
+                        primary: Some(index % 5 + 1),
+                        secondary: None,
+                        max_ping_ms: 100,
+                        region_ping_ms: BTreeMap::from([("local".into(), 25)]),
+                        party: None,
+                    }
+                )
+                .await?
+            );
             players.push((id, profile, session.token));
         }
         let plan = pairing::find(&storage::waiting(&pool).await?, storage::now()).unwrap();
@@ -248,17 +264,14 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         }
         storage::publish(&pool, match_id, &vec![vec![42]; 10]).await?;
         let client = db_exec::get_client(&pool).await?;
-        let season: i32 = client
-            .query_one("SELECT season_id FROM reservations WHERE id=$1", &[&match_id])
+        let season: i32 = test_queries::get_reservation_season()
+            .bind(&client, &match_id)
+            .one()
             .await?
-            .get(0);
+            .unwrap();
         for (id, _, _) in &players {
-            client
-                .execute(
-                    "INSERT INTO campaign_standings (season_id, player_id, rating, uncertainty, score, wins, losses)
-                     VALUES ($1,$2,25,5,1000,9,0)",
-                    &[&season, id],
-                )
+            test_queries::insert_campaign_standing_seed()
+                .bind(&client, &season, id)
                 .await?;
         }
         drop(client);
@@ -268,57 +281,84 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         let outsider = accounts::issue_session(&pool, "test-outsider", None, storage::now())
             .await?
             .unwrap();
-        assert_eq!(get(&endpoint, &path, Some(&outsider.token)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&endpoint, &path, Some(&outsider.token)).await.0,
+            StatusCode::NOT_FOUND
+        );
         let website_match = format!("/matches/{match_id}");
-        assert_eq!(get(&endpoint, &website_match, None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get(&endpoint, &website_match, None).await.0,
+            StatusCode::NOT_FOUND
+        );
 
-        assert_eq!(get(&endpoint, &path, Some(&players[0].2)).await.0, StatusCode::ACCEPTED);
-        let placing: StandingsPage = json(&endpoint, "/v1/standings?around_me=true", Some(&players[0].2)).await;
+        assert_eq!(
+            get(&endpoint, &path, Some(&players[0].2)).await.0,
+            StatusCode::ACCEPTED
+        );
+        let placing: StandingsPage = json(
+            &endpoint,
+            "/v1/standings?around_me=true",
+            Some(&players[0].2),
+        )
+        .await;
         assert_eq!(placing.rows[0].rank, None);
         assert_eq!(placing.rows[0].wins + placing.rows[0].losses, 9);
 
         let story = [BridgeOpening {
-            team: Team::Gale, opened: 300, closed: Some(800), closed_ordinal: Some(0),
-            crossings: Vec::new(), towers: Vec::new(),
+            team: Team::Gale,
+            opened: 300,
+            closed: Some(800),
+            closed_ordinal: Some(0),
+            crossings: Vec::new(),
+            towers: Vec::new(),
         }];
-        let mut combat = CampaignCombat { duration_seconds: 925, map_name: Some("Gale Reach".into()), seats: std::array::from_fn(|_| CombatRecord::default()), pairs: Vec::new() };
+        let mut combat = CampaignCombat {
+            duration_seconds: 925,
+            map_name: Some("Gale Reach".into()),
+            seats: std::array::from_fn(|_| CombatRecord::default()),
+            pairs: Vec::new(),
+        };
         let client = db_exec::get_client(&pool).await?;
-        let ordered: Vec<uuid::Uuid> = client
-            .query(
-                "SELECT player_id FROM queue_players WHERE reservation_id=$1 ORDER BY seat",
-                &[&match_id],
-            )
-            .await?
-            .into_iter()
-            .map(|row| row.get(0))
-            .collect();
+        let ordered: Vec<uuid::Uuid> = test_queries::list_reservation_players_by_seat()
+            .bind(&client, &match_id)
+            .all()
+            .await?;
         let seat = ordered.iter().position(|id| *id == players[0].0).unwrap();
         let ally = seat / 5 * 5 + (seat + 1) % 5;
         let rival = (1 - seat / 5) * 5;
         combat.pairs = vec![
             CombatLink {
-                first: seat.min(ally) as u8, second: seat.max(ally) as u8,
-                shared_assists: 3, first_kills: 0, second_kills: 0,
+                first: seat.min(ally) as u8,
+                second: seat.max(ally) as u8,
+                shared_assists: 3,
+                first_kills: 0,
+                second_kills: 0,
             },
             CombatLink {
-                first: seat.min(rival) as u8, second: seat.max(rival) as u8,
-                shared_assists: 0, first_kills: if seat < rival { 2 } else { 1 },
+                first: seat.min(rival) as u8,
+                second: seat.max(rival) as u8,
+                shared_assists: 0,
+                first_kills: if seat < rival { 2 } else { 1 },
                 second_kills: if seat < rival { 1 } else { 2 },
             },
         ];
         for _ in 0..3 {
             let occasion = uuid::Uuid::new_v4();
             let now = storage::now();
-            client
-                .execute(
-                    "INSERT INTO party_occasions VALUES ($1,least($2::uuid,$3::uuid),greatest($2::uuid,$3::uuid),$4)",
-                    &[&occasion, &ordered[seat], &ordered[ally], &now],
-                )
+            test_queries::insert_party_occasion()
+                .bind(&client, &occasion, &ordered[seat], &ordered[ally], &now)
                 .await?;
         }
         drop(client);
-        combat.seats[seat] = CombatRecord { kills: 5, deaths: 2, assists: 12, hero_name: Some("Sable".into()) };
-        assert!(storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?);
+        combat.seats[seat] = CombatRecord {
+            kills: 5,
+            deaths: 2,
+            assists: 12,
+            hero_name: Some("Sable".into()),
+        };
+        assert!(
+            storage::result_with_details(&pool, match_id, 0, Some(&story), Some(&combat)).await?
+        );
         assert!(!storage::result(&pool, match_id, 1).await?);
         assert_eq!(get(&endpoint, &website_match, None).await.0, StatusCode::OK);
         let published: PublicMatch = json(&endpoint, &path, None).await;
@@ -329,33 +369,70 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(published.seats[0].role.as_deref(), Some("Top"));
         assert_eq!(published.seats[9].role.as_deref(), Some("ADC"));
         assert_eq!(published.seats[seat].kda.as_ref().unwrap().assists, 12);
-        assert!(published.seats.iter().all(|seat| seat.score_before == Some(1000) && seat.score_after.is_some()));
+        assert!(
+            published
+                .seats
+                .iter()
+                .all(|seat| seat.score_before == Some(1000) && seat.score_after.is_some())
+        );
 
         let ranked: StandingsPage = json(&endpoint, "/v1/standings", None).await;
         let found: StandingsPage = json(&endpoint, "/v1/standings?search=sToRm", None).await;
         assert_eq!(found.rows.len(), 2);
         for row in &found.rows {
-            assert_eq!(row.rank, ranked.rows.iter().find(|ranked| ranked.public_tag == row.public_tag).unwrap().rank);
+            assert_eq!(
+                row.rank,
+                ranked
+                    .rows
+                    .iter()
+                    .find(|ranked| ranked.public_tag == row.public_tag)
+                    .unwrap()
+                    .rank
+            );
         }
-        let exact: StandingsPage = json(&endpoint, &format!("/v1/standings?search={}", players[0].1.handle.replace('#', "%23")), None).await;
+        let exact: StandingsPage = json(
+            &endpoint,
+            &format!(
+                "/v1/standings?search={}",
+                players[0].1.handle.replace('#', "%23")
+            ),
+            None,
+        )
+        .await;
         assert_eq!(exact.rows.len(), 1);
         assert_eq!(exact.rows[0].public_tag, players[0].1.public_tag);
-        let old_icon_url = format!("/standings/assets/icon/v3/Stormcrow%23{}/256", players[0].1.public_tag);
+        let old_icon_url = format!(
+            "/standings/assets/icon/v3/Stormcrow%23{}/256",
+            players[0].1.public_tag
+        );
         let (status, old_icon) = get(&endpoint, &old_icon_url, None).await;
         assert_eq!(status, StatusCode::OK);
         accounts::rename(&pool, players[0].0, "Sunbird / \u{00c9}").await?;
-        let profile: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
+        let profile: PublicPlayer = json(
+            &endpoint,
+            &format!("/v1/players/{}", players[0].1.public_tag),
+            None,
+        )
+        .await;
         assert!(profile.handle.starts_with("Sunbird / \u{00c9}#"));
-        let icon_url = format!("/standings/assets/icon/v3/Sunbird%20%2F%20%C3%89%23{}/256", profile.public_tag);
+        let icon_url = format!(
+            "/standings/assets/icon/v3/Sunbird%20%2F%20%C3%89%23{}/256",
+            profile.public_tag
+        );
         let (status, preview) = get(&endpoint, &icon_url, None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(preview.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert_eq!(u32::from_be_bytes(preview[16..20].try_into().unwrap()), 256);
         assert_ne!(old_icon, preview);
-        let mut png = png::Decoder::new(std::io::Cursor::new(preview)).read_info().unwrap();
+        let mut png = png::Decoder::new(std::io::Cursor::new(preview))
+            .read_info()
+            .unwrap();
         let mut pixels = vec![0; png.output_buffer_size().unwrap()];
         png.next_frame(&mut pixels).unwrap();
-        assert_eq!(pixels, crosswinds_protocol::player_icon::generated_rgba(&profile.handle, 256, 256).unwrap());
+        assert_eq!(
+            pixels,
+            crosswinds_protocol::player_icon::generated_rgba(&profile.handle, 256, 256).unwrap()
+        );
         assert_eq!(profile.matches[0].match_id, match_id.to_string());
         assert_eq!(profile.matches[0].player_won, Some(seat < 5));
         assert_eq!(profile.matches[0].hero_name.as_deref(), Some("Sable"));
@@ -363,75 +440,100 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert!(profile.relationships.besties.is_empty());
         assert!(profile.relationships.haters.is_empty());
         assert_eq!(published.seats[seat].hero_name.as_deref(), Some("Sable"));
-        let opponent = published.seats.iter().find(|opponent| opponent.team != published.seats[seat].team).unwrap();
-        let opponent: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", opponent.player.as_deref().unwrap()), None).await;
+        let opponent = published
+            .seats
+            .iter()
+            .find(|opponent| opponent.team != published.seats[seat].team)
+            .unwrap();
+        let opponent: PublicPlayer = json(
+            &endpoint,
+            &format!("/v1/players/{}", opponent.player.as_deref().unwrap()),
+            None,
+        )
+        .await;
         assert_eq!(opponent.matches[0].player_won, Some(seat >= 5));
         assert_eq!(profile.wins + profile.losses, 1);
         assert_eq!(profile.recent.wins, i64::from(seat < 5));
         assert_eq!(profile.recent.losses, i64::from(seat >= 5));
         assert_eq!(profile.recent.tracked_matches, 1);
-        assert_eq!((profile.recent.kills, profile.recent.deaths, profile.recent.assists), (5, 2, 12));
+        assert_eq!(
+            (
+                profile.recent.kills,
+                profile.recent.deaths,
+                profile.recent.assists
+            ),
+            (5, 2, 12)
+        );
         assert_eq!(profile.recent.playtime_seconds, 925);
-        db_exec::get_client(&pool)
-            .await?
-            .execute(
-                "UPDATE match_results SET recorded_at=now()-interval '31 days' WHERE match_id=$1",
-                &[&match_id],
-            )
+        let client = db_exec::get_client(&pool).await?;
+        test_queries::set_match_result_age_days()
+            .bind(&client, &31, &match_id)
             .await?;
-        let older: PublicPlayer = json(&endpoint, &format!("/v1/players/{}", players[0].1.public_tag), None).await;
+        drop(client);
+        let older: PublicPlayer = json(
+            &endpoint,
+            &format!("/v1/players/{}", players[0].1.public_tag),
+            None,
+        )
+        .await;
         assert_eq!(older.matches.len(), 1);
         assert_eq!(older.wins + older.losses, 1);
         assert_eq!(older.recent.wins + older.recent.losses, 0);
         assert_eq!(older.recent.playtime_seconds, 0);
         let profile_path = format!("/v1/players/{}", players[0].1.public_tag);
-        db_exec::get_client(&pool)
-            .await?
-            .execute(
-                "UPDATE match_results SET recorded_at=now()-interval '1 day' WHERE match_id=$1",
-                &[&match_id],
-            )
+        let client = db_exec::get_client(&pool).await?;
+        test_queries::set_match_result_age_days()
+            .bind(&client, &1, &match_id)
             .await?;
+        drop(client);
         for step in 1..=9_i32 {
             let copy = uuid::Uuid::new_v4();
             let client = db_exec::get_client(&pool).await?;
-            client
-                .execute(
-                    "INSERT INTO reservations(id,region,deadline,state,season_id) SELECT $1,region,0,'finished',season_id FROM reservations WHERE id=$2",
-                    &[&copy, &match_id],
-                )
+            test_queries::copy_finished_reservation()
+                .bind(&client, &copy, &match_id)
                 .await?;
-            client
-                .execute(
-                    "INSERT INTO match_results(match_id,winning_team,seats,recorded_at) SELECT $1,winning_team,seats,recorded_at + ($3::int * interval '1 hour') FROM match_results WHERE match_id=$2",
-                    &[&copy, &match_id, &step],
-                )
+            test_queries::copy_match_result_offset_hours()
+                .bind(&client, &copy, &step, &match_id)
                 .await?;
             if step <= 4 {
-                client
-                    .execute(
-                        "INSERT INTO campaign_relationships SELECT $1,first_player,second_player,shared_assists,first_kills,second_kills FROM campaign_relationships WHERE match_id=$2",
-                        &[&copy, &match_id],
-                    )
+                test_queries::copy_campaign_relationships()
+                    .bind(&client, &copy, &match_id)
                     .await?;
             }
             if step == 7 {
-                client
-                    .execute(
-                        "UPDATE match_results SET recorded_at=now()-interval '8 days' WHERE match_id=$1",
-                        &[&match_id],
-                    )
+                test_queries::set_match_result_age_days()
+                    .bind(&client, &8, &match_id)
                     .await?;
             }
             drop(client);
-            let connections = json::<PublicPlayer>(&endpoint, &profile_path, None).await.relationships;
+            let connections = json::<PublicPlayer>(&endpoint, &profile_path, None)
+                .await
+                .relationships;
             if matches!(step, 4..=6 | 9) {
                 let bestie = &connections.besties[0];
                 let hater = &connections.haters[0];
-                assert_eq!((&bestie.public_tag, bestie.shared_assists, bestie.party_occasions),
-                    (published.seats[ally].player.as_ref().unwrap(), 15, 3));
-                assert_eq!((&hater.public_tag, hater.opposing_matches, hater.kills, hater.deaths),
-                    (published.seats[rival].player.as_ref().unwrap(), (step + 1) as u32, 10, 5));
+                assert_eq!(
+                    (
+                        &bestie.public_tag,
+                        bestie.shared_assists,
+                        bestie.party_occasions
+                    ),
+                    (published.seats[ally].player.as_ref().unwrap(), 15, 3)
+                );
+                assert_eq!(
+                    (
+                        &hater.public_tag,
+                        hater.opposing_matches,
+                        hater.kills,
+                        hater.deaths
+                    ),
+                    (
+                        published.seats[rival].player.as_ref().unwrap(),
+                        (step + 1) as u32,
+                        10,
+                        5
+                    )
+                );
             } else {
                 assert!(connections.besties.is_empty());
                 assert!(connections.haters.is_empty());
@@ -440,5 +542,7 @@ async fn postgres_public_ladder_keeps_rank_handles_and_pending_results_consisten
         assert_eq!(get(&endpoint, "/standings", None).await.0, StatusCode::OK);
         server.abort();
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }

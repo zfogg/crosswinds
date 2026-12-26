@@ -1,0 +1,36 @@
+# This file was generated with `cornucopia`. Do not modify.
+
+[package]
+name = "crosswinds-db-test"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dependencies.deadpool-postgres]
+version = "^0.15"
+features = ["serde"]
+optional = true
+
+[dependencies.futures]
+version = "^0.3.32"
+
+[dependencies.postgres-protocol]
+version = "^0.6.11"
+
+[dependencies.postgres-types]
+version = "^0.2.13"
+features = ["derive"]
+
+[dependencies.tokio-postgres]
+version = "^0.7"
+features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"]
+default-features = false
+
+[dependencies.uuid]
+version = "^1.23.1"
+
+[features]
+deadpool = ["dep:deadpool-postgres", "tokio-postgres/default"]
+default = ["deadpool"]
+wasm-async = ["tokio-postgres/js"]

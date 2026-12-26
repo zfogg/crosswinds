@@ -3220,6 +3220,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosswinds-db-test"
+version = "0.1.0"
+dependencies = [
+ "deadpool-postgres",
+ "futures",
+ "postgres-protocol",
+ "postgres-types",
+ "tokio-postgres",
+ "uuid",
+]
+
+[[package]]
 name = "crosswinds-matchmaker"
 version = "0.1.0"
 dependencies = [
@@ -3230,6 +3242,7 @@ dependencies = [
  "chrono",
  "clap",
  "crosswinds-db",
+ "crosswinds-db-test",
  "crosswinds-protocol",
  "crosswinds-sim",
  "deadpool-postgres",

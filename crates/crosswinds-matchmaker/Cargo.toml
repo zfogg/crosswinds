@@ -31,6 +31,7 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 ureq = { version = "3.6.0", features = ["json"] }
 
 [dev-dependencies]
+crosswinds-db-test = { path = "../crosswinds-db-test" }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.30.0"
 dotenvy = "0.15.7"

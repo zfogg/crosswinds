@@ -37,7 +37,9 @@ cornucopia:
 		exit 1; \
 	}
 	@url="$${DATABASE_URL:-postgres://crosswinds_test:crosswinds-test-local@127.0.0.1:55432/crosswinds_test}"; \
-	printf 'y\n' | cornucopia live "$$url"
+	printf 'y\n' | cornucopia live -c cornucopia.toml "$$url"; \
+	mkdir -p crates/crosswinds-db-test; \
+	printf 'y\n' | cornucopia live -c cornucopia-test.toml "$$url"
 
 test: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
 test:

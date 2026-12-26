@@ -177,6 +177,8 @@ pub(crate) async fn observe_leaderboard(pool: &DbPool) {
 
 #[cfg(test)]
 mod tests {
+    use crosswinds_db_test::queries::unit_tests::*;
+
     use super::*;
 
     #[tokio::test]
@@ -184,28 +186,21 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         crate::test_database::run(|pool| async move {
             let client = pool.get().await?;
-            client
-                .batch_execute(
-                    "INSERT INTO players (id, credential, rating)
-                     SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
-                            convert_to(n::text, 'UTF8'), 10 + n * 10
-                     FROM generate_series(1, 11) AS n;
-                     INSERT INTO player_role_ratings (player_id, role, rating, uncertainty, games)
-                     SELECT id, 1, rating, 5, 1 FROM players WHERE rating IN (20, 30);
-                     INSERT INTO reservations (id, region, deadline, state)
-                     VALUES ('00000000-0000-0000-0001-000000000001', 'local', 0, 'finished'),
-                            ('00000000-0000-0000-0001-000000000002', 'local', 0, 'finished');
-                     INSERT INTO match_results (match_id, winning_team, recorded_at, seats)
-                     SELECT id, CASE WHEN id::text LIKE '%001' THEN 0 ELSE 1 END,
-                            CASE WHEN id::text LIKE '%001' THEN now() ELSE now() - interval '2 days' END,
-                            (SELECT array_agg(id ORDER BY id) FROM players WHERE rating <= 110)
-                     FROM reservations;",
-                )
-                .await?;
+            seed_leaderboard_players().bind(&client).await?;
+            seed_leaderboard_role_ratings().bind(&client).await?;
+            seed_leaderboard_reservations().bind(&client).await?;
+            seed_leaderboard_match_results().bind(&client).await?;
             let row = standings(&pool).await?;
-            assert_eq!((row.rated_players, row.active_players, row.matches_today), (2, 10, 1));
-            assert_eq!((row.median_rating, row.central_spread, row.tide_win_fraction), (Some(25.0), Some(8.0), Some(1.0)));
+            assert_eq!(
+                (row.rated_players, row.active_players, row.matches_today),
+                (2, 10, 1)
+            );
+            assert_eq!(
+                (row.median_rating, row.central_spread, row.tide_win_fraction),
+                (Some(25.0), Some(8.0), Some(1.0))
+            );
             Ok(())
-        }).await
+        })
+        .await
     }
 }

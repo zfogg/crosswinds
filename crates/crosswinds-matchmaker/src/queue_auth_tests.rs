@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use crosswinds_db_test::queries::unit_tests::*;
 
 struct StubVerifier;
 
@@ -157,16 +158,12 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
         )
         .await;
         assert!(matches!(status, QueueStatus::Searching { .. }));
-        let row = pool
-            .get()
-            .await?
-            .query_one(
-                "SELECT COUNT(*), COUNT(DISTINCT ticket_id) FROM queue_players",
-                &[],
-            )
+        let client = pool.get().await?;
+        let counts = count_queue_players_and_tickets()
+            .bind(&client)
+            .one()
             .await?;
-        let counts: (i64, i64) = (row.get(0), row.get(1));
-        assert_eq!(counts, (2, 1));
+        assert_eq!((counts.players, counts.tickets), (2, 1));
 
         let mut guests = Vec::new();
         for number in 0..8 {
@@ -251,15 +248,8 @@ async fn postgres_queue_linked_sign_ins_share_one_seat_and_play_a_rated_party_ma
         assert_eq!(seats[0] / 5, seats[2] / 5);
         assert!(storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
         assert!(!storage::result(&pool, room, i16::from(seats[0] / 5)).await?);
-        let history: Vec<Uuid> = pool
-            .get()
-            .await?
-            .query_one(
-                "SELECT seats FROM match_results WHERE match_id=$1",
-                &[&room],
-            )
-            .await?
-            .get(0);
+        let client = pool.get().await?;
+        let history = get_match_result_seats().bind(&client, &room).one().await?;
         assert_eq!(history.len(), 10);
         for (profile, seat) in same_name.iter().zip([seats[0], seats[2]]) {
             assert_eq!(history[usize::from(seat)].to_string(), profile.player_id);
@@ -328,12 +318,8 @@ async fn postgres_queue_rejects_missing_revoked_and_expired_sessions_on_every_ro
                 .status(),
             StatusCode::OK
         );
-        let entries: i64 = pool
-            .get()
-            .await?
-            .query_one("SELECT COUNT(*) FROM queue_players", &[])
-            .await?
-            .get(0);
+        let client = pool.get().await?;
+        let entries = count_queue_players().bind(&client).one().await?;
         assert_eq!(entries, 0);
         Ok(())
     })
@@ -372,12 +358,8 @@ async fn postgres_queue_explicit_rollout_compatibility_preserves_claimed_identit
         )
         .await;
         assert!(matches!(old_status, QueueStatus::Searching { .. }));
-        let old_id: Uuid = pool
-            .get()
-            .await?
-            .query_one("SELECT player_id FROM queue_players", &[])
-            .await?
-            .get(0);
+        let client = pool.get().await?;
+        let old_id = get_single_queue_player_id().bind(&client).one().await?;
         let strict = app(pool.clone(), false);
         let claim: AccountSession = decode(
             request(
