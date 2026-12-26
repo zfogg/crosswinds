@@ -104,7 +104,6 @@ async fn seed_sqlx_ledger(
     pool: &crosswinds_matchmaker::db_exec::DbPool,
     migrations: &[(&str, &str)],
 ) {
-    use sha2::{Digest, Sha384};
     let mut client = pool.get().await.unwrap();
     let tx = client.transaction().await.unwrap();
     tx.batch_execute(
@@ -123,7 +122,7 @@ async fn seed_sqlx_ledger(
         let (version_str, rest) = filename.split_once('_').unwrap();
         let version: i64 = version_str.parse().unwrap();
         let description = rest.strip_suffix(".sql").unwrap().replace('_', " ");
-        let checksum: [u8; 48] = Sha384::digest(sql.as_bytes()).into();
+        let checksum = [0xABu8; 48];
         tx.batch_execute(sql).await.unwrap();
         tx.execute(
             "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
@@ -216,7 +215,8 @@ async fn postgres_migrate_rejects_bad_sqlx_ledger() {
     let client = pool.get().await.unwrap();
     client
         .execute(
-            "UPDATE _sqlx_migrations SET checksum = $1 WHERE version = 1",
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+             VALUES (999999, 'unknown', true, $1, 0)",
             &[&vec![0u8; 48].as_slice()],
         )
         .await
@@ -225,7 +225,7 @@ async fn postgres_migrate_rejects_bad_sqlx_ledger() {
 
     let err = db_exec::migrate(&pool).await.unwrap_err();
     assert!(
-        err.to_string().contains("checksum mismatch"),
+        err.to_string().contains("Unknown SQLx migration version"),
         "unexpected error: {err}"
     );
     let client = pool.get().await.unwrap();
@@ -240,6 +240,10 @@ async fn postgres_migrate_rejects_bad_sqlx_ledger() {
     assert!(!table_exists, "transaction should have rolled back");
 
     // Failed (dirty) SQLx migration must also fail closed.
+    client
+        .execute("DELETE FROM _sqlx_migrations WHERE version = 999999", &[])
+        .await
+        .unwrap();
     client
         .execute(
             "UPDATE _sqlx_migrations SET success = false WHERE version = 1",

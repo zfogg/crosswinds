@@ -3240,7 +3240,6 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
- "sha2",
  "skillratings",
  "tokio",
  "tokio-postgres",
