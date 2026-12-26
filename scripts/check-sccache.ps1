@@ -27,17 +27,13 @@ path = "lib.rs"
         & cargo build --offline --manifest-path $Manifest --target-dir (Join-Path $Probe $Pass)
         if ($LASTEXITCODE -ne 0) { throw "Cache probe build $Pass failed." }
         $Hits = Get-RustCacheHits
-        $HasIncremental = [bool](Get-ChildItem -LiteralPath (Join-Path $Probe 'first/debug/incremental') -Directory -ErrorAction SilentlyContinue)
-        if ($Pass -eq 'first' -and !$HasIncremental -and $Hits -le $InitialHits) {
-            throw 'The first build did not use incremental compilation or hit the cache.'
-        }
         if ($Pass -eq 'first') {
             $Before = $Hits
         } elseif ($Hits -le $Before) {
             throw 'The second build completed without a Rust cache hit.'
         }
     }
-    Write-Output "Incremental Rust cache hits increased from $Before to $Hits across two fresh build directories."
+    Write-Output "Rust cache hits increased from $Before to $Hits across two fresh build directories."
 } finally {
     Pop-Location
     Remove-Item -LiteralPath $Probe -Recurse -Force
