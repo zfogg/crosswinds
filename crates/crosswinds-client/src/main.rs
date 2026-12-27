@@ -339,6 +339,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     })
     .insert_resource(settings)
     .init_resource::<settings::DisplayNotice>()
+    .init_resource::<settings::DisplaySync>()
     .init_resource::<settings::WindowChrome>()
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(GlobalAmbientLight {
@@ -405,7 +406,15 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         Update,
         (settings::select_display_mode, settings::apply_display_mode).chain(),
     )
-    .add_systems(Last, (settings::enforce_display_limits, settings::flush))
+    .add_systems(
+        Last,
+        (
+            settings::enforce_display_limits,
+            settings::remember_window_state,
+            settings::flush,
+        )
+            .chain(),
+    )
     .add_systems(
         OnEnter(Screen::Playing),
         (

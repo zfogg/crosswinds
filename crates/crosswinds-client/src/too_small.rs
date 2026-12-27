@@ -434,6 +434,7 @@ fn restore_window(
         values.window_mode = DisplayMode::Windowed;
         values.window_width = target.x;
         values.window_height = target.y;
+        values.window_maximized = false;
         if target.cmplt(warning.minimum).any() {
             let current = window.scale_factor();
             let ratio = (target.as_vec2() / warning.minimum.as_vec2()).min_element();

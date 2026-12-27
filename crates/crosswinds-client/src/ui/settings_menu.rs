@@ -799,6 +799,9 @@ fn interact(
                     if let Some(size) = next {
                         values.window_width = size.x;
                         values.window_height = size.y;
+                        if values.window_mode == DisplayMode::Windowed {
+                            values.window_maximized = false;
+                        }
                     }
                 });
             }

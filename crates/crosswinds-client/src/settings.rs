@@ -5,13 +5,16 @@ use std::{
 };
 
 use bevy::{
+    app::AppExit,
     math::I64Vec2,
     prelude::*,
     window::{
         Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
-        VideoModeSelection, WindowMode, WindowPosition, WindowResolution,
+        VideoModeSelection, WindowCloseRequested, WindowMode, WindowPosition, WindowResized,
+        WindowResolution,
     },
 };
+use gotel::opentelemetry::{Context, KeyValue, trace::SpanKind};
 use serde::{Deserialize, Serialize};
 
 use crate::bindings::{Bindings, Control, KeyBinding};
@@ -19,12 +22,26 @@ use crate::bindings::{Bindings, Control, KeyBinding};
 pub(crate) const MAX_VIDEO_SIZE: UVec2 = UVec2::new(7680, 4320);
 pub(crate) const MAX_DPI: f32 = 4.0;
 pub(crate) const MIN_DPI: f32 = 0.5;
+const RESIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
+const MAXIMIZE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const PENDING_MAXIMIZE_TIMEOUT: Duration = Duration::from_secs(2);
+const PENDING_SIZE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) enum DisplayMode {
     Windowed,
     FullscreenWindowed,
     Fullscreen,
+}
+
+impl DisplayMode {
+    fn telemetry_label(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::FullscreenWindowed => "fullscreen_windowed",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -73,6 +90,7 @@ pub(crate) struct PlayerSettings {
     pub(crate) voice_muted: bool,
     pub(crate) window_width: u32,
     pub(crate) window_height: u32,
+    pub(crate) window_maximized: bool,
     pub(crate) dpi_scale: Option<f32>,
     pub(crate) window_mode: DisplayMode,
     pub(crate) vsync: bool,
@@ -115,6 +133,7 @@ impl Default for PlayerSettings {
             voice_muted: false,
             window_width: 1280,
             window_height: 720,
+            window_maximized: false,
             dpi_scale: None,
             window_mode: DisplayMode::Windowed,
             vsync: false,
@@ -377,6 +396,12 @@ pub(crate) fn flush(mut settings: ResMut<ClientSettings>) {
         && let Err(error) = save_settings(path, &settings.values)
     {
         warn!("Could not save {}: {error}", path.display());
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            meter
+                .u64_counter("settings.save_failures")
+                .build()
+                .add(1, &[]);
+        }
         settings.last_save_failure = Some(Instant::now());
         return;
     }
@@ -638,6 +663,13 @@ pub(crate) fn select_mode(
                 values.window_height = size.y;
             });
         }
+    } else if mode == DisplayMode::Windowed
+        && settings.values.window_mode == DisplayMode::FullscreenWindowed
+    {
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Windowed;
+            values.window_maximized = false;
+        });
     } else {
         settings.set_display_mode(mode);
     }
@@ -664,26 +696,149 @@ pub(crate) fn select_display_mode(
     }
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Eq, Debug, Clone, Copy)]
 pub(crate) enum DisplayChange {
     #[default]
     Pending,
     RestoringWindow,
-    Handled(DisplayMode, UVec2, Option<Entity>),
+    Handled(DisplayMode, UVec2, bool, Option<Entity>),
+}
+
+/// Coordinates applying persisted display settings with observing OS-driven
+/// window resizes and maximize toggles so the two never fight each other.
+#[derive(Resource, Default)]
+pub(crate) struct DisplaySync {
+    change: DisplayChange,
+    maximize_after_reveal: bool,
+    was_visible: bool,
+    pending_maximize: Option<(bool, Instant)>,
+    pending_size: Option<(UVec2, Instant)>,
+    last_observed_maximized: Option<bool>,
+    last_observed_size: Option<UVec2>,
+    pending_resize: Option<(UVec2, Instant)>,
+    last_poll: Option<Instant>,
+}
+
+impl DisplaySync {
+    fn mark_applied(
+        &mut self,
+        mode: DisplayMode,
+        size: UVec2,
+        maximized: bool,
+        monitor: Option<Entity>,
+    ) {
+        self.change = DisplayChange::Handled(mode, size, maximized, monitor);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ObservedWindowState {
+    physical_size: UVec2,
+    maximized: bool,
+    minimized: bool,
+    fullscreen: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowStateUpdate {
+    WindowedSize(UVec2),
+    WindowedMaximized(bool),
+    UnmaximizeFullscreenWindowed,
+}
+
+fn observe_winit_maximized(window_entity: Entity) -> Option<bool> {
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        let winit_window = windows.get_window(window_entity)?;
+        Some(winit_window.is_maximized())
+    })
+}
+
+fn observe_winit_window(window_entity: Entity) -> Option<ObservedWindowState> {
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        let winit_window = windows.get_window(window_entity)?;
+        let inner = winit_window.inner_size();
+        Some(ObservedWindowState {
+            physical_size: UVec2::new(inner.width, inner.height),
+            maximized: winit_window.is_maximized(),
+            minimized: winit_window.is_minimized().unwrap_or(false),
+            fullscreen: winit_window.fullscreen().is_some(),
+        })
+    })
+}
+
+fn record_display_applied(mode: DisplayMode, maximized: bool, startup: bool, size: UVec2) {
+    let span = gotel::process::Span::at(
+        "window.display_applied",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    span.attribute("window.mode", mode.telemetry_label());
+    span.attribute("window.maximized", maximized);
+    span.attribute("window.startup", startup);
+    span.attribute("window.width", i64::from(size.x));
+    span.attribute("window.height", i64::from(size.y));
+    span.finish("applied", None);
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        meter.u64_counter("window.display_applied").build().add(
+            1,
+            &[
+                KeyValue::new("mode", mode.telemetry_label()),
+                KeyValue::new("maximized", maximized),
+                KeyValue::new("startup", startup),
+            ],
+        );
+    }
+}
+
+fn record_window_settings_change(
+    setting_name: &'static str,
+    mode: DisplayMode,
+    maximized: bool,
+    size: UVec2,
+) {
+    let span = gotel::process::Span::at(
+        "settings.changed",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    span.attribute("settings.name", setting_name);
+    span.attribute("settings.control", "os_window");
+    span.attribute("window.mode", mode.telemetry_label());
+    span.attribute("window.maximized", maximized);
+    span.attribute("window.width", i64::from(size.x));
+    span.attribute("window.height", i64::from(size.y));
+    span.finish("updated", None);
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        meter.u64_counter("window.state_persisted").build().add(
+            1,
+            &[
+                KeyValue::new("setting", setting_name),
+                KeyValue::new("mode", mode.telemetry_label()),
+                KeyValue::new("maximized", maximized),
+            ],
+        );
+    }
 }
 
 pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
     monitors: Monitors,
     chrome: Option<Res<WindowChrome>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
-    mut change: Local<DisplayChange>,
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+    sync: Option<ResMut<DisplaySync>>,
+    mut fallback_sync: Local<DisplaySync>,
     mut notice: Option<ResMut<DisplayNotice>>,
 ) {
     let requested = settings.values.window_mode;
     let size = UVec2::new(settings.values.window_width, settings.values.window_height);
-    let Ok(mut window) = windows.single_mut() else {
+    let Ok((window_entity, mut window)) = windows.single_mut() else {
         return;
+    };
+    let sync = match sync {
+        Some(sync) => sync.into_inner(),
+        None => &mut *fallback_sync,
     };
     let present_mode = if settings.values.vsync {
         PresentMode::AutoVsync
@@ -736,19 +891,40 @@ pub(crate) fn apply_display_mode(
     } else {
         requested
     };
+    let maximized = match applied {
+        DisplayMode::FullscreenWindowed => true,
+        DisplayMode::Windowed => mode_error.is_none() && settings.values.window_maximized,
+        DisplayMode::Fullscreen => false,
+    };
     let handled = DisplayChange::Handled(
         applied,
         size,
+        maximized,
         (applied != DisplayMode::Windowed)
             .then_some(monitor_entity)
             .flatten(),
     );
-    if *change == handled {
+    let now = Instant::now();
+    if sync.change == handled {
+        // X11 window managers ignore `_NET_WM_STATE` maximize ClientMessages sent
+        // before the window is mapped. Re-send once on the frame after reveal if
+        // the OS did not already honor the startup maximize request.
+        if sync.maximize_after_reveal && sync.was_visible && window.visible && maximized {
+            sync.maximize_after_reveal = false;
+            if observe_winit_maximized(window_entity) == Some(false) {
+                window.set_maximized(true);
+                sync.pending_maximize = Some((true, now));
+            }
+        }
+        sync.was_visible = window.visible;
         return;
     }
+    let is_startup = sync.change == DisplayChange::Pending;
+    let mut applied_size = size;
     match applied {
         DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
-            set_windowed_mode(&mut window, applied == DisplayMode::FullscreenWindowed);
+            let leaving_fullscreen = window.mode != WindowMode::Windowed;
+            set_windowed_mode(&mut window, maximized);
             if applied == DisplayMode::Windowed {
                 let effective_dpi = window.scale_factor().clamp(MIN_DPI, MAX_DPI);
                 let min_fullscreen = crate::too_small::global_minimum_pixels(
@@ -767,10 +943,25 @@ pub(crate) fn apply_display_mode(
                 } else {
                     size
                 };
-                window
-                    .resolution
-                    .set_physical_resolution(target.x, target.y);
+                applied_size = target;
+                if !maximized || is_startup || leaving_fullscreen {
+                    let current_size = window.physical_size();
+                    window
+                        .resolution
+                        .set_physical_resolution(target.x, target.y);
+                    sync.last_observed_size = Some(target);
+                    if !maximized && current_size != target {
+                        sync.pending_size = Some((target, now));
+                    } else {
+                        sync.pending_size = None;
+                    }
+                }
+            } else {
+                sync.pending_size = None;
             }
+            sync.pending_maximize = Some((maximized, now));
+            sync.maximize_after_reveal = maximized && !window.visible;
+            sync.pending_resize = None;
         }
         DisplayMode::Fullscreen => {
             // Winit publishes monitor video modes after it starts.
@@ -782,10 +973,14 @@ pub(crate) fn apply_display_mode(
                 // an exclusive Windows window cannot retain the maximized work area.
                 if cfg!(windows)
                     && window.mode == WindowMode::Windowed
-                    && *change != DisplayChange::RestoringWindow
+                    && sync.change != DisplayChange::RestoringWindow
                 {
                     window.set_maximized(false);
-                    *change = DisplayChange::RestoringWindow;
+                    sync.change = DisplayChange::RestoringWindow;
+                    sync.pending_maximize = Some((false, now));
+                    sync.pending_size = None;
+                    sync.pending_resize = None;
+                    sync.was_visible = window.visible;
                     return;
                 }
                 window.decorations = false;
@@ -793,10 +988,287 @@ pub(crate) fn apply_display_mode(
                     MonitorSelection::Entity(entity),
                     VideoModeSelection::Specific(mode),
                 );
+                sync.pending_maximize = None;
+                sync.pending_size = None;
+                sync.maximize_after_reveal = false;
+                sync.pending_resize = None;
+                sync.last_observed_maximized = None;
+                sync.last_observed_size = None;
             }
         }
     }
-    *change = handled;
+    sync.change = handled;
+    sync.was_visible = window.visible;
+    record_display_applied(applied, maximized, is_startup, applied_size);
+}
+
+fn reconcile_window_state(
+    observed: ObservedWindowState,
+    window_mode_is_windowed: bool,
+    now: Instant,
+    exiting: bool,
+    current: &PlayerSettings,
+    sync: &mut DisplaySync,
+) -> Option<WindowStateUpdate> {
+    if observed.minimized || observed.fullscreen || !window_mode_is_windowed {
+        sync.pending_resize = None;
+        return None;
+    }
+    if current.window_mode == DisplayMode::Fullscreen {
+        sync.pending_resize = None;
+        return None;
+    }
+
+    if let Some((expected, requested_at)) = sync.pending_maximize {
+        if observed.maximized == expected
+            || now.saturating_duration_since(requested_at) >= PENDING_MAXIMIZE_TIMEOUT
+        {
+            sync.pending_maximize = None;
+            sync.last_observed_maximized = Some(observed.maximized);
+            if !observed.maximized && video_size_allowed(observed.physical_size) {
+                sync.last_observed_size = Some(observed.physical_size);
+            }
+            sync.pending_resize = None;
+        } else {
+            sync.pending_resize = None;
+            return None;
+        }
+    }
+
+    let previous_maximized = sync.last_observed_maximized;
+    sync.last_observed_maximized = Some(observed.maximized);
+    if let Some(was_maximized) = previous_maximized
+        && observed.maximized != was_maximized
+    {
+        sync.pending_resize = None;
+        sync.pending_size = None;
+        match current.window_mode {
+            DisplayMode::Windowed => {
+                if !observed.maximized && video_size_allowed(observed.physical_size) {
+                    sync.last_observed_size = Some(observed.physical_size);
+                }
+                return Some(WindowStateUpdate::WindowedMaximized(observed.maximized));
+            }
+            DisplayMode::FullscreenWindowed if !observed.maximized => {
+                if video_size_allowed(observed.physical_size) {
+                    sync.last_observed_size = Some(observed.physical_size);
+                }
+                return Some(WindowStateUpdate::UnmaximizeFullscreenWindowed);
+            }
+            _ => {}
+        }
+    }
+
+    if current.window_mode != DisplayMode::Windowed
+        || observed.maximized
+        || current.window_maximized
+    {
+        sync.pending_resize = None;
+        return None;
+    }
+
+    if let Some((expected_size, requested_at)) = sync.pending_size {
+        if observed.physical_size == expected_size
+            || now.saturating_duration_since(requested_at) >= PENDING_SIZE_TIMEOUT
+        {
+            sync.pending_size = None;
+            if video_size_allowed(observed.physical_size) {
+                sync.last_observed_size = Some(observed.physical_size);
+            }
+            sync.pending_resize = None;
+        } else {
+            return None;
+        }
+    }
+
+    if video_size_allowed(observed.physical_size) {
+        match sync.last_observed_size {
+            None => {
+                sync.last_observed_size = Some(observed.physical_size);
+            }
+            Some(previous) if observed.physical_size != previous => {
+                sync.last_observed_size = Some(observed.physical_size);
+                sync.pending_resize = Some((observed.physical_size, now));
+            }
+            Some(_) => {}
+        }
+    }
+
+    if let Some((new_size, changed_at)) = sync.pending_resize
+        && (exiting || now.saturating_duration_since(changed_at) >= RESIZE_SAVE_DEBOUNCE)
+    {
+        sync.pending_resize = None;
+        return Some(WindowStateUpdate::WindowedSize(new_size));
+    }
+
+    None
+}
+
+fn apply_window_state_update(
+    update: WindowStateUpdate,
+    settings: &mut ClientSettings,
+    sync: &mut DisplaySync,
+) {
+    match update {
+        WindowStateUpdate::WindowedSize(new_size) => {
+            if !video_size_allowed(new_size) {
+                return;
+            }
+            let current = UVec2::new(
+                settings.values().window_width,
+                settings.values().window_height,
+            );
+            if current != new_size {
+                settings.change(|values| {
+                    values.window_width = new_size.x;
+                    values.window_height = new_size.y;
+                });
+                record_window_settings_change(
+                    "window_size",
+                    settings.values().window_mode,
+                    settings.values().window_maximized,
+                    new_size,
+                );
+            }
+            sync.mark_applied(
+                DisplayMode::Windowed,
+                UVec2::new(
+                    settings.values().window_width,
+                    settings.values().window_height,
+                ),
+                settings.values().window_maximized,
+                None,
+            );
+        }
+        WindowStateUpdate::WindowedMaximized(maximized) => {
+            if settings.values().window_maximized != maximized {
+                settings.change(|values| {
+                    values.window_maximized = maximized;
+                });
+                record_window_settings_change(
+                    "window_maximized",
+                    DisplayMode::Windowed,
+                    maximized,
+                    UVec2::new(
+                        settings.values().window_width,
+                        settings.values().window_height,
+                    ),
+                );
+            }
+            sync.mark_applied(
+                DisplayMode::Windowed,
+                UVec2::new(
+                    settings.values().window_width,
+                    settings.values().window_height,
+                ),
+                maximized,
+                None,
+            );
+        }
+        WindowStateUpdate::UnmaximizeFullscreenWindowed => {
+            if settings.values().window_mode != DisplayMode::Windowed
+                || settings.values().window_maximized
+            {
+                settings.change(|values| {
+                    values.window_mode = DisplayMode::Windowed;
+                    values.window_maximized = false;
+                });
+                record_window_settings_change(
+                    "window_mode",
+                    DisplayMode::Windowed,
+                    false,
+                    UVec2::new(
+                        settings.values().window_width,
+                        settings.values().window_height,
+                    ),
+                );
+            }
+            sync.mark_applied(
+                DisplayMode::Windowed,
+                UVec2::new(
+                    settings.values().window_width,
+                    settings.values().window_height,
+                ),
+                false,
+                None,
+            );
+        }
+    }
+}
+
+/// Persists OS-driven window resizes and maximize toggles back into `ClientSettings`
+/// so the next launch restores the player's windowed dimensions, maximize state,
+/// and display mode.
+pub(crate) fn remember_window_state(
+    mut settings: ResMut<ClientSettings>,
+    mut sync: ResMut<DisplaySync>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut resized: MessageReader<WindowResized>,
+    mut close_requests: MessageReader<WindowCloseRequested>,
+    mut app_exits: MessageReader<AppExit>,
+) {
+    let now = Instant::now();
+    let had_resize = resized.read().count() > 0;
+    let exiting = close_requests.read().count() > 0 || app_exits.read().count() > 0;
+
+    let Ok((window_entity, window)) = windows.single() else {
+        if exiting
+            && settings.values().window_mode == DisplayMode::Windowed
+            && !settings.values().window_maximized
+            && let Some((new_size, _)) = sync.pending_resize.take()
+        {
+            apply_window_state_update(
+                WindowStateUpdate::WindowedSize(new_size),
+                &mut settings,
+                &mut sync,
+            );
+        }
+        return;
+    };
+
+    if !window.visible {
+        if exiting
+            && settings.values().window_mode == DisplayMode::Windowed
+            && !settings.values().window_maximized
+            && let Some((new_size, _)) = sync.pending_resize.take()
+        {
+            apply_window_state_update(
+                WindowStateUpdate::WindowedSize(new_size),
+                &mut settings,
+                &mut sync,
+            );
+        }
+        return;
+    }
+
+    let should_poll = had_resize
+        || exiting
+        || sync.pending_maximize.is_some()
+        || sync.pending_size.is_some()
+        || sync.pending_resize.is_some()
+        || sync.last_observed_maximized.is_none()
+        || sync
+            .last_poll
+            .is_none_or(|last| now.saturating_duration_since(last) >= MAXIMIZE_POLL_INTERVAL);
+    if !should_poll {
+        return;
+    }
+    sync.last_poll = Some(now);
+
+    let Some(observed) = observe_winit_window(window_entity) else {
+        return;
+    };
+
+    if let Some(update) = reconcile_window_state(
+        observed,
+        window.mode == WindowMode::Windowed,
+        now,
+        exiting,
+        settings.values(),
+        &mut sync,
+    ) {
+        apply_window_state_update(update, &mut settings, &mut sync);
+    }
 }
 
 /// Bound the extracted render surface and OS resize constraints even during
@@ -1057,6 +1529,9 @@ mod tests {
             values.minimap_opacity = 0.8;
             values.mouse_sensitivity = 1.3;
             values.vsync = true;
+            values.window_width = 1600;
+            values.window_height = 900;
+            values.window_maximized = true;
             values.window_mode = DisplayMode::FullscreenWindowed;
             values.dpi_scale = Some(2.25);
         });
@@ -1205,5 +1680,459 @@ mod tests {
             )
         );
         assert!(!window.decorations);
+    }
+
+    #[test]
+    fn omitted_window_maximized_defaults_to_false() {
+        let parsed: PlayerSettings =
+            ron::from_str("(window_width: 1440, window_height: 900, window_mode: Windowed)")
+                .unwrap();
+        assert_eq!(parsed.window_width, 1440);
+        assert_eq!(parsed.window_height, 900);
+        assert!(!parsed.window_maximized);
+        assert_eq!(parsed.window_mode, DisplayMode::Windowed);
+    }
+
+    #[test]
+    fn startup_windowed_maximized_restores_size_and_requests_maximize() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Windowed;
+            values.window_width = 1440;
+            values.window_height = 900;
+            values.window_maximized = true;
+        });
+        let window = settings.window();
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .init_resource::<DisplaySync>()
+            .add_systems(Update, apply_display_mode);
+        let id = app.world_mut().spawn((window, PrimaryWindow)).id();
+
+        app.update();
+
+        let mut window = app.world_mut().get_mut::<Window>(id).unwrap();
+        assert_eq!(window.mode, WindowMode::Windowed);
+        assert!(window.decorations);
+        assert_eq!(window.physical_size(), UVec2::new(1440, 900));
+        assert_eq!(window.internal.take_maximize_request(), Some(true));
+    }
+
+    #[test]
+    fn os_resize_debounces_saves_and_flushes_immediately_on_exit() {
+        let mut settings = ClientSettings::default();
+        let mut sync = DisplaySync::default();
+        let t0 = Instant::now();
+
+        // Establish initial baseline at 1280x720.
+        let initial = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(initial, true, t0, false, settings.values(), &mut sync),
+            None
+        );
+
+        // User drags window border to 1500x880: debounced at first.
+        let resized = ObservedWindowState {
+            physical_size: UVec2::new(1500, 880),
+            ..initial
+        };
+        assert_eq!(
+            reconcile_window_state(
+                resized,
+                true,
+                t0 + Duration::from_millis(50),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert_eq!(settings.values().window_width, 1280);
+
+        // Once debounce elapses, update is emitted and applied cleanly.
+        let update = reconcile_window_state(
+            resized,
+            true,
+            t0 + Duration::from_millis(50) + RESIZE_SAVE_DEBOUNCE,
+            false,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            update,
+            Some(WindowStateUpdate::WindowedSize(UVec2::new(1500, 880)))
+        );
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1500, 880)
+        );
+        assert_eq!(
+            sync.change,
+            DisplayChange::Handled(DisplayMode::Windowed, UVec2::new(1500, 880), false, None)
+        );
+
+        // Another resize followed immediately by exit commits without waiting for debounce.
+        let before_exit = ObservedWindowState {
+            physical_size: UVec2::new(1620, 940),
+            ..initial
+        };
+        let exit_update = reconcile_window_state(
+            before_exit,
+            true,
+            t0 + Duration::from_secs(1),
+            true,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            exit_update,
+            Some(WindowStateUpdate::WindowedSize(UVec2::new(1620, 940)))
+        );
+        apply_window_state_update(exit_update.unwrap(), &mut settings, &mut sync);
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1620, 940)
+        );
+    }
+
+    #[test]
+    fn os_maximize_cancels_pending_resize_and_preserves_windowed_size() {
+        let mut settings = ClientSettings::default();
+        let mut sync = DisplaySync::default();
+        let t0 = Instant::now();
+
+        let base = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(base, true, t0, false, settings.values(), &mut sync),
+            None
+        );
+
+        // Simulate X11 emitting the maximized ConfigureNotify size 1 frame before _NET_WM_STATE.
+        let resized_before_flag = ObservedWindowState {
+            physical_size: UVec2::new(2560, 1368),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                resized_before_flag,
+                true,
+                t0 + Duration::from_millis(16),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+
+        // Next frame OS reports maximized = true: cancels pending resize and saves maximized.
+        let maximized_state = ObservedWindowState {
+            maximized: true,
+            ..resized_before_flag
+        };
+        let update = reconcile_window_state(
+            maximized_state,
+            true,
+            t0 + Duration::from_millis(32),
+            false,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(update, Some(WindowStateUpdate::WindowedMaximized(true)));
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        assert!(settings.values().window_maximized);
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1280, 720)
+        );
+        assert!(sync.pending_resize.is_none());
+
+        // Later user unmaximizes back to 1280x720.
+        let unmax_update = reconcile_window_state(
+            base,
+            true,
+            t0 + Duration::from_secs(2),
+            false,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            unmax_update,
+            Some(WindowStateUpdate::WindowedMaximized(false))
+        );
+        apply_window_state_update(unmax_update.unwrap(), &mut settings, &mut sync);
+        assert!(!settings.values().window_maximized);
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1280, 720)
+        );
+    }
+
+    #[test]
+    fn async_startup_maximize_and_tiling_wm_do_not_clobber_saved_maximized_flag() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Windowed;
+            values.window_maximized = true;
+        });
+        let t0 = Instant::now();
+        let mut sync = DisplaySync {
+            pending_maximize: Some((true, t0)),
+            ..default()
+        };
+
+        // Before compositor applies maximize, OS still reports maximized = false.
+        let not_yet = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                not_yet,
+                true,
+                t0 + Duration::from_millis(100),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert!(settings.values().window_maximized);
+
+        // Even after timeout (e.g. tiling WM ignores maximize), setting is preserved.
+        assert_eq!(
+            reconcile_window_state(
+                not_yet,
+                true,
+                t0 + PENDING_MAXIMIZE_TIMEOUT + Duration::from_millis(10),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert!(settings.values().window_maximized);
+        assert!(sync.pending_maximize.is_none());
+
+        // Now test normal desktop where compositor DOES confirm maximize, then user unmaximizes.
+        let mut desktop_sync = DisplaySync {
+            pending_maximize: Some((true, t0)),
+            ..default()
+        };
+        let confirmed = ObservedWindowState {
+            physical_size: UVec2::new(2560, 1368),
+            maximized: true,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                confirmed,
+                true,
+                t0 + Duration::from_millis(50),
+                false,
+                settings.values(),
+                &mut desktop_sync,
+            ),
+            None
+        );
+        assert!(desktop_sync.pending_maximize.is_none());
+
+        let unmaximized = reconcile_window_state(
+            not_yet,
+            true,
+            t0 + Duration::from_secs(1),
+            false,
+            settings.values(),
+            &mut desktop_sync,
+        );
+        assert_eq!(
+            unmaximized,
+            Some(WindowStateUpdate::WindowedMaximized(false))
+        );
+    }
+
+    #[test]
+    fn minimized_window_and_async_preset_resize_do_not_corrupt_saved_size() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_width = 1600;
+            values.window_height = 900;
+        });
+        let t0 = Instant::now();
+        let mut sync = DisplaySync {
+            last_observed_maximized: Some(false),
+            last_observed_size: Some(UVec2::new(1600, 900)),
+            pending_size: Some((UVec2::new(1600, 900), t0)),
+            ..default()
+        };
+
+        // While OS is still at old 1280x720 before applying the 1600x900 preset, don't revert.
+        let stale = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                stale,
+                true,
+                t0 + Duration::from_millis(300),
+                true,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert_eq!(settings.values().window_width, 1600);
+
+        // Once OS reaches 1600x900, pending_size clears.
+        let settled = ObservedWindowState {
+            physical_size: UVec2::new(1600, 900),
+            ..stale
+        };
+        assert_eq!(
+            reconcile_window_state(
+                settled,
+                true,
+                t0 + Duration::from_millis(350),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert!(sync.pending_size.is_none());
+
+        // Minimizing produces 0x0 and must be ignored.
+        let minimized = ObservedWindowState {
+            physical_size: UVec2::ZERO,
+            maximized: false,
+            minimized: true,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                minimized,
+                true,
+                t0 + Duration::from_secs(1),
+                true,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert_eq!(settings.values().window_width, 1600);
+        assert_eq!(settings.values().window_height, 900);
+    }
+
+    #[test]
+    fn fullscreen_windowed_unmaximize_and_mode_switching_update_mode_consistently() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_mode = DisplayMode::FullscreenWindowed;
+            values.window_width = 1440;
+            values.window_height = 900;
+            values.window_maximized = true;
+        });
+        let t0 = Instant::now();
+        let mut sync = DisplaySync {
+            last_observed_maximized: Some(true),
+            ..default()
+        };
+
+        // Maximized resize in FullscreenWindowed does not overwrite saved windowed size.
+        let maximized = ObservedWindowState {
+            physical_size: UVec2::new(2560, 1368),
+            maximized: true,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(maximized, true, t0, false, settings.values(), &mut sync),
+            None
+        );
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1440, 900)
+        );
+
+        // Clicking OS unmaximize in FullscreenWindowed transitions cleanly to Windowed.
+        let restored = ObservedWindowState {
+            physical_size: UVec2::new(1440, 900),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        let update = reconcile_window_state(
+            restored,
+            true,
+            t0 + Duration::from_millis(50),
+            false,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            update,
+            Some(WindowStateUpdate::UnmaximizeFullscreenWindowed)
+        );
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        assert_eq!(settings.values().window_mode, DisplayMode::Windowed);
+        assert!(!settings.values().window_maximized);
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1440, 900)
+        );
+
+        // Switching FullscreenWindowed -> Windowed via select_mode clears window_maximized.
+        settings.change(|values| {
+            values.window_mode = DisplayMode::FullscreenWindowed;
+            values.window_maximized = true;
+        });
+        select_mode(&mut settings, DisplayMode::Windowed, None);
+        assert_eq!(settings.values().window_mode, DisplayMode::Windowed);
+        assert!(!settings.values().window_maximized);
+
+        // Switching Fullscreen -> Windowed via select_mode preserves window_maximized.
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Fullscreen;
+            values.window_maximized = true;
+        });
+        select_mode(&mut settings, DisplayMode::Windowed, None);
+        assert_eq!(settings.values().window_mode, DisplayMode::Windowed);
+        assert!(settings.values().window_maximized);
     }
 }
