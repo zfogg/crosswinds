@@ -31,6 +31,7 @@ pub(crate) struct RecordedEvent {
     pub death_position_visible: [bool; 2],
 }
 
+#[cfg(test)]
 impl RecordedEvent {
     pub(crate) fn visible(event: MatchEvent) -> Self {
         Self {

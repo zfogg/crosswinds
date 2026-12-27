@@ -223,10 +223,10 @@ fn run(
                     .or_insert_with(|| rodio::Player::connect_new(output.mixer()));
                 if player.len() < 6 {
                     let samples: Vec<_> = packet[8..]
-                        .chunks_exact(2)
-                        .map(|sample| {
-                            f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0
-                        })
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
                         .collect();
                     player.append(rodio::buffer::SamplesBuffer::new(
                         NonZeroU16::MIN,

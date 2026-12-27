@@ -2933,10 +2933,8 @@ impl MatchState {
         let step = (to_anchor / len) * step_len;
         let next = self.hero_motion(hero, step, false, BodyInteraction::Block);
         let moved = next.distance_squared(hero.position) > 0.0001;
-        if moved {
-            if let Some(hero) = self.hero_instance_mut(id) {
-                hero.position = next;
-            }
+        if moved && let Some(hero) = self.hero_instance_mut(id) {
+            hero.position = next;
         }
         moved
     }

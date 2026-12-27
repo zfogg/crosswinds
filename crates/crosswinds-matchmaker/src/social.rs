@@ -165,9 +165,10 @@ pub async fn view(pool: &DbPool, player: Uuid) -> DbResult<SocialState> {
         };
         list.push(player);
     }
-    let active_matches = db_exec::traced("list_friend_active_matches", 1, || async {
+    let now = storage::now();
+    let active_matches = db_exec::traced("list_friend_active_matches", 2, || async {
         let stmt = q::list_friend_active_matches();
-        stmt.bind(&tx, &player).all().await
+        stmt.bind(&tx, &player, &now).all().await
     })
     .await?;
     for row in active_matches {
@@ -281,10 +282,13 @@ pub async fn issue_spectator_ticket(
     match_id: &str,
 ) -> Result<SpectatorTicket, Error> {
     let reservation_id = Uuid::parse_str(match_id).map_err(|_| Error::Conflict)?;
+    let now = storage::now();
     let client = db_exec::get_client(pool).await?;
-    let row = db_exec::traced_opt("get_spectatable_reservation", 2, || async {
+    let row = db_exec::traced_opt("get_spectatable_reservation", 3, || async {
         let stmt = q::get_spectatable_reservation();
-        stmt.bind(&client, &reservation_id, &viewer).opt().await
+        stmt.bind(&client, &reservation_id, &viewer, &now)
+            .opt()
+            .await
     })
     .await?;
     let Some(row) = row else {
@@ -292,7 +296,6 @@ pub async fn issue_spectator_ticket(
     };
     let region = row.region;
     let port = u16::try_from(row.port).map_err(|_| Error::Conflict)?;
-    let now = storage::now();
     let delay_seconds = 120;
     let expires_at = now + 300;
     let match_id_str = reservation_id.to_string();
@@ -306,23 +309,6 @@ pub async fn issue_spectator_ticket(
         token,
         expires_at,
     })
-}
-
-#[cfg(test)]
-mod spectator_token_tests {
-    use super::*;
-
-    #[test]
-    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
-        let match_id = "11111111-1111-4111-8111-111111111111";
-        let now = 1_700_000_000;
-        let token = sign_spectator_token(match_id, 120, now + 300);
-        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
-        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
-        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
-        let tampered = format!("{token}0");
-        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
-    }
 }
 
 async fn chat_history(tx: &DbTx<'_>, party: Uuid, viewer: Uuid) -> DbResult<Vec<PartyMessage>> {
@@ -948,4 +934,21 @@ async fn party_action(
         _ => return Err(Error::Conflict),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod spectator_token_tests {
+    use super::*;
+
+    #[test]
+    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let now = 1_700_000_000;
+        let token = sign_spectator_token(match_id, 120, now + 300);
+        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
+        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
+        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
+        let tampered = format!("{token}0");
+        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
+    }
 }

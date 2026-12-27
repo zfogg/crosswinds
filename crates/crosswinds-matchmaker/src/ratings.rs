@@ -78,9 +78,14 @@ pub(crate) fn with_teammates(
     teams: [TeamEffect; 2],
 ) -> [WengLinRating; MATCH_SIZE] {
     let mut adjusted = *ratings;
-    for (team, seats) in adjusted.chunks_exact_mut(TEAM_SIZE).enumerate() {
-        let team_ratings = (&*seats).try_into().expect("full team");
-        seats.copy_from_slice(&teams[team].adjust(team_ratings));
+    for (team, seats) in adjusted
+        .as_chunks_mut::<TEAM_SIZE>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let team_ratings = *seats;
+        *seats = teams[team].adjust(team_ratings);
     }
     adjusted
 }

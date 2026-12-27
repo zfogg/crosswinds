@@ -27,7 +27,10 @@ format-sql:
 	}
 	$(SEQUEL) format --dialect postgresql --edit-file $(SQL_FILES)
 
-format-check: format-sql-check
+format-check:
+	@if command -v "$(SEQUEL)" >/dev/null 2>&1; then \
+		$(MAKE) format-sql-check; \
+	fi
 	$(DPRINT) check
 
 format-sql-check:

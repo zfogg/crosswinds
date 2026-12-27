@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn strip_line_comment(line: &str) -> &str {
     let mut in_single_quote = false;
@@ -36,12 +36,7 @@ fn finalize_sql(raw: &str) -> String {
         .to_owned()
 }
 
-fn insert_query(
-    entries: &mut BTreeMap<String, String>,
-    name: String,
-    raw_sql: &str,
-    path: &PathBuf,
-) {
+fn insert_query(entries: &mut BTreeMap<String, String>, name: String, raw_sql: &str, path: &Path) {
     let sql = finalize_sql(raw_sql);
     if sql.is_empty() {
         return;

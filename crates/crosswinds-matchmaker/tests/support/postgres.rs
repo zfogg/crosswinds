@@ -39,26 +39,28 @@ where
         Err(std::env::VarError::NotPresent) => DEFAULT_POSTGRES_PORT,
         Err(error) => return Err(error.into()),
     };
-    let mut options = Config::default();
-    options.host = Some("127.0.0.1".to_owned());
-    options.hostaddr = Some(Ipv4Addr::LOCALHOST.into());
-    options.port = Some(port);
-    options.user = Some(TEST_DATABASE.to_owned());
-    options.password = Some("crosswinds-test-local".to_owned());
-    options.dbname = Some(TEST_DATABASE.to_owned());
-    options.ssl_mode = Some(SslMode::Disable);
-    options.manager = Some(ManagerConfig {
-        recycling_method: RecyclingMethod::Fast,
-    });
-    options.pool = Some(PoolConfig {
-        max_size: 4,
-        timeouts: Timeouts {
-            wait: Some(Duration::from_secs(3)),
-            create: Some(Duration::from_secs(3)),
-            recycle: Some(Duration::from_secs(3)),
-        },
-        ..Default::default()
-    });
+    let options = Config {
+        host: Some("127.0.0.1".to_owned()),
+        hostaddr: Some(Ipv4Addr::LOCALHOST.into()),
+        port: Some(port),
+        user: Some(TEST_DATABASE.to_owned()),
+        password: Some("crosswinds-test-local".to_owned()),
+        dbname: Some(TEST_DATABASE.to_owned()),
+        ssl_mode: Some(SslMode::Disable),
+        manager: Some(ManagerConfig {
+            recycling_method: RecyclingMethod::Fast,
+        }),
+        pool: Some(PoolConfig {
+            max_size: 4,
+            timeouts: Timeouts {
+                wait: Some(Duration::from_secs(3)),
+                create: Some(Duration::from_secs(3)),
+                recycle: Some(Duration::from_secs(3)),
+            },
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
     let pool = connect(options.clone(), "public")?;
     let client = db_exec::get_client(&pool).await.map_err(|error| {
         format!(

@@ -56,7 +56,7 @@ impl Portrait {
         {
             let x = x + i32::from(seed[10 + i] % 3) - 1;
             let y = y + i32::from(seed[16 + i] % 3) - 1;
-            let rays = i < 2 && seed[22 + i] % 2 == 0;
+            let rays = i < 2 && seed[22 + i].is_multiple_of(2);
             portrait.fill(if i < 2 { light } else { shade(body, -23) }, |xx, yy| {
                 (x - xx).abs() + (y - yy).abs() <= i32::from(rays)
             });

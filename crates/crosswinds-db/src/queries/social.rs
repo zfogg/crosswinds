@@ -26,6 +26,11 @@ pub struct ListFriendsParams {
     pub online_after: i64,
 }
 #[derive(Clone, Copy, Debug)]
+pub struct ListFriendActiveMatchesParams {
+    pub player_id: uuid::Uuid,
+    pub now: i64,
+}
+#[derive(Clone, Copy, Debug)]
 pub struct ListPartyMembersParams {
     pub leader_id: uuid::Uuid,
     pub queue_ticket: Option<uuid::Uuid>,
@@ -35,6 +40,7 @@ pub struct ListPartyMembersParams {
 pub struct GetSpectatableReservationParams {
     pub reservation_id: uuid::Uuid,
     pub viewer_id: uuid::Uuid,
+    pub now: i64,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct ListPartyChatHistoryParams {
@@ -1880,7 +1886,7 @@ impl<'c, 'a, 's, C: GenericClient>
 pub struct ListFriendActiveMatchesStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn list_friend_active_matches() -> ListFriendActiveMatchesStmt {
     ListFriendActiveMatchesStmt(
-        "SELECT p.public_tag, r.id AS reservation_id, coalesce(q.flushed_at, r.deadline)::bigint AS started_at, (q.preferences ->> 'mode')::text AS mode, (q.preferences ->> 'hero')::text AS hero FROM friendships f JOIN players p ON p.id = CASE WHEN f.low_player = $1::uuid THEN f.high_player ELSE f.low_player END JOIN queue_players q ON q.player_id = p.id JOIN reservations r ON r.id = q.reservation_id WHERE $1::uuid IN (f.low_player, f.high_player) AND f.accepted AND r.state = 'assigned' ORDER BY coalesce(q.flushed_at, r.deadline) DESC, p.public_tag",
+        "SELECT p.public_tag, r.id AS reservation_id, coalesce(q.flushed_at, r.deadline)::bigint AS started_at, (q.preferences ->> 'mode')::text AS mode, (q.preferences ->> 'hero')::text AS hero FROM friendships f JOIN players p ON p.id = CASE WHEN f.low_player = $1::uuid THEN f.high_player ELSE f.low_player END JOIN queue_players q ON q.player_id = p.id JOIN reservations r ON r.id = q.reservation_id WHERE $1::uuid IN (f.low_player, f.high_player) AND f.accepted AND r.state = 'assigned' AND (r.expires_at IS NULL OR r.expires_at > $2) AND NOT EXISTS ( SELECT 1 FROM match_results mr WHERE mr.match_id = r.id ) ORDER BY coalesce(q.flushed_at, r.deadline) DESC, p.public_tag",
         None,
     )
 }
@@ -1896,11 +1902,15 @@ impl ListFriendActiveMatchesStmt {
         &'s self,
         client: &'c C,
         player_id: &'a uuid::Uuid,
-    ) -> ListFriendActiveMatchesQuery<'c, 'a, 's, C, ListFriendActiveMatches, 1> {
+        now: &'a i64,
+    ) -> ListFriendActiveMatchesQuery<'c, 'a, 's, C, ListFriendActiveMatches, 2> {
         ListFriendActiveMatchesQuery {
             client,
-            params: [player_id],
-            typed_params: Some([(player_id, postgres_types::Type::UUID)]),
+            params: [player_id, now],
+            typed_params: Some([
+                (player_id, postgres_types::Type::UUID),
+                (now, postgres_types::Type::INT8),
+            ]),
             query: self.0,
             cached: self.1.as_ref(),
             extractor: |
@@ -1916,6 +1926,24 @@ impl ListFriendActiveMatchesStmt {
             },
             mapper: |it| ListFriendActiveMatches::from(it),
         }
+    }
+}
+impl<'c, 'a, 's, C: GenericClient>
+    crate::client::async_::Params<
+        'c,
+        'a,
+        's,
+        ListFriendActiveMatchesParams,
+        ListFriendActiveMatchesQuery<'c, 'a, 's, C, ListFriendActiveMatches, 2>,
+        C,
+    > for ListFriendActiveMatchesStmt
+{
+    fn params(
+        &'s self,
+        client: &'c C,
+        params: &'a ListFriendActiveMatchesParams,
+    ) -> ListFriendActiveMatchesQuery<'c, 'a, 's, C, ListFriendActiveMatches, 2> {
+        self.bind(client, &params.player_id, &params.now)
     }
 }
 pub struct ListSocialInvitesStmt(&'static str, Option<tokio_postgres::Statement>);
@@ -2061,7 +2089,7 @@ impl<'c, 'a, 's, C: GenericClient>
 pub struct GetSpectatableReservationStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn get_spectatable_reservation() -> GetSpectatableReservationStmt {
     GetSpectatableReservationStmt(
-        "SELECT r.region, r.port FROM reservations r WHERE r.id = $1 AND r.state = 'assigned' AND r.port IS NOT NULL AND EXISTS ( SELECT 1 FROM queue_players q JOIN friendships f ON f.accepted AND ((f.low_player = $2::uuid AND f.high_player = q.player_id) OR (f.high_player = $2::uuid AND f.low_player = q.player_id)) WHERE q.reservation_id = r.id )",
+        "SELECT r.region, r.port FROM reservations r WHERE r.id = $1 AND r.state = 'assigned' AND r.port IS NOT NULL AND EXISTS ( SELECT 1 FROM queue_players q JOIN friendships f ON f.accepted AND ((f.low_player = $2::uuid AND f.high_player = q.player_id) OR (f.high_player = $2::uuid AND f.low_player = q.player_id)) WHERE q.reservation_id = r.id ) AND (r.expires_at IS NULL OR r.expires_at > $3) AND NOT EXISTS ( SELECT 1 FROM match_results mr WHERE mr.match_id = r.id )",
         None,
     )
 }
@@ -2078,13 +2106,15 @@ impl GetSpectatableReservationStmt {
         client: &'c C,
         reservation_id: &'a uuid::Uuid,
         viewer_id: &'a uuid::Uuid,
-    ) -> GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 2> {
+        now: &'a i64,
+    ) -> GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 3> {
         GetSpectatableReservationQuery {
             client,
-            params: [reservation_id, viewer_id],
+            params: [reservation_id, viewer_id, now],
             typed_params: Some([
                 (reservation_id, postgres_types::Type::UUID),
                 (viewer_id, postgres_types::Type::UUID),
+                (now, postgres_types::Type::INT8),
             ]),
             query: self.0,
             cached: self.1.as_ref(),
@@ -2106,7 +2136,7 @@ impl<'c, 'a, 's, C: GenericClient>
         'a,
         's,
         GetSpectatableReservationParams,
-        GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 2>,
+        GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 3>,
         C,
     > for GetSpectatableReservationStmt
 {
@@ -2114,8 +2144,13 @@ impl<'c, 'a, 's, C: GenericClient>
         &'s self,
         client: &'c C,
         params: &'a GetSpectatableReservationParams,
-    ) -> GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 2> {
-        self.bind(client, &params.reservation_id, &params.viewer_id)
+    ) -> GetSpectatableReservationQuery<'c, 'a, 's, C, GetSpectatableReservation, 3> {
+        self.bind(
+            client,
+            &params.reservation_id,
+            &params.viewer_id,
+            &params.now,
+        )
     }
 }
 pub struct ListPartyChatHistoryStmt(&'static str, Option<tokio_postgres::Statement>);

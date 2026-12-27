@@ -839,7 +839,7 @@ fn play_script<const INTERACTIVE: bool>(
     {
         return;
     }
-    let (mut script, other) = if INTERACTIVE {
+    let (script, other) = if INTERACTIVE {
         let Some(console) = console.as_mut() else {
             return;
         };
@@ -901,7 +901,7 @@ fn play_script<const INTERACTIVE: bool>(
                 .seats
                 .default_player(&session.game.0, &mut session.look);
         }
-        finish_script(&mut script, &mut input, entity);
+        finish_script(script, &mut input, entity);
         *session.player_input = PlayerInput::default();
         script.end_batch(&mut fixed, on_tick);
         return;
@@ -920,7 +920,7 @@ fn play_script<const INTERACTIVE: bool>(
             eprintln!("{failure}");
             session.exit.write(AppExit::error());
         }
-        finish_script(&mut script, &mut input, entity);
+        finish_script(script, &mut input, entity);
         *session.player_input = PlayerInput::default();
         script.end_batch(&mut fixed, on_tick);
         if INTERACTIVE {
@@ -1248,7 +1248,7 @@ fn play_script<const INTERACTIVE: bool>(
             if role.hero(session.game.0.hero.team)
                 != session.seats.controlled(&session.game.0).instance
             {
-                release_inputs(&mut script, &mut input, entity);
+                release_inputs(script, &mut input, entity);
                 *session.player_input = PlayerInput::default();
             }
             if !session
@@ -1308,7 +1308,7 @@ fn play_script<const INTERACTIVE: bool>(
             };
             let _script_context = script.run.as_ref().map(|run| run.context().attach());
             crate::menu::mode_selected("bots", "script");
-            release_inputs(&mut script, &mut input, entity);
+            release_inputs(script, &mut input, entity);
             let arena = matches!(mode, MatchMode::Arena(..));
             if let MatchMode::Arena(seed, _) = mode {
                 reset_arena_match(
@@ -1351,7 +1351,7 @@ fn play_script<const INTERACTIVE: bool>(
             session.next.set(Screen::Playing);
         }
         Some(Instruction::QuitGame) => {
-            release_inputs(&mut script, &mut input, entity);
+            release_inputs(script, &mut input, entity);
             script.objective = None;
             script.navigation = None;
             script.wait_for_navigation = false;
@@ -1397,7 +1397,7 @@ fn play_script<const INTERACTIVE: bool>(
                 }
             }
             script.end_batch(&mut fixed, on_tick);
-            finish_script(&mut script, &mut input, entity);
+            finish_script(script, &mut input, entity);
             if transition.is_some() {
                 session.next.set_if_different(Screen::Exiting);
             } else {
@@ -1420,7 +1420,7 @@ fn play_script<const INTERACTIVE: bool>(
             session
                 .seats
                 .default_player(&session.game.0, &mut session.look);
-            finish_script(&mut script, &mut input, entity);
+            finish_script(script, &mut input, entity);
         }
     }
 }

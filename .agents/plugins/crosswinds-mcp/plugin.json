@@ -1,0 +1,6 @@
+{
+  "name": "crosswinds-mcp",
+  "displayName": "crosswinds MCP",
+  "version": "1.0.0",
+  "description": "Contains Spaniel, a small OTel collector tool you can use to build and debug; consult its dashboards, alerts, and telemetry data as you work."
+}

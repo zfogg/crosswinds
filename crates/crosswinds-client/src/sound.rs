@@ -359,9 +359,10 @@ mod tests {
         for entity in entities {
             app.world_mut().despawn(entity);
         }
-        let mut game = app.world_mut().resource_mut::<Game>();
-        game.0.enemy.position = game.0.hero.position + Vec3::X * 20.0;
-        drop(game);
+        {
+            let mut game = app.world_mut().resource_mut::<Game>();
+            game.0.enemy.position = game.0.hero.position + Vec3::X * 20.0;
+        }
         app.update();
         assert_eq!(cues.iter(app.world()).count(), 0);
     }

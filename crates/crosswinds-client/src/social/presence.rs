@@ -467,34 +467,48 @@ pub(super) fn render_home(
                                             TextColor(style::MUTED),
                                         ));
                                     });
-                                    let watch_enabled = active.policy != SpectatePolicy::Disabled;
-                                    item.spawn((
-                                        Button,
-                                        style::HoverMotion::button(watch_enabled),
-                                        WatchButton(active.clone()),
-                                        BackgroundColor(if watch_enabled {
-                                            style::PINK
-                                        } else {
-                                            style::SURFACE
-                                        }),
-                                        Node {
-                                            padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                                            border_radius: BorderRadius::all(Val::Px(7.0)),
-                                            flex_shrink: 0.0,
-                                            ..default()
-                                        },
-                                    ))
-                                    .with_children(|btn| {
-                                        btn.spawn((
-                                            Text::new(if watch_enabled { "Watch" } else { "Off" }),
-                                            style::heading(11.5),
-                                            TextColor(if watch_enabled {
-                                                style::INK
-                                            } else {
-                                                style::MUTED
-                                            }),
-                                        ));
-                                    });
+                                    if active.policy != SpectatePolicy::Disabled {
+                                        item.spawn((
+                                            Button,
+                                            style::HoverMotion::button(true),
+                                            WatchButton(active.clone()),
+                                            BackgroundColor(style::PINK),
+                                            Node {
+                                                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                                border_radius: BorderRadius::all(Val::Px(7.0)),
+                                                flex_shrink: 0.0,
+                                                ..default()
+                                            },
+                                        ))
+                                        .with_children(
+                                            |btn| {
+                                                btn.spawn((
+                                                    Text::new("Watch"),
+                                                    style::heading(11.5),
+                                                    TextColor(style::INK),
+                                                ));
+                                            },
+                                        );
+                                    } else {
+                                        item.spawn((
+                                            BackgroundColor(style::SURFACE),
+                                            Node {
+                                                padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                                                border_radius: BorderRadius::all(Val::Px(7.0)),
+                                                flex_shrink: 0.0,
+                                                ..default()
+                                            },
+                                        ))
+                                        .with_children(
+                                            |btn| {
+                                                btn.spawn((
+                                                    Text::new("Off"),
+                                                    style::heading(11.5),
+                                                    TextColor(style::MUTED),
+                                                ));
+                                            },
+                                        );
+                                    }
                                 });
                             }
                         }
@@ -585,10 +599,14 @@ pub(super) fn toasts(
     }
     if let Some(handle) = social.match_started_toast.take() {
         let viewer = social.viewer.clone().unwrap_or_default();
-        let active_match = social
-            .state
-            .as_ref()
-            .and_then(|state| state.active_matches.first().cloned());
+        let active_match = social.state.as_ref().and_then(|state| {
+            let tag = state
+                .friends
+                .iter()
+                .find(|f| f.handle == handle)
+                .map(|f| f.tag.as_str())?;
+            state.active_matches.iter().find(|m| m.tag == tag).cloned()
+        });
         commands
             .spawn((
                 PresenceToast {

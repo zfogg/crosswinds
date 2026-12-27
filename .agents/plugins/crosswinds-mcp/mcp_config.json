@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "crosswinds_spaniel": {
+      "url": "http://127.0.0.1:28086/mcp"
+    }
+  }
+}

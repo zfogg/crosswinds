@@ -81,6 +81,12 @@ JOIN reservations r ON r.id = q.reservation_id
 WHERE :player_id::uuid IN (f.low_player, f.high_player)
     AND f.accepted
     AND r.state = 'assigned'
+    AND (r.expires_at IS NULL OR r.expires_at > :now)
+    AND NOT EXISTS (
+        SELECT 1
+        FROM match_results mr
+        WHERE mr.match_id = r.id
+    )
 ORDER BY
     coalesce(q.flushed_at, r.deadline) DESC,
     p.public_tag;
@@ -136,6 +142,12 @@ WHERE r.id = :reservation_id
         JOIN friendships f ON f.accepted
             AND ((f.low_player = :viewer_id::uuid AND f.high_player = q.player_id) OR (f.high_player = :viewer_id::uuid AND f.low_player = q.player_id))
         WHERE q.reservation_id = r.id
+    )
+    AND (r.expires_at IS NULL OR r.expires_at > :now)
+    AND NOT EXISTS (
+        SELECT 1
+        FROM match_results mr
+        WHERE mr.match_id = r.id
     );
 
 --! list_party_chat_history : (display_name?, public_tag?)
