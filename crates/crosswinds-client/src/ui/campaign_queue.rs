@@ -29,6 +29,7 @@ impl Plugin for CampaignQueueMenu {
                     refresh_labels,
                 )
                     .chain()
+                    .after(account_ui::ModalInputSystems)
                     .run_if(in_state(Screen::CampaignQueue)),
             );
     }

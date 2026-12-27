@@ -299,6 +299,10 @@ impl HoverMotion {
     pub(crate) fn select(&mut self, selected: bool) {
         self.selected = selected;
     }
+
+    pub(crate) fn is_selected(&self) -> bool {
+        self.selected
+    }
 }
 
 impl Plugin for InterfaceStyle {
@@ -467,8 +471,8 @@ fn navigate_menu(
             return;
         }
         let reverse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        let previous = keyboard
-            .selected
+        let current_focus = keyboard.selected.or_else(|| focus.get());
+        let previous = current_focus
             .and_then(|selected| options.iter().position(|&entity| entity == selected));
         let index = match (previous, reverse) {
             (Some(index), false) => (index + 1) % options.len(),
@@ -725,5 +729,65 @@ mod tests {
         world.run_system_cached(animate_hover).unwrap();
         assert_eq!(world.get::<UiTransform>(button).unwrap().scale, Vec2::ONE);
         assert_eq!(world.get::<BackgroundColor>(row).unwrap().0, CARD);
+    }
+
+    #[test]
+    fn tab_navigation_advances_from_click_or_enter_input_focus() {
+        use bevy::state::app::StatesPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<crate::menu::Screen>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<UiStack>()
+            .add_systems(Update, navigate_menu);
+
+        let scope = app.world_mut().spawn(FocusScope).id();
+        let make_button = |app: &mut App| {
+            let computed = ComputedNode {
+                size: Vec2::new(100.0, 32.0),
+                ..default()
+            };
+            app.world_mut()
+                .spawn((
+                    Button,
+                    computed,
+                    InheritedVisibility::VISIBLE,
+                    ChildOf(scope),
+                ))
+                .id()
+        };
+        let first = make_button(&mut app);
+        let second = make_button(&mut app);
+        let third = make_button(&mut app);
+        app.world_mut().resource_mut::<UiStack>().uinodes = vec![first, second, third];
+        app.update();
+
+        // Clicking `second` sets InputFocus without prior Tab navigation; Tab should advance to `third`.
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(second, FocusCause::Pressed);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(third));
+        assert!(app.world().entity(third).contains::<Outline>());
+
+        // Moving InputFocus programmatically (like Enter advancing a field) clears old Outline and Tab continues from `first`.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(first, FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(second));
+        assert!(!app.world().entity(third).contains::<Outline>());
+        assert!(app.world().entity(second).contains::<Outline>());
     }
 }

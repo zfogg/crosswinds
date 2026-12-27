@@ -19,6 +19,12 @@ use crate::{
 const STORE_UNAVAILABLE_NOTE: &str =
     "OS credential store unavailable — you may need to log in again after restarting.";
 
+/// System set covering account modal input, overlay sync, and rendering.
+/// Screen-level input systems (menu, queue) run after this set so closing a
+/// modal with Escape or Enter never leaks the key press on the same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ModalInputSystems;
+
 pub(crate) struct AccountUi;
 
 impl Plugin for AccountUi {
@@ -36,9 +42,10 @@ impl Plugin for AccountUi {
             )
             .add_systems(
                 Update,
-                (sync_logout_confirm, logout_confirm_input, input, render)
+                (logout_confirm_input, input, sync_logout_confirm, render)
                     .chain()
                     .after(poll_identity)
+                    .in_set(ModalInputSystems)
                     .run_if(|screen: Res<State<Screen>>| {
                         matches!(screen.get(), Screen::Title | Screen::CampaignQueue)
                     }),
@@ -48,6 +55,12 @@ impl Plugin for AccountUi {
 
 pub(crate) fn modal_open(identity: &Identity, screen: Screen) -> bool {
     identity.confirm_logout || identity.visible_on(screen)
+}
+
+fn panel_visible(identity: &Identity, form: &Form, screen: Screen) -> bool {
+    identity.visible_on(screen)
+        && !identity.confirm_logout
+        && !(screen == Screen::CampaignQueue && form.leaving_queue)
 }
 
 fn restore_saved_session(mut identity: ResMut<Identity>) {
@@ -98,6 +111,8 @@ pub(super) struct Form {
     display_name: String,
     was_signed_in: bool,
     was_visible: bool,
+    leaving_queue: bool,
+    config_error: Option<String>,
     claim: bool,
     has_installation: bool,
     #[cfg(feature = "steam")]
@@ -369,22 +384,23 @@ pub(super) fn spawn(
     #[cfg(test)] test_config: Option<Res<TestConfigError>>,
 ) {
     let screen = *screen.get();
-    let visible = identity.visible_on(screen) && !identity.confirm_logout;
     let signed_in = identity.signed_in();
+    let config_error = provider_config_error(
+        #[cfg(test)]
+        test_config.as_deref(),
+    );
     *form = Form {
         display_name: identity
             .profile()
             .map(|profile| profile.display_name.clone())
             .unwrap_or_default(),
         was_signed_in: signed_in,
-        was_visible: visible,
+        config_error: config_error.clone(),
         has_installation: existing_credential().is_ok_and(|credential| credential.is_some()),
         ..default()
     };
-    let config_error = provider_config_error(
-        #[cfg(test)]
-        test_config.as_deref(),
-    );
+    let visible = panel_visible(&identity, &form, screen);
+    form.was_visible = visible;
     commands
         .spawn((
             AccountPanel,
@@ -421,201 +437,206 @@ pub(super) fn spawn(
                     ..default()
                 },
             ));
-            root.spawn((
-                ZIndex(1),
-                Pickable::default(),
+            style::scroll_panel(
+                root,
                 Node {
                     width: Val::Percent(100.0),
                     max_width: Val::Px(490.0),
                     max_height: Val::Percent(100.0),
+                    overflow: Overflow::scroll_y(),
                     padding: UiRect::all(Val::Px(20.0)),
-                    border: UiRect::all(Val::Px(1.0)),
                     border_radius: BorderRadius::all(Val::Px(14.0)),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0),
                     ..default()
                 },
-                BackgroundColor(style::PANEL),
-                BorderColor::all(style::RULE),
-            ))
-            .with_children(|panel| {
-                panel.spawn((
-                    Text::default(),
-                    Readout::Title,
-                    style::heading(26.0),
-                    TextColor(style::CREAM),
-                ));
-                panel
-                    .spawn((
-                        AccountTabRow,
+                (
+                    ZIndex(1),
+                    Pickable::default(),
+                    BackgroundColor(style::PANEL),
+                ),
+                |panel| {
+                    panel.spawn((
+                        Text::default(),
+                        Readout::Title,
+                        style::heading(26.0),
+                        TextColor(style::CREAM),
+                    ));
+                    panel
+                        .spawn((
+                            AccountTabRow,
+                            Node {
+                                column_gap: Val::Px(6.0),
+                                margin: UiRect::bottom(Val::Px(2.0)),
+                                display: if signed_in {
+                                    Display::None
+                                } else {
+                                    Display::Flex
+                                },
+                                ..default()
+                            },
+                        ))
+                        .with_children(|row| {
+                            for tab in
+                                [AccountTab::LogIn, AccountTab::Register, AccountTab::Recover]
+                            {
+                                let control = Control::SelectTab(tab);
+                                let selected = form.tab == tab;
+                                let disabled =
+                                    control.is_disabled(&identity, config_error.as_deref());
+                                let (motion, fill) = control.motion_and_fill(selected);
+                                let mut button = row.spawn((
+                                    control,
+                                    Button,
+                                    motion,
+                                    EntityCursor::System(control.cursor(disabled)),
+                                    Node {
+                                        min_height: Val::Px(32.0),
+                                        flex_grow: 1.0,
+                                        padding: UiRect::horizontal(Val::Px(8.0)),
+                                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        ..default()
+                                    },
+                                    BackgroundColor(if disabled {
+                                        style::DISABLED_SURFACE
+                                    } else {
+                                        fill
+                                    }),
+                                ));
+                                if disabled {
+                                    button.insert(InteractionDisabled);
+                                }
+                                button.with_child((
+                                    Readout::Button,
+                                    Text::new(control.label(&identity, &form, screen, false)),
+                                    style::heading(14.0),
+                                    TextColor(if disabled {
+                                        style::DISABLED_TEXT
+                                    } else {
+                                        style::CREAM
+                                    }),
+                                ));
+                            }
+                        });
+                    panel.spawn((
+                        Text::default(),
+                        Readout::Notice,
+                        style::text(14.0),
+                        TextColor(style::MUTED),
                         Node {
-                            column_gap: Val::Px(6.0),
-                            margin: UiRect::bottom(Val::Px(2.0)),
-                            display: if signed_in {
-                                Display::None
-                            } else {
+                            display: Display::None,
+                            ..default()
+                        },
+                    ));
+                    panel.spawn((
+                        Text::new(STORE_UNAVAILABLE_NOTE),
+                        Readout::StoreWarning,
+                        style::text(13.0),
+                        TextColor(style::PEACH),
+                        Node {
+                            display: if signed_in && identity.store_unavailable() {
                                 Display::Flex
+                            } else {
+                                Display::None
                             },
                             ..default()
                         },
-                    ))
-                    .with_children(|row| {
-                        for tab in [AccountTab::LogIn, AccountTab::Register, AccountTab::Recover] {
-                            let control = Control::SelectTab(tab);
-                            let selected = form.tab == tab;
-                            let disabled = control.is_disabled(&identity, config_error.as_deref());
-                            let (motion, fill) = control.motion_and_fill(selected);
-                            let mut button = row.spawn((
-                                control,
-                                Button,
-                                motion,
-                                EntityCursor::System(control.cursor(disabled)),
-                                Node {
-                                    min_height: Val::Px(32.0),
-                                    flex_grow: 1.0,
-                                    padding: UiRect::horizontal(Val::Px(8.0)),
-                                    border_radius: BorderRadius::all(Val::Px(8.0)),
-                                    align_items: AlignItems::Center,
-                                    justify_content: JustifyContent::Center,
-                                    ..default()
+                    ));
+                    for action in [
+                        Control::Edit(Field::Email),
+                        Control::Edit(Field::Password),
+                        Control::Edit(Field::ConfirmPassword),
+                        Control::TogglePassword,
+                        Control::Claim,
+                        Control::SignIn,
+                        Control::Register,
+                        Control::Recover,
+                        #[cfg(feature = "steam")]
+                        Control::SteamSignIn,
+                        #[cfg(feature = "steam")]
+                        Control::SteamLink,
+                        #[cfg(feature = "steam")]
+                        Control::SteamCreate,
+                        #[cfg(feature = "steam")]
+                        Control::AddStandalone,
+                        #[cfg(feature = "steam")]
+                        Control::SaveStandalone,
+                        Control::Edit(Field::DisplayName),
+                        Control::Rename,
+                        Control::SignOut,
+                        Control::Back,
+                    ] {
+                        let disabled = action.is_disabled(&identity, config_error.as_deref());
+                        let is_edit = matches!(action, Control::Edit(_));
+                        let (motion, fill) = action.motion_and_fill(false);
+                        let mut button = panel.spawn((
+                            action,
+                            Button,
+                            motion,
+                            EntityCursor::System(action.cursor(disabled)),
+                            Node {
+                                min_height: Val::Px(if is_edit { 36.0 } else { 34.0 }),
+                                padding: UiRect::horizontal(Val::Px(10.0)),
+                                border: if is_edit {
+                                    UiRect::all(Val::Px(1.5))
+                                } else {
+                                    UiRect::ZERO
                                 },
-                                BackgroundColor(if disabled {
-                                    style::DISABLED_SURFACE
+                                border_radius: BorderRadius::all(Val::Px(8.0)),
+                                align_items: AlignItems::Center,
+                                justify_content: if matches!(
+                                    action,
+                                    Control::SignIn
+                                        | Control::Register
+                                        | Control::Recover
+                                        | Control::SignOut
+                                ) {
+                                    JustifyContent::Center
                                 } else {
-                                    fill
-                                }),
-                            ));
-                            if disabled {
-                                button.insert(InteractionDisabled);
-                            }
-                            button.with_child((
-                                Readout::Button,
-                                Text::new(control.label(&identity, &form, screen, false)),
-                                style::heading(14.0),
-                                TextColor(if disabled {
-                                    style::DISABLED_TEXT
+                                    JustifyContent::FlexStart
+                                },
+                                display: if action.shown(&identity, &form) {
+                                    Display::Flex
                                 } else {
-                                    style::CREAM
-                                }),
-                            ));
-                        }
-                    });
-                panel.spawn((
-                    Text::default(),
-                    Readout::Notice,
-                    style::text(14.0),
-                    TextColor(style::MUTED),
-                    Node {
-                        display: Display::None,
-                        ..default()
-                    },
-                ));
-                panel.spawn((
-                    Text::new(STORE_UNAVAILABLE_NOTE),
-                    Readout::StoreWarning,
-                    style::text(13.0),
-                    TextColor(style::PEACH),
-                    Node {
-                        display: if signed_in && identity.store_unavailable() {
-                            Display::Flex
-                        } else {
-                            Display::None
-                        },
-                        ..default()
-                    },
-                ));
-                for action in [
-                    Control::Edit(Field::Email),
-                    Control::Edit(Field::Password),
-                    Control::Edit(Field::ConfirmPassword),
-                    Control::TogglePassword,
-                    Control::Claim,
-                    Control::SignIn,
-                    Control::Register,
-                    Control::Recover,
-                    #[cfg(feature = "steam")]
-                    Control::SteamSignIn,
-                    #[cfg(feature = "steam")]
-                    Control::SteamLink,
-                    #[cfg(feature = "steam")]
-                    Control::SteamCreate,
-                    #[cfg(feature = "steam")]
-                    Control::AddStandalone,
-                    #[cfg(feature = "steam")]
-                    Control::SaveStandalone,
-                    Control::Edit(Field::DisplayName),
-                    Control::Rename,
-                    Control::SignOut,
-                    Control::Back,
-                ] {
-                    let disabled = action.is_disabled(&identity, config_error.as_deref());
-                    let is_edit = matches!(action, Control::Edit(_));
-                    let (motion, fill) = action.motion_and_fill(false);
-                    let mut button = panel.spawn((
-                        action,
-                        Button,
-                        motion,
-                        EntityCursor::System(action.cursor(disabled)),
-                        Node {
-                            min_height: Val::Px(if is_edit { 36.0 } else { 34.0 }),
-                            padding: UiRect::horizontal(Val::Px(10.0)),
-                            border: if is_edit {
-                                UiRect::all(Val::Px(1.5))
-                            } else {
-                                UiRect::ZERO
+                                    Display::None
+                                },
+                                ..default()
                             },
-                            border_radius: BorderRadius::all(Val::Px(8.0)),
-                            align_items: AlignItems::Center,
-                            justify_content: if matches!(
+                            BackgroundColor(if disabled {
+                                style::DISABLED_SURFACE
+                            } else {
+                                fill
+                            }),
+                            BorderColor::all(if is_edit { style::RULE } else { Color::NONE }),
+                        ));
+                        if disabled {
+                            button.insert(InteractionDisabled);
+                        }
+                        button.with_child((
+                            Readout::Button,
+                            Text::new(action.label(&identity, &form, screen, false)),
+                            if matches!(
                                 action,
                                 Control::SignIn
                                     | Control::Register
                                     | Control::Recover
                                     | Control::SignOut
                             ) {
-                                JustifyContent::Center
+                                style::heading(15.0)
                             } else {
-                                JustifyContent::FlexStart
+                                style::text(15.0)
                             },
-                            display: if action.shown(&identity, &form) {
-                                Display::Flex
+                            TextColor(if disabled {
+                                style::DISABLED_TEXT
                             } else {
-                                Display::None
-                            },
-                            ..default()
-                        },
-                        BackgroundColor(if disabled {
-                            style::DISABLED_SURFACE
-                        } else {
-                            fill
-                        }),
-                        BorderColor::all(if is_edit { style::RULE } else { Color::NONE }),
-                    ));
-                    if disabled {
-                        button.insert(InteractionDisabled);
+                                style::CREAM
+                            }),
+                        ));
                     }
-                    button.with_child((
-                        Readout::Button,
-                        Text::new(action.label(&identity, &form, screen, false)),
-                        if matches!(
-                            action,
-                            Control::SignIn
-                                | Control::Register
-                                | Control::Recover
-                                | Control::SignOut
-                        ) {
-                            style::heading(15.0)
-                        } else {
-                            style::text(15.0)
-                        },
-                        TextColor(if disabled {
-                            style::DISABLED_TEXT
-                        } else {
-                            style::CREAM
-                        }),
-                    ));
-                }
-            });
+                },
+            );
         });
 }
 
@@ -781,10 +802,11 @@ fn sync_logout_confirm(
 
 fn logout_confirm_input(
     mut identity: ResMut<Identity>,
+    mut form: ResMut<Form>,
     screen: Res<State<Screen>>,
     transition: Res<ViewTransition>,
     mut next: ResMut<NextState<Screen>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     buttons: Query<(&LogoutControl, Ref<Pressed>)>,
     backdrop: Query<Ref<Pressed>, With<LogoutBackdrop>>,
 ) {
@@ -799,6 +821,7 @@ fn logout_confirm_input(
         choice = Some(LogoutControl::Cancel);
     }
     if keys.just_pressed(KeyCode::Escape) {
+        keys.clear_just_pressed(KeyCode::Escape);
         choice = Some(LogoutControl::Cancel);
     }
     match choice {
@@ -808,6 +831,7 @@ fn logout_confirm_input(
         Some(LogoutControl::Confirm) => {
             identity.sign_out();
             if *screen.get() == Screen::CampaignQueue {
+                form.leaving_queue = true;
                 next.set_if_different(Screen::Title);
             }
         }
@@ -835,9 +859,9 @@ pub(super) fn input(
     buttons: AccountButtons,
     backdrop: Query<Ref<Pressed>, With<AccountBackdrop>>,
     fields: Query<&Control>,
-    (mut focus, keys, mut events): (
+    (mut focus, mut keys, mut events): (
         ResMut<InputFocus>,
-        Res<ButtonInput<KeyCode>>,
+        ResMut<ButtonInput<KeyCode>>,
         MessageReader<KeyboardInput>,
     ),
     #[cfg(test)] test_config: Option<Res<TestConfigError>>,
@@ -845,6 +869,12 @@ pub(super) fn input(
     #[cfg(feature = "steam")]
     if !identity.can_add_standalone() {
         form.adding_standalone = false;
+    }
+    #[cfg(test)]
+    if let Some(override_) = test_config.as_deref()
+        && form.config_error != override_.0
+    {
+        form.config_error = override_.0.clone();
     }
     let signed_in = identity.signed_in();
     if signed_in && !form.was_signed_in {
@@ -858,7 +888,10 @@ pub(super) fn input(
         form.was_signed_in = false;
     }
     let current_screen = *screen.get();
-    let visible = identity.visible_on(current_screen) && !identity.confirm_logout;
+    if current_screen != Screen::CampaignQueue {
+        form.leaving_queue = false;
+    }
+    let visible = panel_visible(&identity, &form, current_screen);
     if visible && !form.was_visible {
         if let Some(profile) = identity.profile()
             && form.display_name.is_empty()
@@ -873,10 +906,7 @@ pub(super) fn input(
         events.clear();
         return;
     }
-    let config_error = provider_config_error(
-        #[cfg(test)]
-        test_config.as_deref(),
-    );
+    let config_error = form.config_error.clone();
     let pressed = buttons.iter().find(|(_, control, pressed, disabled)| {
         !disabled
             && pressed.as_ref().is_some_and(|state| state.is_added())
@@ -894,8 +924,10 @@ pub(super) fn input(
         .and_then(|entity| fields.get(entity).ok())
         .copied();
     if keys.just_pressed(KeyCode::Escape) {
+        keys.clear_just_pressed(KeyCode::Escape);
         action = Some(Control::Back);
     } else if keys.just_pressed(KeyCode::Enter) && action.is_none() {
+        keys.clear_just_pressed(KeyCode::Enter);
         let focus_field = |target: Field, focus: &mut InputFocus| {
             if let Some((entity, _, _, _)) = buttons
                 .iter()
@@ -1144,19 +1176,24 @@ pub(super) fn render(
     mut tab_row: AccountTabRowQuery,
     mut controls: AccountControlStyle,
     mut readouts: AccountReadouts,
-    #[cfg(test)] test_config: Option<Res<TestConfigError>>,
 ) {
     let Ok(mut panel) = panel.single_mut() else {
         return;
     };
     let current_screen = *screen.get();
-    let signed_in = identity.signed_in();
-    let visible = identity.visible_on(current_screen) && !identity.confirm_logout;
-    panel.display = if visible {
+    let visible = panel_visible(&identity, &form, current_screen);
+    let panel_display = if visible {
         Display::Flex
     } else {
         Display::None
     };
+    if panel.display != panel_display {
+        panel.display = panel_display;
+    }
+    if !visible {
+        return;
+    }
+    let signed_in = identity.signed_in();
     for mut row in &mut tab_row {
         let display = if signed_in {
             Display::None
@@ -1167,14 +1204,11 @@ pub(super) fn render(
             row.display = display;
         }
     }
-    let config_error = provider_config_error(
-        #[cfg(test)]
-        test_config.as_deref(),
-    );
+    let config_error = form.config_error.as_deref();
     let notice = if !identity.notice.is_empty() {
         identity.notice.clone()
     } else if !signed_in {
-        config_error.clone().unwrap_or_default()
+        config_error.unwrap_or_default().to_owned()
     } else {
         String::new()
     };
@@ -1230,7 +1264,7 @@ pub(super) fn render(
         if node.display != display {
             node.display = display;
         }
-        let disabled = control.is_disabled(&identity, config_error.as_deref());
+        let disabled = control.is_disabled(&identity, config_error);
         if disabled != was_disabled {
             if disabled {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -1247,15 +1281,19 @@ pub(super) fn render(
         match control {
             Control::SelectTab(tab) => {
                 let selected = form.tab == tab;
-                motion.select(selected);
-                let fill = if disabled {
-                    style::DISABLED_SURFACE
-                } else if selected {
-                    style::LOGIN_BLUE
-                } else {
-                    style::CARD
-                };
-                bg.set_if_neq(BackgroundColor(fill));
+                let selection_changed = motion.is_selected() != selected;
+                if selection_changed {
+                    motion.select(selected);
+                }
+                if disabled {
+                    bg.set_if_neq(BackgroundColor(style::DISABLED_SURFACE));
+                } else if was_disabled || selection_changed {
+                    bg.set_if_neq(BackgroundColor(if selected {
+                        style::LOGIN_BLUE
+                    } else {
+                        style::CARD
+                    }));
+                }
             }
             Control::Edit(_) => {
                 let edge = if is_focused {
@@ -1712,5 +1750,124 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<Identity>().signed_in());
         assert!(!app.world().resource::<Identity>().confirm_logout);
+        assert_eq!(
+            app.world_mut()
+                .query::<&LogoutConfirmOverlay>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn closing_modal_consumes_escape_and_enter_and_campaign_queue_logout_hides_login_panel() {
+        let mut app = account_test_app(None);
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+
+        // AccountPanel body is scrollable so short viewports never clip Register controls.
+        assert!(
+            app.world_mut()
+                .query::<&crate::hero_picker::ScrollPanel>()
+                .iter(app.world())
+                .next()
+                .is_some()
+        );
+
+        // Pressing Escape closes the modal and consumes KeyCode::Escape so downstream systems don't see it.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        assert!(!app.world().resource::<Identity>().opened);
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Escape)
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+
+        // Pressing Enter while Control::Back is focused closes the modal and consumes KeyCode::Enter.
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+        let back = find_control(&mut app, Control::Back);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(back, FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        assert!(!app.world().resource::<Identity>().opened);
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Enter)
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+
+        // Confirming logout on Screen::CampaignQueue keeps AccountPanel hidden during transition to Title.
+        app.world_mut()
+            .insert_resource(Identity::with_test_session(AccountSession {
+                access_token: "token".into(),
+                expires_at: "2027-01-20T00:00:00Z".into(),
+                player: PlayerProfile::new("p1".into(), "Kestrel".into(), 42),
+            }));
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::CampaignQueue);
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<Identity>().confirm_logout = true;
+        app.update();
+        let confirm = app
+            .world_mut()
+            .query::<(Entity, &LogoutControl)>()
+            .iter(app.world())
+            .find(|(_, c)| matches!(c, LogoutControl::Confirm))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(confirm).insert(Pressed);
+        app.update();
+        assert!(!app.world().resource::<Identity>().signed_in());
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<&Node, With<AccountPanel>>()
+                .single(app.world())
+                .unwrap()
+                .display,
+            Display::None
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<&LogoutConfirmOverlay>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn unselected_tab_background_is_not_overwritten_every_frame() {
+        let mut app = account_test_app(None);
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+
+        let register_tab = find_control(&mut app, Control::SelectTab(AccountTab::Register));
+        let hovered_fill = Color::srgb(0.22, 0.20, 0.30);
+        app.world_mut()
+            .entity_mut(register_tab)
+            .insert(BackgroundColor(hovered_fill));
+        app.update();
+
+        // `render` must not clobber animate_hover's BackgroundColor when tab selection didn't change.
+        assert_eq!(
+            app.world().get::<BackgroundColor>(register_tab).unwrap().0,
+            hovered_fill
+        );
     }
 }

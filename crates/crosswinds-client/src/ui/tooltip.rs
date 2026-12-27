@@ -4,13 +4,15 @@
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
-    ui::{UiGlobalTransform, UiScale, UiStack},
+    ui::{CalculatedClip, UiGlobalTransform, UiScale, UiStack},
     window::PrimaryWindow,
 };
 
 use crate::{
+    script::{ScriptInput, console::Interactive},
     ui::hud_input::{self, HudPointer},
     ui_style as style,
+    view_transition::ViewTransition,
 };
 
 pub(crate) const DEFAULT_CURSOR_OFFSET: Vec2 = Vec2::new(14.0, 18.0);
@@ -272,6 +274,29 @@ type StaticTooltipSources<'w, 's> = Query<
     (Without<StaticTooltipPopup>, Without<StaticTooltipLine>),
 >;
 
+type StaticTooltipUiNodes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        Option<&'static Pickable>,
+        &'static InheritedVisibility,
+        Option<&'static CalculatedClip>,
+    ),
+>;
+
+type StaticTooltipModalScopes<'w, 's> = Query<
+    'w,
+    's,
+    &'static Node,
+    (
+        With<style::ModalFocusScope>,
+        Without<StaticTooltipPopup>,
+        Without<StaticTooltipLine>,
+    ),
+>;
+
 type StaticTooltipPopupQuery<'w, 's> = Query<
     'w,
     's,
@@ -287,9 +312,17 @@ fn update_static_tooltips(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     stack: Option<Res<UiStack>>,
     viewport: Option<Res<crate::too_small::ViewportFit>>,
-    (identity, screen): (
+    (identity, screen, transition, script, console): (
         Option<Res<crate::campaign_identity::Identity>>,
         Option<Res<State<crate::menu::Screen>>>,
+        Option<Res<ViewTransition>>,
+        Option<Res<ScriptInput>>,
+        Option<Res<Interactive>>,
+    ),
+    (context_overlays, modal_scopes, ui_nodes): (
+        Query<(), With<crate::player_context::ContextOverlay>>,
+        StaticTooltipModalScopes,
+        StaticTooltipUiNodes,
     ),
     pointer: HudPointer,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -307,39 +340,64 @@ fn update_static_tooltips(
             .zip(screen.as_deref())
             .is_some_and(|(identity, screen)| {
                 crate::campaign_account_ui::modal_open(identity, *screen.get())
-            });
+            })
+            || modal_scopes
+                .iter()
+                .any(|modal| modal.display != Display::None)
+            || !context_overlays.is_empty()
+            || transition
+                .as_deref()
+                .is_some_and(ViewTransition::blocks_input)
+            || console.as_deref().is_some_and(|console| console.open);
     if !crate::too_small::fits(viewport) || modal_open {
         vis.set_if_neq(Visibility::Hidden);
         return;
     }
     let pointer_phys = pointer.position();
+    let virtual_pointer = script.as_deref().is_some_and(ScriptInput::is_dispatching);
     let alt_pressed = keys
         .as_deref()
         .is_some_and(|keys| keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight));
-    let has_stack = stack
-        .as_deref()
-        .is_some_and(|stack| !stack.uinodes.is_empty());
-    let hovered = if has_stack {
+    let hovered = if let Some(stack) = stack.as_deref().filter(|stack| !stack.uinodes.is_empty()) {
         stack
-            .as_deref()
-            .and_then(|stack| {
-                stack.uinodes.iter().rev().find_map(|id| {
-                    sources
-                        .get(*id)
-                        .ok()
-                        .filter(|(_, _, h, iv, _, _, _, _)| h.get() && iv.get())
-                })
+            .uinodes
+            .iter()
+            .rev()
+            .find_map(|id| {
+                sources
+                    .get(*id)
+                    .ok()
+                    .filter(|(_, _, h, iv, _, _, _, _)| h.get() && iv.get())
             })
             .or_else(|| {
-                pointer_phys.and_then(|pos| {
-                    sources
-                        .iter()
-                        .find(|(_, _, _, iv, _, _, computed, transform)| {
-                            iv.get()
-                                && hud_input::hit(pos, computed, transform)
-                                    .is_some_and(hud_input::inside)
-                        })
-                })
+                if !virtual_pointer {
+                    return None;
+                }
+                let pos = pointer_phys?;
+                for &id in stack.uinodes.iter().rev() {
+                    let Ok((computed, transform, pickable, iv, clip)) = ui_nodes.get(id) else {
+                        continue;
+                    };
+                    if !iv.get()
+                        || !computed.size().cmpgt(Vec2::ZERO).all()
+                        || pickable.is_some_and(|p| !p.is_hoverable && !p.should_block_lower)
+                    {
+                        continue;
+                    }
+                    if clip.is_some_and(|clip| !clip.contains_point(pos)) {
+                        continue;
+                    }
+                    if !hud_input::hit(pos, computed, transform).is_some_and(hud_input::inside) {
+                        continue;
+                    }
+                    if let Ok(source) = sources.get(id) {
+                        return Some(source);
+                    }
+                    if pickable.is_none_or(|p| p.should_block_lower) {
+                        return None;
+                    }
+                }
+                None
             })
     } else {
         sources.iter().find(|(_, _, h, _, visibility, node, _, _)| {
@@ -486,5 +544,77 @@ mod tests {
                 placement
             );
         }
+    }
+
+    #[test]
+    fn static_tooltip_respects_stack_occlusion_and_overlays() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TooltipPlugin))
+            .init_resource::<UiStack>();
+        let mut window = Window {
+            resolution: bevy::window::WindowResolution::new(1280, 720),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(100.0, 100.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.update();
+
+        // Spawn a tooltip source laid out at (100, 100) with Hovered(false) (occluded by another UI node).
+        let computed = ComputedNode {
+            size: Vec2::new(120.0, 40.0),
+            ..default()
+        };
+        let transform = UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(
+            100.0, 100.0,
+        )));
+        let source = app
+            .world_mut()
+            .spawn((
+                StaticTooltip::text("Please log in"),
+                Hovered(false),
+                Visibility::Inherited,
+                InheritedVisibility::VISIBLE,
+                Node::default(),
+                computed,
+                transform,
+            ))
+            .id();
+        let occluder = app
+            .world_mut()
+            .spawn((
+                Node::default(),
+                computed,
+                transform,
+                InheritedVisibility::VISIBLE,
+                Pickable::default(),
+            ))
+            .id();
+        app.world_mut().resource_mut::<UiStack>().uinodes = vec![source, occluder];
+        app.update();
+
+        let popup_vis = |app: &mut App| {
+            *app.world_mut()
+                .query_filtered::<&Visibility, With<StaticTooltipPopup>>()
+                .single(app.world())
+                .unwrap()
+        };
+        // Must stay hidden when Hovered(false) even though cursor overlaps source's rect.
+        assert_eq!(popup_vis(&mut app), Visibility::Hidden);
+
+        // When actually hovered, tooltip shows — then hides when ContextOverlay is present.
+        app.world_mut().entity_mut(source).insert(Hovered(true));
+        app.update();
+        assert_eq!(popup_vis(&mut app), Visibility::Inherited);
+
+        let context = app
+            .world_mut()
+            .spawn(crate::player_context::ContextOverlay)
+            .id();
+        app.update();
+        assert_eq!(popup_vis(&mut app), Visibility::Hidden);
+
+        app.world_mut().entity_mut(context).despawn();
+        app.update();
+        assert_eq!(popup_vis(&mut app), Visibility::Inherited);
     }
 }

@@ -227,6 +227,12 @@ struct BotMatchChevron;
 struct BotMatchSubmenu;
 
 #[derive(Component)]
+struct TitleAuthHeaderRow;
+
+#[derive(Component)]
+struct TitleContentRow;
+
+#[derive(Component)]
 struct TitleAuthBar;
 
 #[derive(Clone, Copy, Component, Eq, PartialEq)]
@@ -284,7 +290,12 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Exiting))
                     .run_if(crate::view_transition::accepts_input),
             )
-            .add_systems(Update, menu_input.run_if(crate::too_small::fits))
+            .add_systems(
+                Update,
+                menu_input
+                    .after(campaign_account_ui::ModalInputSystems)
+                    .run_if(crate::too_small::fits),
+            )
             .add_systems(
                 Update,
                 sync_title_menu
@@ -471,9 +482,19 @@ fn show_menu(
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                align_items: AlignItems::Center,
+                flex_direction: if home {
+                    FlexDirection::Column
+                } else {
+                    FlexDirection::Row
+                },
+                row_gap: if home { Val::Px(12.0) } else { Val::Px(0.0) },
+                align_items: if home {
+                    AlignItems::Stretch
+                } else {
+                    AlignItems::Center
+                },
                 justify_content: if home {
-                    JustifyContent::SpaceBetween
+                    JustifyContent::FlexStart
                 } else {
                     JustifyContent::Start
                 },
@@ -483,34 +504,73 @@ fn show_menu(
             BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
-            style::scroll_panel(
-                root,
-                Node {
-                    width: Val::Percent(if home { 56.0 } else { 100.0 }),
-                    max_width: Val::Px(
-                        if matches!(screen.get(), Screen::Heroes | Screen::Results) {
-                            920.0
-                        } else {
-                            430.0
-                        },
-                    ),
-                    max_height: Val::Percent(100.0),
-                    overflow: Overflow::scroll_y(),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(7.0),
-                    padding: UiRect::all(Val::Px(22.0)),
-                    border_radius: BorderRadius::all(Val::Px(20.0)),
-                    ..default()
-                },
-                BackgroundColor(style::PANEL),
-                contents,
-            );
+            let panel_node = Node {
+                width: Val::Percent(if home { 56.0 } else { 100.0 }),
+                max_width: Val::Px(
+                    if matches!(screen.get(), Screen::Heroes | Screen::Results) {
+                        920.0
+                    } else {
+                        430.0
+                    },
+                ),
+                max_height: Val::Percent(100.0),
+                overflow: Overflow::scroll_y(),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(7.0),
+                padding: UiRect::all(Val::Px(22.0)),
+                border_radius: BorderRadius::all(Val::Px(20.0)),
+                ..default()
+            };
             if home {
-                crate::social::home_friends(root);
+                root.spawn((
+                    TitleAuthHeaderRow,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::FlexEnd,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|header| {
+                    spawn_title_auth_bar(header, &identity);
+                });
+                root.spawn((
+                    TitleContentRow,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        min_height: Val::Px(0.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(16.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    style::scroll_panel(row, panel_node, BackgroundColor(style::PANEL), contents);
+                    crate::social::home_friends(row);
+                });
+            } else {
+                style::scroll_panel(root, panel_node, BackgroundColor(style::PANEL), contents);
             }
         });
-    if home {
-        spawn_title_auth_bar(&mut commands, &identity);
+}
+
+fn managed_results_rematch_action(
+    signed_in: bool,
+    in_party: bool,
+    has_managed_match_id: bool,
+) -> Option<Action> {
+    if !signed_in {
+        return None;
+    }
+    if in_party {
+        Some(Action::Social)
+    } else if has_managed_match_id {
+        Some(Action::QueueAgain)
+    } else {
+        None
     }
 }
 
@@ -684,21 +744,15 @@ fn bot_match_group(panel: &mut ChildSpawnerCommands, label: String, expanded: bo
         });
 }
 
-fn spawn_title_auth_bar(commands: &mut Commands, identity: &Identity) {
+fn spawn_title_auth_bar(header: &mut ChildSpawnerCommands, identity: &Identity) {
     let status = identity.status();
     let handle = identity.profile().map(|profile| profile.handle.as_str());
-    commands
+    header
         .spawn((
-            Overlay,
             TitleAuthBar,
-            style::FocusScope,
-            GlobalZIndex(22),
             BackgroundColor(style::PANEL.with_alpha(0.94)),
             BorderColor::all(style::RULE),
             Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(22.0),
-                right: Val::Px(22.0),
                 padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
                 column_gap: Val::Px(8.0),
                 align_items: AlignItems::Center,
@@ -998,9 +1052,10 @@ fn menu_input(
         ResMut<Identity>,
     ),
     mut buttons: MenuButtons,
-    (mut online, mut queue): (
+    (mut online, mut queue, social): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
+        Option<Res<crate::social::Social>>,
     ),
 ) {
     if transition.blocks_input() || campaign_account_ui::modal_open(&identity, *screen.get()) {
@@ -1069,18 +1124,19 @@ fn menu_input(
             .as_ref()
             .is_some_and(|session| session.managed && session.round.is_some());
     if managed_result && matches!(action, Action::Rematch) {
-        if !identity.signed_in() {
+        let Some(next_action) = managed_results_rematch_action(
+            identity.signed_in(),
+            social
+                .as_deref()
+                .is_some_and(crate::social::Social::in_party),
+            online
+                .as_deref()
+                .and_then(crate::net::Online::managed_match_id)
+                .is_some(),
+        ) else {
             return;
-        }
-        action = if online
-            .as_deref()
-            .and_then(crate::net::Online::managed_match_id)
-            .is_none()
-        {
-            Action::Social
-        } else {
-            Action::QueueAgain
         };
+        action = next_action;
     }
     if needs_leave_confirmation(
         *screen.get(),
@@ -1806,16 +1862,27 @@ mod tests {
             .unwrap();
         assert_eq!(tip_vis, Visibility::Inherited);
 
-        // Fixed top-right auth bar is anchored independently of the Bot Match column.
-        let auth_bar = app
+        // Top-right auth bar lives in its own non-overlapping header row above the main content row.
+        let header_row = app
             .world_mut()
-            .query_filtered::<(&Node, &GlobalZIndex), With<TitleAuthBar>>()
+            .query_filtered::<&Node, With<TitleAuthHeaderRow>>()
             .single(app.world())
             .unwrap();
-        assert_eq!(auth_bar.0.position_type, PositionType::Absolute);
-        assert_eq!(auth_bar.0.top, Val::Px(22.0));
-        assert_eq!(auth_bar.0.right, Val::Px(22.0));
-        assert_eq!(auth_bar.1.0, 22);
+        assert_eq!(header_row.justify_content, JustifyContent::FlexEnd);
+        assert_eq!(header_row.flex_shrink, 0.0);
+        let content_row = app
+            .world_mut()
+            .query_filtered::<&Node, With<TitleContentRow>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(content_row.flex_grow, 1.0);
+        assert_eq!(content_row.min_height, Val::Px(0.0));
+        let auth_bar = app
+            .world_mut()
+            .query_filtered::<&Node, With<TitleAuthBar>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(auth_bar.position_type, PositionType::Relative);
 
         // Bot Match chevron starts collapsed and toggles open to reveal Arena & Campaign bots.
         let sub_display = |app: &mut App| {
@@ -2061,6 +2128,18 @@ mod tests {
                 .any(|(action, _, _)| matches!(action, Action::Standings))
         );
 
+        // KeyR rematch routing mirrors managed_results_actions exactly.
+        assert!(managed_results_rematch_action(false, true, true).is_none());
+        assert!(matches!(
+            managed_results_rematch_action(true, true, true),
+            Some(Action::Social)
+        ));
+        assert!(matches!(
+            managed_results_rematch_action(true, false, true),
+            Some(Action::QueueAgain)
+        ));
+        assert!(managed_results_rematch_action(true, false, false).is_none());
+
         // If session expires while already on Screen::Results, online buttons become locked and blocked.
         let mut app = title_test_app();
         app.world_mut().resource_mut::<Game>().0.outcome = MatchOutcome::TideVictory;
@@ -2095,6 +2174,40 @@ mod tests {
         assert_eq!(
             *app.world().resource::<State<Screen>>().get(),
             Screen::Results
+        );
+    }
+
+    #[test]
+    fn closing_account_modal_with_enter_does_not_leak_to_title_menu() {
+        let mut app = title_test_app();
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+
+        let back = app
+            .world_mut()
+            .query::<(Entity, &campaign_account_ui::Control)>()
+            .iter(app.world())
+            .find(|(_, control)| matches!(control, campaign_account_ui::Control::Back))
+            .unwrap()
+            .0;
+        app.world_mut()
+            .resource_mut::<bevy::input_focus::InputFocus>()
+            .set(back, bevy::input_focus::FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.update();
+        while app.world().resource::<ViewTransition>().blocks_input() {
+            app.update();
+        }
+        assert!(!app.world().resource::<Identity>().opened);
+        assert_eq!(
+            *app.world().resource::<State<Screen>>().get(),
+            Screen::Title
         );
     }
 }
