@@ -12,6 +12,10 @@ pub fn init() {
                         || metadata.target().starts_with("crosswinds_client::")
                         || metadata.target() == "crosswinds_matchmaker"
                         || metadata.target().starts_with("crosswinds_matchmaker::")
+                        || metadata.target() == "crosswinds_matchmaking_sim"
+                        || metadata
+                            .target()
+                            .starts_with("crosswinds_matchmaking_sim::")
                         || metadata.target() == "crosswinds_server"
                         || metadata.target().starts_with("crosswinds_server::"))
                     && !metadata.name().starts_with("event ")

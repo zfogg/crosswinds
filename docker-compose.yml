@@ -19,6 +19,105 @@ services:
       timeout: 2s
       retries: 30
 
+  matchmaker:
+    image: crosswinds-backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_PROFILE: ${CROSSWINDS_DOCKER_PROFILE:-dev}
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://crosswinds:crosswinds-local@postgres:5432/crosswinds
+      CROSSWINDS_ALLOW_LEGACY_CREDENTIALS: ${CROSSWINDS_ALLOW_LEGACY_CREDENTIALS:-true}
+      CROSSWINDS_PAIRING_MODE: ${CROSSWINDS_PAIRING_MODE:-role}
+      SPECTATOR_SIGNING_KEY: ${SPECTATOR_SIGNING_KEY:-crosswinds-local-spectator-key}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://spaniel:4318}
+    command:
+      - crosswinds-matchmaker
+      - serve
+      - --bind
+      - 0.0.0.0:5808
+      - --regions
+      - /etc/crosswinds/regions.json
+      - --server
+      - /usr/local/bin/crosswinds-server
+      - --room-dir
+      - /var/lib/crosswinds/rooms
+    ports:
+      - "127.0.0.1:5808:5808"
+      - "127.0.0.1:5900-5929:5900-5929/udp"
+    volumes:
+      - matchmaker-rooms:/var/lib/crosswinds/rooms
+      - ./dev/matchmaker/regions.json:/etc/crosswinds/regions.json:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5808/v1/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  matchmaking-sim:
+    image: crosswinds-backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_PROFILE: ${CROSSWINDS_DOCKER_PROFILE:-dev}
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      matchmaker:
+        condition: service_healthy
+    network_mode: "service:matchmaker"
+    environment:
+      DATABASE_URL: postgres://crosswinds:crosswinds-local@postgres:5432/crosswinds
+      CROSSWINDS_MATCHMAKER: http://127.0.0.1:5808
+      CROSSWINDS_SIM_PLAYERS: ${CROSSWINDS_SIM_PLAYERS:-48}
+      CROSSWINDS_SIM_PARTY_PAIRS: ${CROSSWINDS_SIM_PARTY_PAIRS:-4}
+      CROSSWINDS_SIM_REGION: ${CROSSWINDS_SIM_REGION:-local}
+      CROSSWINDS_SIM_MIN_SKIRMISH_SECS: ${CROSSWINDS_SIM_MIN_SKIRMISH_SECS:-25}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://spaniel:4318}
+    command:
+      - crosswinds-matchmaking-sim
+
+  server:
+    image: crosswinds-backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_PROFILE: ${CROSSWINDS_DOCKER_PROFILE:-dev}
+    restart: always
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        rm -rf /var/lib/crosswinds/server/invites
+        exec /usr/local/bin/crosswinds-server \
+          --bind 0.0.0.0:5000 \
+          --public-address 127.0.0.1:5000 \
+          --invites /var/lib/crosswinds/server/invites
+    environment:
+      SPECTATOR_SIGNING_KEY: ${SPECTATOR_SIGNING_KEY:-crosswinds-local-spectator-key}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://spaniel:4318}
+    ports:
+      - "127.0.0.1:5000:5000/udp"
+    volumes:
+      - server-invites:/var/lib/crosswinds/server
+    healthcheck:
+      test: ["CMD-SHELL", "test -f server/invites/seat-01.token && grep -qi ':1388 ' /proc/net/udp"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
   spaniel:
     stop_grace_period: 2m
     labels:
@@ -57,3 +156,5 @@ services:
 volumes:
   postgres-data:
   spaniel-data:
+  matchmaker-rooms:
+  server-invites:

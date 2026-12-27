@@ -8,6 +8,7 @@ members = [
   "crates/crosswinds-db",
   "crates/crosswinds-db-test",
   "crates/crosswinds-matchmaker",
+  "crates/crosswinds-matchmaking-sim",
 ]
 
 [workspace.package]

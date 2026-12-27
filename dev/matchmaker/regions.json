@@ -1,0 +1,10 @@
+[
+  {
+    "name": "local",
+    "probe": "http://127.0.0.1:5808/v1/ping",
+    "bind_ip": "0.0.0.0",
+    "public_ip": "127.0.0.1",
+    "first_port": 5900,
+    "last_port": 5929
+  }
+]

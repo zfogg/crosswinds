@@ -3263,6 +3263,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "crosswinds-matchmaking-sim"
+version = "0.1.0"
+dependencies = [
+ "bevy_app",
+ "bevy_ecs",
+ "bevy_log",
+ "blake3",
+ "clap",
+ "crosswinds-protocol",
+ "crosswinds-sim",
+ "glam 0.33.12",
+ "gotel",
+ "lightyear",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-postgres",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "crosswinds-protocol"
 version = "0.1.0"
 dependencies = [
