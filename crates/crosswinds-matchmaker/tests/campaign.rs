@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crosswinds_db_test::queries::campaign::*;
 use crosswinds_matchmaker::{
+    db_exec::{self, DbPool, DbResult},
     pairing,
     ratings::{self, RoleRating},
     storage,
 };
 use crosswinds_protocol::matchmaking::{QueueEntry, QueueStatus};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[path = "support/postgres.rs"]
@@ -504,12 +505,15 @@ async fn postgres_quality_limits_activate_only_after_diverse_established_matches
         for i in 0..100 {
             let room = Uuid::new_v4();
             let seats: Vec<_> = (0..10).map(|j| players[(i * 10 + j) % 40]).collect();
-            sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,'near',0,'finished')")
-                .bind(room).execute(&pool).await?;
-            sqlx::query("INSERT INTO match_results (match_id,winning_team,seats) VALUES ($1,0,$2)")
-                .bind(room).bind(&seats).execute(&pool).await?;
-            sqlx::query("INSERT INTO matchmaking_quality_samples (match_id,win_odds_gap,role_gap,players) VALUES ($1,$2,$3,$4)")
-                .bind(room).bind(0.16_f64).bind(9.0_f64).bind(&seats).execute(&pool).await?;
+            let client = db_exec::get_client(&pool).await?;
+            insert_finished_near_reservation()
+                .bind(&client, &room)
+                .await?;
+            insert_match_result().bind(&client, &room, &seats).await?;
+            insert_quality_sample()
+                .bind(&client, &room, &0.16_f64, &9.0_f64, &seats)
+                .await?;
+            drop(client);
             if i == 98 {
                 let limits = storage::automatic_quality_limits(&pool).await?;
                 assert!(limits.win_odds_gap.is_none());
@@ -519,11 +523,21 @@ async fn postgres_quality_limits_activate_only_after_diverse_established_matches
         let limits = storage::automatic_quality_limits(&pool).await?;
         assert_eq!(limits.win_odds_gap, Some(0.16));
         assert_eq!(limits.role_rating_gap, Some(9.0));
-        sqlx::query("UPDATE matchmaking_quality_samples SET players=$1")
-            .bind(&players[..10]).execute(&pool).await?;
-        assert!(storage::automatic_quality_limits(&pool).await?.win_odds_gap.is_none());
+        let sample_players = &players[..10];
+        let client = db_exec::get_client(&pool).await?;
+        set_all_quality_sample_players()
+            .bind(&client, &sample_players)
+            .await?;
+        assert!(
+            storage::automatic_quality_limits(&pool)
+                .await?
+                .win_odds_gap
+                .is_none()
+        );
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -554,10 +568,11 @@ async fn postgres_autofill_protection_follows_completed_games() {
             }
             storage::publish(&pool, room, &vec![vec![42]; 10]).await?;
             assert!(storage::result(&pool, room, 0).await?);
-            let protected: Vec<Uuid> =
-                sqlx::query_scalar("SELECT id FROM players WHERE autofill_protected")
-                    .fetch_all(&pool)
-                    .await?;
+            let client = db_exec::get_client(&pool).await?;
+            let protected = list_autofill_protected_players()
+                .bind(&client)
+                .all()
+                .await?;
             if let Some((_, flex)) = previous {
                 assert_eq!(pair.primary_roles, 9);
                 assert_eq!(protected, [flex]);
@@ -581,35 +596,33 @@ async fn postgres_historical_role_backfill_replays_and_resumes_without_double_co
         for _ in 0..10 {
             seats.push(storage::identify(&pool, Uuid::new_v4()).await?);
         }
+        let client = db_exec::get_client(&pool).await?;
         for time in [3, 1, 2] {
             let room = Uuid::new_v4();
-            sqlx::query("INSERT INTO reservations (id,region,deadline,state) VALUES ($1,'near',0,'finished')")
-                .bind(room)
-                .execute(&pool)
+            insert_finished_near_reservation()
+                .bind(&client, &room)
                 .await?;
             let mut match_seats = seats.clone();
             if time == 3 {
                 match_seats.swap(0, 9);
             }
-            sqlx::query(
-                "INSERT INTO match_results (match_id,winning_team,recorded_at,seats)
-                 VALUES ($1,0,to_timestamp($2),$3)",
-            )
-            .bind(room)
-            .bind(f64::from(time))
-            .bind(&match_seats)
-            .execute(&pool)
-            .await?;
+            let timestamp = f64::from(time);
+            insert_match_result_with_timestamp()
+                .bind(&client, &room, &timestamp, &match_seats)
+                .await?;
             if time == 1 {
                 // Markers left behind by a previous deployment must not prevent
                 // a chronological rebuild when an older service writes results.
-                sqlx::query("UPDATE match_results SET role_ratings_recorded=true WHERE match_id=$1")
-                    .bind(room)
-                    .execute(&pool)
+                mark_match_result_role_ratings_recorded()
+                    .bind(&client, &room)
                     .await?;
             }
         }
-        let (one, two) = tokio::join!(storage::backfill_role_ratings(&pool), storage::backfill_role_ratings(&pool));
+        drop(client);
+        let (one, two) = tokio::join!(
+            storage::backfill_role_ratings(&pool),
+            storage::backfill_role_ratings(&pool)
+        );
         let (one, two) = (one?, two?);
         let report = if one.matches > 0 {
             assert_eq!(two.matches, 0);
@@ -621,39 +634,36 @@ async fn postgres_historical_role_backfill_replays_and_resumes_without_double_co
         assert!(report.role_squared_error.is_finite());
         assert!(report.overall_squared_error.is_finite());
 
-        let history: Vec<(i16, f64, i64)> = sqlx::query_as(
-            "SELECT role,rating,games FROM player_role_ratings WHERE player_id=$1 ORDER BY role",
-        )
-        .bind(seats[0])
-        .fetch_all(&pool)
-        .await?;
+        let client = db_exec::get_client(&pool).await?;
+        let history = list_player_role_ratings()
+            .bind(&client, &seats[0])
+            .all()
+            .await?;
         assert_eq!(history.len(), 2);
-        assert_eq!((history[0].0, history[0].2), (1, 2));
-        assert_eq!((history[1].0, history[1].2), (5, 1));
-        assert!(history[0].1 > 25.0);
+        assert_eq!((history[0].role, history[0].games), (1, 2));
+        assert_eq!((history[1].role, history[1].games), (5, 1));
+        assert!(history[0].rating > 25.0);
         let mut same_team = vec![seats[1], seats[2]];
         same_team.sort();
-        let count: i64 = sqlx::query_scalar("SELECT games FROM teammate_ratings WHERE members=$1")
-            .bind(&same_team)
-            .fetch_one(&pool)
-            .await?;
+        let count = get_teammate_games().bind(&client, &same_team).one().await?;
         assert_eq!(count, 3);
         let mut opposite = vec![seats[1], seats[6]];
         opposite.sort();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings WHERE members=$1")
-            .bind(&opposite)
-            .fetch_one(&pool)
+        let count = count_teammate_rating_rows()
+            .bind(&client, &opposite)
+            .one()
             .await?;
         assert_eq!(count, 0);
         assert!(report.teammate_groups > 22);
+        drop(client);
         assert_eq!(storage::backfill_role_ratings(&pool).await?.matches, 0);
-        let overall: f64 = sqlx::query_scalar("SELECT rating FROM players WHERE id=$1")
-            .bind(seats[0])
-            .fetch_one(&pool)
-            .await?;
+        let client = db_exec::get_client(&pool).await?;
+        let overall = get_player_rating().bind(&client, &seats[0]).one().await?;
         assert_eq!(overall, 25.0);
         Ok(())
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -688,10 +698,8 @@ async fn postgres_leaving_queue_preserves_party_invite_and_wait() {
 
         assert!(storage::cancel(&pool, first).await?);
         assert!(storage::cancel(&pool, second).await?);
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tickets WHERE id=$1)")
-            .bind(original.id)
-            .fetch_one(&pool)
-            .await?;
+        let client = db_exec::get_client(&pool).await?;
+        let exists = ticket_exists().bind(&client, &original.id).one().await?;
         assert!(!exists);
         Ok(())
     })
@@ -767,14 +775,14 @@ async fn postgres_waiting_includes_tickets_past_the_first_96() {
             }
             assert!(storage::join(&pool, player, preferences).await?);
         }
-        sqlx::query("UPDATE tickets SET queued_at=queued_at-60 WHERE id IN (
-                        SELECT ticket_id FROM queue_players WHERE preferences->'region_ping_ms' ? 'other'
-                    )")
-            .execute(&pool)
-            .await?;
+        let client = db_exec::get_client(&pool).await?;
+        age_other_region_tickets().bind(&client).await?;
         let waiting = storage::waiting(&pool).await?;
         assert_eq!(waiting.len(), 106);
-        assert_eq!(pairing::find(&waiting, storage::now()).unwrap().region, "near");
+        assert_eq!(
+            pairing::find(&waiting, storage::now()).unwrap().region,
+            "near"
+        );
         Ok(())
     })
     .await
@@ -786,7 +794,7 @@ async fn postgres_campaign_reservations_survive_retry_decline_and_expiration() {
     test_database::run(exercise_reservations).await.unwrap();
 }
 
-async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
+async fn exercise_reservations(pool: DbPool) -> DbResult<()> {
     let mut players = Vec::new();
     for index in 0..10 {
         let player = storage::identify(&pool, Uuid::new_v4()).await?;
@@ -825,10 +833,9 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
     for &player in &players[..9] {
         assert!(storage::answer(&pool, player, ready, true).await?);
     }
-    sqlx::query("UPDATE reservations SET deadline=0 WHERE id=$1")
-        .bind(ready)
-        .execute(&pool)
-        .await?;
+    let client = db_exec::get_client(&pool).await?;
+    expire_reservation_deadline().bind(&client, &ready).await?;
+    drop(client);
     storage::expire(&pool).await?;
     for ticket in storage::waiting(&pool).await? {
         assert!(
@@ -858,93 +865,81 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
     ));
 
     // The active room keeps its assigned season after the season ends.
-    let season: i32 = sqlx::query_scalar("SELECT season_id FROM reservations WHERE id=$1")
-        .bind(ready)
-        .fetch_one(&pool)
+    let client = db_exec::get_client(&pool).await?;
+    let season = get_reservation_season()
+        .bind(&client, &ready)
+        .one()
+        .await?
+        .unwrap();
+    move_campaign_season_to_past()
+        .bind(&client, &season)
         .await?;
-    sqlx::query(
-        "UPDATE campaign_seasons SET starts_at=now()-interval '4 months',
-            ends_at=now()-interval '1 month' WHERE id=$1",
-    )
-    .bind(season)
-    .execute(&pool)
-    .await?;
+    drop(client);
     storage::expire(&pool).await?;
-    let finalized: bool =
-        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
-            .bind(season)
-            .fetch_one(&pool)
-            .await?;
+    let client = db_exec::get_client(&pool).await?;
+    let finalized = is_campaign_season_finalized()
+        .bind(&client, &season)
+        .one()
+        .await?;
+    drop(client);
     assert!(
         !finalized,
         "the assigned room still has a result to publish"
     );
 
     // Force a write failure after the result INSERT to verify complete rollback.
-    sqlx::raw_sql(
-        "CREATE FUNCTION reject_rating() RETURNS trigger LANGUAGE plpgsql AS
-         'BEGIN RAISE EXCEPTION ''test write failure''; END';
-         CREATE TRIGGER reject_rating BEFORE UPDATE OF rating ON players
-         FOR EACH ROW EXECUTE FUNCTION reject_rating();",
-    )
-    .execute(&pool)
-    .await?;
+    db_exec::get_client(&pool)
+        .await?
+        .batch_execute(
+            "CREATE FUNCTION reject_rating() RETURNS trigger LANGUAGE plpgsql AS
+             'BEGIN RAISE EXCEPTION ''test write failure''; END';
+             CREATE TRIGGER reject_rating BEFORE UPDATE OF rating ON players
+             FOR EACH ROW EXECUTE FUNCTION reject_rating();",
+        )
+        .await?;
     assert!(storage::result(&pool, ready, 0).await.is_err());
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM match_results")
-        .fetch_one(&pool)
+    let client = db_exec::get_client(&pool).await?;
+    assert_eq!(count_match_results().bind(&client).one().await?, 0);
+    assert_eq!(count_campaign_standings().bind(&client).one().await?, 0);
+    assert_eq!(count_campaign_score_changes().bind(&client).one().await?, 0);
+    assert_eq!(
+        count_default_rating_players().bind(&client).one().await?,
+        10
+    );
+    assert_eq!(count_player_role_ratings().bind(&client).one().await?, 0);
+    assert_eq!(count_teammate_ratings().bind(&client).one().await?, 0);
+    client
+        .execute("DROP TRIGGER reject_rating ON players", &[])
         .await?;
-    assert_eq!(count, 0);
-    for table in ["campaign_standings", "campaign_score_changes"] {
-        let count: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(count, 0);
-    }
-    let unchanged: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating=25")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(unchanged, 10);
-    let role_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM player_role_ratings")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(role_rows, 0);
-    let group_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM teammate_ratings")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(group_rows, 0);
-    sqlx::query("DROP TRIGGER reject_rating ON players")
-        .execute(&pool)
-        .await?;
+    drop(client);
     let (a, b) = tokio::join!(
         storage::result(&pool, ready, 0),
         storage::result(&pool, ready, 0)
     );
     assert_ne!(a?, b?);
-    let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM players WHERE rating<>25")
-        .fetch_one(&pool)
+    let client = db_exec::get_client(&pool).await?;
+    assert_eq!(
+        count_changed_rating_players().bind(&client).one().await?,
+        10
+    );
+    let row = get_season_standing_totals()
+        .bind(&client, &season)
+        .one()
         .await?;
-    assert_eq!(changed, 10);
-    let matches: (i64, i64, i64) = sqlx::query_as(
-        "SELECT count(*), sum(wins), sum(losses) FROM campaign_standings WHERE season_id=$1",
-    )
-    .bind(season)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(matches, (10, 5, 5));
-    let history: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM campaign_score_changes WHERE match_id=$1 AND score_before=0",
-    )
-    .bind(ready)
-    .fetch_one(&pool)
-    .await?;
+    assert_eq!((row.players, row.wins, row.losses), (10, Some(5), Some(5)));
+    let history = count_initial_score_changes()
+        .bind(&client, &ready)
+        .one()
+        .await?;
     assert_eq!(history, 10);
+    drop(client);
     storage::expire(&pool).await?;
-    let finalized: bool =
-        sqlx::query_scalar("SELECT finalized_at IS NOT NULL FROM campaign_seasons WHERE id=$1")
-            .bind(season)
-            .fetch_one(&pool)
-            .await?;
+    let client = db_exec::get_client(&pool).await?;
+    let finalized = is_campaign_season_finalized()
+        .bind(&client, &season)
+        .one()
+        .await?;
+    drop(client);
     assert!(finalized);
     for player in players {
         assert!(matches!(
@@ -953,23 +948,20 @@ async fn exercise_reservations(pool: PgPool) -> sqlx::Result<()> {
         ));
         assert!(storage::join(&pool, player, entry(None, None)).await?);
     }
-    let completed_seats: Vec<Uuid> =
-        sqlx::query_scalar("SELECT seats FROM match_results WHERE match_id=$1")
-            .bind(ready)
-            .fetch_one(&pool)
-            .await?;
+    let client = db_exec::get_client(&pool).await?;
+    let completed_seats = get_match_result_seats().bind(&client, &ready).one().await?;
     // All ten players queued solo. Only the ten pairs and one full lineup
     // per team count, and both result submissions together must count once.
-    let groups: Vec<(Vec<Uuid>, i64)> =
-        sqlx::query_as("SELECT members,games FROM teammate_ratings")
-            .fetch_all(&pool)
-            .await?;
+    let groups = list_teammate_ratings().bind(&client).all().await?;
+    drop(client);
     assert_eq!(groups.len(), 22);
-    for (ids, games) in groups {
-        assert_eq!(games, 1);
-        let first_side = completed_seats[..5].contains(&ids[0]);
+    for group in groups {
+        assert_eq!(group.games, 1);
+        let first_side = completed_seats[..5].contains(&group.members[0]);
         assert!(
-            ids.iter()
+            group
+                .members
+                .iter()
                 .all(|id| completed_seats[..5].contains(id) == first_side)
         );
     }

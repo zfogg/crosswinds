@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use crosswinds_db::queries::queue_statistics as q;
+use crosswinds_matchmaker::db_exec::{DbPool, DbResult, get_client, traced};
 use crosswinds_matchmaker::pairing::{Pairing, Ticket};
 use gotel::opentelemetry::{
     KeyValue,
     metrics::{Counter, Gauge, Histogram, Meter},
 };
-use sqlx::PgPool;
 
 pub(crate) struct QueueStatistics {
     tickets: Gauge<u64>,
@@ -111,49 +112,18 @@ fn population(tickets: &[Ticket]) -> ([u64; 5], f64) {
     (sizes, bounds.map_or(0.0, |(min, max)| max - min))
 }
 
-#[derive(sqlx::FromRow)]
-struct Standings {
-    rated_players: i64,
-    active_players: i64,
-    matches_today: i64,
-    median_rating: Option<f64>,
-    central_spread: Option<f64>,
-    tide_win_fraction: Option<f64>,
-}
-
 // Measure recently completed ranked matches and ratings for players with
 // recorded role history. Player IDs stay inside the SQL query.
-async fn standings(pool: &PgPool) -> sqlx::Result<Standings> {
-    sqlx::query_as(
-        r"
-        WITH recent AS MATERIALIZED (
-            SELECT seats, winning_team, recorded_at
-            FROM match_results
-            WHERE recorded_at >= now() - interval '7 days'
-        ), today AS (
-            SELECT count(*) AS matches, avg((winning_team = 0)::int)::float8 AS tide_win_fraction
-            FROM recent
-            WHERE recorded_at >= now() - interval '24 hours'
-        ), ratings AS (
-            SELECT count(*) AS rated_players,
-                   percentile_cont(0.5) WITHIN GROUP (ORDER BY p.rating) AS median_rating,
-                   percentile_cont(0.9) WITHIN GROUP (ORDER BY p.rating) -
-                       percentile_cont(0.1) WITHIN GROUP (ORDER BY p.rating) AS central_spread
-            FROM players p
-            WHERE EXISTS (SELECT 1 FROM player_role_ratings r WHERE r.player_id = p.id)
-        )
-        SELECT ratings.rated_players, today.matches AS matches_today, ratings.median_rating,
-               ratings.central_spread, today.tide_win_fraction,
-               (SELECT count(DISTINCT player_id)
-                FROM recent CROSS JOIN LATERAL unnest(recent.seats) AS entrant(player_id)) AS active_players
-        FROM today CROSS JOIN ratings
-        ",
-    )
-    .fetch_one(pool)
-    .await
+async fn standings(pool: &DbPool) -> DbResult<q::GetQueueLeaderboardStandings> {
+    let client = get_client(pool).await?;
+    Ok(traced("get_queue_leaderboard_standings", 0, || async {
+        let stmt = q::get_queue_leaderboard_standings();
+        stmt.bind(&client).one().await
+    })
+    .await?)
 }
 
-pub(crate) async fn observe_leaderboard(pool: &PgPool) {
+pub(crate) async fn observe_leaderboard(pool: &DbPool) {
     let Some(meter) = gotel::process::meter("crosswinds") else {
         return std::future::pending::<()>().await;
     };
@@ -207,38 +177,30 @@ pub(crate) async fn observe_leaderboard(pool: &PgPool) {
 
 #[cfg(test)]
 mod tests {
+    use crosswinds_db_test::queries::unit_tests::*;
+
     use super::*;
 
     #[tokio::test]
     async fn postgres_leaderboard_distinguishes_ranked_population_and_recent_activity()
     -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         crate::test_database::run(|pool| async move {
-            sqlx::query(
-                "INSERT INTO players (id, credential, rating)
-                 SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
-                        convert_to(n::text, 'UTF8'), 10 + n * 10
-                 FROM generate_series(1, 11) AS n",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO player_role_ratings (player_id, role, rating, uncertainty, games)
-                 SELECT id, 1, rating, 5, 1 FROM players WHERE rating IN (20, 30)",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO reservations (id, region, deadline, state)
-                 VALUES ('00000000-0000-0000-0001-000000000001', 'local', 0, 'finished'),
-                        ('00000000-0000-0000-0001-000000000002', 'local', 0, 'finished')",
-            ).execute(&pool).await?;
-            sqlx::query(
-                "INSERT INTO match_results (match_id, winning_team, recorded_at, seats)
-                 SELECT id, CASE WHEN id::text LIKE '%001' THEN 0 ELSE 1 END,
-                        CASE WHEN id::text LIKE '%001' THEN now() ELSE now() - interval '2 days' END,
-                        (SELECT array_agg(id ORDER BY id) FROM players WHERE rating <= 110)
-                 FROM reservations",
-            ).execute(&pool).await?;
+            let client = pool.get().await?;
+            seed_leaderboard_players().bind(&client).await?;
+            seed_leaderboard_role_ratings().bind(&client).await?;
+            seed_leaderboard_reservations().bind(&client).await?;
+            seed_leaderboard_match_results().bind(&client).await?;
             let row = standings(&pool).await?;
-            assert_eq!((row.rated_players, row.active_players, row.matches_today), (2, 10, 1));
-            assert_eq!((row.median_rating, row.central_spread, row.tide_win_fraction), (Some(25.0), Some(8.0), Some(1.0)));
+            assert_eq!(
+                (row.rated_players, row.active_players, row.matches_today),
+                (2, 10, 1)
+            );
+            assert_eq!(
+                (row.median_rating, row.central_spread, row.tide_win_fraction),
+                (Some(25.0), Some(8.0), Some(1.0))
+            );
             Ok(())
-        }).await
+        })
+        .await
     }
 }

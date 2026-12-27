@@ -1,0 +1,15 @@
+destination = "crates/crosswinds-db-test"
+queries = "crates/crosswinds-matchmaker/tests/queries"
+
+[manifest.package]
+name = "crosswinds-db-test"
+version = "0.1.0"
+publish = false
+
+[manifest.dependencies]
+deadpool-postgres = { version = "0.15", features = ["serde"], optional = true }
+tokio-postgres = { version = "0.7", features = [
+  "with-chrono-0_4",
+  "with-uuid-1",
+  "with-serde_json-1",
+], default-features = false }

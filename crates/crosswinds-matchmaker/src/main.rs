@@ -13,7 +13,10 @@ use axum::{
 };
 use clap::{Parser, Subcommand};
 use crosswinds_matchmaker::{
-    accounts, auth_api, finish_span, logging, pairing, storage, teammates::History,
+    accounts, auth_api,
+    db_exec::{self, DbClient, DbError, DbPool, DbResult, get_client, traced},
+    finish_span, logging, pairing, storage,
+    teammates::History,
 };
 use crosswinds_protocol::{
     RoomMode,
@@ -31,7 +34,6 @@ use gotel::{
     tracers::axum as otel_axum,
 };
 use serde::Deserialize;
-use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -131,7 +133,7 @@ struct Region {
 }
 
 struct Service {
-    pool: PgPool,
+    pool: DbPool,
     regions: Vec<Region>,
     server: PathBuf,
     room_dir: PathBuf,
@@ -195,16 +197,19 @@ async fn serve_async(command: Command) -> Result<(), Box<dyn std::error::Error +
             let playfab = auth_api::PlayFabVerifier::new(playfab_title_id, playfab_secret_key)?;
             let regions: Vec<Region> = serde_json::from_slice(&std::fs::read(regions)?)?;
             validate_regions(&regions)?;
-            let pool = PgPoolOptions::new()
-                .max_connections(12)
-                .connect(&database_url)
-                .await?;
+            let pool = db_exec::pool_from_url_with_max_size(&database_url, 12)?;
             storage::migrate(&pool).await?;
-            let mut lock = pool.acquire().await?;
-            let owns_worker: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_lock(43524401760412)")
-                    .fetch_one(&mut *lock)
-                    .await?;
+            if let Some(otel) = gotel::process::application()
+                && let Err(error) = db_exec::init_tracer(otel, "matchmaker")
+            {
+                bevy_log::warn!("Failed to initialize PostgreSQL telemetry tracer: {error}");
+            }
+            let lock = get_client(&pool).await?;
+            let owns_worker: bool = traced("try_acquire_worker_lock", 0, || async {
+                let stmt = crosswinds_db::queries::rooms::try_acquire_worker_lock();
+                stmt.bind(&lock).one().await
+            })
+            .await?;
             if !owns_worker {
                 return Err("Another matchmaker is already running against this database".into());
             }
@@ -334,8 +339,8 @@ async fn shutdown_signal() {
 
 pub(crate) async fn db<T>(
     name: &'static str,
-    query: impl std::future::Future<Output = sqlx::Result<T>>,
-) -> sqlx::Result<T> {
+    query: impl std::future::Future<Output = DbResult<T>>,
+) -> DbResult<T> {
     let operation = Operation::at(
         name,
         SpanKind::Client,
@@ -346,9 +351,9 @@ pub(crate) async fn db<T>(
     operation.attribute("db.operation.name", name);
     let result = query.await;
     let error = result.as_ref().err().map(|error| match error {
-        sqlx::Error::PoolTimedOut => "db.pool_timeout",
-        sqlx::Error::PoolClosed => "db.pool_closed",
-        sqlx::Error::Io(_) => "db.io",
+        error if error.is_timeout() => "db.pool_timeout",
+        error if error.is_closed() => "db.pool_closed",
+        DbError::InvalidData(_) => "db.invalid_data",
         _ => "db.query",
     });
     finish_span!(
@@ -628,8 +633,15 @@ async fn ready(
     queue_status(&service, player).await
 }
 
-fn database_error(error: sqlx::Error) -> (StatusCode, &'static str) {
-    bevy_log::warn!("Campaign database request failed: {error}");
+fn database_error(error: DbError) -> (StatusCode, &'static str) {
+    match error {
+        DbError::InvalidData(_) => {
+            bevy_log::warn!("Campaign database returned invalid data: {error}");
+        }
+        _ => {
+            bevy_log::warn!("Campaign database request failed: {error}");
+        }
+    }
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "Campaign queue is temporarily unavailable",
@@ -638,7 +650,7 @@ fn database_error(error: sqlx::Error) -> (StatusCode, &'static str) {
 
 async fn worker(
     service: Arc<Service>,
-    mut lock: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    lock: DbClient,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut rooms = room_process::Rooms::default();
     let queue = QueueMetrics::new();
@@ -653,10 +665,16 @@ async fn worker(
                 started.saturating_duration_since(scheduled).as_secs_f64(),
                 &[],
             );
-            queue.pool_size.record(u64::from(service.pool.size()), &[]);
-            queue.pool_idle.record(service.pool.num_idle() as u64, &[]);
+            let pool_status = service.pool.status();
+            queue.pool_size.record(pool_status.size as u64, &[]);
+            queue.pool_idle.record(pool_status.available as u64, &[]);
         }
-        if let Err(error) = sqlx::query("SELECT 1").execute(&mut *lock).await {
+        if let Err(error) = traced("ping_worker_lock", 0, || async {
+            let stmt = crosswinds_db::queries::rooms::ping_worker_lock();
+            stmt.bind(&lock).one().await
+        })
+        .await
+        {
             cycle_failure("db.worker_lock");
             return Err(error.into());
         }

@@ -6,6 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
+use crosswinds_db::queries::ladder as q;
 use crosswinds_protocol::{
     RoomMode, Team,
     campaign_result::{
@@ -18,28 +19,19 @@ use gotel::{
     process::Span as Operation,
 };
 use serde::Deserialize;
-use sqlx::{AssertSqlSafe, PgPool, types::Json as PgJson};
 use uuid::Uuid;
 
-use crate::{accounts, auth_api, ladder, storage};
+use crate::{
+    accounts, auth_api,
+    db_exec::{DbPool, DbResult, get_client, traced, traced_opt},
+    ladder, storage,
+};
 
 mod relationships;
 
 const PAGE_SIZE: i64 = 25;
 
-const RANKED: &str = "WITH ranked AS (
-    SELECT p.id, p.public_tag, p.display_name,
-        coalesce(s.score,0) AS score, coalesce(s.wins,0) AS wins, coalesce(s.losses,0) AS losses,
-        CASE WHEN s.wins + s.losses >= $2 THEN
-            row_number() OVER (
-                ORDER BY coalesce(s.wins + s.losses >= $2, false) DESC, s.score DESC NULLS LAST, p.id
-            )
-        END AS rank
-    FROM players p LEFT JOIN campaign_standings s ON s.player_id=p.id AND s.season_id=$1
-    WHERE p.public_tag IS NOT NULL
-) ";
-
-pub fn router(pool: PgPool) -> Router {
+pub fn router(pool: DbPool) -> Router {
     let requests = gotel::process::meter("crosswinds")
         .map(|meter| meter.u64_counter("ladder.requests").build());
     let api = Router::new()
@@ -189,12 +181,13 @@ async fn web_page() -> Html<&'static str> {
     Html(include_str!("../web/ladder.html"))
 }
 
-async fn web_match(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Result<Response, ApiError> {
-    let published: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM match_results WHERE match_id=$1)")
-            .bind(id)
-            .fetch_one(&pool)
-            .await?;
+async fn web_match(State(pool): State<DbPool>, Path(id): Path<Uuid>) -> Result<Response, ApiError> {
+    let client = get_client(&pool).await?;
+    let published = traced("match_result_exists", 1, || async {
+        let stmt = q::match_result_exists();
+        stmt.bind(&client, &id).one().await
+    })
+    .await?;
     let status = if published {
         StatusCode::OK
     } else {
@@ -221,7 +214,6 @@ struct SeasonQuery {
     season: Option<i32>,
 }
 
-#[derive(sqlx::FromRow)]
 struct Ranked {
     public_tag: i64,
     display_name: String,
@@ -229,6 +221,26 @@ struct Ranked {
     score: i32,
     wins: i32,
     losses: i32,
+}
+
+impl Ranked {
+    fn from_parts(
+        public_tag: i64,
+        display_name: String,
+        rank: Option<i64>,
+        score: i32,
+        wins: i32,
+        losses: i32,
+    ) -> Self {
+        Self {
+            public_tag,
+            display_name,
+            rank,
+            score,
+            wins,
+            losses,
+        }
+    }
 }
 
 impl From<Ranked> for Standing {
@@ -245,14 +257,20 @@ impl From<Ranked> for Standing {
     }
 }
 
-async fn current_season(pool: &PgPool, season: Option<i32>) -> sqlx::Result<i32> {
+async fn current_season(pool: &DbPool, season: Option<i32>) -> DbResult<i32> {
     match season {
         Some(season) => Ok(season),
-        None => ladder::current_season(&mut *pool.acquire().await?).await,
+        None => {
+            let mut client = get_client(pool).await?;
+            let mut tx = client.transaction().await?;
+            let season = ladder::current_season(&mut tx).await?;
+            tx.commit().await?;
+            Ok(season)
+        }
     }
 }
 
-async fn viewer(pool: &PgPool, headers: &HeaderMap) -> sqlx::Result<Option<Uuid>> {
+async fn viewer(pool: &DbPool, headers: &HeaderMap) -> DbResult<Option<Uuid>> {
     match auth_api::bearer(headers) {
         Some(token) => Ok(accounts::authenticate(pool, token, storage::now())
             .await?
@@ -261,23 +279,27 @@ async fn viewer(pool: &PgPool, headers: &HeaderMap) -> sqlx::Result<Option<Uuid>
     }
 }
 
-async fn seasons(State(pool): State<PgPool>) -> Result<Json<Vec<Season>>, ApiError> {
+async fn seasons(State(pool): State<DbPool>) -> Result<Json<Vec<Season>>, ApiError> {
     current_season(&pool, None).await?;
-    let seasons: Vec<(i32, bool)> = sqlx::query_as(
-        "SELECT id, finalized_at IS NOT NULL FROM campaign_seasons ORDER BY starts_at DESC",
-    )
-    .fetch_all(&pool)
+    let client = get_client(&pool).await?;
+    let seasons = traced("list_campaign_seasons", 0, || async {
+        let stmt = q::list_campaign_seasons();
+        stmt.bind(&client).all().await
+    })
     .await?;
     Ok(Json(
         seasons
             .into_iter()
-            .map(|(id, finalized)| Season { id, finalized })
+            .map(|row| Season {
+                id: row.id,
+                finalized: row.finalized,
+            })
             .collect(),
     ))
 }
 
 async fn standings(
-    State(pool): State<PgPool>,
+    State(pool): State<DbPool>,
     Query(query): Query<StandingQuery>,
     headers: HeaderMap,
 ) -> Result<Json<StandingsPage>, ApiError> {
@@ -288,42 +310,58 @@ async fn standings(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let placement = ladder::PLACEMENT_MATCHES;
+    let viewer_id = if query.around_me == Some(true) {
+        Some(
+            viewer(&pool, &headers)
+                .await?
+                .ok_or(ApiError(StatusCode::UNAUTHORIZED))?,
+        )
+    } else {
+        None
+    };
+    let client = get_client(&pool).await?;
     let mut me = None;
-    if query.around_me == Some(true) {
-        let id = viewer(&pool, &headers)
-            .await?
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        me = sqlx::query_as::<_, Ranked>(AssertSqlSafe(format!(
-            "{RANKED}
-            SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
-        )))
-        .bind(season)
-        .bind(placement)
-        .bind(id)
-        .fetch_optional(&pool)
-        .await?;
+    if let Some(id) = viewer_id {
+        me = traced_opt("get_player_standing_in_season", 3, || async {
+            let stmt = q::get_player_standing_in_season();
+            stmt.bind(&client, &placement, &season, &id).opt().await
+        })
+        .await?
+        .map(|row| {
+            Ranked::from_parts(
+                row.public_tag,
+                row.display_name,
+                row.rank,
+                row.score,
+                row.wins,
+                row.losses,
+            )
+        });
         offset = me
             .as_ref()
             .and_then(|row| row.rank)
             .map_or(0, |rank| (rank - 1 - PAGE_SIZE / 2).max(0));
     }
-    let query = format!("{RANKED}
-        SELECT public_tag,display_name,rank,score,wins,losses FROM ranked
-        WHERE ($3 = '' AND rank IS NOT NULL)
-            OR ($3 <> '' AND (
-                (position('#' IN $3) = 0 AND strpos(lower(display_name), lower($3)) > 0)
-                OR lower(display_name || '#' || lpad(public_tag::text, greatest(6, length(public_tag::text)), '0')) = lower($3)
-            ))
-        ORDER BY rank NULLS LAST, public_tag
-        LIMIT $4 OFFSET $5");
-    let mut rows = sqlx::query_as::<_, Ranked>(AssertSqlSafe(query))
-        .bind(season)
-        .bind(placement)
-        .bind(search)
-        .bind(PAGE_SIZE + 1)
-        .bind(offset)
-        .fetch_all(&pool)
-        .await?;
+    let limit = PAGE_SIZE + 1;
+    let mut rows = traced("list_season_standings", 5, || async {
+        let stmt = q::list_season_standings();
+        stmt.bind(&client, &placement, &season, &search, &limit, &offset)
+            .all()
+            .await
+    })
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ranked::from_parts(
+            row.public_tag,
+            row.display_name,
+            row.rank,
+            row.score,
+            row.wins,
+            row.losses,
+        )
+    })
+    .collect::<Vec<_>>();
     let has_more = rows.len() as i64 > PAGE_SIZE;
     rows.truncate(PAGE_SIZE as usize);
     if let Some(row) = me.filter(|row| row.rank.is_none()) {
@@ -339,72 +377,57 @@ async fn standings(
 }
 
 async fn player(
-    State(pool): State<PgPool>,
+    State(pool): State<DbPool>,
     Path(tag): Path<i64>,
     Query(query): Query<SeasonQuery>,
 ) -> Result<Json<PublicPlayer>, ApiError> {
-    let (id, name): (Uuid, String) =
-        sqlx::query_as("SELECT id,display_name FROM players WHERE public_tag=$1")
-            .bind(tag)
-            .fetch_optional(&pool)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (id, name) = {
+        let client = get_client(&pool).await?;
+        let player_row = traced_opt("get_player_by_public_tag", 1, || async {
+            let stmt = q::get_player_by_public_tag();
+            stmt.bind(&client, &Some(tag)).opt().await
+        })
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        (player_row.id, player_row.display_name)
+    };
     let season = current_season(&pool, query.season).await?;
-    let standing = sqlx::query_as::<_, Ranked>(AssertSqlSafe(format!(
-        "{RANKED}
-            SELECT public_tag,display_name,rank,score,wins,losses FROM ranked WHERE id=$3"
-    )))
-    .bind(season)
-    .bind(ladder::PLACEMENT_MATCHES)
-    .bind(id)
-    .fetch_optional(&pool)
-    .await?;
-    let (wins, losses): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE (array_position(seats,$1) <= 5) = (winning_team=0)),
-                count(*) FILTER (WHERE (array_position(seats,$1) <= 5) <> (winning_team=0))
-         FROM match_results m JOIN reservations r ON r.id=m.match_id
-         WHERE seats @> ARRAY[$1]::uuid[] AND NOT r.arena",
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await?;
-    let (recent_wins, recent_losses, tracked_matches, kills, deaths, assists, playtime_seconds) =
-        sqlx::query_as(
-            "SELECT count(*) FILTER (WHERE (array_position(m.seats,$1) <= 5) = (m.winning_team=0)),
-                    count(*) FILTER (WHERE (array_position(m.seats,$1) <= 5) <> (m.winning_team=0)),
-                    count(c.match_id), coalesce(sum(c.kills),0)::bigint,
-                    coalesce(sum(c.deaths),0)::bigint, coalesce(sum(c.assists),0)::bigint,
-                    coalesce(sum(c.playtime_seconds),0)::bigint
-             FROM match_results m JOIN reservations r ON r.id=m.match_id LEFT JOIN campaign_combat c
-               ON c.player_id=$1 AND c.match_id=m.match_id
-             WHERE m.seats @> ARRAY[$1]::uuid[] AND NOT r.arena
-               AND m.recorded_at >= now() - interval '720 hours'",
-        )
-        .bind(id)
-        .fetch_one(&pool)
+    let placement = ladder::PLACEMENT_MATCHES;
+    let (standing, wins, losses, recent, matches) = {
+        let client = get_client(&pool).await?;
+        let standing = traced_opt("get_player_standing_in_season", 3, || async {
+            let stmt = q::get_player_standing_in_season();
+            stmt.bind(&client, &placement, &season, &id).opt().await
+        })
+        .await?
+        .map(|row| {
+            Ranked::from_parts(
+                row.public_tag,
+                row.display_name,
+                row.rank,
+                row.score,
+                row.wins,
+                row.losses,
+            )
+        });
+        let record = traced("get_player_campaign_record", 1, || async {
+            let stmt = q::get_player_campaign_record();
+            stmt.bind(&client, &id).one().await
+        })
         .await?;
-    type HistoryRow = (
-        Uuid,
-        i16,
-        Option<i32>,
-        String,
-        bool,
-        Option<String>,
-        Option<String>,
-        bool,
-    );
-    let matches: Vec<HistoryRow> = sqlx::query_as(
-        "SELECT m.match_id,m.winning_team,r.season_id,
-                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                (array_position(m.seats,$1) <= 5) = (m.winning_team=0), m.map_name, c.hero_name, r.arena
-         FROM match_results m JOIN reservations r ON r.id=m.match_id
-         LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=$1
-         WHERE m.seats @> ARRAY[$1]::uuid[]
-         ORDER BY m.recorded_at DESC,m.match_id DESC LIMIT 20",
-    )
-    .bind(id)
-    .fetch_all(&pool)
-    .await?;
+        let (wins, losses) = (record.wins, record.losses);
+        let recent = traced("get_player_recent_campaign_stats", 1, || async {
+            let stmt = q::get_player_recent_campaign_stats();
+            stmt.bind(&client, &id).one().await
+        })
+        .await?;
+        let matches = traced("list_player_match_history", 1, || async {
+            let stmt = q::list_player_match_history();
+            stmt.bind(&client, &id).all().await
+        })
+        .await?;
+        (standing, wins, losses, recent, matches)
+    };
     let public_tag = format!("{tag:06}");
     let relationships = relationships::for_player(&pool, id, RoomMode::Campaign).await?;
     let arena_relationships = relationships::for_player(&pool, id, RoomMode::Arena).await?;
@@ -417,134 +440,123 @@ async fn player(
         relationships,
         arena_relationships: Some(arena_relationships),
         recent: RecentCampaign {
-            wins: recent_wins,
-            losses: recent_losses,
-            tracked_matches,
-            kills,
-            deaths,
-            assists,
-            playtime_seconds,
+            wins: recent.recent_wins,
+            losses: recent.recent_losses,
+            tracked_matches: recent.tracked_matches,
+            kills: recent.kills,
+            deaths: recent.deaths,
+            assists: recent.assists,
+            playtime_seconds: recent.playtime_seconds,
         },
         matches: matches
             .into_iter()
-            .map(
-                |(id, winner, season, recorded, won, map, hero_name, arena)| {
-                    let mode = if arena {
-                        RoomMode::Arena
-                    } else {
-                        RoomMode::Campaign
-                    };
-                    MatchSummary {
-                        player_won: Some(won),
-                        hero_name,
-                        ..summary(id, winner, season, recorded, map, mode)
-                    }
-                },
-            )
+            .map(|row| {
+                let mode = if row.arena {
+                    RoomMode::Arena
+                } else {
+                    RoomMode::Campaign
+                };
+                MatchSummary {
+                    player_won: Some(row.player_won),
+                    hero_name: row.hero_name,
+                    ..summary(
+                        row.match_id,
+                        row.winning_team,
+                        row.season_id,
+                        row.recorded_at,
+                        row.map_name,
+                        mode,
+                    )
+                }
+            })
             .collect(),
     }))
 }
 
-type ResultRow = (
-    i16,
-    Option<i32>,
-    String,
-    Option<PgJson<Vec<BridgeOpening>>>,
-    Option<String>,
-    bool,
-);
-type SeatRow = (
-    i64,
-    Option<i64>,
-    Option<String>,
-    Option<i32>,
-    Option<i32>,
-    Option<String>,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
-);
-
 async fn match_result(
-    State(pool): State<PgPool>,
+    State(pool): State<DbPool>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let participant = viewer(&pool, &headers).await?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    let row: Option<ResultRow> = sqlx::query_as(
-        "SELECT m.winning_team,r.season_id,
-                to_char(m.recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                m.bridge_story,m.map_name,r.arena
-         FROM match_results m JOIN reservations r ON r.id=m.match_id WHERE m.match_id=$1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
+    let mut client = get_client(&pool).await?;
+    let tx = client.transaction().await?;
+    traced("begin_repeatable_read_only_transaction", 0, || async {
+        let stmt = q::begin_repeatable_read_only_transaction();
+        stmt.bind(&tx).await
+    })
     .await?;
-    if let Some((winner, season, recorded, story, map, arena)) = row {
-        let mode = if arena {
+    let row = traced_opt("get_public_match_result", 1, || async {
+        let stmt = q::get_public_match_result();
+        stmt.bind(&tx, &id).opt().await
+    })
+    .await?;
+    if let Some(row) = row {
+        let mode = if row.arena {
             RoomMode::Arena
         } else {
             RoomMode::Campaign
         };
-        let seats: Vec<SeatRow> =
-            sqlx::query_as(
-                "SELECT seat.position, p.public_tag,p.display_name,s.score_before,s.score_after,c.hero_name,
-                        c.kills,c.deaths,c.assists
-             FROM match_results m
-             CROSS JOIN LATERAL unnest(m.seats) WITH ORDINALITY AS seat(player_id, position)
-             JOIN players p ON p.id=seat.player_id
-             LEFT JOIN campaign_score_changes s ON s.match_id=m.match_id AND s.player_id=p.id
-             LEFT JOIN campaign_combat c ON c.match_id=m.match_id AND c.player_id=p.id
-             WHERE m.match_id=$1 ORDER BY seat.position",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
+        let seats = traced("list_public_match_seats", 1, || async {
+            let stmt = q::list_public_match_seats();
+            stmt.bind(&tx, &id).all().await
+        })
+        .await?;
+        let bridge_story = row
+            .bridge_story
+            .map(serde_json::from_value::<Vec<BridgeOpening>>)
+            .transpose()
+            .map_err(|err| {
+                crate::db_exec::DbError::InvalidData(format!("invalid bridge_story JSON: {err}"))
+            })?;
         return Ok(Json(PublicMatch {
-            summary: summary(id, winner, season, recorded, map, mode),
+            summary: summary(
+                id,
+                row.winning_team,
+                row.season_id,
+                row.recorded_at,
+                row.map_name,
+                mode,
+            ),
             seats: seats
                 .into_iter()
-                .map(
-                    |(position, tag, name, before, after, hero_name, kills, deaths, assists)| {
-                        let player = tag.map(|tag| format!("{tag:06}"));
-                        let handle = name
-                            .zip(player.as_ref())
-                            .map(|(name, tag)| format!("{name}#{tag}"));
-                        MatchSeat {
-                            player,
-                            handle,
-                            team: team(i16::from(position > 5)),
-                            score_before: before,
-                            score_after: after,
-                            hero_name,
-                            role: crosswinds_sim::TeamRole::from_number(
-                                ((position - 1) % 5 + 1) as u8,
-                            )
-                            .map(|role| role.label().to_owned()),
-                            kda: kills.zip(deaths).zip(assists).map(
-                                |((kills, deaths), assists)| MatchKda {
-                                    kills,
-                                    deaths,
-                                    assists,
-                                },
-                            ),
-                        }
-                    },
-                )
+                .map(|seat| {
+                    let player = seat.public_tag.map(|tag| format!("{tag:06}"));
+                    let handle = seat
+                        .display_name
+                        .zip(player.as_ref())
+                        .map(|(name, tag)| format!("{name}#{tag}"));
+                    MatchSeat {
+                        player,
+                        handle,
+                        team: team(i16::from(seat.position > 5)),
+                        score_before: seat.score_before,
+                        score_after: seat.score_after,
+                        hero_name: seat.hero_name,
+                        role: crosswinds_sim::TeamRole::from_number(
+                            ((seat.position - 1) % 5 + 1) as u8,
+                        )
+                        .map(|role| role.label().to_owned()),
+                        kda: seat.kills.zip(seat.deaths).zip(seat.assists).map(
+                            |((kills, deaths), assists)| MatchKda {
+                                kills,
+                                deaths,
+                                assists,
+                            },
+                        ),
+                    }
+                })
                 .collect(),
-            bridge_story: story.map(|story| story.0),
+            bridge_story,
         })
         .into_response());
     }
     if let Some(player) = participant {
-        let pending: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM queue_players q JOIN reservations r ON r.id=q.reservation_id
-             WHERE r.id=$1 AND q.player_id=$2 AND r.state='assigned' AND NOT r.coop)",
-        ).bind(id).bind(player).fetch_one(&mut *tx).await?;
+        let pending = traced("is_match_pending_for_player", 2, || async {
+            let stmt = q::is_match_pending_for_player();
+            stmt.bind(&tx, &id, &player).one().await
+        })
+        .await?;
         if pending {
             return Ok((
                 StatusCode::ACCEPTED,
@@ -592,8 +604,14 @@ fn summary(
 
 struct ApiError(StatusCode);
 
-impl From<sqlx::Error> for ApiError {
-    fn from(_: sqlx::Error) -> Self {
+impl From<crate::db_exec::DbError> for ApiError {
+    fn from(_: crate::db_exec::DbError) -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR)
+    }
+}
+
+impl From<tokio_postgres::Error> for ApiError {
+    fn from(_: tokio_postgres::Error) -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR)
     }
 }

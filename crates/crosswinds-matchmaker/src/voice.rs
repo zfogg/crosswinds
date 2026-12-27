@@ -6,7 +6,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use crosswinds_matchmaker::{accounts, auth_api, storage};
+use crosswinds_matchmaker::{
+    accounts, auth_api,
+    db_exec::{DbError, DbResult, get_client, traced_opt},
+    storage,
+};
 use gotel::{
     opentelemetry::{KeyValue, metrics::Counter},
     process::Span,
@@ -54,23 +58,23 @@ impl VoiceHub {
     }
 }
 
-async fn access(
-    service: &Service,
-    token: &str,
-) -> sqlx::Result<Option<(Uuid, Uuid, i64, Vec<Uuid>)>> {
+async fn access(service: &Service, token: &str) -> DbResult<Option<(Uuid, Uuid, i64, Vec<Uuid>)>> {
     let Some(account) = accounts::authenticate(&service.pool, token, storage::now()).await? else {
         return Ok(None);
     };
-    let row = sqlx::query_as::<_, (Uuid, i64, Vec<Uuid>)>(
-        "SELECT m.party_id,p.public_tag,ARRAY(
-           SELECT CASE WHEN player_id=$1 THEN blocked_player ELSE player_id END
-           FROM party_chat_blocks WHERE $1 IN (player_id,blocked_player))
-         FROM social_members m JOIN players p ON p.id=m.player_id WHERE m.player_id=$1",
-    )
-    .bind(account.id)
-    .fetch_optional(&service.pool)
+    let client = get_client(&service.pool).await?;
+    let row = traced_opt("get_voice_access", 1, || async {
+        let stmt = crosswinds_db::queries::rooms::get_voice_access();
+        stmt.bind(&client, &account.id).opt().await
+    })
     .await?;
-    Ok(row.map(|(party, tag, blocks)| (party, account.id, tag, blocks)))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let public_tag = row
+        .public_tag
+        .ok_or_else(|| DbError::InvalidData("voice access row missing public_tag".to_owned()))?;
+    Ok(Some((row.party_id, account.id, public_tag, row.blocks)))
 }
 
 pub(super) async fn upgrade(
