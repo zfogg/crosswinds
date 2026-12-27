@@ -41,6 +41,10 @@ openh264 = "0.9.10"
 mp4 = "0.14.0"
 tempfile = "3.27.0"
 
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [dev-dependencies]
 png = "0.18"
 

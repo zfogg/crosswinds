@@ -412,6 +412,7 @@ mod tests {
         let row = world
             .spawn((PlayerTarget::new("000042", "Moth#000042"), Hovered(true)))
             .id();
+        #[allow(clippy::single_range_in_vec_init)]
         world.insert_resource(UiStack {
             uinodes: vec![row],
             partition: vec![0..1],

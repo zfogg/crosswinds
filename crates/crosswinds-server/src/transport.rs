@@ -116,13 +116,12 @@ mod spectator_isolation_tests {
     fn role_transitions_repeat_admission_and_disconnect_cleanup() {
         let mut host = SpectatorHost::new(8);
         let mut spectators = HashMap::new();
-        let mut player_seat: Option<Entity> = None;
 
         let e1 = Entity::from_raw_u32(1).unwrap();
         let e2 = Entity::from_raw_u32(2).unwrap();
 
         // Player cannot also join as spectator.
-        player_seat = Some(e1);
+        let player_seat = Some(e1);
         assert_eq!(
             admit_spectator_role(player_seat == Some(e1), spectators.contains_key(&e1)),
             SpectatorAdmission::Reject
@@ -644,8 +643,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         let team = usize::from(player.0) / crosswinds_protocol::TEAM_SIZE;
         for session in room
             .sessions
-            .chunks_exact(crosswinds_protocol::TEAM_SIZE)
-            .nth(team)
+            .as_chunks::<{ crosswinds_protocol::TEAM_SIZE }>()
+            .0
+            .get(team)
             .into_iter()
             .flatten()
         {

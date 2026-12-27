@@ -285,12 +285,12 @@ impl SpectatorState {
         if !self.can_cycle_fog() {
             return true;
         }
-        match (self.fog_view, team) {
-            (FogView::Both, _) => true,
-            (FogView::Tide, crosswinds_sim::Team::Tide) => true,
-            (FogView::Gale, crosswinds_sim::Team::Gale) => true,
-            _ => false,
-        }
+        matches!(
+            (self.fog_view, team),
+            (FogView::Both, _)
+                | (FogView::Tide, crosswinds_sim::Team::Tide)
+                | (FogView::Gale, crosswinds_sim::Team::Gale)
+        )
     }
 
     pub(crate) fn step_playback(&mut self, forward: bool) {

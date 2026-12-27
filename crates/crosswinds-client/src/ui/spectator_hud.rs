@@ -1116,7 +1116,7 @@ fn refresh_team_cards(
         let ready = game.0.hero_instance(id).is_some_and(|h| {
             h.is_alive()
                 && h.abilities()
-                    .last()
+                    .next_back()
                     .is_some_and(|(_, ab)| ab.rank > 0 && ab.cooldown <= 0.0)
         });
         bg.0 = if ready {

@@ -307,12 +307,10 @@ impl Worker {
         self.sender.take();
         if let Ok(mut temporary) = self.temporary.lock()
             && let Some(path) = temporary.take()
+            && let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
         {
-            if let Err(error) = std::fs::remove_file(path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                warn!(name: "recording.cancel_cleanup_failed", "Could not remove a cancelled recording's temporary file");
-            }
+            warn!(name: "recording.cancel_cleanup_failed", "Could not remove a cancelled recording's temporary file");
         }
     }
 

@@ -227,24 +227,24 @@ impl MatchState {
             let pos = hero.position;
             let in_bush = concealment_bushes(&self.map).any(|bush| bush.contains(pos));
             let mut primed = false;
-            if let Some(hero) = self.hero_instance_mut(id) {
-                if let Some(kestral) = hero.kestral_state_mut() {
-                    if !kestral.was_in_bush && in_bush {
-                        kestral.ambush_lash_ready = true;
-                        primed = true;
-                    }
-                    kestral.was_in_bush = in_bush;
-                    if pos.y > kestral.highest_y {
-                        kestral.highest_y = pos.y;
-                    } else if kestral.highest_y - pos.y >= ELEVATION_DROP_THRESHOLD {
-                        kestral.ambush_lash_ready = true;
-                        kestral.highest_y = pos.y;
-                        primed = true;
-                    }
-                    if now >= kestral.cadence_reset_at && kestral.cadence_reset_at > 0.0 {
-                        kestral.cadence_reset_at = 0.0;
-                        hero.attack_serial = 0;
-                    }
+            if let Some(hero) = self.hero_instance_mut(id)
+                && let Some(kestral) = hero.kestral_state_mut()
+            {
+                if !kestral.was_in_bush && in_bush {
+                    kestral.ambush_lash_ready = true;
+                    primed = true;
+                }
+                kestral.was_in_bush = in_bush;
+                if pos.y > kestral.highest_y {
+                    kestral.highest_y = pos.y;
+                } else if kestral.highest_y - pos.y >= ELEVATION_DROP_THRESHOLD {
+                    kestral.ambush_lash_ready = true;
+                    kestral.highest_y = pos.y;
+                    primed = true;
+                }
+                if now >= kestral.cadence_reset_at && kestral.cadence_reset_at > 0.0 {
+                    kestral.cadence_reset_at = 0.0;
+                    hero.attack_serial = 0;
                 }
             }
             if primed {
@@ -841,12 +841,11 @@ impl MatchState {
 
         if let Some(target_id) = target_hero {
             // Refund 0.5s on Cross-Cut when hitting an enemy hero.
-            if let Some(hero_mut) = self.hero_instance_mut(attacker_id) {
-                if let Some(idx) = hero_mut.ability_index(AbilityId::KestralCrossCut) {
-                    hero_mut.ability_states[idx].cooldown = (hero_mut.ability_states[idx].cooldown
-                        - CROSS_CUT_COOLDOWN_REFUND)
-                        .max(0.0);
-                }
+            if let Some(hero_mut) = self.hero_instance_mut(attacker_id)
+                && let Some(idx) = hero_mut.ability_index(AbilityId::KestralCrossCut)
+            {
+                hero_mut.ability_states[idx].cooldown =
+                    (hero_mut.ability_states[idx].cooldown - CROSS_CUT_COOLDOWN_REFUND).max(0.0);
             }
 
             let mut bonus = if beat == 2 { 15.0 } else { 0.0 };
@@ -865,22 +864,22 @@ impl MatchState {
             self.events = events;
 
             // Beat 2 (Riptide Finisher) inside Tempest Mooring tethers the enemy back toward center.
-            if beat == 2 {
-                if let Some(center) = in_mooring_center {
-                    let mut events = std::mem::take(&mut self.events);
-                    if let Some(target) = self.hero_instance_mut(target_id) {
-                        target.receive_ability_hit(
-                            killer,
-                            30.0,
-                            AbilityId::KestralTempestMooring,
-                            &mut events,
-                        );
-                    }
-                    self.events = events;
-                    self.pull_hero(target_id, center, 1.8);
-                    self.events
-                        .push(SimEvent::Kestral(KestralTransition::MooringTethered));
+            if beat == 2
+                && let Some(center) = in_mooring_center
+            {
+                let mut events = std::mem::take(&mut self.events);
+                if let Some(target) = self.hero_instance_mut(target_id) {
+                    target.receive_ability_hit(
+                        killer,
+                        30.0,
+                        AbilityId::KestralTempestMooring,
+                        &mut events,
+                    );
                 }
+                self.events = events;
+                self.pull_hero(target_id, center, 1.8);
+                self.events
+                    .push(SimEvent::Kestral(KestralTransition::MooringTethered));
             }
         }
     }

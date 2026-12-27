@@ -341,7 +341,7 @@ impl QueueFuzzer {
                 });
                 member.entry.max_ping_ms = 30 + self.below(65) as u16;
                 member.entry.region_ping_ms.clear();
-                if seed % 3 != 0 {
+                if !seed.is_multiple_of(3) {
                     member.entry.region_ping_ms.insert("common".into(), 15);
                 }
                 for region in ["east", "west", "central"] {

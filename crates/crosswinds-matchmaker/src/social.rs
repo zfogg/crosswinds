@@ -146,7 +146,8 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         list.push(player);
     }
     let now = storage::now();
-    let active_matches: Vec<(i64, Uuid, i64, Option<String>, Option<String>)> = sqlx::query_as(
+    type ActiveMatchRow = (i64, Uuid, i64, Option<String>, Option<String>);
+    let active_matches: Vec<ActiveMatchRow> = sqlx::query_as(
         "SELECT p.public_tag,
                 r.id,
                 COALESCE(q.flushed_at, r.deadline),
@@ -310,23 +311,6 @@ pub async fn issue_spectator_ticket(
         token,
         expires_at,
     })
-}
-
-#[cfg(test)]
-mod spectator_token_tests {
-    use super::*;
-
-    #[test]
-    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
-        let match_id = "11111111-1111-4111-8111-111111111111";
-        let now = 1_700_000_000;
-        let token = sign_spectator_token(match_id, 120, now + 300);
-        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
-        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
-        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
-        let tampered = format!("{token}0");
-        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
-    }
 }
 
 async fn chat_history(
@@ -974,4 +958,21 @@ async fn party_action(
         _ => return Err(Error::Conflict),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod spectator_token_tests {
+    use super::*;
+
+    #[test]
+    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let now = 1_700_000_000;
+        let token = sign_spectator_token(match_id, 120, now + 300);
+        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
+        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
+        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
+        let tampered = format!("{token}0");
+        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
+    }
 }

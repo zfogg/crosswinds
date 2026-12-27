@@ -162,6 +162,7 @@ impl Bolt {
         self.resolve_target(events, end, contact, step_fraction, outcome, stopped, None);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve_target(
         &self,
         events: &mut Vec<SimEvent>,

@@ -19,8 +19,8 @@ impl<'a> Raster<'a> {
     }
 
     pub(super) fn clear(&mut self, color: Ink) {
-        for pixel in self.pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&color);
+        for pixel in self.pixels.as_chunks_mut::<4>().0 {
+            *pixel = color;
         }
     }
 
@@ -174,7 +174,9 @@ mod tests {
         canvas.line(Vec2::new(10.0, 10.0), Vec2::new(30.0, 24.0), 1.0, [255; 4]);
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| (1..255).contains(&pixel[0]))
         );
     }
