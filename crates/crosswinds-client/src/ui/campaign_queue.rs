@@ -228,7 +228,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
     queue.status = QueueStatus::Idle;
     queue.error = None;
     queue.action = None;
-    match Connection::configured(identity.token(), true) {
+    match Connection::configured(identity.token()) {
         Ok(connection) => queue.connection = connection,
         Err(error) => {
             queue.connection = None;
@@ -377,7 +377,7 @@ fn update(
         .as_ref()
         .is_some_and(|connection| connection.uses_token(token))
     {
-        match Connection::configured(Some(token), true) {
+        match Connection::configured(Some(token)) {
             Ok(connection) => {
                 queue.connection = connection;
                 queue.known = false;
@@ -545,8 +545,7 @@ fn controls(
             next.set(Screen::OnlineRoom);
         }
         QueueControl::Account => {
-            identity.opened = true;
-            identity.notice.clear();
+            identity.open();
         }
         QueueControl::Primary => {
             queue.entry.primary = next_role(queue.entry.primary, queue.entry.secondary)

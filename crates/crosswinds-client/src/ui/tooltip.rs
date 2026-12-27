@@ -27,7 +27,6 @@ pub(crate) struct TooltipContent {
 }
 
 impl TooltipContent {
-    #[allow(dead_code)]
     pub(crate) fn single_line(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -68,7 +67,6 @@ pub(crate) trait HoverTooltip: Component {
 }
 
 /// Drop-in component for any UI widget that wants a static cursor-following tooltip.
-#[allow(dead_code)]
 #[derive(Component, Clone, Debug)]
 #[require(Hovered)]
 pub(crate) struct StaticTooltip {
@@ -76,7 +74,6 @@ pub(crate) struct StaticTooltip {
     require_alt: bool,
 }
 
-#[allow(dead_code)]
 impl StaticTooltip {
     pub(crate) fn new(content: TooltipContent) -> Self {
         Self {
@@ -89,6 +86,7 @@ impl StaticTooltip {
         Self::new(TooltipContent::single_line(title))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn with_require_alt(mut self, require_alt: bool) -> Self {
         self.require_alt = require_alt;
         self
@@ -196,17 +194,19 @@ fn place_axis(
 }
 
 #[derive(Component)]
-struct StaticTooltipPopup;
+pub(crate) struct StaticTooltipPopup;
 
 #[derive(Component)]
-struct StaticTooltipLine(usize);
+pub(crate) struct StaticTooltipLine(pub(crate) usize);
 
 pub(crate) struct TooltipPlugin;
 
 impl Plugin for TooltipPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_static_tooltip)
-            .add_systems(Update, update_static_tooltips);
+        app.add_systems(Startup, spawn_static_tooltip).add_systems(
+            PostUpdate,
+            update_static_tooltips.before(bevy::ui::UiSystems::Prepare),
+        );
     }
 }
 
@@ -256,48 +256,98 @@ fn spawn_static_tooltip(mut commands: Commands) {
         });
 }
 
+type StaticTooltipSources<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static StaticTooltip,
+        &'static Hovered,
+        &'static InheritedVisibility,
+        &'static Visibility,
+        &'static Node,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+    ),
+    (Without<StaticTooltipPopup>, Without<StaticTooltipLine>),
+>;
+
+type StaticTooltipPopupQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Visibility,
+        &'static mut Node,
+        &'static ComputedNode,
+    ),
+    (With<StaticTooltipPopup>, Without<StaticTooltipLine>),
+>;
+
 fn update_static_tooltips(
-    keys: Res<ButtonInput<KeyCode>>,
-    stack: Res<UiStack>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    stack: Option<Res<UiStack>>,
+    viewport: Option<Res<crate::too_small::ViewportFit>>,
+    (identity, screen): (
+        Option<Res<crate::campaign_identity::Identity>>,
+        Option<Res<State<crate::menu::Screen>>>,
+    ),
     pointer: HudPointer,
     windows: Query<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
-    sources: Query<(
-        Entity,
-        &StaticTooltip,
-        &Hovered,
-        &InheritedVisibility,
-        &ComputedNode,
-        &UiGlobalTransform,
-    )>,
-    mut popup: Query<(&mut Visibility, &mut Node, &ComputedNode), With<StaticTooltipPopup>>,
+    sources: StaticTooltipSources,
+    mut popup: StaticTooltipPopupQuery,
     mut lines: Query<(&StaticTooltipLine, &mut Text, &mut Node), Without<StaticTooltipPopup>>,
 ) {
     let Ok((mut vis, mut node, computed)) = popup.single_mut() else {
         return;
     };
+    let modal_open =
+        identity
+            .as_deref()
+            .zip(screen.as_deref())
+            .is_some_and(|(identity, screen)| {
+                crate::campaign_account_ui::modal_open(identity, *screen.get())
+            });
+    if !crate::too_small::fits(viewport) || modal_open {
+        vis.set_if_neq(Visibility::Hidden);
+        return;
+    }
     let pointer_phys = pointer.position();
-    let alt_pressed = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
-    let hovered = stack
-        .uinodes
-        .iter()
-        .rev()
-        .find_map(|id| {
-            sources
-                .get(*id)
-                .ok()
-                .filter(|(_, _, h, v, _, _)| h.get() && v.get())
-        })
-        .or_else(|| {
-            pointer_phys.and_then(|pos| {
-                sources.iter().find(|(_, _, _, v, computed, transform)| {
-                    v.get()
-                        && hud_input::hit(pos, computed, transform).is_some_and(hud_input::inside)
+    let alt_pressed = keys
+        .as_deref()
+        .is_some_and(|keys| keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight));
+    let has_stack = stack
+        .as_deref()
+        .is_some_and(|stack| !stack.uinodes.is_empty());
+    let hovered = if has_stack {
+        stack
+            .as_deref()
+            .and_then(|stack| {
+                stack.uinodes.iter().rev().find_map(|id| {
+                    sources
+                        .get(*id)
+                        .ok()
+                        .filter(|(_, _, h, iv, _, _, _, _)| h.get() && iv.get())
                 })
             })
-        });
+            .or_else(|| {
+                pointer_phys.and_then(|pos| {
+                    sources
+                        .iter()
+                        .find(|(_, _, _, iv, _, _, computed, transform)| {
+                            iv.get()
+                                && hud_input::hit(pos, computed, transform)
+                                    .is_some_and(hud_input::inside)
+                        })
+                })
+            })
+    } else {
+        sources.iter().find(|(_, _, h, _, visibility, node, _, _)| {
+            h.get() && node.display != Display::None && **visibility != Visibility::Hidden
+        })
+    };
 
-    let Some((_, source, _, _, _, _)) = hovered else {
+    let Some((_, source, _, _, _, _, _, _)) = hovered else {
         vis.set_if_neq(Visibility::Hidden);
         return;
     };

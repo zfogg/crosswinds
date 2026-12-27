@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     time::Duration,
 };
 
@@ -22,41 +22,148 @@ const _: () = assert!(
 );
 
 const KEYRING_SERVICE: &str = "crosswinds";
+const RELEASE_UNAVAILABLE_MESSAGE: &str = "Online services are unavailable in this build.";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum AuthStatus {
+    #[default]
+    SignedOut,
+    Restoring,
+    Offline,
+    SignedIn,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StoreError {
+    Unavailable,
+    Failed,
+}
 
 pub(crate) trait SessionStore: Send + Sync {
-    fn load(&self, endpoint: &str) -> Result<Option<String>, ()>;
-    fn save(&self, endpoint: &str, token: &str) -> Result<(), ()>;
-    fn clear(&self, endpoint: &str) -> Result<(), ()>;
+    fn load(&self, endpoint: &str) -> Result<Option<String>, StoreError>;
+    fn save(&self, endpoint: &str, token: &str) -> Result<(), StoreError>;
+    fn clear(&self, endpoint: &str) -> Result<(), StoreError>;
 }
 
 struct KeyringSessionStore;
 
 impl KeyringSessionStore {
-    fn entry(endpoint: &str) -> Result<keyring::Entry, keyring::Error> {
+    fn entry(endpoint: &str) -> Result<keyring::Entry, StoreError> {
         keyring::Entry::new(KEYRING_SERVICE, &format!("session:{endpoint}"))
+            .map_err(map_keyring_error)
+    }
+}
+
+fn map_keyring_error(error: keyring::Error) -> StoreError {
+    match error {
+        keyring::Error::NoDefaultStore
+        | keyring::Error::NoStorageAccess(_)
+        | keyring::Error::PlatformFailure(_)
+        | keyring::Error::NotSupportedByStore(_) => StoreError::Unavailable,
+        _ => StoreError::Failed,
+    }
+}
+
+fn log_store_error(error: StoreError, message: &'static str) {
+    match error {
+        StoreError::Unavailable => {
+            warn!(name: "account.secret_store_unavailable", "{message}");
+        }
+        StoreError::Failed => {
+            warn!(name: "account.secret_store_failed", "{message}");
+        }
     }
 }
 
 impl SessionStore for KeyringSessionStore {
-    fn load(&self, endpoint: &str) -> Result<Option<String>, ()> {
-        let entry = Self::entry(endpoint).map_err(|_| ())?;
+    fn load(&self, endpoint: &str) -> Result<Option<String>, StoreError> {
+        let entry = Self::entry(endpoint)?;
         match entry.get_password() {
             Ok(token) if !token.trim().is_empty() => Ok(Some(token)),
             Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(()),
+            Err(error) => Err(map_keyring_error(error)),
         }
     }
 
-    fn save(&self, endpoint: &str, token: &str) -> Result<(), ()> {
-        let entry = Self::entry(endpoint).map_err(|_| ())?;
-        entry.set_password(token).map_err(|_| ())
+    fn save(&self, endpoint: &str, token: &str) -> Result<(), StoreError> {
+        let entry = Self::entry(endpoint)?;
+        entry.set_password(token).map_err(map_keyring_error)
     }
 
-    fn clear(&self, endpoint: &str) -> Result<(), ()> {
-        let entry = Self::entry(endpoint).map_err(|_| ())?;
+    fn clear(&self, endpoint: &str) -> Result<(), StoreError> {
+        let entry = Self::entry(endpoint)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(()),
+            Err(error) => Err(map_keyring_error(error)),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn default_session_store() -> Arc<dyn SessionStore> {
+    Arc::new(KeyringSessionStore)
+}
+
+#[cfg(test)]
+fn default_session_store() -> Arc<dyn SessionStore> {
+    Arc::new(tests::MemorySessionStore::default())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct EndpointConfig {
+    playfab_title_id: String,
+    matchmaker_endpoint: String,
+}
+
+impl EndpointConfig {
+    fn from_env() -> Result<Self, String> {
+        let runtime_title = std::env::var("CROSSWINDS_PLAYFAB_TITLE_ID").ok();
+        let title = runtime_title
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .or(option_env!("CROSSWINDS_DEFAULT_PLAYFAB_TITLE_ID"));
+        let runtime_endpoint = std::env::var("CROSSWINDS_MATCHMAKER").ok();
+        let endpoint = runtime_endpoint
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .or(option_env!("CROSSWINDS_DEFAULT_MATCHMAKER"));
+        Self::resolve(title, endpoint, cfg!(debug_assertions))
+    }
+
+    fn resolve(
+        title: Option<&str>,
+        endpoint: Option<&str>,
+        debug_messages: bool,
+    ) -> Result<Self, String> {
+        let title = title.map(str::trim).unwrap_or_default();
+        let has_title = valid_title(title);
+        let endpoint = campaign_api::parse_matchmaker_endpoint(endpoint);
+        match (has_title, endpoint) {
+            (true, Ok(Some(matchmaker_endpoint))) => Ok(Self {
+                playfab_title_id: title.to_owned(),
+                matchmaker_endpoint,
+            }),
+            (_, Err(error)) => Err(if debug_messages {
+                error
+            } else {
+                RELEASE_UNAVAILABLE_MESSAGE.into()
+            }),
+            (false, Ok(None)) => Err(if debug_messages {
+                "Login is not configured. Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_MATCHMAKER."
+                    .into()
+            } else {
+                RELEASE_UNAVAILABLE_MESSAGE.into()
+            }),
+            (false, Ok(Some(_))) => Err(if debug_messages {
+                "Login is not configured. Set a valid CROSSWINDS_PLAYFAB_TITLE_ID.".into()
+            } else {
+                RELEASE_UNAVAILABLE_MESSAGE.into()
+            }),
+            (true, Ok(None)) => Err(if debug_messages {
+                "Login is not configured. Set CROSSWINDS_MATCHMAKER.".into()
+            } else {
+                RELEASE_UNAVAILABLE_MESSAGE.into()
+            }),
         }
     }
 }
@@ -79,7 +186,38 @@ pub(crate) enum Action {
         email: String,
     },
     Rename(String),
-    SignOut,
+    #[cfg(feature = "steam")]
+    SteamSignIn {
+        create: bool,
+        claim: bool,
+    },
+    #[cfg(feature = "steam")]
+    LinkSteam {
+        email: String,
+        password: String,
+        claim: bool,
+    },
+    #[cfg(feature = "steam")]
+    AddStandalone {
+        email: String,
+        password: String,
+    },
+}
+
+enum ProviderAction {
+    SignIn {
+        email: String,
+        password: String,
+        claim: bool,
+    },
+    Register {
+        email: String,
+        password: String,
+        claim: bool,
+    },
+    Recover {
+        email: String,
+    },
     #[cfg(feature = "steam")]
     SteamSignIn {
         create: bool,
@@ -101,7 +239,6 @@ pub(crate) enum Action {
 enum Update {
     SignedIn(AccountSession),
     Renamed(PlayerProfile),
-    SignedOut,
     RecoverySent,
     #[cfg(feature = "steam")]
     SteamUnlinked,
@@ -111,8 +248,14 @@ enum Update {
     StandaloneAdded,
 }
 
+struct ActionOutcome {
+    result: Result<Update, String>,
+    store_unavailable: Option<bool>,
+}
+
 struct AccountResponse {
     result: Result<Update, String>,
+    store_unavailable: Option<bool>,
     context: Context,
 }
 
@@ -125,16 +268,23 @@ enum RestoreOutcome {
 
 struct RestoreResponse {
     outcome: RestoreOutcome,
+    store_unavailable: Option<bool>,
     context: Context,
 }
 
 #[derive(Resource)]
 pub(crate) struct Identity {
+    status: AuthStatus,
     session: Option<AccountSession>,
     pending: Option<Mutex<mpsc::Receiver<AccountResponse>>>,
     restore_pending: Option<Mutex<mpsc::Receiver<RestoreResponse>>>,
     restore_started: bool,
+    store_unavailable: bool,
     store: Arc<dyn SessionStore>,
+    #[cfg(test)]
+    endpoint_override: Option<String>,
+    #[cfg(test)]
+    test_busy_tx: Option<Mutex<mpsc::Sender<AccountResponse>>>,
     pub(crate) opened: bool,
     pub(crate) confirm_logout: bool,
     pub(crate) notice: String,
@@ -147,11 +297,17 @@ pub(crate) struct Identity {
 impl Default for Identity {
     fn default() -> Self {
         Self {
+            status: AuthStatus::SignedOut,
             session: None,
             pending: None,
             restore_pending: None,
             restore_started: false,
-            store: Arc::new(KeyringSessionStore),
+            store_unavailable: false,
+            store: default_session_store(),
+            #[cfg(test)]
+            endpoint_override: None,
+            #[cfg(test)]
+            test_busy_tx: None,
             opened: false,
             confirm_logout: false,
             notice: String::new(),
@@ -167,34 +323,65 @@ impl Identity {
     #[cfg(test)]
     pub(crate) fn with_test_session(session: AccountSession) -> Self {
         Self {
+            status: AuthStatus::SignedIn,
             session: Some(session),
             restore_started: true,
             ..Self::default()
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_status(status: AuthStatus) -> Self {
+        Self {
+            status,
+            restore_started: true,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_store_unavailable(mut self) -> Self {
+        self.store_unavailable = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_busy(mut self) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        self.pending = Some(Mutex::new(receiver));
+        self.test_busy_tx = Some(Mutex::new(sender));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint_override = Some(endpoint.into());
+        self
+    }
+
+    pub(crate) fn status(&self) -> AuthStatus {
+        self.status
+    }
+
     pub(crate) fn signed_in(&self) -> bool {
-        self.session.is_some()
+        self.status == AuthStatus::SignedIn
+    }
+
+    pub(crate) fn restoring(&self) -> bool {
+        self.status == AuthStatus::Restoring
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn offline(&self) -> bool {
+        self.status == AuthStatus::Offline
+    }
+
+    pub(crate) fn store_unavailable(&self) -> bool {
+        self.store_unavailable
     }
 
     pub(crate) fn configuration_error() -> Option<String> {
-        let title = std::env::var("CROSSWINDS_PLAYFAB_TITLE_ID").unwrap_or_default();
-        let has_title = valid_title(&title);
-        let endpoint = campaign_api::matchmaker_endpoint();
-        match (has_title, endpoint) {
-            (true, Ok(Some(_))) => None,
-            (_, Err(error)) => Some(error),
-            (false, Ok(None)) => Some(
-                "Sign-in is not configured. Set CROSSWINDS_PLAYFAB_TITLE_ID and CROSSWINDS_MATCHMAKER."
-                    .into(),
-            ),
-            (false, Ok(Some(_))) => {
-                Some("Sign-in is not configured. Set a valid CROSSWINDS_PLAYFAB_TITLE_ID.".into())
-            }
-            (true, Ok(None)) => {
-                Some("Sign-in is not configured. Set CROSSWINDS_MATCHMAKER.".into())
-            }
-        }
+        EndpointConfig::from_env().err()
     }
 
     pub(crate) fn token(&self) -> Option<&str> {
@@ -234,12 +421,31 @@ impl Identity {
         self.steam_session_ticket.is_some()
     }
 
+    fn configured_endpoint(&self) -> Result<Option<String>, String> {
+        #[cfg(test)]
+        if let Some(endpoint) = &self.endpoint_override {
+            return Ok(Some(endpoint.clone()));
+        }
+        campaign_api::matchmaker_endpoint()
+    }
+
     pub(crate) fn restore_saved_session(&mut self) {
         if self.restore_started || self.signed_in() {
             return;
         }
         self.restore_started = true;
-        let Ok(Some(endpoint)) = campaign_api::matchmaker_endpoint() else {
+        let Ok(Some(endpoint)) = self.configured_endpoint() else {
+            return;
+        };
+        self.start_restore(endpoint);
+    }
+
+    pub(crate) fn retry_restore(&mut self) {
+        if self.signed_in() || self.restoring() || self.busy() {
+            return;
+        }
+        self.restore_started = true;
+        let Ok(Some(endpoint)) = self.configured_endpoint() else {
             return;
         };
         self.start_restore(endpoint);
@@ -248,6 +454,7 @@ impl Identity {
     fn start_restore(&mut self, endpoint: String) {
         let store = Arc::clone(&self.store);
         let (sender, receiver) = mpsc::channel();
+        self.status = AuthStatus::Restoring;
         self.restore_pending = Some(Mutex::new(receiver));
         std::thread::spawn(move || {
             let response = restore_from_store(&*store, &endpoint);
@@ -255,9 +462,61 @@ impl Identity {
         });
     }
 
+    pub(crate) fn sign_out(&mut self) {
+        let token = self.session.take().map(|session| session.access_token);
+        self.status = AuthStatus::SignedOut;
+        self.restore_pending = None;
+        self.pending = None;
+        #[cfg(test)]
+        {
+            self.test_busy_tx = None;
+        }
+        self.opened = false;
+        self.confirm_logout = false;
+        self.notice.clear();
+        #[cfg(feature = "steam")]
+        {
+            self.steam_session_ticket = None;
+            self.steam_unlinked = false;
+        }
+        info!(name: "account.signed_out", "Campaign log-out completed");
+        let Ok(Some(endpoint)) = self.configured_endpoint() else {
+            return;
+        };
+        let store = Arc::clone(&self.store);
+        let request = Span::start("account.client_request");
+        request.attribute("account.action", "sign_out");
+        std::thread::spawn(move || {
+            let _context = request.context().attach();
+            let mut failed = false;
+            if let Err(error) = store.clear(&endpoint) {
+                failed = true;
+                log_store_error(error, "Could not remove session from OS credential store");
+            }
+            if let Some(token) = token.as_deref() {
+                let client = AccountClient::for_endpoint(endpoint.clone());
+                if client.revoke_session(token).is_err() {
+                    failed = true;
+                    warn!(
+                        name: "account.session_revoke_failed",
+                        "Could not reach matchmaker while revoking session; logged out locally"
+                    );
+                }
+            }
+            request.finish(if failed { "failed" } else { "completed" }, None);
+        });
+    }
+
     pub(crate) fn expire(&mut self) {
         if self.session.take().is_some() {
             info!(name: "account.session_expired", "Campaign session expired");
+        }
+        self.status = AuthStatus::SignedOut;
+        self.restore_pending = None;
+        self.pending = None;
+        #[cfg(test)]
+        {
+            self.test_busy_tx = None;
         }
         self.opened = false;
         self.confirm_logout = false;
@@ -266,13 +525,13 @@ impl Identity {
             self.steam_session_ticket = None;
             self.steam_unlinked = false;
         }
-        if let Ok(Some(endpoint)) = campaign_api::matchmaker_endpoint() {
+        if let Ok(Some(endpoint)) = self.configured_endpoint() {
             let store = Arc::clone(&self.store);
             std::thread::spawn(move || {
-                if store.clear(&endpoint).is_err() {
-                    warn!(
-                        name: "account.secret_store_unavailable",
-                        "Could not clear expired session from OS credential store"
+                if let Err(error) = store.clear(&endpoint) {
+                    log_store_error(
+                        error,
+                        "Could not clear expired session from OS credential store",
                     );
                 }
             });
@@ -300,7 +559,6 @@ impl Identity {
                 Action::Register { .. } => "register",
                 Action::Recover { .. } => "recover",
                 Action::Rename(_) => "rename",
-                Action::SignOut => "sign_out",
                 #[cfg(feature = "steam")]
                 Action::SteamSignIn { .. } => "steam_sign_in",
                 #[cfg(feature = "steam")]
@@ -313,7 +571,7 @@ impl Identity {
         self.pending = Some(Mutex::new(receiver));
         self.notice = "Contacting Crosswinds accounts…".into();
         std::thread::spawn(move || {
-            let result = {
+            let outcome = {
                 let _context = request.context().attach();
                 run_action(
                     action,
@@ -323,10 +581,11 @@ impl Identity {
                     steam_session_ticket,
                 )
             };
-            let failed = result.is_err();
+            let failed = outcome.result.is_err();
             if sender
                 .send(AccountResponse {
-                    result,
+                    result: outcome.result,
+                    store_unavailable: outcome.store_unavailable,
                     context: request.context(),
                 })
                 .is_ok()
@@ -342,9 +601,16 @@ impl Identity {
 
     pub(crate) fn poll(&mut self) {
         if let Some(receiver) = &mut self.restore_pending {
-            match receiver.get_mut().expect("restore receiver").try_recv() {
+            match receiver
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .try_recv()
+            {
                 Ok(response) => {
                     self.restore_pending = None;
+                    if let Some(unavailable) = response.store_unavailable {
+                        self.store_unavailable = unavailable;
+                    }
                     let _context = response.context.attach();
                     match response.outcome {
                         RestoreOutcome::Restored(session) => {
@@ -354,50 +620,74 @@ impl Identity {
                                     "Restored saved Campaign session"
                                 );
                                 self.session = Some(session);
+                                self.status = AuthStatus::SignedIn;
                             }
                         }
                         RestoreOutcome::Expired => {
+                            if self.session.is_none() {
+                                self.status = AuthStatus::SignedOut;
+                            }
                             info!(
                                 name: "account.session_restore_expired",
                                 "Saved Campaign session expired"
                             );
                         }
                         RestoreOutcome::Failed => {
+                            if self.session.is_none() {
+                                self.status = AuthStatus::Offline;
+                            }
                             warn!(
                                 name: "account.session_restore_failed",
                                 "Could not restore saved Campaign session"
                             );
                         }
-                        RestoreOutcome::None => {}
+                        RestoreOutcome::None => {
+                            if self.session.is_none() {
+                                self.status = AuthStatus::SignedOut;
+                            }
+                        }
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.restore_pending = None;
+                    if self.session.is_none() {
+                        self.status = AuthStatus::SignedOut;
+                    }
                 }
             }
         }
         let Some(receiver) = &mut self.pending else {
             return;
         };
-        let response = match receiver.get_mut().expect("account receiver").try_recv() {
+        let response = match receiver
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_recv()
+        {
             Ok(response) => response,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 warn!(name: "account.worker_stopped", "Campaign account worker stopped before responding");
                 AccountResponse {
                     result: Err("Campaign account request stopped.".into()),
+                    store_unavailable: None,
                     context: Context::current(),
                 }
             }
         };
         self.pending = None;
         self.notice.clear();
+        if let Some(unavailable) = response.store_unavailable {
+            self.store_unavailable = unavailable;
+        }
         let _context = response.context.attach();
         match response.result {
             Ok(Update::SignedIn(session)) => {
-                info!(name: "account.signed_in", "Campaign sign-in completed");
+                info!(name: "account.signed_in", "Campaign log-in completed");
+                self.restore_pending = None;
                 self.session = Some(session);
+                self.status = AuthStatus::SignedIn;
                 self.opened = false;
                 self.confirm_logout = false;
                 #[cfg(feature = "steam")]
@@ -413,17 +703,6 @@ impl Identity {
                 }
                 self.notice = "Display name updated.".into();
             }
-            Ok(Update::SignedOut) => {
-                info!(name: "account.signed_out", "Campaign sign-out completed");
-                self.session = None;
-                self.opened = false;
-                self.confirm_logout = false;
-                #[cfg(feature = "steam")]
-                {
-                    self.steam_session_ticket = None;
-                    self.steam_unlinked = false;
-                }
-            }
             Ok(Update::RecoverySent) => {
                 info!(name: "account.recovery_requested", "Campaign account recovery request completed");
                 self.notice = "Check your inbox for recovery instructions.".into();
@@ -436,7 +715,9 @@ impl Identity {
             }
             #[cfg(feature = "steam")]
             Ok(Update::SteamSignedIn(session, ticket)) => {
+                self.restore_pending = None;
                 self.session = Some(session);
+                self.status = AuthStatus::SignedIn;
                 self.steam_session_ticket = Some(ticket);
                 self.steam_unlinked = false;
                 self.opened = false;
@@ -445,7 +726,7 @@ impl Identity {
             #[cfg(feature = "steam")]
             Ok(Update::StandaloneAdded) => {
                 self.steam_session_ticket = None;
-                self.notice = "You can now sign in with your email and password.".into();
+                self.notice = "You can now log in with your email and password.".into();
             }
             Err(message) => self.notice = message,
         }
@@ -467,16 +748,18 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
         Ok(None) => {
             return RestoreResponse {
                 outcome: RestoreOutcome::None,
+                store_unavailable: Some(false),
                 context: Context::current(),
             };
         }
-        Err(()) => {
-            warn!(
-                name: "account.secret_store_unavailable",
-                "Could not access OS credential store for saved session"
+        Err(error) => {
+            log_store_error(
+                error,
+                "Could not access OS credential store for saved session",
             );
             return RestoreResponse {
                 outcome: RestoreOutcome::None,
+                store_unavailable: (error == StoreError::Unavailable).then_some(true),
                 context: Context::current(),
             };
         }
@@ -487,6 +770,7 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
     let response = inject(agent.get(format!("{endpoint}/v1/me")), &context)
         .header("Authorization", format!("Bearer {token}"))
         .call();
+    let mut store_unavailable = Some(false);
     let (outcome, span_outcome, span_error) = match response {
         Ok(mut response) if response.status().is_success() => {
             match response
@@ -508,12 +792,13 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
             }
         }
         Ok(response) if response.status() == 401 => {
-            if store.clear(endpoint).is_err() {
+            if let Err(error) = store.clear(endpoint) {
                 let _guard = context.clone().attach();
-                warn!(
-                    name: "account.secret_store_unavailable",
-                    "Could not clear expired session from OS credential store"
+                log_store_error(
+                    error,
+                    "Could not clear expired session from OS credential store",
                 );
+                store_unavailable = (error == StoreError::Unavailable).then_some(true);
             }
             (RestoreOutcome::Expired, "expired", None)
         }
@@ -521,7 +806,26 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
         Err(_) => (RestoreOutcome::Failed, "failed", Some("http.transport")),
     };
     span.finish(span_outcome, span_error);
-    RestoreResponse { outcome, context }
+    RestoreResponse {
+        outcome,
+        store_unavailable,
+        context,
+    }
+}
+
+fn rename_profile(display_name: String, token: Option<String>) -> Result<Update, String> {
+    let endpoint = campaign_api::matchmaker_endpoint()?
+        .ok_or_else(|| "Crosswinds matchmaking is unavailable.".to_owned())?;
+    let token = token.ok_or_else(|| "Log in again to update your display name.".to_owned())?;
+    let client = AccountClient::for_endpoint(endpoint);
+    let response = inject(
+        client.agent.patch(format!("{}/v1/me", client.endpoint)),
+        &Context::current(),
+    )
+    .header("Authorization", format!("Bearer {token}"))
+    .send_json(RenameProfile { display_name })
+    .map_err(|_| "Could not reach Crosswinds accounts.".to_owned())?;
+    decode(response).map(Update::Renamed)
 }
 
 fn run_action(
@@ -529,67 +833,98 @@ fn run_action(
     token: Option<String>,
     store: &dyn SessionStore,
     #[cfg(feature = "steam")] steam_session_ticket: Option<String>,
-) -> Result<Update, String> {
-    match action {
-        Action::SignOut => {
-            if let Ok(Some(endpoint)) = campaign_api::matchmaker_endpoint() {
-                if let Some(token) = token.as_deref() {
-                    let client = AccountClient::for_endpoint(endpoint.clone());
-                    if client.revoke_session(token).is_err() {
-                        warn!(
-                            name: "account.session_revoke_failed",
-                            "Could not reach matchmaker while revoking session; signing out locally"
-                        );
-                    }
-                }
-                if store.clear(&endpoint).is_err() {
-                    warn!(
-                        name: "account.secret_store_unavailable",
-                        "Could not remove session from OS credential store"
-                    );
-                }
-            }
-            Ok(Update::SignedOut)
-        }
+) -> ActionOutcome {
+    let provider_action = match action {
         Action::Rename(display_name) => {
-            let endpoint = campaign_api::matchmaker_endpoint()?
-                .ok_or_else(|| "Crosswinds matchmaking is unavailable.".to_owned())?;
-            let token =
-                token.ok_or_else(|| "Log in again to update your display name.".to_owned())?;
-            let client = AccountClient::for_endpoint(endpoint);
-            let response = inject(
-                client.agent.patch(format!("{}/v1/me", client.endpoint)),
-                &Context::current(),
-            )
-            .header("Authorization", format!("Bearer {token}"))
-            .send_json(RenameProfile { display_name })
-            .map_err(|_| "Could not reach Crosswinds accounts.".to_owned())?;
-            decode(response).map(Update::Renamed)
-        }
-        other => {
-            let client = AccountClient::configured()?;
-            let update = client.run(
-                other,
-                token,
-                #[cfg(feature = "steam")]
-                steam_session_ticket,
-            )?;
-            let new_token = match &update {
-                Update::SignedIn(session) => Some(session.access_token.as_str()),
-                #[cfg(feature = "steam")]
-                Update::SteamSignedIn(session, _) => Some(session.access_token.as_str()),
-                _ => None,
+            return ActionOutcome {
+                result: rename_profile(display_name, token),
+                store_unavailable: None,
             };
-            if let Some(token) = new_token
-                && store.save(&client.endpoint, token).is_err()
-            {
-                warn!(
-                    name: "account.secret_store_unavailable",
-                    "Could not persist session token in OS credential store"
-                );
-            }
-            Ok(update)
         }
+        Action::SignIn {
+            email,
+            password,
+            claim,
+        } => ProviderAction::SignIn {
+            email,
+            password,
+            claim,
+        },
+        Action::Register {
+            email,
+            password,
+            claim,
+        } => ProviderAction::Register {
+            email,
+            password,
+            claim,
+        },
+        Action::Recover { email } => ProviderAction::Recover { email },
+        #[cfg(feature = "steam")]
+        Action::SteamSignIn { create, claim } => ProviderAction::SteamSignIn { create, claim },
+        #[cfg(feature = "steam")]
+        Action::LinkSteam {
+            email,
+            password,
+            claim,
+        } => ProviderAction::LinkSteam {
+            email,
+            password,
+            claim,
+        },
+        #[cfg(feature = "steam")]
+        Action::AddStandalone { email, password } => {
+            ProviderAction::AddStandalone { email, password }
+        }
+    };
+    let client = match AccountClient::configured() {
+        Ok(client) => client,
+        Err(error) => {
+            return ActionOutcome {
+                result: Err(error),
+                store_unavailable: None,
+            };
+        }
+    };
+    let update = match client.run(
+        provider_action,
+        #[cfg(feature = "steam")]
+        steam_session_ticket,
+    ) {
+        Ok(update) => update,
+        Err(error) => {
+            return ActionOutcome {
+                result: Err(error),
+                store_unavailable: None,
+            };
+        }
+    };
+    let new_token = match &update {
+        Update::SignedIn(session) => Some(session.access_token.as_str()),
+        #[cfg(feature = "steam")]
+        Update::SteamSignedIn(session, _) => Some(session.access_token.as_str()),
+        _ => None,
+    };
+    let store_unavailable = new_token.and_then(|token| match store.save(&client.endpoint, token) {
+        Ok(()) => Some(false),
+        Err(StoreError::Unavailable) => {
+            log_store_error(
+                StoreError::Unavailable,
+                "Could not persist session token in OS credential store",
+            );
+            Some(true)
+        }
+        Err(StoreError::Failed) => {
+            log_store_error(
+                StoreError::Failed,
+                "Could not persist session token in OS credential store",
+            );
+            None
+        }
+    });
+    ActionOutcome {
+        result: Ok(update),
+        store_unavailable,
     }
 }
 
@@ -638,15 +973,10 @@ impl AccountClient {
     }
 
     fn configured() -> Result<Self, String> {
-        if let Some(error) = Identity::configuration_error() {
-            return Err(error);
-        }
-        let title = std::env::var("CROSSWINDS_PLAYFAB_TITLE_ID").unwrap_or_default();
-        let endpoint = campaign_api::matchmaker_endpoint()?
-            .ok_or_else(|| "Crosswinds matchmaking is unavailable.".to_owned())?;
+        let config = EndpointConfig::from_env()?;
         Ok(Self {
-            title,
-            endpoint,
+            title: config.playfab_title_id,
+            endpoint: config.matchmaker_endpoint,
             agent: http_agent(),
         })
     }
@@ -689,56 +1019,39 @@ impl AccountClient {
 
     fn run(
         &self,
-        action: Action,
-        token: Option<String>,
+        action: ProviderAction,
         #[cfg(feature = "steam")] steam_session_ticket: Option<String>,
     ) -> Result<Update, String> {
         match action {
-            Action::SignIn {
+            ProviderAction::SignIn {
                 email,
                 password,
                 claim,
             } => self.sign_in(email, password, claim, false),
-            Action::Register {
+            ProviderAction::Register {
                 email,
                 password,
                 claim,
             } => self.sign_in(email, password, claim, true),
-            Action::Recover { email } => {
+            ProviderAction::Recover { email } => {
                 self.playfab(
                     "SendAccountRecoveryEmail",
                     json!({"TitleId": self.title, "Email": email.trim()}),
                 )?;
                 Ok(Update::RecoverySent)
             }
-            Action::Rename(display_name) => {
-                let token = token.ok_or_else(|| "Sign in to Campaign again.".to_owned())?;
-                let response = inject(
-                    self.agent.patch(format!("{}/v1/me", self.endpoint)),
-                    &Context::current(),
-                )
-                .header("Authorization", format!("Bearer {token}"))
-                .send_json(RenameProfile { display_name })
-                .map_err(|_| "Could not reach Campaign accounts.".to_owned())?;
-                decode(response).map(Update::Renamed)
-            }
-            Action::SignOut => {
-                let token = token.ok_or_else(|| "Sign in to Campaign again.".to_owned())?;
-                self.revoke_session(&token)?;
-                Ok(Update::SignedOut)
-            }
             #[cfg(feature = "steam")]
-            Action::SteamSignIn { create, claim } => self.steam_sign_in(create, claim),
+            ProviderAction::SteamSignIn { create, claim } => self.steam_sign_in(create, claim),
             #[cfg(feature = "steam")]
-            Action::LinkSteam {
+            ProviderAction::LinkSteam {
                 email,
                 password,
                 claim,
             } => self.link_steam(&email, &password, claim),
             #[cfg(feature = "steam")]
-            Action::AddStandalone { email, password } => {
+            ProviderAction::AddStandalone { email, password } => {
                 let ticket = steam_session_ticket
-                    .ok_or_else(|| "Sign in with Steam to add an email address.".to_owned())?;
+                    .ok_or_else(|| "Log in with Steam to add an email address.".to_owned())?;
                 self.add_standalone(&email, &password, &ticket)
             }
         }
@@ -816,7 +1129,7 @@ impl PlayFabData {
     fn ticket(self) -> Result<String, String> {
         self.session_ticket
             .filter(|ticket| !ticket.is_empty())
-            .ok_or_else(|| "PlayFab did not return a sign-in ticket.".to_owned())
+            .ok_or_else(|| "PlayFab did not return a login ticket.".to_owned())
     }
 }
 
@@ -853,7 +1166,7 @@ fn account_failure(mut response: ureq::http::Response<ureq::Body>) -> String {
 fn provider_message(code: Option<&str>) -> &'static str {
     match code {
         Some("EmailAddressNotAvailable" | "EmailAlreadyExists") => {
-            "That email is already registered. Sign in or recover your account."
+            "That email is already registered. Log in or recover your account."
         }
         Some(
             "InvalidEmailAddress"
@@ -873,21 +1186,22 @@ mod tests {
         io::{BufRead, BufReader, Write},
         net::TcpListener,
         thread,
+        time::Instant,
     };
 
     use super::*;
 
     #[derive(Default)]
-    struct MemorySessionStore {
+    pub(super) struct MemorySessionStore {
         tokens: Mutex<HashMap<String, String>>,
     }
 
     impl SessionStore for MemorySessionStore {
-        fn load(&self, endpoint: &str) -> Result<Option<String>, ()> {
+        fn load(&self, endpoint: &str) -> Result<Option<String>, StoreError> {
             Ok(self.tokens.lock().unwrap().get(endpoint).cloned())
         }
 
-        fn save(&self, endpoint: &str, token: &str) -> Result<(), ()> {
+        fn save(&self, endpoint: &str, token: &str) -> Result<(), StoreError> {
             self.tokens
                 .lock()
                 .unwrap()
@@ -895,36 +1209,128 @@ mod tests {
             Ok(())
         }
 
-        fn clear(&self, endpoint: &str) -> Result<(), ()> {
+        fn clear(&self, endpoint: &str) -> Result<(), StoreError> {
             self.tokens.lock().unwrap().remove(endpoint);
             Ok(())
         }
     }
 
-    fn serve_me(status: &'static str, body: String) -> (String, thread::JoinHandle<String>) {
+    struct FailingSessionStore {
+        error: StoreError,
+    }
+
+    impl SessionStore for FailingSessionStore {
+        fn load(&self, _endpoint: &str) -> Result<Option<String>, StoreError> {
+            Err(self.error)
+        }
+
+        fn save(&self, _endpoint: &str, _token: &str) -> Result<(), StoreError> {
+            Err(self.error)
+        }
+
+        fn clear(&self, _endpoint: &str) -> Result<(), StoreError> {
+            Err(self.error)
+        }
+    }
+
+    fn serve_requests(
+        responses: Vec<(&'static str, String)>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(&mut socket);
-            let mut headers = String::new();
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" || line.is_empty() {
-                    break;
+            let mut recorded = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    headers.push_str(&line);
                 }
-                headers.push_str(&line);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                recorded.push(headers);
             }
-            write!(
-                socket,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-            headers
+            recorded
         });
         (endpoint, handle)
+    }
+
+    fn serve_me(status: &'static str, body: String) -> (String, thread::JoinHandle<String>) {
+        let (endpoint, handle) = serve_requests(vec![(status, body)]);
+        let single = thread::spawn(move || handle.join().unwrap().into_iter().next().unwrap());
+        (endpoint, single)
+    }
+
+    fn sample_session(token: &str) -> AccountSession {
+        AccountSession {
+            access_token: token.into(),
+            expires_at: "2026-12-06T12:00:00Z".into(),
+            player: PlayerProfile::new("player-1".into(), "Gale".into(), 42),
+        }
+    }
+
+    fn poll_until(identity: &mut Identity, predicate: impl Fn(&Identity) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !predicate(identity) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for auth state transition (status: {:?})",
+                identity.status()
+            );
+            identity.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for(predicate: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "timed out waiting for condition");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn keyring_error_mapping_classifies_unavailable_vs_failed() {
+        let _store: Arc<dyn SessionStore> = Arc::new(KeyringSessionStore);
+        assert_eq!(
+            map_keyring_error(keyring::Error::NoDefaultStore),
+            StoreError::Unavailable
+        );
+        assert_eq!(
+            map_keyring_error(keyring::Error::NotSupportedByStore("unsupported".into())),
+            StoreError::Unavailable
+        );
+        assert_eq!(
+            map_keyring_error(keyring::Error::NoStorageAccess(Box::new(
+                std::io::Error::other("locked")
+            ))),
+            StoreError::Unavailable
+        );
+        assert_eq!(
+            map_keyring_error(keyring::Error::PlatformFailure(Box::new(
+                std::io::Error::other("daemon unavailable")
+            ))),
+            StoreError::Unavailable
+        );
+        assert_eq!(
+            map_keyring_error(keyring::Error::BadEncoding(vec![0xff])),
+            StoreError::Failed
+        );
+        assert_eq!(
+            map_keyring_error(keyring::Error::TooLong("token".into(), 64)),
+            StoreError::Failed
+        );
     }
 
     #[test]
@@ -936,21 +1342,247 @@ mod tests {
     }
 
     #[test]
-    fn identity_expires_without_retaining_credentials() {
+    fn endpoint_config_validation_distinguishes_debug_and_release_errors() {
+        let config =
+            EndpointConfig::resolve(Some(" A0B42 "), Some("https://play.crosswinds.gg/"), true)
+                .unwrap();
+        assert_eq!(config.playfab_title_id, "A0B42");
+        assert_eq!(config.matchmaker_endpoint, "https://play.crosswinds.gg");
+
+        let both_missing = EndpointConfig::resolve(None, None, true).unwrap_err();
+        assert!(both_missing.contains("CROSSWINDS_PLAYFAB_TITLE_ID"));
+        assert!(both_missing.contains("CROSSWINDS_MATCHMAKER"));
+
+        let missing_title =
+            EndpointConfig::resolve(Some("bad-title"), Some("https://play.crosswinds.gg"), true)
+                .unwrap_err();
+        assert!(missing_title.contains("CROSSWINDS_PLAYFAB_TITLE_ID"));
+        assert!(!missing_title.contains("CROSSWINDS_MATCHMAKER"));
+
+        let missing_endpoint = EndpointConfig::resolve(Some("A0B42"), None, true).unwrap_err();
+        assert!(missing_endpoint.contains("CROSSWINDS_MATCHMAKER"));
+        assert!(!missing_endpoint.contains("CROSSWINDS_PLAYFAB_TITLE_ID"));
+
+        let insecure_endpoint =
+            EndpointConfig::resolve(Some("A0B42"), Some("http://play.crosswinds.gg"), true)
+                .unwrap_err();
+        assert!(insecure_endpoint.contains("HTTPS"));
+
+        for (title, endpoint) in [
+            (None, None),
+            (Some("bad-title"), Some("https://play.crosswinds.gg")),
+            (Some("A0B42"), None),
+            (Some("A0B42"), Some("http://play.crosswinds.gg")),
+        ] {
+            assert_eq!(
+                EndpointConfig::resolve(title, endpoint, false).unwrap_err(),
+                RELEASE_UNAVAILABLE_MESSAGE
+            );
+        }
+    }
+
+    #[test]
+    fn identity_expires_without_retaining_credentials_and_clears_store() {
+        let store = Arc::new(MemorySessionStore::default());
+        let endpoint = "http://127.0.0.1:1".to_owned();
+        store.save(&endpoint, "token").unwrap();
+
         let mut identity = Identity {
-            session: Some(AccountSession {
-                access_token: "token".into(),
-                expires_at: "2026-12-06T12:00:00Z".into(),
-                player: PlayerProfile::new("player".into(), "Gale".into(), 42),
-            }),
+            status: AuthStatus::SignedIn,
+            session: Some(sample_session("token")),
+            store: store.clone(),
+            endpoint_override: Some(endpoint.clone()),
             opened: true,
+            confirm_logout: true,
             ..Default::default()
         };
+        assert!(identity.signed_in());
         assert_eq!(identity.token(), Some("token"));
+
         identity.expire();
+        assert_eq!(identity.status(), AuthStatus::SignedOut);
+        assert!(!identity.signed_in());
         assert!(identity.token().is_none());
         assert!(identity.profile().is_none());
         assert!(!identity.opened);
+        assert!(!identity.confirm_logout);
+        assert!(identity.notice.contains("Log in again"));
+
+        wait_for(|| store.load(&endpoint).unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_transitions_from_restoring_to_signed_in() {
+        let profile = PlayerProfile::new("player-1".into(), "Gale".into(), 42);
+        let (endpoint, server) = serve_me("200 OK", serde_json::to_string(&profile).unwrap());
+        let store = Arc::new(MemorySessionStore::default());
+        store.save(&endpoint, "secret-token").unwrap();
+
+        let mut identity = Identity {
+            store: store.clone(),
+            endpoint_override: Some(endpoint.clone()),
+            ..Default::default()
+        };
+        assert_eq!(identity.status(), AuthStatus::SignedOut);
+
+        identity.restore_saved_session();
+        assert_eq!(identity.status(), AuthStatus::Restoring);
+        assert!(identity.restoring());
+        assert!(!identity.signed_in());
+
+        poll_until(&mut identity, Identity::signed_in);
+        let headers = server.join().unwrap();
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer secret-token")
+        );
+        assert_eq!(identity.status(), AuthStatus::SignedIn);
+        assert_eq!(identity.token(), Some("secret-token"));
+        assert_eq!(identity.profile(), Some(&profile));
+        assert!(!identity.store_unavailable());
+        assert_eq!(
+            store.load(&endpoint).unwrap().as_deref(),
+            Some("secret-token")
+        );
+    }
+
+    #[test]
+    fn restore_enters_offline_keeps_token_and_retry_restore_signs_in() {
+        let profile = PlayerProfile::new("player-1".into(), "Gale".into(), 42);
+        let (endpoint, server) = serve_requests(vec![
+            ("503 Service Unavailable", "{}".into()),
+            ("200 OK", serde_json::to_string(&profile).unwrap()),
+        ]);
+        let store = Arc::new(MemorySessionStore::default());
+        store.save(&endpoint, "kept-token").unwrap();
+
+        let mut identity = Identity {
+            store: store.clone(),
+            endpoint_override: Some(endpoint.clone()),
+            ..Default::default()
+        };
+
+        identity.restore_saved_session();
+        assert!(identity.restoring());
+        poll_until(&mut identity, Identity::offline);
+        assert_eq!(identity.status(), AuthStatus::Offline);
+        assert!(identity.token().is_none());
+        assert_eq!(
+            store.load(&endpoint).unwrap().as_deref(),
+            Some("kept-token")
+        );
+
+        identity.retry_restore();
+        assert!(identity.restoring());
+        poll_until(&mut identity, Identity::signed_in);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(identity.status(), AuthStatus::SignedIn);
+        assert_eq!(identity.token(), Some("kept-token"));
+        assert_eq!(identity.profile(), Some(&profile));
+    }
+
+    #[test]
+    fn store_unavailable_sets_flag_on_identity() {
+        let store = Arc::new(FailingSessionStore {
+            error: StoreError::Unavailable,
+        });
+        let mut identity = Identity {
+            store,
+            endpoint_override: Some("http://127.0.0.1:1".into()),
+            ..Default::default()
+        };
+        assert!(!identity.store_unavailable());
+
+        identity.restore_saved_session();
+        poll_until(&mut identity, |id| !id.restoring());
+        assert_eq!(identity.status(), AuthStatus::SignedOut);
+        assert!(identity.store_unavailable());
+
+        let helper = Identity::with_test_status(AuthStatus::Offline)
+            .with_store_unavailable()
+            .with_test_busy()
+            .with_test_endpoint("http://127.0.0.1:1");
+        assert!(helper.offline());
+        assert!(helper.store_unavailable());
+        assert!(helper.busy());
+    }
+
+    #[test]
+    fn sign_out_clears_local_state_immediately_and_revokes_and_clears_store_async() {
+        let (endpoint, server) = serve_me("204 No Content", String::new());
+        let store = Arc::new(MemorySessionStore::default());
+        store.save(&endpoint, "active-token").unwrap();
+
+        let mut identity = Identity {
+            status: AuthStatus::SignedIn,
+            session: Some(sample_session("active-token")),
+            store: store.clone(),
+            endpoint_override: Some(endpoint.clone()),
+            opened: true,
+            confirm_logout: true,
+            notice: "Working".into(),
+            ..Default::default()
+        };
+
+        identity.sign_out();
+        assert_eq!(identity.status(), AuthStatus::SignedOut);
+        assert!(!identity.signed_in());
+        assert!(identity.token().is_none());
+        assert!(identity.profile().is_none());
+        assert!(!identity.opened);
+        assert!(!identity.confirm_logout);
+        assert!(identity.notice.is_empty());
+        assert!(!identity.busy());
+
+        let headers = server.join().unwrap();
+        assert!(headers.starts_with("DELETE /v1/auth/session "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer active-token")
+        );
+        wait_for(|| store.load(&endpoint).unwrap().is_none());
+    }
+
+    #[test]
+    fn manual_sign_in_ignores_stale_in_flight_restore() {
+        let (restore_tx, restore_rx) = mpsc::channel();
+        let (action_tx, action_rx) = mpsc::channel();
+        let mut identity = Identity {
+            status: AuthStatus::Restoring,
+            restore_pending: Some(Mutex::new(restore_rx)),
+            pending: Some(Mutex::new(action_rx)),
+            restore_started: true,
+            ..Default::default()
+        };
+
+        action_tx
+            .send(AccountResponse {
+                result: Ok(Update::SignedIn(sample_session("fresh-token"))),
+                store_unavailable: Some(false),
+                context: Context::current(),
+            })
+            .unwrap();
+        identity.poll();
+        assert_eq!(identity.status(), AuthStatus::SignedIn);
+        assert_eq!(identity.token(), Some("fresh-token"));
+        assert!(identity.restore_pending.is_none());
+
+        // Sending a late restore failure must fail to deliver because the receiver was dropped.
+        assert!(
+            restore_tx
+                .send(RestoreResponse {
+                    outcome: RestoreOutcome::Failed,
+                    store_unavailable: None,
+                    context: Context::current(),
+                })
+                .is_err()
+        );
+        identity.poll();
+        assert_eq!(identity.status(), AuthStatus::SignedIn);
+        assert_eq!(identity.token(), Some("fresh-token"));
     }
 
     #[test]
@@ -974,6 +1606,7 @@ mod tests {
             }
             _ => panic!("expected restored session"),
         }
+        assert_eq!(response.store_unavailable, Some(false));
         assert_eq!(
             store.load(&endpoint).unwrap().as_deref(),
             Some("secret-token")

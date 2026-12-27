@@ -37,6 +37,11 @@ pub(crate) struct FocusScope;
 #[derive(Component)]
 pub(crate) struct ModalFocusScope;
 
+/// Marks a `Button` (such as a fullscreen modal backdrop dismiss veil) that
+/// should be skipped by keyboard `Tab` focus cycling.
+#[derive(Component)]
+pub(crate) struct SkipKeyboardNav;
+
 #[derive(Component)]
 struct VerticalScrollTrack;
 
@@ -138,6 +143,53 @@ impl HoverEffect for TintedHover {
     }
 }
 
+struct FieldHover;
+
+impl HoverEffect for FieldHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        HoverVisualStyle {
+            background: CARD.mix(&SURFACE, 0.55 * state.ease),
+            border: None,
+            scale: 1.0,
+        }
+    }
+}
+
+struct TabHover;
+
+impl HoverEffect for TabHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        let background = if state.selected {
+            LOGIN_BLUE
+        } else {
+            CARD.mix(&SURFACE_HOVER, state.ease)
+        };
+        HoverVisualStyle {
+            background,
+            border: None,
+            scale: 1.0,
+        }
+    }
+}
+
 struct DataRowHover;
 
 impl HoverEffect for DataRowHover {
@@ -216,6 +268,14 @@ impl HoverMotion {
 
     pub(crate) fn tinted(base: Color, hover: Color) -> Self {
         Self::custom(TintedHover { base, hover })
+    }
+
+    pub(crate) fn field() -> Self {
+        Self::custom(FieldHover)
+    }
+
+    pub(crate) fn tab() -> Self {
+        Self::custom(TabHover)
     }
 
     pub(crate) fn data() -> Self {
@@ -336,6 +396,7 @@ fn navigate_menu(
         (
             Or<(With<Button>, With<Slider>)>,
             Without<InteractionDisabled>,
+            Without<SkipKeyboardNav>,
         ),
     >,
     (scopes, modal_scopes, parents, context, recovery): (
@@ -388,6 +449,13 @@ fn navigate_menu(
                 overlay.map_or_else(|| scopes.contains(parent), |overlay| overlay == parent)
             })
     };
+    if keyboard.selected.is_some()
+        && focus.get() != keyboard.selected
+        && let Some(old) = keyboard.selected.take()
+        && let Ok(mut button) = commands.get_entity(old)
+    {
+        button.remove::<Outline>();
+    }
     if keys.just_pressed(KeyCode::Tab) {
         let options = stack
             .uinodes
