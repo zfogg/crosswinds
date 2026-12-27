@@ -8,7 +8,7 @@ else
 HOOK_INSTALLER = sh deps/dprint-pre-commit/scripts/install.sh
 endif
 
-.PHONY: build setup format format-sql format-check format-sql-check cornucopia test
+.PHONY: build setup format format-sql format-check format-sql-check cornucopia test test-sim test-protocol test-client test-server test-matchmaking test-matchmaking-extensive
 
 build:
 	$(CARGO) build --locked --workspace
@@ -66,3 +66,24 @@ cornucopia:
 test: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
 test:
 	$(CARGO) test --locked --workspace
+
+test-sim:
+	$(CARGO) test --locked -p crosswinds-sim
+
+test-protocol:
+	$(CARGO) test --locked -p crosswinds-protocol
+
+test-client:
+	$(CARGO) test --locked -p crosswinds-client
+
+test-server:
+	$(CARGO) test --locked -p crosswinds-server
+
+test-matchmaking: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
+test-matchmaking:
+	$(CARGO) test --locked -p crosswinds-matchmaker -p crosswinds-matchmaking-sim
+
+test-matchmaking-extensive: override export CROSSWINDS_DATABASE_NAME := crosswinds_test
+test-matchmaking-extensive:
+	$(CARGO) build --locked -p crosswinds-matchmaker -p crosswinds-server
+	$(CARGO) test --locked -p crosswinds-matchmaking-sim --test live_matchmaking -- --ignored --nocapture
