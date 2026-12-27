@@ -421,21 +421,23 @@ fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
                                 });
                             }
                         });
-                    panel.spawn(hero_picker::list()).with_children(|cards| {
-                        for (index, hero) in HeroDefinition::roster().iter().enumerate() {
-                            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
-                                .get(index)
-                                .copied()
-                                .unwrap_or("");
-                            hero_picker::card(
-                                cards,
-                                hero,
-                                assets,
-                                Control::Pick(hero.id.into()),
-                                key,
-                            );
-                        }
-                    });
+                    panel
+                        .spawn(hero_picker::card_grid())
+                        .with_children(|cards| {
+                            for (index, hero) in HeroDefinition::roster().iter().enumerate() {
+                                let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or("");
+                                hero_picker::card(
+                                    cards,
+                                    hero,
+                                    assets,
+                                    Control::Pick(hero.id.into()),
+                                    key,
+                                );
+                            }
+                        });
                 },
             );
         });

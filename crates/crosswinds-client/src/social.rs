@@ -216,7 +216,7 @@ fn request(token: &str, mut action: Option<SocialAction>) -> Reply {
                 .body_mut()
                 .read_json()
                 .map_err(|_| "Could not read Friends & Party.".into()),
-            401 => Err("Sign in through Campaign to use Friends & Party.".into()),
+            401 => Err("Log in to use Friends & Party.".into()),
             400 | 409 => response
                 .body_mut()
                 .read_to_string()

@@ -30,6 +30,7 @@ crosswinds-protocol = { workspace = true, features = ["client", "simulation"] }
 lightyear = { workspace = true, features = ["client"] }
 log.workspace = true
 dirs = "7"
+keyring = "4.2.0"
 ron.workspace = true
 serde.workspace = true
 serde_json = "1"

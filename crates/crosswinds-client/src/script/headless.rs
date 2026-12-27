@@ -207,7 +207,8 @@ mod tests {
                 .unwrap()
         };
         for (key_code, label, expected) in [
-            (KeyCode::KeyA, "a", Screen::Heroes),
+            (KeyCode::KeyB, "b", Screen::Title),
+            (KeyCode::Digit1, "1", Screen::Heroes),
             (KeyCode::Digit2, "2", Screen::Playing),
         ] {
             for _ in 0..45 {

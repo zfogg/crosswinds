@@ -1,7 +1,13 @@
 //! Reusable skill and passive strip, tooltip popup, and `?` all-tooltips overlay
 //! shared between Character Select and the in-game Combat HUD.
 
-use bevy::{picking::hover::Hovered, prelude::*, ui::UiStack, ui_widgets::Button};
+use bevy::{
+    picking::hover::Hovered,
+    prelude::*,
+    ui::{UiScale, UiStack},
+    ui_widgets::Button,
+    window::PrimaryWindow,
+};
 use crosswinds_sim::{
     AbilityDefinition, AbilityId, AbilityReach, AbilityState, DeliveryTransition, HeroDefinition,
     HeroId, HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player,
@@ -13,12 +19,18 @@ use crate::{
     bindings::Control,
     menu::LiveMatch,
     settings::ClientSettings,
-    ui::hud_input::{self, CursorMode, HudPointer},
+    ui::{
+        hud_input::{self, CursorMode, HudPointer},
+        tooltip::{self, HoverTooltip, TooltipContent, TooltipProvider},
+    },
     ui_style as style,
 };
 
 const HOVER_OUT_DELAY_SECS: f32 = 0.12;
 const HOVER_FADE_SECS: f32 = 0.18;
+const SKILL_TOOLTIP_WIDTH: f32 = 316.0;
+const SKILL_TOOLTIP_FALLBACK_HEIGHT: f32 = 132.0;
+const SKILL_TOOLTIP_CURSOR_OFFSET: Vec2 = Vec2::new(16.0, 16.0);
 
 /// Formatting options for the shared Skill + Passive panel across screens.
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +162,12 @@ impl SkillSlotDescriptor for AbilityDescriptor<'_> {
     }
 }
 
+impl<T: SkillSlotDescriptor> TooltipProvider for T {
+    fn tooltip_content(&self) -> TooltipContent {
+        TooltipContent::new(self.title(), self.description(), self.stats())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SkillTooltipEntry {
     pub(crate) title: String,
@@ -158,11 +176,12 @@ pub(crate) struct SkillTooltipEntry {
 }
 
 impl SkillTooltipEntry {
-    pub(crate) fn from_descriptor(desc: &dyn SkillSlotDescriptor) -> Self {
+    pub(crate) fn from_descriptor(desc: &dyn TooltipProvider) -> Self {
+        let content = desc.tooltip_content();
         Self {
-            title: desc.title(),
-            description: desc.description().to_owned(),
-            stats: desc.stats(),
+            title: content.title,
+            description: content.body.unwrap_or_default(),
+            stats: content.footer.unwrap_or_default(),
         }
     }
 }
@@ -179,6 +198,16 @@ pub(crate) struct SkillSlotCard {
     pub(crate) hero: HeroId,
     pub(crate) kind: SkillSlotKind,
     pub(crate) require_alt: bool,
+}
+
+impl HoverTooltip for SkillSlotCard {
+    fn requires_alt(&self) -> bool {
+        self.require_alt
+    }
+
+    fn cursor_offset(&self) -> Vec2 {
+        SKILL_TOOLTIP_CURSOR_OFFSET
+    }
 }
 
 #[derive(Component)]
@@ -212,6 +241,8 @@ pub(crate) struct SkillTooltipState {
     pub(crate) active_hero: Option<HeroId>,
     pub(crate) hovered: Option<SkillTooltipEntry>,
     pub(crate) last_shown: Option<SkillTooltipEntry>,
+    pub(crate) last_cursor_ui: Option<Vec2>,
+    pub(crate) last_offset: Option<Vec2>,
     pub(crate) delay_remaining: f32,
     pub(crate) fade_remaining: f32,
     pub(crate) alpha: f32,
@@ -296,6 +327,10 @@ pub(crate) fn spawn_hero_select_skills(
     format: SkillPanelFormat,
 ) {
     let passive = hero.id.kit().passive();
+    let passive_bg = Color::srgba(0.11, 0.16, 0.21, 0.90);
+    let passive_hover_bg = Color::srgba(0.16, 0.22, 0.29, 0.96);
+    let passive_border = accent.with_alpha(0.45);
+    let passive_hover_border = accent.with_alpha(0.90);
     parent
         .spawn((
             SkillSlotCard {
@@ -303,8 +338,14 @@ pub(crate) fn spawn_hero_select_skills(
                 kind: SkillSlotKind::Passive,
                 require_alt: format.require_alt_for_tooltip,
             },
-            BackgroundColor(Color::srgba(0.11, 0.16, 0.21, 0.90)),
-            BorderColor::all(accent.with_alpha(0.45)),
+            style::HoverMotion::card(
+                passive_bg,
+                passive_hover_bg,
+                passive_border,
+                passive_hover_border,
+            ),
+            BackgroundColor(passive_bg),
+            BorderColor::all(passive_border),
             Node {
                 padding: UiRect::all(Val::Px(format.padding_px)),
                 border: UiRect::all(Val::Px(1.0)),
@@ -336,6 +377,9 @@ pub(crate) fn spawn_hero_select_skills(
             });
         });
 
+    let ability_bg = Color::srgba(0.08, 0.11, 0.15, 0.72);
+    let ability_hover_bg = Color::srgba(0.14, 0.18, 0.25, 0.92);
+    let ability_hover_border = accent.with_alpha(0.75);
     for (index, ability) in hero.abilities.iter().enumerate() {
         let level = ability.ranks.first().map_or(1, |rank| rank.level);
         parent
@@ -345,7 +389,13 @@ pub(crate) fn spawn_hero_select_skills(
                     kind: SkillSlotKind::Ability(index),
                     require_alt: format.require_alt_for_tooltip,
                 },
-                BackgroundColor(Color::srgba(0.08, 0.11, 0.15, 0.72)),
+                style::HoverMotion::card(
+                    ability_bg,
+                    ability_hover_bg,
+                    style::RULE,
+                    ability_hover_border,
+                ),
+                BackgroundColor(ability_bg),
                 BorderColor::all(style::RULE),
                 Node {
                     flex_direction: FlexDirection::Column,
@@ -532,14 +582,11 @@ fn spawn_tooltip_overlay(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::FlexEnd,
-                padding: UiRect::bottom(Val::Px(124.0)),
                 ..default()
             },
         ))
         .with_children(|root| {
-            // Single hover / Alt+hover tooltip popup box
+            // Single cursor-following hover / Alt+hover tooltip popup box
             root.spawn((
                 SkillSingleTooltip,
                 Pickable::IGNORE,
@@ -547,8 +594,11 @@ fn spawn_tooltip_overlay(mut commands: Commands) {
                 BackgroundColor(style::PANEL),
                 BorderColor::all(style::RULE),
                 Node {
-                    width: Val::Px(316.0),
-                    max_width: Val::Percent(92.0),
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Px(SKILL_TOOLTIP_WIDTH),
+                    max_width: Val::Px(SKILL_TOOLTIP_WIDTH),
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::all(Val::Px(11.0)),
                     border: UiRect::all(Val::Px(1.0)),
@@ -632,6 +682,8 @@ fn update_skill_tooltips(
     keys: Res<ButtonInput<KeyCode>>,
     stack: Res<UiStack>,
     pointer: HudPointer,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Option<Res<UiScale>>,
     settings: Option<Res<ClientSettings>>,
     game: Option<Res<Game>>,
     look: Option<Res<ShoulderLook>>,
@@ -640,6 +692,7 @@ fn update_skill_tooltips(
         Entity,
         &SkillSlotCard,
         &Hovered,
+        &InheritedVisibility,
         &ComputedNode,
         &UiGlobalTransform,
     )>,
@@ -647,6 +700,8 @@ fn update_skill_tooltips(
     mut single: Query<
         (
             &mut Visibility,
+            &mut Node,
+            &ComputedNode,
             &mut BackgroundColor,
             &mut BorderColor,
             &Children,
@@ -662,7 +717,11 @@ fn update_skill_tooltips(
 ) {
     let live_game = game.as_ref().map(|g| &g.0);
     let live_hero = live_game.map(|g| seats.as_ref().map_or(&g.hero, |seats| seats.controlled(g)));
-    if let Some(hero) = live_hero {
+    let has_visible_cards = cards.iter().any(|(_, _, _, vis, _, _)| vis.get());
+    let has_visible_hud_cards = cards
+        .iter()
+        .any(|(_, card, _, vis, _, _)| vis.get() && card.requires_alt());
+    if has_visible_hud_cards && let Some(hero) = live_hero {
         state.active_hero = Some(hero.definition.id);
     }
 
@@ -672,30 +731,41 @@ fn update_skill_tooltips(
         .uinodes
         .iter()
         .rev()
-        .find_map(|id| cards.get(*id).ok().filter(|(_, _, h, _, _)| h.get()))
+        .find_map(|id| {
+            cards
+                .get(*id)
+                .ok()
+                .filter(|(_, _, h, vis, _, _)| h.get() && vis.get())
+        })
         .or_else(|| {
             pointer_pos.and_then(|pos| {
-                cards.iter().find(|(_, _, _, node, transform)| {
-                    hud_input::hit(pos, node, transform).is_some_and(hud_input::inside)
+                cards.iter().find(|(_, _, _, vis, node, transform)| {
+                    vis.get() && hud_input::hit(pos, node, transform).is_some_and(hud_input::inside)
                 })
             })
         });
 
-    let is_hud_context = hovered_card.is_some_and(|(_, card, _, _, _)| card.require_alt)
-        || (live_hero.is_some() && cards.iter().any(|(_, c, _, _, _)| c.require_alt));
+    let is_hud_context = hovered_card.is_some_and(|(_, card, _, _, _, _)| card.requires_alt())
+        || (live_hero.is_some() && has_visible_hud_cards);
     let tooltip_game = is_hud_context.then_some(live_game).flatten();
     let tooltip_hero = is_hud_context.then_some(live_hero).flatten();
 
-    let hovered_entry = hovered_card.and_then(|(_, card, _, _, _)| {
-        let hero_id = if card.require_alt {
+    let scale = ui_scale.map_or(1.0, |scale| scale.0).max(0.1);
+    let cursor_ui = pointer.ui_position(scale);
+    let hovered_entry = hovered_card.and_then(|(_, card, _, _, _, _)| {
+        let hero_id = if card.requires_alt() {
             live_hero.map_or(card.hero, |h| h.definition.id)
         } else {
             card.hero
         };
         state.active_hero = Some(hero_id);
-        if card.require_alt && !alt_active {
+        if card.requires_alt() && !alt_active {
             return None;
         }
+        if let Some(pos) = cursor_ui {
+            state.last_cursor_ui = Some(pos);
+        }
+        state.last_offset = Some(card.cursor_offset());
         build_entry(
             hero_id,
             card.kind,
@@ -720,7 +790,7 @@ fn update_skill_tooltips(
         }
         .or(state.active_hero)
         .unwrap_or(HeroId::Brann);
-        if show_all && !cards.is_empty() {
+        if show_all && has_visible_cards {
             overlay_vis.set_if_neq(Visibility::Inherited);
             let entries =
                 all_entries_for_hero(target_hero, tooltip_game, tooltip_hero, settings.as_deref());
@@ -734,10 +804,38 @@ fn update_skill_tooltips(
         }
     }
 
-    if let Ok((mut vis, mut bg, mut border, children)) = single.single_mut() {
+    if let Ok((mut vis, mut single_node, computed, mut bg, mut border, children)) =
+        single.single_mut()
+    {
         if show_all || state.alpha <= 0.01 {
             vis.set_if_neq(Visibility::Hidden);
         } else if let Some(entry) = &state.last_shown {
+            if let Ok(window) = windows.single()
+                && let Some(anchor) = state.last_cursor_ui.or(cursor_ui)
+            {
+                let viewport = tooltip::ui_viewport(window, scale);
+                let max_width = tooltip::max_width_for_viewport(
+                    viewport.x,
+                    SKILL_TOOLTIP_WIDTH,
+                    tooltip::DEFAULT_EDGE_MARGIN,
+                );
+                single_node.width = Val::Px(max_width);
+                single_node.max_width = Val::Px(max_width);
+                let tip_size = tooltip::measured_ui_size(
+                    computed,
+                    Vec2::new(max_width, SKILL_TOOLTIP_FALLBACK_HEIGHT),
+                );
+                let offset = state.last_offset.unwrap_or(SKILL_TOOLTIP_CURSOR_OFFSET);
+                let placement = tooltip::place_tooltip_around_cursor(
+                    anchor,
+                    tip_size,
+                    viewport,
+                    offset,
+                    tooltip::DEFAULT_EDGE_MARGIN,
+                );
+                single_node.left = Val::Px(placement.position.x);
+                single_node.top = Val::Px(placement.position.y);
+            }
             vis.set_if_neq(Visibility::Inherited);
             bg.0 = style::PANEL.with_alpha(0.96 * state.alpha);
             *border = BorderColor::all(style::RULE.with_alpha(state.alpha));
@@ -1073,5 +1171,74 @@ mod tests {
         )
         .expect("enemy seat ability entry");
         assert!(enemy_ability.stats.contains("Rank 1"));
+    }
+
+    #[test]
+    fn skill_tooltip_follows_cursor_and_flips_at_edges_for_hud_alt_hover() {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<UiStack>()
+            .init_resource::<SkillTooltipState>()
+            .add_systems(Startup, spawn_tooltip_overlay)
+            .add_systems(Update, update_skill_tooltips);
+
+        let mut window = Window::default();
+        window.resolution.set_physical_resolution(1280, 720);
+        window.set_cursor_position(Some(Vec2::new(1120.0, 660.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+
+        let card = app
+            .world_mut()
+            .spawn((
+                SkillSlotCard {
+                    hero: HeroId::Brann,
+                    kind: SkillSlotKind::Passive,
+                    require_alt: true,
+                },
+                Hovered(true),
+                InheritedVisibility::VISIBLE,
+                ComputedNode::default(),
+                UiGlobalTransform::default(),
+            ))
+            .id();
+        app.world_mut().resource_mut::<UiStack>().uinodes.push(card);
+
+        // Without Alt held, HUD card tooltip stays hidden.
+        app.update();
+        let (vis, _) = app
+            .world_mut()
+            .query_filtered::<(&Visibility, &Node), With<SkillSingleTooltip>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*vis, Visibility::Hidden);
+
+        // Hold Alt while hovering near the bottom-right corner: tooltip flips left and above cursor.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        app.update();
+        let (vis, node) = app
+            .world_mut()
+            .query_filtered::<(&Visibility, &Node), With<SkillSingleTooltip>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(*vis, Visibility::Inherited);
+        let Val::Px(left) = node.left else {
+            panic!("expected pixel left coordinate");
+        };
+        let Val::Px(top) = node.top else {
+            panic!("expected pixel top coordinate");
+        };
+        assert!(
+            left < 1120.0,
+            "expected tooltip to flip left of cursor, got {left}"
+        );
+        assert!(
+            top < 660.0,
+            "expected tooltip to flip above cursor, got {top}"
+        );
+        assert!(left >= tooltip::DEFAULT_EDGE_MARGIN);
+        assert!(top >= tooltip::DEFAULT_EDGE_MARGIN);
     }
 }

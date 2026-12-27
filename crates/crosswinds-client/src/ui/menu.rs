@@ -1,14 +1,17 @@
-use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{
+    picking::{cursor::EntityCursor, hover::Hovered},
     prelude::*,
     text::FontSize,
-    window::{CursorOptions, PrimaryWindow},
+    ui::{InteractionDisabled, Pressed, UiScale},
+    ui_widgets::Button,
+    window::{CursorOptions, PrimaryWindow, SystemCursorIcon},
 };
 use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
 
+use crate::campaign_identity::Identity;
 use crate::view_transition::{ViewTransition, ViewTransitions};
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
-use crate::{hero_picker, ui_style as style};
+use crate::{campaign_account_ui, hero_picker, ui_style as style};
 
 /// The displayed route, including pages inside settings and debug tools.
 /// Set `NextState<Screen>` to navigate. The transition plugin applies it at blackout.
@@ -100,11 +103,15 @@ impl ComputedStates for LiveMatch {
 
 #[derive(Clone, Copy, Component)]
 enum Action {
+    ToggleBotMatch,
     Heroes,
     ArenaHeroes,
     ArenaOnline,
     JoinPrivate,
     Online,
+    LogIn,
+    Account,
+    LogOut,
     Title,
     Play(HeroId),
     Try(HeroId),
@@ -122,8 +129,16 @@ enum Action {
 }
 
 impl Action {
+    fn requires_login(self) -> bool {
+        matches!(
+            self,
+            Self::ArenaOnline | Self::Online | Self::JoinPrivate | Self::Social | Self::Standings
+        )
+    }
+
     fn destination(self, screen: Screen) -> Screen {
         match self {
+            Self::ToggleBotMatch | Self::LogIn | Self::Account | Self::LogOut => screen,
             Self::Heroes | Self::ArenaHeroes => Screen::Heroes,
             Self::JoinPrivate => Screen::OnlineRoom,
             Self::Online | Self::ArenaOnline => Screen::CampaignQueue,
@@ -191,6 +206,30 @@ const HERO_SHORTCUTS: [(KeyCode, &str); 9] = [
 #[derive(Component)]
 struct Overlay;
 
+#[derive(Component)]
+struct LoginLocked;
+
+#[derive(Component)]
+struct LoginTooltip;
+
+#[derive(Component)]
+struct BotMatchChevron;
+
+#[derive(Component)]
+struct BotMatchSubmenu;
+
+#[derive(Component)]
+struct TitleLoginSlot;
+
+#[derive(Component)]
+struct TitleSignedInSlot;
+
+#[derive(Component)]
+struct TitleAccountHandle;
+
+#[derive(Default, Resource)]
+struct BotMatchExpanded(bool);
+
 #[derive(Default, Resource)]
 struct LeaveRequest(Option<Action>);
 
@@ -214,6 +253,8 @@ impl Plugin for MatchMenu {
         app.init_state::<Screen>()
             .add_computed_state::<LiveMatch>()
             .add_plugins(ViewTransitions)
+            .init_resource::<Identity>()
+            .init_resource::<BotMatchExpanded>()
             .init_resource::<LeaveRequest>()
             .init_resource::<LocalMatchRequest>()
             .init_resource::<ArenaSelection>()
@@ -230,7 +271,14 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Exiting))
                     .run_if(crate::view_transition::accepts_input),
             )
-            .add_systems(Update, menu_input.run_if(crate::too_small::fits));
+            .add_systems(Update, menu_input.run_if(crate::too_small::fits))
+            .add_systems(
+                Update,
+                (sync_title_menu, update_login_tooltip)
+                    .chain()
+                    .after(menu_input)
+                    .run_if(in_state(Screen::Title)),
+            );
         for screen in [
             Screen::Loading,
             Screen::LoadFailed,
@@ -254,6 +302,8 @@ fn show_menu(
     assets: Option<Res<AssetServer>>,
     leave: Res<LeaveRequest>,
     arena: Res<ArenaSelection>,
+    bot_match: Res<BotMatchExpanded>,
+    identity: Res<Identity>,
     social: Option<Res<crate::social::Social>>,
 ) {
     let mut actions = Vec::new();
@@ -264,9 +314,9 @@ fn show_menu(
             "A game map could not load. Restart to try again.",
         ),
         Screen::Title => {
-            actions.push((Action::ArenaHeroes, "A", "Arena".into()));
+            actions.push((Action::ArenaOnline, "A", "Arena".into()));
             actions.push((Action::Online, "C", "Campaign".into()));
-            actions.push((Action::Heroes, "Enter", "Bot Match".into()));
+            actions.push((Action::ToggleBotMatch, "", "Bot Match".into()));
             actions.push((Action::JoinPrivate, "J", "Join private room".into()));
             actions.push((Action::Social, "", "Friends & Party".into()));
             actions.push((Action::Standings, "", "Leaderboard".into()));
@@ -274,9 +324,6 @@ fn show_menu(
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
-            if arena.0 {
-                actions.push((Action::ArenaOnline, "", "Find Arena match".into()));
-            }
             for (index, hero) in HeroDefinition::roster().iter().enumerate() {
                 let shortcut = HERO_SHORTCUTS.get(index).map_or("", |&(_, label)| label);
                 actions.push((Action::Play(hero.id), shortcut, hero.name.clone()));
@@ -373,6 +420,9 @@ fn show_menu(
             return;
         }
     };
+    let home = *screen.get() == Screen::Title;
+    let signed_in = identity.signed_in();
+    let handle = identity.profile().map(|profile| profile.handle.as_str());
     let contents = |panel: &mut ChildSpawnerCommands| {
         let result = (*screen.get() == Screen::Results).then(|| {
             (
@@ -380,13 +430,23 @@ fn show_menu(
                 online.as_ref().and_then(|online| online.round.as_ref()),
             )
         });
-        draw_menu(panel, heading, detail, actions, assets.as_deref(), result);
+        draw_menu(
+            panel,
+            heading,
+            detail,
+            actions,
+            assets.as_deref(),
+            result,
+            home,
+            signed_in,
+            handle,
+            bot_match.0,
+        );
     };
     if matches!(screen.get(), Screen::EscMenu | Screen::LeaveConfirm) {
         modal::spawn(&mut commands, Overlay, 430.0, contents);
         return;
     }
-    let home = *screen.get() == Screen::Title;
     let veil = if home || *screen.get() == Screen::Heroes {
         0.28
     } else if matches!(screen.get(), Screen::Loading | Screen::LoadFailed) {
@@ -441,6 +501,31 @@ fn show_menu(
                 crate::social::home_friends(root);
             }
         });
+    if home {
+        commands
+            .spawn((
+                Overlay,
+                LoginTooltip,
+                GlobalZIndex(40),
+                Pickable::IGNORE,
+                BackgroundColor(style::CARD),
+                BorderColor::all(style::RULE),
+                Node {
+                    position_type: PositionType::Absolute,
+                    display: Display::None,
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(7.0)),
+                    ..default()
+                },
+            ))
+            .with_child((
+                Pickable::IGNORE,
+                Text::new("Please log in"),
+                style::text(13.0),
+                TextColor(style::CREAM),
+            ));
+    }
 }
 
 fn draw_menu(
@@ -450,6 +535,10 @@ fn draw_menu(
     actions: Vec<(Action, &str, String)>,
     assets: Option<&AssetServer>,
     result: Option<(&MatchState, Option<&crate::net::Playback>)>,
+    home: bool,
+    signed_in: bool,
+    handle: Option<&str>,
+    bot_match_expanded: bool,
 ) {
     panel.spawn((
         Text::new(heading),
@@ -495,15 +584,18 @@ fn draw_menu(
         .iter()
         .any(|(action, _, _)| matches!(action, Action::Play(_)))
     {
-        panel.spawn(hero_picker::list()).with_children(|cards| {
-            for (action, key, _) in &actions {
-                if let Action::Play(id) = action
-                    && let Some(hero) = HeroDefinition::roster().iter().find(|hero| hero.id == *id)
-                {
-                    hero_picker::card(cards, hero, assets, *action, key);
+        panel
+            .spawn(hero_picker::card_grid())
+            .with_children(|cards| {
+                for (action, key, _) in &actions {
+                    if let Action::Play(id) = action
+                        && let Some(hero) =
+                            HeroDefinition::roster().iter().find(|hero| hero.id == *id)
+                    {
+                        hero_picker::card(cards, hero, assets, *action, key);
+                    }
                 }
-            }
-        });
+            });
     }
     let (practice, actions): (Vec<_>, Vec<_>) = actions
         .into_iter()
@@ -512,65 +604,251 @@ fn draw_menu(
     if !practice.is_empty() {
         panel.spawn(hero_picker::list()).with_children(|row| {
             for (action, key, label) in practice {
-                menu_button(row, action, key, label);
+                menu_button(row, action, key, label, false);
             }
         });
     }
     for (action, key, label) in actions {
-        menu_button(panel, action, key, label);
+        if matches!(action, Action::ToggleBotMatch) {
+            bot_match_group(panel, label, bot_match_expanded);
+        } else {
+            let locked = home && action.requires_login() && !signed_in;
+            menu_button(panel, action, key, label, locked);
+        }
+    }
+    if home {
+        title_auth_controls(panel, signed_in, handle);
     }
 }
 
-fn menu_button(panel: &mut ChildSpawnerCommands, action: Action, key: &str, label: String) {
-    let primary = matches!(
-        action,
-        Action::Heroes
-            | Action::Resume
-            | Action::QueueAgain
-            | Action::Rematch
-            | Action::CancelLeave
-    );
-    let ink = if primary { style::INK } else { style::CREAM };
+fn bot_match_group(panel: &mut ChildSpawnerCommands, label: String, expanded: bool) {
     panel
         .spawn((
             Button,
-            style::HoverMotion::button(primary),
-            action,
+            style::HoverMotion::button(true),
+            EntityCursor::System(SystemCursorIcon::Pointer),
+            Action::ToggleBotMatch,
             Node {
                 min_height: Val::Px(35.0),
-                flex_grow: if matches!(action, Action::Try(_)) {
-                    1.0
-                } else {
-                    0.0
-                },
                 padding: UiRect::horizontal(Val::Px(11.0)),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::SpaceBetween,
                 border_radius: BorderRadius::all(Val::Px(8.0)),
                 ..default()
             },
-            BackgroundColor(style::control_color(primary, false)),
+            BackgroundColor(style::control_color(true, false)),
         ))
         .with_children(|row| {
             row.spawn((
                 Text::new(label),
-                TextColor(ink),
+                TextColor(style::INK),
                 TextFont {
                     font_size: FontSize::Px(17.0),
                     ..default()
                 },
             ));
-            if !key.is_empty() {
-                row.spawn((
-                    Text::new(key),
-                    TextFont {
-                        font_size: FontSize::Px(14.0),
-                        ..default()
+            row.spawn((
+                BotMatchChevron,
+                UiTransform {
+                    rotation: if expanded {
+                        Rot2::FRAC_PI_2
+                    } else {
+                        Rot2::IDENTITY
                     },
-                    TextColor(ink),
-                ));
-            }
+                    ..default()
+                },
+                Text::new("›"),
+                style::heading(20.0),
+                TextColor(style::INK),
+            ));
         });
+    panel
+        .spawn((
+            BotMatchSubmenu,
+            Node {
+                display: if expanded {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(5.0),
+                padding: UiRect::left(Val::Px(18.0)),
+                ..default()
+            },
+        ))
+        .with_children(|sub| {
+            menu_button(sub, Action::ArenaHeroes, "", "Arena".into(), false);
+            menu_button(sub, Action::Heroes, "Enter", "Campaign".into(), false);
+        });
+}
+
+fn title_auth_controls(panel: &mut ChildSpawnerCommands, signed_in: bool, handle: Option<&str>) {
+    panel
+        .spawn((
+            TitleLoginSlot,
+            Node {
+                display: if signed_in {
+                    Display::None
+                } else {
+                    Display::Flex
+                },
+                margin: UiRect::top(Val::Px(8.0)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+        ))
+        .with_children(|slot| {
+            slot.spawn((
+                Button,
+                style::HoverMotion::tinted(style::LOGIN_BLUE, style::LOGIN_BLUE_HOVER),
+                EntityCursor::System(SystemCursorIcon::Pointer),
+                Action::LogIn,
+                Node {
+                    min_height: Val::Px(37.0),
+                    padding: UiRect::horizontal(Val::Px(12.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BackgroundColor(style::LOGIN_BLUE),
+            ))
+            .with_child((
+                Text::new("Log in"),
+                style::heading(17.0),
+                TextColor(style::CREAM),
+            ));
+        });
+    panel
+        .spawn((
+            TitleSignedInSlot,
+            Node {
+                display: if signed_in {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
+                margin: UiRect::top(Val::Px(8.0)),
+                column_gap: Val::Px(7.0),
+                ..default()
+            },
+        ))
+        .with_children(|slot| {
+            slot.spawn((
+                Button,
+                style::HoverMotion::button(false),
+                EntityCursor::System(SystemCursorIcon::Pointer),
+                Action::Account,
+                Node {
+                    min_height: Val::Px(37.0),
+                    flex_grow: 1.0,
+                    padding: UiRect::horizontal(Val::Px(11.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BackgroundColor(style::SURFACE),
+            ))
+            .with_child((
+                TitleAccountHandle,
+                Text::new(handle.unwrap_or("Account")),
+                style::text(15.0),
+                TextColor(style::CREAM),
+            ));
+            slot.spawn((
+                Button,
+                style::HoverMotion::tinted(style::LOGOUT_RED, style::LOGOUT_RED_HOVER),
+                EntityCursor::System(SystemCursorIcon::Pointer),
+                Action::LogOut,
+                Node {
+                    min_height: Val::Px(37.0),
+                    padding: UiRect::horizontal(Val::Px(14.0)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BackgroundColor(style::LOGOUT_RED),
+            ))
+            .with_child((
+                Text::new("Log out"),
+                style::heading(16.0),
+                TextColor(style::CREAM),
+            ));
+        });
+}
+
+fn menu_button(
+    panel: &mut ChildSpawnerCommands,
+    action: Action,
+    key: &str,
+    label: String,
+    locked: bool,
+) {
+    let primary = matches!(
+        action,
+        Action::Resume | Action::QueueAgain | Action::Rematch | Action::CancelLeave
+    );
+    let ink = if locked {
+        style::DISABLED_TEXT
+    } else if primary {
+        style::INK
+    } else {
+        style::CREAM
+    };
+    let mut button = panel.spawn((
+        Button,
+        style::HoverMotion::button(primary),
+        EntityCursor::System(if locked {
+            SystemCursorIcon::NotAllowed
+        } else {
+            SystemCursorIcon::Pointer
+        }),
+        action,
+        Node {
+            min_height: Val::Px(35.0),
+            flex_grow: if matches!(action, Action::Try(_)) {
+                1.0
+            } else {
+                0.0
+            },
+            padding: UiRect::horizontal(Val::Px(11.0)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border_radius: BorderRadius::all(Val::Px(8.0)),
+            ..default()
+        },
+        BackgroundColor(if locked {
+            style::DISABLED_SURFACE
+        } else {
+            style::control_color(primary, false)
+        }),
+    ));
+    if locked {
+        button.insert((InteractionDisabled, LoginLocked));
+    }
+    button.with_children(|row| {
+        row.spawn((
+            Text::new(label),
+            TextColor(ink),
+            TextFont {
+                font_size: FontSize::Px(17.0),
+                ..default()
+            },
+        ));
+        if !key.is_empty() {
+            row.spawn((
+                Text::new(key),
+                TextFont {
+                    font_size: FontSize::Px(14.0),
+                    ..default()
+                },
+                TextColor(ink),
+            ));
+        }
+    });
 }
 
 fn clear_menu(mut commands: Commands, roots: Query<Entity, With<Overlay>>) {
@@ -600,6 +878,7 @@ type MenuButtons<'w, 's> = Query<
         Option<Ref<'static, Pressed>>,
         &'static Action,
         Option<&'static mut BorderColor>,
+        Has<InteractionDisabled>,
     ),
 >;
 
@@ -611,18 +890,26 @@ fn menu_input(
         Res<ViewTransition>,
         ResMut<LeaveRequest>,
     ),
-    (mut local_match, mut arena): (ResMut<LocalMatchRequest>, ResMut<ArenaSelection>),
+    (mut local_match, mut arena, mut bot_match, mut identity): (
+        ResMut<LocalMatchRequest>,
+        ResMut<ArenaSelection>,
+        ResMut<BotMatchExpanded>,
+        ResMut<Identity>,
+    ),
     mut buttons: MenuButtons,
     (mut online, mut queue): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
     ),
 ) {
-    if transition.blocks_input() {
+    if transition.blocks_input() || campaign_account_ui::modal_open(&identity, *screen.get()) {
         return;
     }
     let mut click = None;
-    for (hovered, pressed, &action, border) in &mut buttons {
+    for (hovered, pressed, &action, border, disabled) in &mut buttons {
+        if disabled {
+            continue;
+        }
         let active = hovered.get() || pressed.is_some();
         if let Some(mut border) = border {
             border.set_if_neq(BorderColor::all(if active {
@@ -635,10 +922,40 @@ fn menu_input(
             click = Some(action);
         }
     }
-    let action = click.or_else(|| keyboard_action(*screen.get(), &keys));
+    let action = click.or_else(|| {
+        if *screen.get() == Screen::Title && bot_match.0 {
+            if keys.just_pressed(KeyCode::Digit1) {
+                return Some(Action::ArenaHeroes);
+            }
+            if keys.just_pressed(KeyCode::Digit2) {
+                return Some(Action::Heroes);
+            }
+        }
+        keyboard_action(*screen.get(), &keys)
+    });
     let Some(mut action) = action else {
         return;
     };
+    if *screen.get() == Screen::Title && action.requires_login() && !identity.signed_in() {
+        return;
+    }
+    match action {
+        Action::ToggleBotMatch => {
+            bot_match.0 = !bot_match.0;
+            return;
+        }
+        Action::LogIn | Action::Account => {
+            identity.open();
+            return;
+        }
+        Action::LogOut => {
+            if identity.signed_in() {
+                identity.confirm_logout = true;
+            }
+            return;
+        }
+        _ => {}
+    }
     let managed_result = *screen.get() == Screen::Results
         && online
             .as_ref()
@@ -741,6 +1058,174 @@ fn menu_input(
     next.set_if_different(action.destination(*screen.get()));
 }
 
+type TitleActionButtons<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Action,
+        Has<LoginLocked>,
+        &'static Children,
+        &'static mut BackgroundColor,
+        &'static mut EntityCursor,
+    ),
+>;
+
+fn sync_title_menu(
+    mut commands: Commands,
+    identity: Res<Identity>,
+    bot_match: Res<BotMatchExpanded>,
+    mut buttons: TitleActionButtons,
+    mut texts: Query<&mut TextColor>,
+    mut submenu: Query<
+        &mut Node,
+        (
+            With<BotMatchSubmenu>,
+            Without<TitleLoginSlot>,
+            Without<TitleSignedInSlot>,
+        ),
+    >,
+    mut chevron: Query<&mut UiTransform, With<BotMatchChevron>>,
+    mut login_slot: Query<
+        &mut Node,
+        (
+            With<TitleLoginSlot>,
+            Without<BotMatchSubmenu>,
+            Without<TitleSignedInSlot>,
+        ),
+    >,
+    mut signed_in_slot: Query<
+        &mut Node,
+        (
+            With<TitleSignedInSlot>,
+            Without<BotMatchSubmenu>,
+            Without<TitleLoginSlot>,
+        ),
+    >,
+    mut handle_label: Query<&mut Text, With<TitleAccountHandle>>,
+) {
+    let signed_in = identity.signed_in();
+    for (entity, action, was_locked, children, mut bg, mut cursor) in &mut buttons {
+        if !action.requires_login() {
+            continue;
+        }
+        let locked = !signed_in;
+        if locked != was_locked {
+            if locked {
+                commands
+                    .entity(entity)
+                    .insert((InteractionDisabled, LoginLocked));
+                bg.set_if_neq(BackgroundColor(style::DISABLED_SURFACE));
+                *cursor = EntityCursor::System(SystemCursorIcon::NotAllowed);
+                for &child in children {
+                    if let Ok(mut color) = texts.get_mut(child) {
+                        color.set_if_neq(TextColor(style::DISABLED_TEXT));
+                    }
+                }
+            } else {
+                commands
+                    .entity(entity)
+                    .remove::<(InteractionDisabled, LoginLocked)>();
+                bg.set_if_neq(BackgroundColor(style::SURFACE));
+                *cursor = EntityCursor::System(SystemCursorIcon::Pointer);
+                for &child in children {
+                    if let Ok(mut color) = texts.get_mut(child) {
+                        color.set_if_neq(TextColor(style::CREAM));
+                    }
+                }
+            }
+        }
+    }
+    let sub_display = if bot_match.0 {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut submenu {
+        if node.display != sub_display {
+            node.display = sub_display;
+        }
+    }
+    let rotation = if bot_match.0 {
+        Rot2::FRAC_PI_2
+    } else {
+        Rot2::IDENTITY
+    };
+    for mut transform in &mut chevron {
+        if transform.rotation != rotation {
+            transform.rotation = rotation;
+        }
+    }
+    let login_display = if signed_in {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    for mut node in &mut login_slot {
+        if node.display != login_display {
+            node.display = login_display;
+        }
+    }
+    let signed_in_display = if signed_in {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut signed_in_slot {
+        if node.display != signed_in_display {
+            node.display = signed_in_display;
+        }
+    }
+    if let Some(profile) = identity.profile() {
+        for mut text in &mut handle_label {
+            text.set_if_neq(Text::new(profile.handle.clone()));
+        }
+    }
+}
+
+fn update_login_tooltip(
+    identity: Res<Identity>,
+    locked_hovered: Query<&Hovered, With<LoginLocked>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    ui_scale: Option<Res<UiScale>>,
+    mut tooltip: Query<(&mut Node, &ComputedNode), With<LoginTooltip>>,
+) {
+    let Ok((mut node, computed)) = tooltip.single_mut() else {
+        return;
+    };
+    let show = !campaign_account_ui::modal_open(&identity, Screen::Title)
+        && locked_hovered.iter().any(Hovered::get);
+    if !show {
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        return;
+    }
+    let Ok(window) = windows.single() else {
+        node.display = Display::None;
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        node.display = Display::None;
+        return;
+    };
+    let scale = ui_scale.map_or(1.0, |scale| scale.0).max(0.1);
+    let viewport = crate::ui::tooltip::ui_viewport(window, scale);
+    let tip_size = crate::ui::tooltip::measured_ui_size(computed, Vec2::new(112.0, 28.0));
+    let placement = crate::ui::tooltip::place_tooltip_around_cursor(
+        cursor / scale,
+        tip_size,
+        viewport,
+        crate::ui::tooltip::DEFAULT_CURSOR_OFFSET,
+        crate::ui::tooltip::DEFAULT_EDGE_MARGIN,
+    );
+    node.left = Val::Px(placement.position.x);
+    node.top = Val::Px(placement.position.y);
+    if node.display != Display::Flex {
+        node.display = Display::Flex;
+    }
+}
+
 pub(crate) fn mode_selected(mode: &'static str, source: &'static str) {
     let operation = gotel::process::Span::start("game.mode_selected");
     operation.attribute("game.mode", mode);
@@ -833,8 +1318,9 @@ fn action_for_key(screen: Screen, pressed: impl Fn(KeyCode) -> bool) -> Option<A
             Some(Action::Debug)
         }
         Screen::Title | Screen::EscMenu if pressed(KeyCode::KeyS) => Some(Action::Settings),
+        Screen::Title if pressed(KeyCode::KeyB) => Some(Action::ToggleBotMatch),
         Screen::Title if pressed(KeyCode::KeyC) => Some(Action::Online),
-        Screen::Title if pressed(KeyCode::KeyA) => Some(Action::ArenaHeroes),
+        Screen::Title if pressed(KeyCode::KeyA) => Some(Action::ArenaOnline),
         Screen::Title if pressed(KeyCode::KeyJ) => Some(Action::JoinPrivate),
         Screen::Title => pressed(KeyCode::Enter).then_some(Action::Heroes),
         Screen::Loading
@@ -1091,5 +1577,211 @@ mod tests {
             keyboard_destination(Screen::LeaveConfirm, KeyCode::Escape),
             Screen::EscMenu
         );
+    }
+
+    fn title_test_app() -> App {
+        use bevy::asset::AssetApp;
+
+        let mut app = App::new();
+        let initial = MatchState::new(HeroId::Sable);
+        app.add_plugins((
+            MinimalPlugins,
+            StatesPlugin,
+            bevy::asset::AssetPlugin::default(),
+            bevy::scene::ScenePlugin,
+        ))
+        .init_asset::<Font>()
+        .init_asset::<Image>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(17),
+        ))
+        .init_resource::<crate::settings::ClientSettings>()
+        .insert_resource(positions(&initial))
+        .insert_resource(Game(initial))
+        .init_resource::<ShoulderLook>()
+        .init_resource::<PlayerInput>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<bevy::input_focus::InputFocus>()
+        .add_message::<bevy::input::keyboard::KeyboardInput>()
+        .add_plugins((MatchMenu, campaign_account_ui::AccountUi));
+
+        let mut window = Window {
+            resolution: bevy::window::WindowResolution::new(1280, 720),
+            ..default()
+        };
+        window.set_cursor_position(Some(Vec2::new(200.0, 150.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Title);
+        app.update();
+        while app.world().resource::<ViewTransition>().blocks_input() {
+            app.update();
+        }
+        app
+    }
+
+    #[test]
+    fn title_locks_online_modes_until_signed_in_and_toggles_bot_match_chevron() {
+        let mut app = title_test_app();
+        let screen = |app: &App| *app.world().resource::<State<Screen>>().get();
+
+        // All login-gated actions start disabled with NotAllowed cursor.
+        let mut locked_query = app.world_mut().query::<(
+            &Action,
+            Has<InteractionDisabled>,
+            Has<LoginLocked>,
+            &EntityCursor,
+        )>();
+        let gated_count = locked_query
+            .iter(app.world())
+            .filter(|(action, _, _, _)| action.requires_login())
+            .inspect(|(_, disabled, locked, cursor)| {
+                assert!(*disabled);
+                assert!(*locked);
+                assert_eq!(**cursor, EntityCursor::System(SystemCursorIcon::NotAllowed));
+            })
+            .count();
+        assert_eq!(gated_count, 5);
+
+        // Hotkeys for locked online modes do nothing while logged out.
+        for key in [KeyCode::KeyA, KeyCode::KeyC, KeyCode::KeyJ] {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.update();
+            assert_eq!(screen(&app), Screen::Title);
+        }
+
+        // Hovering a locked button displays the "Please log in" tooltip near the cursor.
+        let campaign_entity = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::Online))
+            .unwrap()
+            .0;
+        app.world_mut()
+            .entity_mut(campaign_entity)
+            .insert(Hovered(true));
+        app.update();
+        let tip_node = app
+            .world_mut()
+            .query_filtered::<&Node, With<LoginTooltip>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(tip_node.display, Display::Flex);
+        assert_eq!(tip_node.left, Val::Px(214.0));
+        assert_eq!(tip_node.top, Val::Px(168.0));
+
+        // Bot Match chevron starts collapsed and toggles open to reveal Arena & Campaign bots.
+        let sub_display = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<&Node, With<BotMatchSubmenu>>()
+                .single(app.world())
+                .unwrap()
+                .display
+        };
+        assert_eq!(sub_display(&mut app), Display::None);
+        let toggle = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::ToggleBotMatch))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(toggle).insert(Pressed);
+        app.update();
+        assert_eq!(sub_display(&mut app), Display::Flex);
+
+        // Clicking Arena inside Bot Match opens offline Arena hero select even when logged out.
+        let arena_bots = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::ArenaHeroes))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(arena_bots).insert(Pressed);
+        app.update();
+        app.update();
+        while app.world().resource::<ViewTransition>().blocks_input() {
+            app.update();
+        }
+        assert_eq!(screen(&app), Screen::Heroes);
+        assert!(app.world().resource::<ArenaSelection>().0);
+    }
+
+    #[test]
+    fn title_login_unlocks_modes_and_logout_requires_confirmation_modal() {
+        use crosswinds_protocol::accounts::{AccountSession, PlayerProfile};
+
+        let mut app = title_test_app();
+
+        // Clicking blue Log in opens the account modal.
+        let login_btn = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::LogIn))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(login_btn).insert(Pressed);
+        app.update();
+        assert!(app.world().resource::<Identity>().opened);
+
+        // Signing in unlocks all online buttons and switches to signed-in slot.
+        app.world_mut()
+            .insert_resource(Identity::with_test_session(AccountSession {
+                access_token: "token".into(),
+                expires_at: "2026-12-30T00:00:00Z".into(),
+                player: PlayerProfile::new("p1".into(), "Gale".into(), 7),
+            }));
+        app.update();
+        app.update();
+
+        let mut unlocked_query = app.world_mut().query::<(
+            &Action,
+            Has<InteractionDisabled>,
+            Has<LoginLocked>,
+            &EntityCursor,
+        )>();
+        for (action, disabled, locked, cursor) in unlocked_query.iter(app.world()) {
+            if action.requires_login() {
+                assert!(!disabled);
+                assert!(!locked);
+                assert_eq!(*cursor, EntityCursor::System(SystemCursorIcon::Pointer));
+            }
+        }
+
+        // Clicking red Log out opens confirmation modal instead of signing out immediately.
+        let logout_btn = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::LogOut))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(logout_btn).insert(Pressed);
+        app.update();
+        assert!(app.world().resource::<Identity>().confirm_logout);
+        assert!(app.world().resource::<Identity>().signed_in());
+
+        // Pressing Escape cancels the confirmation modal and keeps the session active.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Escape);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.update();
+        assert!(!app.world().resource::<Identity>().confirm_logout);
+        assert!(app.world().resource::<Identity>().signed_in());
     }
 }

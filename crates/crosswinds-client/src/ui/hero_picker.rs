@@ -83,6 +83,23 @@ pub(crate) fn list() -> Node {
     }
 }
 
+/// Equal-width responsive card grid so trailing hero cards keep the same width as every other card.
+pub(crate) fn card_grid() -> Node {
+    Node {
+        display: Display::Grid,
+        width: Val::Percent(100.0),
+        grid_template_columns: vec![RepeatedGridTrack::minmax(
+            GridTrackRepetition::AutoFill,
+            MinTrackSizingFunction::Px(170.0),
+            MaxTrackSizingFunction::Fraction(1.0),
+        )],
+        column_gap: Val::Px(12.0),
+        row_gap: Val::Px(10.0),
+        align_items: AlignItems::Stretch,
+        ..default()
+    }
+}
+
 pub(crate) fn card(
     row: &mut ChildSpawnerCommands,
     hero: &HeroDefinition,
@@ -121,8 +138,7 @@ pub(crate) fn card(
         BackgroundColor(style::SURFACE),
         BorderColor::all(style::RULE),
         Node {
-            flex_grow: 1.0,
-            flex_basis: Val::Px(170.0),
+            width: Val::Percent(100.0),
             min_width: Val::Px(0.0),
             flex_direction: FlexDirection::Column,
             overflow: Overflow::clip(),
@@ -203,4 +219,36 @@ pub(crate) fn card(
             );
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Component)]
+    struct TestCard;
+
+    #[test]
+    fn card_grid_gives_every_hero_card_the_same_column_layout() {
+        let grid = card_grid();
+        assert_eq!(grid.display, Display::Grid);
+        assert_eq!(grid.grid_template_columns.len(), 1);
+
+        let mut world = World::new();
+        let parent = world.spawn(grid).id();
+        world.commands().entity(parent).with_children(|cards| {
+            for hero in HeroDefinition::roster() {
+                card(cards, hero, None, TestCard, "");
+            }
+        });
+        world.flush();
+
+        let mut query = world.query_filtered::<&Node, With<TestCard>>();
+        let nodes: Vec<&Node> = query.iter(&world).collect();
+        assert_eq!(nodes.len(), HeroDefinition::roster().len());
+        for node in nodes {
+            assert_eq!(node.flex_grow, 0.0);
+            assert_eq!(node.width, Val::Percent(100.0));
+        }
+    }
 }

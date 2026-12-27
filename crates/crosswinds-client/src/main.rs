@@ -287,6 +287,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         practice::Practice,
     ))
     .add_plugins((
+        campaign_account_ui::AccountUi,
         campaign_queue::CampaignQueueMenu,
         ladder::CampaignLadder,
         social::FriendsParty,
@@ -307,6 +308,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         kestral_visual::KestralVisual,
         passive_effects::PassiveEffects,
         priority_stamp_visual::PriorityStampVisual,
+        ui::tooltip::TooltipPlugin,
         ui::skill_panel::SkillPanelPlugin,
     ))
     .add_plugins(bevy::feathers::FeathersPlugins)
@@ -337,6 +339,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     })
     .insert_resource(settings)
     .init_resource::<settings::DisplayNotice>()
+    .init_resource::<settings::WindowChrome>()
     .insert_resource(ClearColor(Color::BLACK))
     .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.77, 0.83, 1.0),

@@ -18,21 +18,15 @@ impl Plugin for CampaignQueueMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<Queue>()
             .init_resource::<Identity>()
-            .init_resource::<account_ui::Form>()
-            .add_systems(OnEnter(Screen::CampaignQueue), (spawn, account_ui::spawn))
-            .add_systems(
-                OnExit(Screen::CampaignQueue),
-                (despawn, account_ui::despawn),
-            )
+            .add_systems(OnEnter(Screen::CampaignQueue), spawn)
+            .add_systems(OnExit(Screen::CampaignQueue), despawn)
             .add_systems(
                 Update,
                 (
-                    account_ui::input,
                     // Handle clicks against the status the player saw before applying a poll.
                     controls,
                     update,
                     refresh_labels,
-                    account_ui::render,
                 )
                     .chain()
                     .run_if(in_state(Screen::CampaignQueue)),
@@ -207,8 +201,7 @@ impl QueueControl {
             ),
             Self::Decline => matches!(queue.status, QueueStatus::Ready { .. }),
             Self::Account => {
-                Identity::required()
-                    && queue.known
+                queue.known
                     && matches!(queue.status, QueueStatus::Idle)
                     && queue.action.is_none()
                     && !queue
@@ -235,16 +228,7 @@ fn spawn(mut commands: Commands, mut queue: ResMut<Queue>, identity: Res<Identit
     queue.status = QueueStatus::Idle;
     queue.error = None;
     queue.action = None;
-    let require_account =
-        Identity::required() || queue.entry.mode == crosswinds_protocol::RoomMode::Arena;
-    match Connection::configured(identity.token(), require_account) {
-        Ok(None)
-            if queue.entry.mode == crosswinds_protocol::RoomMode::Arena
-                && !Identity::required() =>
-        {
-            queue.connection = None;
-            queue.error = Some("Arena matchmaking requires Crosswinds account sign-in.".into());
-        }
+    match Connection::configured(identity.token(), true) {
         Ok(connection) => queue.connection = connection,
         Err(error) => {
             queue.connection = None;
@@ -382,27 +366,25 @@ fn update(
     mut next: ResMut<NextState<Screen>>,
 ) {
     let now = time.elapsed_secs_f64();
-    if Identity::required() {
-        let Some(token) = identity.token() else {
-            queue.connection = None;
-            queue.known = false;
-            queue.action = None;
-            return;
-        };
-        if !queue
-            .connection
-            .as_ref()
-            .is_some_and(|connection| connection.uses_token(token))
-        {
-            match Connection::configured(Some(token), true) {
-                Ok(connection) => {
-                    queue.connection = connection;
-                    queue.known = false;
-                    queue.next_poll = 0.0;
-                    queue.error = None;
-                }
-                Err(error) => queue.error = Some(error),
+    let Some(token) = identity.token() else {
+        queue.connection = None;
+        queue.known = false;
+        queue.action = None;
+        return;
+    };
+    if !queue
+        .connection
+        .as_ref()
+        .is_some_and(|connection| connection.uses_token(token))
+    {
+        match Connection::configured(Some(token), true) {
+            Ok(connection) => {
+                queue.connection = connection;
+                queue.known = false;
+                queue.next_poll = 0.0;
+                queue.error = None;
             }
+            Err(error) => queue.error = Some(error),
         }
     }
     if let Some((result, parent)) = queue.connection.as_mut().and_then(Connection::receive) {
@@ -443,14 +425,11 @@ fn update(
                 queue.observed_at = now;
             }
             Err(QueueFailure::Message(error)) => queue.error = Some(error),
-            Err(QueueFailure::Unauthorized) if Identity::required() => {
+            Err(QueueFailure::Unauthorized) => {
                 identity.expire();
                 queue.connection = None;
                 queue.known = false;
                 return;
-            }
-            Err(QueueFailure::Unauthorized) => {
-                queue.error = Some("Campaign sign-in requires a configured PlayFab title.".into());
             }
         }
         queue.next_poll = now + 1.0;
@@ -519,14 +498,15 @@ fn controls(
     mut identity: ResMut<Identity>,
     mut panel: Query<&mut Visibility, With<QueuePanel>>,
 ) {
+    let modal_visible = account_ui::modal_open(&identity, Screen::CampaignQueue);
     if let Ok(mut panel) = panel.single_mut() {
-        *panel = if identity.visible() {
+        *panel = if modal_visible {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         };
     }
-    if identity.visible() {
+    if modal_visible {
         return;
     }
     let allow_input = !transition.blocks_input();

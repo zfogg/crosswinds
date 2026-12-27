@@ -250,16 +250,21 @@ impl ClientSettings {
             WindowResolution::new(self.values.window_width, self.values.window_height);
         // With a physical size, give Winit an explicit scale until the OS
         // monitor scale is available in the display system.
-        resolution.set_scale_factor_override(Some(self.values.dpi_scale.unwrap_or(1.0)));
+        let initial_dpi = self.values.dpi_scale.unwrap_or(1.0).clamp(MIN_DPI, MAX_DPI);
+        resolution.set_scale_factor_override(Some(initial_dpi));
+        let min_inner = crate::too_small::global_minimum_pixels(initial_dpi, self.values.ui_scale)
+            .as_vec2()
+            / initial_dpi;
         Window {
             title: "Crosswinds".into(),
             visible: false,
             position: WindowPosition::Centered(MonitorSelection::Primary),
             resolution,
             resize_constraints: bevy::window::WindowResizeConstraints {
+                min_width: min_inner.x,
+                min_height: min_inner.y,
                 max_width: MAX_VIDEO_SIZE.x as f32,
                 max_height: MAX_VIDEO_SIZE.y as f32,
-                ..default()
             },
             present_mode: if self.values.vsync {
                 PresentMode::AutoVsync
@@ -421,6 +426,127 @@ pub(crate) fn monitor_size(monitor: &Monitor) -> UVec2 {
     UVec2::new(monitor.physical_width, monitor.physical_height)
 }
 
+/// Cached OS window decoration overhead (frame borders + titlebar height) in
+/// physical pixels, measured live from Winit when decorated and falling back
+/// to OS-specific metrics otherwise.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub(crate) struct WindowChrome {
+    measured: Option<UVec2>,
+}
+
+impl WindowChrome {
+    pub(crate) fn record(&mut self, chrome: UVec2) {
+        self.measured = Some(chrome);
+    }
+
+    pub(crate) fn size(&self, native_scale: f32) -> UVec2 {
+        self.measured
+            .unwrap_or_else(|| estimated_window_chrome(native_scale))
+    }
+}
+
+fn measure_winit_chrome(window_entity: Entity) -> Option<UVec2> {
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+        let winit_window = windows.get_window(window_entity)?;
+        let inner = winit_window.inner_size();
+        let outer = winit_window.outer_size();
+        let width = outer.width.saturating_sub(inner.width);
+        let height = outer.height.saturating_sub(inner.height);
+        (height > 0).then_some(UVec2::new(width, height))
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn linux_titlebar_logical_height(desktop: Option<&str>, tiling_wm: bool) -> f32 {
+    if let Some(desktop) = desktop {
+        let lower = desktop.to_ascii_lowercase();
+        if ["hyprland", "sway", "i3", "bspwm", "dwm"]
+            .iter()
+            .any(|wm| lower.contains(wm))
+        {
+            return 0.0;
+        }
+        if ["gnome", "unity", "pantheon", "budgie"]
+            .iter()
+            .any(|de| lower.contains(de))
+        {
+            return 38.0;
+        }
+        if ["kde", "plasma", "xfce", "mate", "cinnamon", "lxqt"]
+            .iter()
+            .any(|de| lower.contains(de))
+        {
+            return 30.0;
+        }
+    }
+    if tiling_wm { 0.0 } else { 32.0 }
+}
+
+/// OS-specific fallback estimate for decorated window frame + titlebar size in
+/// physical pixels when Winit cannot measure `outer_size - inner_size` yet.
+pub(crate) fn estimated_window_chrome(native_scale: f32) -> UVec2 {
+    let scale = native_scale.clamp(MIN_DPI, MAX_DPI);
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYCAPTION, SM_CYSIZEFRAME,
+        };
+        let caption = unsafe { GetSystemMetrics(SM_CYCAPTION) }.max(0) as u32;
+        let frame_x = unsafe { GetSystemMetrics(SM_CXSIZEFRAME) }.max(0) as u32;
+        let frame_y = unsafe { GetSystemMetrics(SM_CYSIZEFRAME) }.max(0) as u32;
+        let padded = unsafe { GetSystemMetrics(SM_CXPADDEDBORDER) }.max(0) as u32;
+        let width = 2 * (frame_x + padded);
+        let height = caption + 2 * (frame_y + padded);
+        if height > 0 {
+            return UVec2::new(width, height);
+        }
+        UVec2::new((16.0 * scale).ceil() as u32, (39.0 * scale).ceil() as u32)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        UVec2::new(0, (28.0 * scale).ceil() as u32)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .ok()
+            .or_else(|| std::env::var("DESKTOP_SESSION").ok());
+        let tiling_wm = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+            || std::env::var_os("SWAYSOCK").is_some()
+            || std::env::var_os("I3SOCK").is_some();
+        let logical_height = linux_titlebar_logical_height(desktop.as_deref(), tiling_wm);
+        UVec2::new(0, (logical_height * scale).ceil() as u32)
+    }
+}
+
+/// Computes `(min_inner_px, max_monitor_inner_px)` for the current monitor.
+///
+/// On normal monitors, `min_inner_px == min_fullscreen`. On a tight monitor
+/// that fits `min_fullscreen` in fullscreen but cannot also fit the OS titlebar
+/// height on top of `min_fullscreen`, a decorated windowed view scales its
+/// allowed inner range down to `monitor - chrome` so the user can transition
+/// cleanly between fullscreen-with-titlebar and the actual minimum.
+pub(crate) fn windowed_inner_bounds(
+    monitor_size: Option<UVec2>,
+    min_fullscreen: UVec2,
+    chrome: UVec2,
+    decorated_windowed: bool,
+) -> (UVec2, UVec2) {
+    let clamped_min = min_fullscreen.min(MAX_VIDEO_SIZE);
+    match monitor_size {
+        Some(mon) => {
+            let mon_clamped = mon.min(MAX_VIDEO_SIZE);
+            if decorated_windowed {
+                let decorated_max = mon_clamped.saturating_sub(chrome).max(UVec2::ONE);
+                (clamped_min.min(decorated_max), decorated_max)
+            } else {
+                (clamped_min.min(mon_clamped), mon_clamped)
+            }
+        }
+        None => (clamped_min, MAX_VIDEO_SIZE),
+    }
+}
+
 pub(crate) fn resolution_presets(monitor: Option<&Monitor>, mode: DisplayMode) -> Vec<UVec2> {
     const HEIGHTS: [u32; 10] = [540, 720, 900, 1080, 1440, 1800, 2160, 2880, 3600, 4320];
     let mut presets = Vec::new();
@@ -447,6 +573,30 @@ pub(crate) fn resolution_presets(monitor: Option<&Monitor>, mode: DisplayMode) -
                             || size.cmple(monitor_size(monitor)).all())
                 }),
         );
+        // On tight monitors smaller than 960 × 540 that still fit our global
+        // minimum layout, expose usable presets from the minimum up to
+        // fullscreen-with-titlebar (or monitor video modes in fullscreen).
+        if presets.is_empty() {
+            let native_scale = (monitor.scale_factor as f32).clamp(MIN_DPI, MAX_DPI);
+            let min_fullscreen = crate::too_small::global_minimum_pixels(native_scale, 1.0);
+            let mon = monitor_size(monitor);
+            if mon.cmpge(min_fullscreen).all() {
+                if mode == DisplayMode::Fullscreen {
+                    presets.extend(monitor.video_modes.iter().map(|m| m.physical_size).filter(
+                        |size| video_size_allowed(*size) && size.cmpge(min_fullscreen).all(),
+                    ));
+                } else {
+                    let chrome = estimated_window_chrome(native_scale);
+                    let (min_inner, max_inner) =
+                        windowed_inner_bounds(Some(mon), min_fullscreen, chrome, true);
+                    for candidate in [min_inner, max_inner] {
+                        if video_size_allowed(candidate) {
+                            presets.push(candidate);
+                        }
+                    }
+                }
+            }
+        }
     }
     presets.sort_unstable_by_key(|size| (size.x, size.y));
     presets.dedup();
@@ -525,6 +675,7 @@ pub(crate) enum DisplayChange {
 pub(crate) fn apply_display_mode(
     settings: Res<ClientSettings>,
     monitors: Monitors,
+    chrome: Option<Res<WindowChrome>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut change: Local<DisplayChange>,
     mut notice: Option<ResMut<DisplayNotice>>,
@@ -599,7 +750,26 @@ pub(crate) fn apply_display_mode(
         DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
             set_windowed_mode(&mut window, applied == DisplayMode::FullscreenWindowed);
             if applied == DisplayMode::Windowed {
-                window.resolution.set_physical_resolution(size.x, size.y);
+                let effective_dpi = window.scale_factor().clamp(MIN_DPI, MAX_DPI);
+                let min_fullscreen = crate::too_small::global_minimum_pixels(
+                    effective_dpi,
+                    settings.values.ui_scale,
+                );
+                let target = if let Some((_, mon)) = monitor {
+                    let mon_px = monitor_size(mon);
+                    let chrome_px = chrome.as_deref().map_or_else(
+                        || estimated_window_chrome(native_scale.max(MIN_DPI)),
+                        |c| c.size(native_scale.max(MIN_DPI)),
+                    );
+                    let (min_inner, max_inner) =
+                        windowed_inner_bounds(Some(mon_px), min_fullscreen, chrome_px, true);
+                    size.clamp(min_inner, max_inner)
+                } else {
+                    size
+                };
+                window
+                    .resolution
+                    .set_physical_resolution(target.x, target.y);
             }
         }
         DisplayMode::Fullscreen => {
@@ -629,25 +799,62 @@ pub(crate) fn apply_display_mode(
     *change = handled;
 }
 
-/// Bound the extracted render surface even during an OS resize or a monitor hotplug.
-pub(crate) fn enforce_display_limits(mut windows: Query<&mut Window, With<PrimaryWindow>>) {
-    let Ok(mut window) = windows.single_mut() else {
+/// Bound the extracted render surface and OS resize constraints even during
+/// an OS resize, scale change, or monitor hotplug.
+pub(crate) fn enforce_display_limits(
+    monitors: Monitors,
+    settings: Option<Res<ClientSettings>>,
+    mut chrome: Option<ResMut<WindowChrome>>,
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+) {
+    let Ok((window_entity, mut window)) = windows.single_mut() else {
         return;
     };
     let native_scale = window.resolution.base_scale_factor().max(MIN_DPI);
     if window.resolution.scale_factor() > MAX_DPI {
         window.resolution.set_scale_factor_override(Some(MAX_DPI));
     }
-    let max = MAX_VIDEO_SIZE.as_vec2() / native_scale;
-    if window.resize_constraints.max_width != max.x || window.resize_constraints.max_height != max.y
+    let effective_dpi = window.scale_factor().clamp(MIN_DPI, MAX_DPI);
+    let ui_scale = settings.as_deref().map_or(1.0, |s| s.values().ui_scale);
+    let decorated_windowed = window.decorations && window.mode == WindowMode::Windowed;
+    if decorated_windowed
+        && let Some(measured) = measure_winit_chrome(window_entity)
+        && let Some(cache) = chrome.as_deref_mut()
     {
+        cache.record(measured);
+    }
+    let chrome_px = chrome.as_deref().map_or_else(
+        || estimated_window_chrome(native_scale),
+        |c| c.size(native_scale),
+    );
+    let monitor_px = current_monitor(&window, &monitors).map(|(_, monitor)| monitor_size(monitor));
+    let min_fullscreen = crate::too_small::global_minimum_pixels(effective_dpi, ui_scale);
+    let (min_inner, _) =
+        windowed_inner_bounds(monitor_px, min_fullscreen, chrome_px, decorated_windowed);
+
+    let max = MAX_VIDEO_SIZE.as_vec2() / native_scale;
+    let min = (min_inner.as_vec2() / native_scale).min(max);
+    if window.resize_constraints.min_width != min.x
+        || window.resize_constraints.min_height != min.y
+        || window.resize_constraints.max_width != max.x
+        || window.resize_constraints.max_height != max.y
+    {
+        window.resize_constraints.min_width = min.x;
+        window.resize_constraints.min_height = min.y;
         window.resize_constraints.max_width = max.x;
         window.resize_constraints.max_height = max.y;
     }
+
     let size = window.physical_size();
-    let bounded = size.min(MAX_VIDEO_SIZE);
+    let monitor_fits_fullscreen = monitor_px.is_none_or(|mon| mon.cmpge(min_fullscreen).all());
+    let mut bounded = size.min(MAX_VIDEO_SIZE);
+    if decorated_windowed && monitor_fits_fullscreen {
+        bounded = bounded.max(min_inner.min(MAX_VIDEO_SIZE));
+    }
     if size != bounded {
-        window.set_maximized(false);
+        if size.cmpgt(MAX_VIDEO_SIZE).any() {
+            window.set_maximized(false);
+        }
         window
             .resolution
             .set_physical_resolution(bounded.x, bounded.y);
@@ -760,6 +967,58 @@ mod tests {
         let window = app.world().get::<Window>(entity).unwrap();
         assert_eq!(window.physical_size(), MAX_VIDEO_SIZE);
         assert_eq!(window.scale_factor(), MAX_DPI);
+    }
+
+    #[test]
+    fn minimum_resize_constraints_prevent_shrinking_and_account_for_titlebar_on_tight_displays() {
+        let min_fullscreen = crate::too_small::global_minimum_pixels(1.0, 1.0);
+        assert_eq!(min_fullscreen, UVec2::new(640, 384));
+
+        // Normal monitor: cannot resize below 640x384.
+        let (min_inner, max_inner) = windowed_inner_bounds(
+            Some(UVec2::new(1920, 1080)),
+            min_fullscreen,
+            UVec2::new(0, 32),
+            true,
+        );
+        assert_eq!(min_inner, UVec2::new(640, 384));
+        assert_eq!(max_inner, UVec2::new(1920, 1048));
+
+        // Tight monitor that fits fullscreen (640x400 >= 640x384) but needs a
+        // 32px OS titlebar in windowed mode: windowed inner adjusts to 640x368.
+        let (tight_min, tight_max) = windowed_inner_bounds(
+            Some(UVec2::new(640, 400)),
+            min_fullscreen,
+            UVec2::new(0, 32),
+            true,
+        );
+        assert_eq!(tight_min, UVec2::new(640, 368));
+        assert_eq!(tight_max, UVec2::new(640, 368));
+
+        // Medium-tight monitor (760x450, 32px titlebar): windowed can range
+        // from actual minimum (640x384) up to fullscreen-with-titlebar (760x418).
+        let (med_min, med_max) = windowed_inner_bounds(
+            Some(UVec2::new(760, 450)),
+            min_fullscreen,
+            UVec2::new(0, 32),
+            true,
+        );
+        assert_eq!(med_min, UVec2::new(640, 384));
+        assert_eq!(med_max, UVec2::new(760, 418));
+
+        // System enforces resize_constraints and raises an undersized window.
+        let mut app = App::new();
+        app.insert_resource(ClientSettings::default())
+            .insert_resource(WindowChrome::default())
+            .add_systems(Last, enforce_display_limits);
+        let mut window = Window::default();
+        window.resolution.set_physical_resolution(300, 200);
+        let entity = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.update();
+        let window = app.world().get::<Window>(entity).unwrap();
+        assert_eq!(window.resize_constraints.min_width, 640.0);
+        assert_eq!(window.resize_constraints.min_height, 384.0);
+        assert_eq!(window.physical_size(), UVec2::new(640, 384));
     }
 
     #[test]

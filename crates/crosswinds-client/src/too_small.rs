@@ -3,16 +3,24 @@ use bevy::{
     prelude::*,
     ui::Pressed,
     ui_widgets::Button,
-    window::{CursorOptions, PrimaryWindow},
+    window::{CursorOptions, PrimaryWindow, WindowMode},
 };
 use gotel::process::Span;
 
 use crate::{
     Game, PlayerInput,
     menu::{Screen, SettingsTab},
-    settings::{self, ClientSettings, DisplayMode, Monitors},
+    settings::{self, ClientSettings, DisplayMode, Monitors, WindowChrome},
     shoulder, ui_style as style,
 };
+
+/// Minimum logical UI viewport required by the largest UI screen (Arena HUD).
+/// Window resize constraints enforce this across the entire client so no screen
+/// can be resized below a usable minimum.
+pub(crate) const GLOBAL_MINIMUM_LAYOUT: Vec2 = Vec2::new(640.0, 384.0);
+
+const DISPLAY_ERROR_RED: Color = Color::srgb(0.95, 0.28, 0.32);
+const DISPLAY_ERROR_BORDER: Color = Color::srgb(0.86, 0.22, 0.26);
 
 pub(crate) struct MinimumViewport;
 
@@ -25,7 +33,22 @@ impl Plugin for MinimumViewport {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct ViewportFit(Option<Warning>);
+pub(crate) struct ViewportFit(Option<FitIssue>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum FitIssue {
+    DisplayTooSmall(DisplayWarning),
+    /// Deprecated fallback when the OS window is shrunk below the current
+    /// screen's minimum despite resize constraints.
+    WindowTooSmall(Warning),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct DisplayWarning {
+    monitor: UVec2,
+    minimum: UVec2,
+    compactness: f32,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Warning {
@@ -37,8 +60,14 @@ pub(crate) fn fits(viewport: Option<Res<ViewportFit>>) -> bool {
     viewport.is_none_or(|viewport| viewport.0.is_none())
 }
 
+/// Deprecated "Window too small" recovery overlay kept as a safety fallback.
 #[derive(Component)]
 pub(crate) struct TooSmallOverlay;
+
+/// Fullscreen-centered error overlay shown everywhere when the current monitor
+/// cannot fit [`GLOBAL_MINIMUM_LAYOUT`] even in fullscreen.
+#[derive(Component)]
+pub(crate) struct DisplayTooSmallOverlay;
 
 #[derive(Component)]
 struct RestoreWindow;
@@ -72,10 +101,62 @@ fn minimum_pixels(layout: Vec2, dpi: f32, interface: f32) -> UVec2 {
     (layout * (dpi * interface)).ceil().as_uvec2()
 }
 
+pub(crate) fn global_minimum_pixels(dpi: f32, interface: f32) -> UVec2 {
+    minimum_pixels(GLOBAL_MINIMUM_LAYOUT, dpi, interface)
+}
+
+fn evaluate_fit(
+    window_size: UVec2,
+    monitor_size: Option<UVec2>,
+    screen_min: UVec2,
+    global_min: UVec2,
+    chrome: UVec2,
+    decorated_windowed: bool,
+    dpi: f32,
+    scale: f32,
+) -> Option<FitIssue> {
+    let compactness_for = |available_px: UVec2| {
+        let available = available_px.as_vec2() / (dpi * scale);
+        (available / Vec2::new(320.0, 200.0))
+            .min_element()
+            .clamp(0.32, 1.0)
+    };
+
+    if let Some(monitor) = monitor_size
+        && monitor.cmplt(global_min).any()
+    {
+        return Some(FitIssue::DisplayTooSmall(DisplayWarning {
+            monitor,
+            minimum: global_min,
+            compactness: compactness_for(window_size.max(UVec2::ONE)),
+        }));
+    }
+
+    // When the monitor can fit our minimum in fullscreen, allow a decorated
+    // windowed view down to the monitor minus OS titlebar chrome without
+    // falsely triggering the deprecated "Window too small" overlay.
+    let effective_screen_min = match monitor_size {
+        Some(monitor) if decorated_windowed => {
+            let max_decorated = monitor.saturating_sub(chrome).max(UVec2::ONE);
+            screen_min.min(max_decorated)
+        }
+        _ => screen_min,
+    };
+
+    window_size.cmplt(effective_screen_min).any().then(|| {
+        FitIssue::WindowTooSmall(Warning {
+            minimum: effective_screen_min,
+            compactness: compactness_for(window_size),
+        })
+    })
+}
+
 pub(crate) fn measure(
     screen: Res<State<Screen>>,
     game: Res<Game>,
     settings: Res<ClientSettings>,
+    monitors: Monitors,
+    chrome: Option<Res<WindowChrome>>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut fit: ResMut<ViewportFit>,
     mut input: ResMut<PlayerInput>,
@@ -88,47 +169,62 @@ pub(crate) fn measure(
     let dpi = window
         .scale_factor()
         .clamp(settings::MIN_DPI, settings::MAX_DPI);
+    let native_scale = window.resolution.base_scale_factor().max(settings::MIN_DPI);
     let scale = settings.values().ui_scale;
-    let minimum = minimum_pixels(layout, dpi, scale);
-    let warning = size.cmplt(minimum).any().then(|| {
-        let available = size.as_vec2() / (dpi * scale);
-        // The recovery page has its own compact layout and remains usable below
-        // the minimum of the screen it covers.
-        let compactness = (available / Vec2::new(320.0, 200.0))
-            .min_element()
-            .clamp(0.32, 1.0);
-        Warning {
-            minimum,
-            compactness,
-        }
+    let screen_min = minimum_pixels(layout, dpi, scale);
+    let global_min = global_minimum_pixels(dpi, scale);
+    let monitor_size = settings::current_monitor(window, &monitors)
+        .map(|(_, monitor)| settings::monitor_size(monitor));
+    let chrome_px = chrome.as_deref().map_or_else(
+        || settings::estimated_window_chrome(native_scale),
+        |c| c.size(native_scale),
+    );
+    let decorated_windowed = window.decorations && window.mode == WindowMode::Windowed;
+
+    let issue = evaluate_fit(
+        size,
+        monitor_size,
+        screen_min,
+        global_min,
+        chrome_px,
+        decorated_windowed,
+        dpi,
+        scale,
+    );
+
+    let prev_tag = fit.0.map(|i| match i {
+        FitIssue::DisplayTooSmall(w) => (1u8, w.minimum),
+        FitIssue::WindowTooSmall(w) => (2u8, w.minimum),
     });
-    if fit.0.map(|warning| warning.minimum) != warning.map(|warning| warning.minimum) {
+    let next_tag = issue.map(|i| match i {
+        FitIssue::DisplayTooSmall(w) => (1u8, w.minimum),
+        FitIssue::WindowTooSmall(w) => (2u8, w.minimum),
+    });
+    if prev_tag != next_tag {
         let transition = Span::start("display.viewport");
-        transition.finish(
-            if warning.is_some() {
-                "too_small"
-            } else {
-                "restored"
-            },
-            None,
-        );
+        let outcome = match issue {
+            Some(FitIssue::DisplayTooSmall(_)) => "display_too_small",
+            Some(FitIssue::WindowTooSmall(_)) => "too_small",
+            None => "restored",
+        };
+        transition.finish(outcome, None);
     }
-    if warning.is_some() {
+    if issue.is_some() {
         shoulder::set_cursor_capture(&mut cursor, false);
         input.movement = Vec3::ZERO;
         input.pending.clear();
         input.held_ground_slots = [false; 4];
         input.placement = None;
     }
-    if fit.0 != warning {
-        fit.0 = warning;
+    if fit.0 != issue {
+        fit.0 = issue;
     }
 }
 
 fn render(
     mut commands: Commands,
     fit: Res<ViewportFit>,
-    previous: Query<Entity, With<TooSmallOverlay>>,
+    previous: Query<Entity, Or<(With<TooSmallOverlay>, With<DisplayTooSmallOverlay>)>>,
 ) {
     if !fit.is_changed() {
         return;
@@ -136,7 +232,93 @@ fn render(
     for entity in &previous {
         commands.entity(entity).despawn();
     }
-    let Some(warning) = fit.0 else { return };
+    match fit.0 {
+        None => {}
+        Some(FitIssue::DisplayTooSmall(warning)) => {
+            render_display_too_small(&mut commands, warning)
+        }
+        Some(FitIssue::WindowTooSmall(warning)) => render_window_too_small(&mut commands, warning),
+    }
+}
+
+fn render_display_too_small(commands: &mut Commands, warning: DisplayWarning) {
+    let scale = warning.compactness;
+    let px = |value: f32| Val::Px(value * scale);
+    commands
+        .spawn((
+            DisplayTooSmallOverlay,
+            style::FocusScope,
+            bevy::picking::Pickable::default(),
+            GlobalZIndex(1001),
+            BackgroundColor(style::INK),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                padding: UiRect::all(px(14.0)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                BackgroundColor(style::PANEL),
+                BorderColor::all(DISPLAY_ERROR_BORDER),
+                Node {
+                    width: Val::Percent(100.0),
+                    max_width: px(520.0),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    padding: UiRect::all(px(20.0)),
+                    row_gap: px(10.0),
+                    border: UiRect::all(Val::Px(1.5)),
+                    border_radius: BorderRadius::all(px(14.0)),
+                    ..default()
+                },
+            ))
+            .with_children(|card| {
+                card.spawn((
+                    BackgroundColor(DISPLAY_ERROR_RED),
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: px(4.0),
+                        border_radius: BorderRadius::all(px(2.0)),
+                        ..default()
+                    },
+                ));
+                card.spawn((
+                    Text::new("Display resolution too small"),
+                    TextLayout::justify(Justify::Center),
+                    style::heading(27.0 * scale),
+                    TextColor(Color::WHITE),
+                ));
+                card.spawn((
+                    Text::new(format!(
+                        "Error: current display {} × {} px cannot render the minimum {} × {} px in fullscreen.",
+                        warning.monitor.x,
+                        warning.monitor.y,
+                        warning.minimum.x,
+                        warning.minimum.y,
+                    )),
+                    TextLayout::justify(Justify::Center),
+                    style::heading(16.0 * scale),
+                    TextColor(DISPLAY_ERROR_RED),
+                ));
+                card.spawn((
+                    Text::new(
+                        "Increase your monitor resolution, move Crosswinds to a larger display, or lower your DPI / interface scale.",
+                    ),
+                    TextLayout::justify(Justify::Center),
+                    style::text(15.0 * scale),
+                    TextColor(Color::WHITE),
+                ));
+            });
+        });
+}
+
+fn render_window_too_small(commands: &mut Commands, warning: Warning) {
     let scale = warning.compactness;
     let px = |value: f32| Val::Px(value * scale);
     commands
@@ -227,7 +409,9 @@ fn restore_window(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut settings: ResMut<ClientSettings>,
 ) {
-    let Some(warning) = fit.0 else { return };
+    let Some(FitIssue::WindowTooSmall(warning)) = fit.0 else {
+        return;
+    };
     if !keys.just_pressed(KeyCode::F9) && clicks.is_empty() {
         return;
     }
@@ -273,7 +457,57 @@ mod tests {
         let arena = minimum_layout(Screen::Playing, true);
         assert!(title.cmplt(campaign).all());
         assert!(campaign.cmplt(arena).all());
+        assert_eq!(arena, GLOBAL_MINIMUM_LAYOUT);
         assert_eq!(minimum_pixels(arena, 2.0, 1.25), UVec2::new(1600, 960));
         assert_eq!(minimum_pixels(title, 1.0, 1.0), UVec2::new(480, 300));
+    }
+
+    #[test]
+    fn display_too_small_triggers_only_when_monitor_cannot_fit_fullscreen_minimum() {
+        let global_min = global_minimum_pixels(1.0, 1.0);
+        let chrome = UVec2::new(0, 32);
+
+        // Monitor too small even for fullscreen -> DisplayTooSmall
+        let too_small_display = evaluate_fit(
+            UVec2::new(600, 360),
+            Some(UVec2::new(600, 360)),
+            global_min,
+            global_min,
+            chrome,
+            true,
+            1.0,
+            1.0,
+        );
+        assert!(matches!(
+            too_small_display,
+            Some(FitIssue::DisplayTooSmall(_))
+        ));
+
+        // Monitor fits fullscreen minimum (640x400 >= 640x384), even though
+        // decorated windowed max (640x368) is shorter due to OS titlebar -> allowed!
+        let tight_windowed = evaluate_fit(
+            UVec2::new(640, 368),
+            Some(UVec2::new(640, 400)),
+            global_min,
+            global_min,
+            chrome,
+            true,
+            1.0,
+            1.0,
+        );
+        assert!(tight_windowed.is_none());
+
+        // Normal monitor at or above global minimum -> fits cleanly!
+        let normal = evaluate_fit(
+            UVec2::new(640, 384),
+            Some(UVec2::new(1920, 1080)),
+            global_min,
+            global_min,
+            chrome,
+            true,
+            1.0,
+            1.0,
+        );
+        assert!(normal.is_none());
     }
 }

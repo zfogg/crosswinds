@@ -49,9 +49,9 @@ pub(crate) struct HudPointer<'w, 's> {
 }
 
 impl HudPointer<'_, '_> {
-    pub(crate) fn position(&self) -> Option<Vec2> {
+    pub(crate) fn logical_position(&self) -> Option<Vec2> {
         let window = self.window.single().ok()?;
-        let logical = if let Some(console) = self
+        if let Some(console) = self
             .console
             .as_deref()
             .filter(|console| console.open || console.needs_device())
@@ -67,8 +67,16 @@ impl HudPointer<'_, '_> {
             script.pointer()
         } else {
             window.cursor_position()
-        }?;
-        Some(logical * window.scale_factor())
+        }
+    }
+
+    pub(crate) fn ui_position(&self, ui_scale: f32) -> Option<Vec2> {
+        Some(self.logical_position()? / ui_scale.max(0.1))
+    }
+
+    pub(crate) fn position(&self) -> Option<Vec2> {
+        let window = self.window.single().ok()?;
+        Some(self.logical_position()? * window.scale_factor())
     }
 }
 

@@ -193,7 +193,7 @@ pub(super) fn handle_watch(
             .and_then(Identity::token)
             .map(str::to_owned)
         else {
-            social.message = Some("Sign in through Campaign to spectate friends.".into());
+            social.message = Some("Log in to spectate friends.".into());
             continue;
         };
         let match_id = watch.0.match_id.clone();
@@ -344,11 +344,7 @@ pub(super) fn render_home(
             TextColor(style::CREAM),
         ));
         match &next {
-            HomePresence::SignedOut => text(
-                card,
-                "Sign in through Campaign to see who's online.",
-                style::MUTED,
-            ),
+            HomePresence::SignedOut => text(card, "Log in to see who's online.", style::MUTED),
             HomePresence::Loading => text(card, "Checking who’s online…", style::MUTED),
             HomePresence::Unavailable => text(
                 card,
@@ -879,9 +875,6 @@ mod tests {
         world.run_system_cached(render_home).unwrap();
         let mut text = world.query::<&Text>();
         assert!(text.iter(&world).any(|label| label.0 == "Online friends"));
-        assert!(
-            text.iter(&world)
-                .any(|label| label.0.contains("Sign in through Campaign"))
-        );
+        assert!(text.iter(&world).any(|label| label.0.contains("Log in")));
     }
 }

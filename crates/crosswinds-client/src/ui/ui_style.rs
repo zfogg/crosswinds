@@ -20,6 +20,12 @@ pub(crate) const CREAM: Color = Color::srgb(1.0, 0.96, 0.89);
 pub(crate) const MUTED: Color = Color::srgb(0.79, 0.77, 0.86);
 pub(crate) const PINK: Color = Color::srgb(1.0, 0.72, 0.82);
 pub(crate) const PINK_HOVER: Color = Color::srgb(1.0, 0.84, 0.9);
+pub(crate) const LOGIN_BLUE: Color = Color::srgb(0.22, 0.50, 0.92);
+pub(crate) const LOGIN_BLUE_HOVER: Color = Color::srgb(0.32, 0.60, 0.98);
+pub(crate) const LOGOUT_RED: Color = Color::srgb(0.80, 0.24, 0.29);
+pub(crate) const LOGOUT_RED_HOVER: Color = Color::srgb(0.90, 0.33, 0.38);
+pub(crate) const DISABLED_SURFACE: Color = Color::srgb(0.13, 0.13, 0.18);
+pub(crate) const DISABLED_TEXT: Color = Color::srgb(0.47, 0.46, 0.55);
 pub(crate) const MINT: Color = Color::srgb(0.69, 0.94, 0.83);
 pub(crate) const PEACH: Color = Color::srgb(1.0, 0.79, 0.67);
 pub(crate) const LOSS: Color = Color::srgb(1.0, 0.51, 0.58);
@@ -27,6 +33,9 @@ pub(crate) const RULE: Color = Color::srgb(0.36, 0.32, 0.42);
 
 #[derive(Component)]
 pub(crate) struct FocusScope;
+
+#[derive(Component)]
+pub(crate) struct ModalFocusScope;
 
 #[derive(Component)]
 struct VerticalScrollTrack;
@@ -42,34 +51,189 @@ struct InterfaceFont(Handle<Font>);
 
 pub(crate) struct InterfaceStyle;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HoverVisualState {
+    pub(crate) ease: f32,
+    pub(crate) pressed: bool,
+    pub(crate) selected: bool,
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HoverVisualStyle {
+    pub(crate) background: Color,
+    pub(crate) border: Option<Color>,
+    pub(crate) scale: f32,
+}
+
+/// Trait for reusable hover visual effects driven by [`HoverMotion`].
+pub(crate) trait HoverEffect: Send + Sync {
+    fn transition_duration(&self) -> f32 {
+        0.12
+    }
+
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle;
+}
+
+struct ButtonHover {
+    primary: bool,
+}
+
+impl HoverEffect for ButtonHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        let base = control_color(self.primary, false);
+        let highlight = control_color(self.primary, true);
+        let scale = if state.pressed {
+            0.98
+        } else if !state.selected {
+            1.0 + 0.025 * state.ease
+        } else {
+            1.0
+        };
+        HoverVisualStyle {
+            background: base.mix(&highlight, state.ease),
+            border: None,
+            scale,
+        }
+    }
+}
+
+struct TintedHover {
+    base: Color,
+    hover: Color,
+}
+
+impl HoverEffect for TintedHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        let scale = if state.pressed {
+            0.98
+        } else if !state.selected {
+            1.0 + 0.025 * state.ease
+        } else {
+            1.0
+        };
+        HoverVisualStyle {
+            background: self.base.mix(&self.hover, state.ease),
+            border: None,
+            scale,
+        }
+    }
+}
+
+struct DataRowHover;
+
+impl HoverEffect for DataRowHover {
+    fn transition_duration(&self) -> f32 {
+        0.16
+    }
+
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        HoverVisualStyle {
+            background: CARD.mix(&CARD_HOVER, state.ease),
+            border: Some(CARD.mix(&MINT, 0.4 * state.ease)),
+            scale: 1.0,
+        }
+    }
+}
+
+struct CardTintHover {
+    base_bg: Color,
+    hover_bg: Color,
+    base_border: Color,
+    hover_border: Color,
+}
+
+impl HoverEffect for CardTintHover {
+    fn transition_duration(&self) -> f32 {
+        0.10
+    }
+
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: Some(self.base_border),
+                scale: 1.0,
+            };
+        }
+        HoverVisualStyle {
+            background: self.base_bg.mix(&self.hover_bg, state.ease),
+            border: Some(self.base_border.mix(&self.hover_border, state.ease)),
+            scale: 1.0,
+        }
+    }
+}
+
 #[derive(Component)]
 #[require(Hovered, BackgroundColor, BorderColor, UiTransform)]
 pub(crate) struct HoverMotion {
-    kind: HoverKind,
+    effect: Box<dyn HoverEffect>,
     progress: f32,
     selected: bool,
 }
 
-enum HoverKind {
-    Button(bool),
-    Data,
-}
-
 impl HoverMotion {
-    pub(crate) fn button(primary: bool) -> Self {
+    pub(crate) fn custom(effect: impl HoverEffect + 'static) -> Self {
         Self {
-            kind: HoverKind::Button(primary),
+            effect: Box::new(effect),
             progress: 0.0,
             selected: false,
         }
     }
 
+    pub(crate) fn button(primary: bool) -> Self {
+        Self::custom(ButtonHover { primary })
+    }
+
+    pub(crate) fn tinted(base: Color, hover: Color) -> Self {
+        Self::custom(TintedHover { base, hover })
+    }
+
     pub(crate) fn data() -> Self {
-        Self {
-            kind: HoverKind::Data,
-            progress: 0.0,
-            selected: false,
-        }
+        Self::custom(DataRowHover)
+    }
+
+    pub(crate) fn card(
+        base_bg: Color,
+        hover_bg: Color,
+        base_border: Color,
+        hover_border: Color,
+    ) -> Self {
+        Self::custom(CardTintHover {
+            base_bg,
+            hover_bg,
+            base_border,
+            hover_border,
+        })
     }
 
     pub(crate) fn select(&mut self, selected: bool) {
@@ -174,11 +338,18 @@ fn navigate_menu(
             Without<InteractionDisabled>,
         ),
     >,
-    (scopes, parents, context, recovery): (
+    (scopes, modal_scopes, parents, context, recovery): (
         Query<(), With<FocusScope>>,
+        Query<(Entity, &Node, Option<&GlobalZIndex>), With<ModalFocusScope>>,
         Query<&ChildOf>,
         Query<Entity, With<crate::player_context::ContextOverlay>>,
-        Query<Entity, With<crate::too_small::TooSmallOverlay>>,
+        Query<
+            Entity,
+            Or<(
+                With<crate::too_small::TooSmallOverlay>,
+                With<crate::too_small::DisplayTooSmallOverlay>,
+            )>,
+        >,
     ),
     (mut focus, mut keyboard): (ResMut<InputFocus>, Local<KeyboardFocus>),
     transition: Option<Res<crate::view_transition::ViewTransition>>,
@@ -199,7 +370,16 @@ fn navigate_menu(
     if transition.is_some_and(|transition| transition.blocks_input()) {
         return;
     }
-    let overlay = recovery.single().ok().or_else(|| context.single().ok());
+    let active_modal = modal_scopes
+        .iter()
+        .filter(|(_, node, _)| node.display != Display::None)
+        .max_by_key(|(_, _, z)| z.map_or(0, |z| z.0))
+        .map(|(entity, _, _)| entity);
+    let overlay = recovery
+        .single()
+        .ok()
+        .or_else(|| context.single().ok())
+        .or(active_modal);
     let eligible = |entity| {
         buttons
             .get(entity)
@@ -418,43 +598,30 @@ fn animate_hover(
         &mut UiTransform,
     )>,
 ) {
-    use bevy::color::Mix;
-
     for (hovered, pressed, disabled, mut motion, mut fill, mut edge, mut transform) in &mut controls
     {
         let active = !disabled && (hovered.get() || pressed || motion.selected);
         let target = if active { 1.0 } else { 0.0 };
-        let duration = match motion.kind {
-            HoverKind::Button(_) => 0.12,
-            HoverKind::Data => 0.16,
-        };
+        let duration = motion.effect.transition_duration().max(0.001);
         let advance = time.delta_secs() / duration;
         let progress = motion.progress + (target - motion.progress).clamp(-advance, advance);
         let ease = 1.0 - (1.0 - progress).powi(3);
-        let (base, highlight, scale) = match motion.kind {
-            HoverKind::Button(primary) => (
-                control_color(primary, false),
-                control_color(primary, true),
-                if pressed && !disabled {
-                    0.98
-                } else if !motion.selected {
-                    1.0 + 0.025 * ease
-                } else {
-                    1.0
-                },
-            ),
-            HoverKind::Data => {
-                edge.set_if_neq(BorderColor::all(CARD.mix(&MINT, 0.4 * ease)));
-                (CARD, CARD_HOVER, 1.0)
-            }
-        };
+        let style = motion.effect.evaluate(HoverVisualState {
+            ease,
+            pressed,
+            selected: motion.selected,
+            disabled,
+        });
         if motion.progress != progress {
             motion.progress = progress;
         }
-        fill.set_if_neq(BackgroundColor(base.mix(&highlight, ease)));
+        fill.set_if_neq(BackgroundColor(style.background));
+        if let Some(border) = style.border {
+            edge.set_if_neq(BorderColor::all(border));
+        }
         let from = transform.scale.x;
         let max_delta = 0.06 * advance;
-        let next = from + (scale - from).clamp(-max_delta, max_delta);
+        let next = from + (style.scale - from).clamp(-max_delta, max_delta);
         if from != next {
             transform.scale = Vec2::splat(next);
         }
