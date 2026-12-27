@@ -157,7 +157,22 @@ pub(crate) struct LiveRound {
 }
 
 impl LiveRound {
+    #[cfg(test)]
     pub fn new(id: MatchId, roster: &RoomRoster, arena_tickets: Option<NonZeroU16>) -> Self {
+        Self::new_with_seed(
+            id,
+            roster,
+            arena_tickets,
+            crosswinds_sim::RandomSeed::default_for_match(),
+        )
+    }
+
+    pub fn new_with_seed(
+        id: MatchId,
+        roster: &RoomRoster,
+        arena_tickets: Option<NonZeroU16>,
+        seed: crosswinds_sim::RandomSeed,
+    ) -> Self {
         let picks = |start: usize| {
             std::array::from_fn::<_, TEAM_SIZE, _>(|i| {
                 HeroId::from(roster.seats[start + i].hero.expect("all seats are ready"))
@@ -165,7 +180,7 @@ impl LiveRound {
         };
         let [tide, gale] = [picks(0), picks(TEAM_SIZE)];
         let sim = match roster.rules.mode {
-            RoomMode::Campaign | RoomMode::Coop => MatchState::campaign(tide, gale),
+            RoomMode::Campaign | RoomMode::Coop => MatchState::campaign_with_seed(tide, gale, seed),
             RoomMode::Arena => {
                 let map = if roster.rules.map == RoomMap::BellringPushEvent {
                     Terrain::bellring_push_event()
@@ -179,7 +194,7 @@ impl LiveRound {
                 if let Some(tickets) = arena_tickets {
                     tuning.starting_tickets = tickets;
                 }
-                MatchState::arena_on_map(tide, gale, map, tuning)
+                MatchState::arena_on_map_with_seed(tide, gale, map, tuning, seed.as_u64())
             }
         };
         Self {
@@ -657,6 +672,15 @@ mod tests {
                 assert!(lobby.pick(player, HeroPick::Sable));
             }
             let mut round = LiveRound::new(id, lobby.roster(), None);
+            if !basic {
+                assert!(
+                    round
+                        .sim
+                        .apply_command(crosswinds_sim::MatchCommand::RankUp {
+                            ability: crosswinds_sim::AbilityId::SablePiercingShot,
+                        })
+                );
+            }
             let mut frame = InputFrame {
                 match_id: id,
                 sequence: 1,
@@ -703,6 +727,14 @@ mod tests {
             assert!(lobby.pick(player, HeroPick::Sable));
         }
         let mut round = LiveRound::new(id, lobby.roster(), None);
+        for seat in [1u8, 2u8] {
+            round.sim.step_campaign([(
+                crosswinds_sim::HeroInstanceId(seat),
+                crosswinds_sim::MatchCommand::RankUp {
+                    ability: crosswinds_sim::AbilityId::SablePiercingShot,
+                },
+            )]);
+        }
         let input = InputFrame {
             match_id: id,
             sequence: 9,

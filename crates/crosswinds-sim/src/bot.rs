@@ -11,7 +11,7 @@ use crate::{
     physics::projectiles::{BASIC_BOLT_SPEED, BOLT_RADIUS, intercept, tracked_velocity},
 };
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub(crate) struct Bot {
     retreating: bool,
     opening_finished: bool,
@@ -19,6 +19,37 @@ pub(crate) struct Bot {
     player_sample: Option<(HeroInstanceId, f32, Vec3)>,
     navigation: Navigator,
     bypass: Option<(Vec3, Vec3)>,
+    #[allow(dead_code)]
+    rng: crate::SimRng,
+}
+
+impl Default for Bot {
+    fn default() -> Self {
+        Self::with_seed(crate::RandomSeed::from_u64(0))
+    }
+}
+
+impl Bot {
+    pub(crate) fn with_seed(seed: crate::RandomSeed) -> Self {
+        Self {
+            retreating: false,
+            opening_finished: false,
+            next_decision: 0.0,
+            player_sample: None,
+            navigation: Navigator::default(),
+            bypass: None,
+            rng: seed.rng(),
+        }
+    }
+
+    pub(crate) fn reset_on_respawn(&mut self) {
+        self.retreating = false;
+        self.opening_finished = false;
+        self.next_decision = 0.0;
+        self.player_sample = None;
+        self.navigation = Navigator::default();
+        self.bypass = None;
+    }
 }
 
 pub(crate) enum Order {

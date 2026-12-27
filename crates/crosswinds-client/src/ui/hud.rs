@@ -280,7 +280,7 @@ fn tooltip_uses_the_ability_definition_and_current_rank() {
             cooldown: 3.2,
         },
     );
-    assert_eq!(casting[2], "100 mana · 19.5s cooldown\n3.2s remaining");
+    assert_eq!(casting[2], "100 mana · 19.0s cooldown\n3.2s remaining");
 }
 
 fn refresh(
@@ -368,7 +368,13 @@ fn refresh(
                         let status = if state.rank == 0 {
                             definition.ranks.first().map_or_else(
                                 || "Locked".into(),
-                                |rank| format!("Lv {}", rank.level),
+                                |rank| {
+                                    if hero.level >= rank.level {
+                                        "Locked".into()
+                                    } else {
+                                        format!("Lv {}", rank.level)
+                                    }
+                                },
                             )
                         } else if game
                             .cast_view_for(hero.instance, 0.0)
@@ -576,8 +582,7 @@ mod tests {
 
     #[test]
     fn clicking_a_rank_button_sends_a_command_only_with_the_hud_cursor() {
-        let mut game = MatchState::new(HeroId::Sable);
-        game.grant_xp(100.0);
+        let game = MatchState::new(HeroId::Sable);
         let ability = game.hero.definition.abilities[0].id;
         let mut app = App::new();
         app.insert_resource(Game(game))

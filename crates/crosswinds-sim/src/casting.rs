@@ -481,6 +481,9 @@ mod parcel_post_tests {
     fn failed_deployment_at_release_preserves_mana_and_cooldown() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Pip, 0);
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
+        assert!(game.apply_command(MatchCommand::RankUp {
+            ability: AbilityId::PipFoldaway
+        }));
         let mana_before = game.hero.mana;
         let aim = Vec3::new(0.0, 0.0, 6.0);
         assert!(game.apply_command(MatchCommand::AimAt {

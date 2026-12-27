@@ -3425,6 +3425,7 @@ dependencies = [
  "avian3d",
  "bevy_ecs",
  "bevy_math",
+ "blake3",
  "glam 0.33.12",
  "parry3d",
  "pathfinding",

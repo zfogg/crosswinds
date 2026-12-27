@@ -38,6 +38,7 @@ fn roster_has_unique_ids_and_includes_the_three_launch_roles() {
 #[test]
 fn ability_rejects_without_mana_and_casts_with_mana() {
     let mut state = MatchState::on_map(HeroId::Ione, common::arena());
+    common::unlock(&mut state, AbilityId::IoneShield);
     state.hero.mana = 0.0;
     assert!(!state.cast(AbilityId::IoneShield));
     assert!(state.events.contains(&SimEvent::NotEnoughMana));
@@ -53,9 +54,10 @@ fn ability_rejects_without_mana_and_casts_with_mana() {
 #[test]
 fn level_up_grants_a_skill_point() {
     let mut state = MatchState::on_map(HeroId::Sable, common::arena());
+    assert_eq!(state.hero.skill_points, 1);
     state.grant_xp(100.0);
     assert_eq!(state.hero.level, 2);
-    assert_eq!(state.hero.skill_points, 1);
+    assert_eq!(state.hero.skill_points, 2);
 }
 
 #[test]

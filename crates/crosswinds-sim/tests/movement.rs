@@ -20,6 +20,7 @@ fn walking_into_cover_preserves_motion_along_the_wall() {
 #[test]
 fn a_charge_uses_aim_and_stops_at_cover() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
+    common::unlock(&mut game, AbilityId::BrannShoulderCharge);
     game.hero.position = Vec3::new(-4.0, 1.0, -6.0);
     game.apply_command(MatchCommand::Aim {
         direction: Vec3::Z.to_array(),

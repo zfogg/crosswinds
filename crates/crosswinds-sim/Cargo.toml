@@ -7,6 +7,7 @@ edition.workspace = true
 avian3d.workspace = true
 bevy_ecs.workspace = true
 bevy_math.workspace = true
+blake3.workspace = true
 glam.workspace = true
 serde.workspace = true
 ron.workspace = true

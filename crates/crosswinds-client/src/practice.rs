@@ -33,17 +33,26 @@ pub(crate) struct PracticeSession {
 }
 
 impl PracticeSession {
-    pub(crate) fn begin(&mut self, hero: HeroId, game: &mut Game) {
-        self.hero = Some(hero);
-        self.restart(PracticeDrill::Kit, game);
+    pub(crate) fn is_active(&self) -> bool {
+        self.hero.is_some()
     }
 
-    fn restart(&mut self, drill: PracticeDrill, game: &mut Game) {
+    pub(crate) fn begin(
+        &mut self,
+        hero: HeroId,
+        seed: crosswinds_sim::RandomSeed,
+        game: &mut Game,
+    ) {
+        self.hero = Some(hero);
+        self.restart(PracticeDrill::Kit, seed, game);
+    }
+
+    fn restart(&mut self, drill: PracticeDrill, seed: crosswinds_sim::RandomSeed, game: &mut Game) {
         let Some(hero) = self.hero else { return };
         self.drill = drill;
         self.crossed_deck = false;
         self.completed = false;
-        game.0 = MatchState::practice(hero, drill);
+        game.0 = MatchState::practice_with_seed(hero, drill, seed);
     }
 }
 
@@ -172,11 +181,17 @@ fn apply_drill(
     mut look: ResMut<ShoulderLook>,
     mut previous: ResMut<PreviousPositions>,
     mut input: ResMut<PlayerInput>,
+    random_seed: Option<Res<crate::RandomSeedConfig>>,
 ) {
     let Some(drill) = practice.pending.take() else {
         return;
     };
-    practice.restart(drill, &mut game);
+    let seed = random_seed
+        .as_deref()
+        .copied()
+        .unwrap_or_default()
+        .seed_for_match();
+    practice.restart(drill, seed, &mut game);
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
     *previous = positions(&game.0);
     *input = PlayerInput::default();

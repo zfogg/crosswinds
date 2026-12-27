@@ -25,8 +25,9 @@ scroll: x=0 y=-3                  Wheel lines. Positive y scrolls up.
 
 MATCH                             Seats 1 top, 2 jungler, 3 mid, 4 support, 5 ADC.
 player select: 3                  Control a teammate by seat, including bots.
-level: up / down                  Local controlled hero (default you), 1-30.
+level: up / down                  Bot matches only (default you), hero lv 1-16.
                                   One step, resets XP. At either limit no change.
+skill level: [1-4] up / down      Bot matches only. Spends/refunds skill points.
 camera select: 2                  Watch a seat without taking control.
 camera reset: player / view       Return to controlled hero or reset look.
 navigate: x=-161 y=-58 [async]    Walk to map coordinates. async keeps running.

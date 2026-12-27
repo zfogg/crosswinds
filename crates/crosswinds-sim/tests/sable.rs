@@ -33,6 +33,7 @@ fn sidestep_uses_aim_updated_during_the_windup() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let player = game.hero.instance;
     let ability = AbilityId::SableSidestep;
+    common::unlock(&mut game, ability);
     let start = game.hero.position;
     game.step_campaign([
         (

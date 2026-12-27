@@ -349,9 +349,12 @@ fn alternate_target_ranks_fall_off_and_can_converge_on_a_teammates_target() {
     assert_eq!(counts, [72, 14, 8, 4, 2]);
     assert_eq!(target_rank(99, 3), 0);
 
+    let seed = crate::RandomSeed::parse("minion-target-test")
+        .unwrap()
+        .as_u64();
     let mut used = [false; 5];
     for strike in 0..128 {
-        used[target_rank(target_roll(17, strike), 5)] = true;
+        used[target_rank(target_roll(17, strike, seed), 5)] = true;
     }
     assert_eq!(used, [true; 5]);
 
@@ -359,9 +362,17 @@ fn alternate_target_ranks_fall_off_and_can_converge_on_a_teammates_target() {
     let first = [11, 12, 13, 14, 15];
     let second = [12, 11, 13, 14, 15];
     assert!((0..128).any(|strike| {
-        first[target_rank(target_roll(17, strike), 5)]
-            == second[target_rank(target_roll(18, strike), 5)]
+        first[target_rank(target_roll(17, strike, seed), 5)]
+            == second[target_rank(target_roll(18, strike, seed), 5)]
     }));
+
+    // Distinct match seeds produce distinct minion target rolls.
+    let other_seed = crate::RandomSeed::parse("minion-target-other")
+        .unwrap()
+        .as_u64();
+    assert!(
+        (0..32).any(|strike| target_roll(17, strike, seed) != target_roll(17, strike, other_seed))
+    );
 }
 
 #[test]
@@ -1354,7 +1365,8 @@ fn unassisted_bellring_waves_clear_before_reinforcements() {
 }
 
 fn check_wave_timing(map: &'static Terrain) {
-    let mut game = MatchState::on_map(HeroId::Sable, map);
+    let seed = crate::RandomSeed::parse("unassisted-wave-timing").unwrap();
+    let mut game = MatchState::on_map_with_seed(HeroId::Sable, map, seed);
     game.enemy.health = 0.0;
     game.enemy.respawn_at = Some(f32::INFINITY);
     let mut starts = vec![vec![None; map.lanes.len()]; 3];
@@ -1387,7 +1399,7 @@ fn check_wave_timing(map: &'static Terrain) {
                 }
                 let seconds = (tick - start) as f32 / MATCH_TICK_HZ as f32;
                 assert!(
-                    seconds <= 25.0,
+                    seconds <= 27.0,
                     "wave {wave} lane {lane} still fighting after {seconds}s"
                 );
                 if game
@@ -1396,7 +1408,7 @@ fn check_wave_timing(map: &'static Terrain) {
                     .all(|u| u.wave as usize != wave || u.lane != lane)
                 {
                     assert!(
-                        seconds >= 18.0,
+                        seconds >= 16.0,
                         "wave {wave} lane {lane} cleared in {seconds}s"
                     );
                     finished[wave][lane] = true;

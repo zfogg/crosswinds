@@ -67,6 +67,7 @@ enum Instruction {
     SelectCamera(TeamRole),
     SelectPlayer(TeamRole),
     Level { up: bool },
+    SkillLevel { slot: Option<usize>, up: bool },
     ResetCameraPlayer,
     ResetCameraView,
     NewGame(MatchMode),
@@ -367,6 +368,7 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
             "down" => Ok(Instruction::Level { up: false }),
             _ => Err("expected level: up or level: down".into()),
         },
+        "skill level" => parse_skill_level(value),
         "player select" => parse_role(value).map(Instruction::SelectPlayer),
         "camera reset" => match value.trim().to_ascii_lowercase().as_str() {
             "player" => Ok(Instruction::ResetCameraPlayer),
@@ -393,6 +395,47 @@ fn parse_instruction(line: &str) -> Result<Instruction, String> {
         "wait" => checks::Condition::parse_wait(value)
             .map(|(condition, timeout)| Instruction::Wait(condition, timeout)),
         _ => Err(format!("unknown command {command:?}")),
+    }
+}
+
+fn parse_skill_level(value: &str) -> Result<Instruction, String> {
+    let tokens: Vec<String> = value
+        .split_whitespace()
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    let parse_dir = |word: &str| match word {
+        "up" => Some(true),
+        "down" => Some(false),
+        _ => None,
+    };
+    let parse_slot = |word: &str| {
+        word.strip_prefix("slot=")
+            .unwrap_or(word)
+            .parse::<usize>()
+            .ok()
+            .filter(|slot| (1..=4).contains(slot))
+            .map(|slot| slot - 1)
+    };
+    match tokens.as_slice() {
+        [dir] => parse_dir(dir)
+            .map(|up| Instruction::SkillLevel { slot: None, up })
+            .ok_or_else(|| "expected skill level: [1-4] up or skill level: [1-4] down".into()),
+        [first, second] => {
+            if let (Some(slot), Some(up)) = (parse_slot(first), parse_dir(second)) {
+                Ok(Instruction::SkillLevel {
+                    slot: Some(slot),
+                    up,
+                })
+            } else if let (Some(up), Some(slot)) = (parse_dir(first), parse_slot(second)) {
+                Ok(Instruction::SkillLevel {
+                    slot: Some(slot),
+                    up,
+                })
+            } else {
+                Err("expected skill level: [1-4] up or skill level: [1-4] down".into())
+            }
+        }
+        _ => Err("expected skill level: [1-4] up or skill level: [1-4] down".into()),
     }
 }
 
@@ -813,10 +856,31 @@ struct GameSession<'w> {
     player_input: ResMut<'w, PlayerInput>,
     shake: Option<ResMut<'w, crate::shoulder::CameraShake>>,
     online: Option<ResMut<'w, crate::net::Online>>,
+    practice: Option<Res<'w, crate::practice::PracticeSession>>,
+    spectator: Option<Res<'w, crate::spectator::SpectatorState>>,
     history: Option<ResMut<'w, crate::action_recording::History>>,
     batch: Option<ResMut<'w, batch::LocalScripts>>,
     captures: Option<ResMut<'w, screenshots::CapturePlan>>,
     recorder: Option<ResMut<'w, crate::recording::Recorder>>,
+    random_seed: Option<Res<'w, crate::RandomSeedConfig>>,
+}
+
+impl GameSession<'_> {
+    fn in_bot_match(&self, screen: Screen) -> bool {
+        screen == Screen::Playing
+            && self
+                .online
+                .as_ref()
+                .is_none_or(|online| online.round.is_none())
+            && self
+                .practice
+                .as_ref()
+                .is_none_or(|practice| !practice.is_active())
+            && self
+                .spectator
+                .as_ref()
+                .is_none_or(|spectator| !spectator.active)
+    }
 }
 
 fn play_script<const INTERACTIVE: bool>(
@@ -1204,13 +1268,11 @@ fn play_script<const INTERACTIVE: bool>(
         }
         Some(Instruction::JoinNavigation) => script.wait_for_navigation = true,
         Some(Instruction::Level { up }) => {
-            if *screen.get() != Screen::Playing
-                || session
-                    .online
-                    .as_ref()
-                    .is_some_and(|online| online.round.is_some())
-            {
-                script.fail(session.game.0.time, "level requires a local match");
+            if !session.in_bot_match(*screen.get()) {
+                script.fail(
+                    session.game.0.time,
+                    "level commands are only allowed in bot matches",
+                );
                 return;
             }
             let span = gotel::process::Span::start("script.level");
@@ -1231,9 +1293,50 @@ fn play_script<const INTERACTIVE: bool>(
             span.finish(outcome, None);
             if let Some(transcript) = transcript.as_mut() {
                 transcript.push(result.map_or_else(
-                    || "Level unchanged (range 1-30).".into(),
+                    || {
+                        format!(
+                            "Level unchanged (range 1-{}).",
+                            crosswinds_sim::MAX_HERO_LEVEL
+                        )
+                    },
                     |level| format!("Level {level}."),
                 ));
+            }
+        }
+        Some(Instruction::SkillLevel { slot, up }) => {
+            if !session.in_bot_match(*screen.get()) {
+                script.fail(
+                    session.game.0.time,
+                    "skill level commands are only allowed in bot matches",
+                );
+                return;
+            }
+            let span = gotel::process::Span::start("script.skill_level");
+            span.attribute(
+                "script.execution",
+                if INTERACTIVE { "console" } else { "file" },
+            );
+            span.attribute("script.direction", if up { "up" } else { "down" });
+            let _guard = span.context().attach();
+            let id = session.seats.controlled(&session.game.0).instance;
+            let result = session.game.0.adjust_script_skill_level(id, slot, up);
+            let outcome = if result.is_ok() {
+                "changed"
+            } else {
+                "unchanged"
+            };
+            info!(name: "script.skill_level", up, outcome, "Script skill level request");
+            span.finish(outcome, None);
+            if let Some(transcript) = transcript.as_mut() {
+                transcript.push(match result {
+                    Ok(change) => format!(
+                        "Skill {} level {} ({} SP remaining).",
+                        change.slot + 1,
+                        change.rank,
+                        change.skill_points
+                    ),
+                    Err(reason) => format!("Skill level unchanged: {reason}."),
+                });
             }
         }
         Some(Instruction::SelectCamera(role)) if screen.get().match_is_live() => {
@@ -1310,7 +1413,19 @@ fn play_script<const INTERACTIVE: bool>(
             crate::menu::mode_selected("bots", "script");
             release_inputs(script, &mut input, entity);
             let arena = matches!(mode, MatchMode::Arena(..));
-            if let MatchMode::Arena(seed, _) = mode {
+            let (seed, seed_source) = match mode {
+                MatchMode::Arena(Some(seed), _) => (
+                    crosswinds_sim::RandomSeed::from_u64(seed),
+                    crosswinds_sim::RandomSeedSource::Explicit,
+                ),
+                _ => session
+                    .random_seed
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_default()
+                    .resolve(),
+            };
+            if arena {
                 reset_arena_match(
                     hero,
                     seed,
@@ -1321,12 +1436,13 @@ fn play_script<const INTERACTIVE: bool>(
             } else {
                 reset_bot_match(
                     hero,
+                    seed,
                     &mut session.game,
                     &mut session.look,
                     &mut session.previous,
                 );
             }
-            crate::menu::local_game_started(if arena { "arena" } else { "bots" });
+            crate::menu::local_game_started(if arena { "arena" } else { "bots" }, seed_source);
             if !arena
                 && script
                     .commands
@@ -1342,7 +1458,7 @@ fn play_script<const INTERACTIVE: bool>(
                         _ => false,
                     })
             {
-                session.game.0 = MatchState::squad_practice(hero);
+                session.game.0 = MatchState::squad_practice_with_seed(hero, seed);
                 *session.previous = crate::positions(&session.game.0);
             }
             *session.seats = ScriptSeats::default();

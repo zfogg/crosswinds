@@ -84,6 +84,7 @@ fn canceled_managed_room_exits_before_opening_its_socket() {
         snapshot_hz: 20,
         profile: false,
         managed_room: Some(directory.clone()),
+        random_seed: None,
         room: Default::default(),
     });
     assert!(!directory.join("invites").exists());
@@ -103,6 +104,7 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        random_seed: None,
         room: Default::default(),
     };
     let key = fresh_key().unwrap();
@@ -175,6 +177,7 @@ fn managed_profiles_reach_room_clients_and_survive_udp_reconnect() {
         snapshot_hz: 20,
         profile: false,
         managed_room: Some(directory.clone()),
+        random_seed: None,
         room: Default::default(),
     };
     let room = build_room(&config, key);
@@ -235,6 +238,7 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        random_seed: None,
         room: Default::default(),
     };
     let key = fresh_key().unwrap();
@@ -320,6 +324,7 @@ fn interrupted_welcome_can_be_retried_with_the_last_delivered_credential() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        random_seed: None,
         room: Default::default(),
     };
     let key = fresh_key().unwrap();
@@ -665,6 +670,7 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         snapshot_hz: 20,
         profile: true,
         managed_room: None,
+        random_seed: None,
         room: Default::default(),
     };
     let key = fresh_key().unwrap();
@@ -1236,6 +1242,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         snapshot_hz: 20,
         profile: false,
         managed_room: None,
+        random_seed: None,
         room: Default::default(),
     };
     let key = fresh_key().unwrap();
@@ -1337,7 +1344,7 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
             match_id: id,
             scripts: vec![(
                 0,
-                "speed: 8x|2|wait: player=self: mana: < 335 timeout=0.5|sleep: 1.5".into(),
+                "speed: 8x|F2|2|wait: player=self: mana: < 335 timeout=0.5|sleep: 1.5".into(),
             )],
             viewport: [1280, 720],
         });

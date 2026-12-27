@@ -1,8 +1,3 @@
-use std::{
-    collections::hash_map::RandomState,
-    hash::{BuildHasher, Hasher},
-};
-
 use glam::Vec3;
 
 use crate::{HERO_CAPSULE_RADIUS, HeroState, terrain::TerrainBox};
@@ -11,10 +6,6 @@ pub(crate) const COVER_COUNT: usize = 20;
 const MOTION_SECONDS: f32 = 4.5;
 const SLIDE_SPEED: f32 = 1.9;
 const GRAVITY: f32 = 11.0;
-
-pub(crate) fn round_seed() -> u64 {
-    RandomState::new().build_hasher().finish()
-}
 
 #[derive(Debug)]
 pub(crate) struct CoverClock {

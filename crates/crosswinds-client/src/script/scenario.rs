@@ -164,7 +164,11 @@ mod tests {
     use crosswinds_sim::{CombatBody, HeroId};
 
     fn exercise(source: &str) -> MatchState {
-        headless::run(Script::parse(source, false).unwrap()).unwrap()
+        headless::run(
+            Script::parse(source, false).unwrap(),
+            crate::RandomSeedConfig::default(),
+        )
+        .unwrap()
     }
 
     fn example(name: &str) -> MatchState {

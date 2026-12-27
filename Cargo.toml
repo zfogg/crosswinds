@@ -22,6 +22,7 @@ avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parr
 bevy_ecs = "0.20.1"
 bevy_app = "0.20.1"
 bevy_math = "0.20.1"
+blake3 = "1.8.9"
 parry3d = "0.31.1"
 pathfinding = "4.16"
 gotel = { git = "https://github.com/zfogg/gotel", rev = "dadf4a2de35577e7ef5c8ff07f1ac8d3238e771a", features = [

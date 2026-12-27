@@ -169,13 +169,17 @@ impl MatchState {
         }
     }
 
+    pub fn rematch_with_seed(&mut self, seed: crate::RandomSeed) {
+        *self = if self.arena.is_some() && self.map.arena_site().is_some() {
+            Self::arena_practice_with_seed(self.hero.definition.id, seed.as_u64())
+        } else {
+            Self::on_match_terrain(self.hero.definition.id, self.map.clone(), seed)
+        };
+    }
+
     pub fn apply_command(&mut self, command: MatchCommand) -> bool {
         if command == MatchCommand::Rematch {
-            *self = if self.arena.is_some() && self.map.arena_site().is_some() {
-                Self::arena_practice(self.hero.definition.id)
-            } else {
-                Self::on_match_terrain(self.hero.definition.id, self.map.clone())
-            };
+            self.rematch_with_seed(crate::RandomSeed::default_for_match());
             return true;
         }
         self.apply_hero_command(

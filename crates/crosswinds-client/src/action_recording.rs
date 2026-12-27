@@ -59,6 +59,7 @@ struct RecordedFrame {
 #[derive(Clone, Debug)]
 pub(crate) struct Tape {
     hero: HeroId,
+    seed: Option<u64>,
     frames: Vec<RecordedFrame>,
 }
 
@@ -73,11 +74,23 @@ impl Tape {
             .strip_prefix("record: ")
             .and_then(HeroId::from_slug)
             .ok_or("1: record expects a valid hero name")?;
+        let mut seed = None;
         let mut frames = Vec::new();
         let mut reading = false;
         let mut actions = Vec::new();
         for (line, command) in lines {
-            if let Some(value) = command.strip_prefix("tick: ") {
+            if let Some(value) = command.strip_prefix("seed: ") {
+                if reading || !frames.is_empty() || seed.is_some() {
+                    return Err(format!(
+                        "{line}: seed must appear once before the first tick"
+                    ));
+                }
+                seed = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("{line}: seed expects an unsigned 64-bit integer"))?,
+                );
+            } else if let Some(value) = command.strip_prefix("tick: ") {
                 if reading || value.parse::<usize>().ok() != Some(frames.len() + 1) {
                     return Err(format!("{line}: expected tick {}", frames.len() + 1));
                 }
@@ -111,12 +124,15 @@ impl Tape {
         if reading || frames.is_empty() {
             return Err("recording must contain complete ticks".into());
         }
-        Ok(Self { hero, frames })
+        Ok(Self { hero, seed, frames })
     }
 
     fn write(&self, mut output: impl io::Write) -> io::Result<()> {
         let hero = self.hero.kit().slug();
         writeln!(output, "record: {hero}")?;
+        if let Some(seed) = self.seed {
+            writeln!(output, "seed: {seed}")?;
+        }
         for (i, RecordedFrame { actions, frame }) in self.frames.iter().enumerate() {
             writeln!(output, "tick: {}", i + 1)?;
             for action in actions {
@@ -163,7 +179,10 @@ struct IndexedReplay {
 
 #[cfg(debug_assertions)]
 fn replay_from(tape: Tape, tick: usize) -> IndexedReplay {
-    let mut game = MatchState::new(tape.hero);
+    let mut game = tape.seed.map_or_else(
+        || MatchState::new(tape.hero),
+        |seed| MatchState::new_with_seed(tape.hero, crosswinds_sim::RandomSeed::from_u64(seed)),
+    );
     let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     let mut playback = VecDeque::from(tape.frames);
     let elapsed_ticks = tick.saturating_sub(1).min(playback.len());
@@ -224,6 +243,7 @@ impl History {
                 self.revision += 1;
                 self.tape = Some(Tape {
                     hero: game.hero.definition.id,
+                    seed: Some(game.random_seed().as_u64()),
                     frames: Vec::new(),
                 });
             }
@@ -486,7 +506,10 @@ fn start(
     }
     let replay = if let Some(tape) = history.pending.take() {
         info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
-        let game = MatchState::new(tape.hero);
+        let game = tape.seed.map_or_else(
+            || MatchState::new(tape.hero),
+            |seed| MatchState::new_with_seed(tape.hero, crosswinds_sim::RandomSeed::from_u64(seed)),
+        );
         let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
         IndexedReplay {
             game,

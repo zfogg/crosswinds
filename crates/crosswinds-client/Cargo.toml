@@ -24,6 +24,7 @@ clap = { version = "4.6.10", default-features = false, features = [
   "help",
   "usage",
   "error-context",
+  "env",
 ] }
 crosswinds-sim.workspace = true
 crosswinds-protocol = { workspace = true, features = ["client", "simulation"] }

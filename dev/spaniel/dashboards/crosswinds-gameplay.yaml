@@ -39,6 +39,7 @@ panels:
         service_name AS service,
         name,
         json_extract_string(attributes, '$."game.mode"') AS mode,
+        json_extract_string(attributes, '$."random.seed_source"') AS seed_source,
         json_extract_string(attributes, '$."game.objective"') AS objective,
         json_extract_string(attributes, '$."script.execution"') AS executor,
         json_extract_string(attributes, '$."script.console.action"') AS console_action,

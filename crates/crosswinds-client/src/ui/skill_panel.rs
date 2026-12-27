@@ -9,9 +9,9 @@ use bevy::{
     window::PrimaryWindow,
 };
 use crosswinds_sim::{
-    AbilityDefinition, AbilityId, AbilityReach, AbilityState, DeliveryTransition, HeroDefinition,
-    HeroId, HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player,
-    SimEvent, SkillId, SkillType,
+    AbilityDefinition, AbilityId, AbilityState, DeliveryTransition, HeroDefinition, HeroId,
+    HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player, SimEvent,
+    SkillId, SkillType,
 };
 
 use crate::{
@@ -29,8 +29,9 @@ use crate::{
 const HOVER_OUT_DELAY_SECS: f32 = 0.12;
 const HOVER_FADE_SECS: f32 = 0.18;
 const SKILL_TOOLTIP_WIDTH: f32 = 316.0;
-const SKILL_TOOLTIP_FALLBACK_HEIGHT: f32 = 132.0;
+const SKILL_TOOLTIP_FALLBACK_HEIGHT: f32 = 152.0;
 const SKILL_TOOLTIP_CURSOR_OFFSET: Vec2 = Vec2::new(16.0, 16.0);
+const REACH_AMBER: Color = Color::srgb(0.96, 0.78, 0.34);
 
 /// Formatting options for the shared Skill + Passive panel across screens.
 #[derive(Clone, Copy, Debug)]
@@ -68,8 +69,8 @@ impl SkillPanelFormat {
             ability_min_width: 0.0,
             ability_flex_basis_pct: 100.0,
             require_alt_for_tooltip: false,
-            padding_px: 6.0,
-            gap_px: 4.0,
+            padding_px: 8.0,
+            gap_px: 6.0,
         }
     }
 }
@@ -125,34 +126,42 @@ impl SkillSlotDescriptor for AbilityDescriptor<'_> {
     fn stats(&self) -> String {
         match self.state {
             Some(state) => {
-                let rank = state.rank.max(1) - 1;
+                let rank_index = state.rank.max(1) - 1;
                 let cooldown = self
                     .definition
                     .ranks
-                    .get(rank)
+                    .get(rank_index)
                     .map_or(0.0, |entry| entry.cooldown);
-                let detail = if state.rank == 0 {
-                    format!(
-                        "Unlocks at level {}",
-                        self.definition.ranks.first().map_or(1, |entry| entry.level)
-                    )
+                let mut lines = vec![
+                    format!("Level {}", state.rank),
+                    self.reach.clone(),
+                    format!("{:.0} mana", self.definition.mana),
+                    format!("{cooldown:.1}s cooldown"),
+                ];
+                if state.rank == 0 {
+                    let unlock_level = self.definition.ranks.first().map_or(1, |entry| entry.level);
+                    if unlock_level > 1 {
+                        lines.push(format!("Unlocks at hero level {unlock_level}"));
+                    } else {
+                        lines.push("Not unlocked".to_owned());
+                    }
                 } else if state.cooldown > 0.0 {
-                    format!("{:.1}s remaining", state.cooldown)
-                } else {
-                    format!("Rank {}", state.rank)
-                };
-                format!(
-                    "{:.0} mana · {cooldown:.1}s cooldown\n{detail}",
-                    self.definition.mana
-                )
+                    lines.push(format!("{:.1}s remaining", state.cooldown));
+                }
+                lines.join("\n")
             }
             None => {
                 let level = self.definition.ranks.first().map_or(1, |r| r.level);
                 let cooldown = self.definition.ranks.first().map_or(0.0, |r| r.cooldown);
-                format!(
-                    "{:.0} mana · {cooldown:.1}s cooldown · Lv {level} · {}",
-                    self.definition.mana, self.reach
-                )
+                let mut lines = vec![
+                    self.reach.clone(),
+                    format!("{:.0} mana", self.definition.mana),
+                    format!("{cooldown:.1}s cooldown"),
+                ];
+                if level > 1 {
+                    lines.push(format!("Unlocks at hero level {level}"));
+                }
+                lines.join("\n")
             }
         }
     }
@@ -302,10 +311,7 @@ impl Plugin for SkillPanelPlugin {
 }
 
 pub(crate) fn reach_label(hero: &HeroDefinition, ability: AbilityId) -> String {
-    match ability.meta().reach {
-        AbilityReach::Fixed(label) => label.into(),
-        AbilityReach::AttackRange(kind) => format!("{} m {kind}", hero.attack_range),
-    }
+    ability.meta().reach.label(hero.attack_range)
 }
 
 /// Optional per-hero custom passive icon path (`assets/ui/passives/<slug>.png`).
@@ -400,25 +406,28 @@ pub(crate) fn spawn_hero_select_skills(
                 Node {
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::axes(
-                        Val::Px(format.padding_px + 2.0),
+                        Val::Px(format.padding_px + 3.0),
                         Val::Px(format.padding_px),
                     ),
                     border: UiRect::all(Val::Px(1.0)),
                     border_radius: BorderRadius::all(Val::Px(6.0)),
-                    row_gap: Val::Px(1.0),
+                    row_gap: Val::Px(2.0),
                     ..default()
                 },
             ))
             .with_children(|card| {
                 card.spawn((
-                    Text::new(format!(
-                        "{} • {}",
-                        ability.name,
-                        reach_label(hero, ability.id)
-                    )),
+                    Text::new(ability.name.clone()),
                     style::heading(13.0),
                     TextColor(style::CREAM),
-                ));
+                ))
+                .with_children(|line| {
+                    line.spawn((
+                        TextSpan::new(format!(" • {}", reach_label(hero, ability.id))),
+                        style::text(11.0),
+                        TextColor(REACH_AMBER),
+                    ));
+                });
                 if format.show_mana_subline {
                     card.spawn((
                         Text::new(format!("{:.0} mana · Lv {level}", ability.mana)),
@@ -1118,6 +1127,22 @@ mod tests {
             );
             assert!(entries[1].title.starts_with("[1] "));
             assert!(entries[4].title.starts_with("[4] "));
+            let def = HeroDefinition::roster()
+                .iter()
+                .find(|def| def.id == hero)
+                .unwrap();
+            for ability in &def.abilities {
+                let label = reach_label(def, ability.id);
+                assert!(
+                    label.contains('(') && label.ends_with(')'),
+                    "expected '<shape> (<detail>)' reach label for {:?}, got {label:?}",
+                    ability.id
+                );
+                assert!(
+                    !label.contains("placement"),
+                    "reach label should describe 3D shape instead of 'placement': {label:?}"
+                );
+            }
         }
     }
 
@@ -1153,9 +1178,21 @@ mod tests {
         .expect("kestral ready passive entry");
         assert_eq!(kestral_ready.stats, "Ambush Lash READY");
 
+        // Unranked skills report "Level 0" in-game before spending a skill point.
+        let hero_locked = build_entry(
+            HeroId::Kestral,
+            SkillSlotKind::Ability(0),
+            Some(&game),
+            Some(&game.hero),
+            None,
+        )
+        .expect("hero locked ability entry");
+        assert!(hero_locked.stats.starts_with("Level 0\n"));
+
         // Passing an alternate controlled hero (e.g. enemy seat) reads that hero's live state.
         let enemy_hero_id = game.enemy.definition.id;
-        let enemy_ability_id = game.enemy.definition.abilities[0].id;
+        let enemy_ability_id = game.enemy.definition.abilities[1].id;
+        game.enemy.skill_points = 1;
         game.step_campaign([(
             game.enemy.instance,
             crosswinds_sim::MatchCommand::RankUp {
@@ -1164,13 +1201,14 @@ mod tests {
         )]);
         let enemy_ability = build_entry(
             enemy_hero_id,
-            SkillSlotKind::Ability(0),
+            SkillSlotKind::Ability(1),
             Some(&game),
             Some(&game.enemy),
             None,
         )
         .expect("enemy seat ability entry");
-        assert!(enemy_ability.stats.contains("Rank 1"));
+        assert!(enemy_ability.stats.starts_with("Level 1\n"));
+        assert!(!enemy_ability.stats.contains(" · "));
     }
 
     #[test]

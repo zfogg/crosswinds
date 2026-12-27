@@ -218,7 +218,7 @@ fn heroes_start_with_points_gain_passive_xp_and_respawn_on_the_same_wave() {
     let mut game = MatchState::arena([HeroId::Sable; 5], [HeroId::Ione; 5]);
     assert!(
         game.heroes()
-            .all(|hero| hero.skill_points == 3 && hero.level == 5)
+            .all(|hero| hero.skill_points == 5 && hero.level == 5)
     );
     game.hero.health = 0.0;
     game.tick(1.0);
