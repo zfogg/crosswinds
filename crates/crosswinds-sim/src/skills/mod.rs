@@ -33,6 +33,10 @@ pub enum SkillShape {
     DamageZone,
     /// Ground-targeted allied buff aura zone.
     BuffZone,
+    /// Ground-targeted enemy debuff area zone.
+    DebuffZone,
+    /// Ground-targeted zone that simultaneously buffs allies and debuffs enemies.
+    BuffDebuffZone,
     /// Deployed physical terrain / movable cover placed in 3D space.
     DeployTerrain,
     /// Taut grapple / tether line shot.
@@ -45,7 +49,7 @@ pub enum SkillShape {
 
 impl SkillShape {
     /// Every defined 3D skill shape variant, for exhaustive UI and test checks.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Dash,
         Self::SelfShield,
         Self::ArcSlash,
@@ -56,6 +60,8 @@ impl SkillShape {
         Self::SlowZone,
         Self::DamageZone,
         Self::BuffZone,
+        Self::DebuffZone,
+        Self::BuffDebuffZone,
         Self::DeployTerrain,
         Self::GrappleLine,
         Self::VaultLeap,
@@ -75,6 +81,8 @@ impl SkillShape {
             Self::SlowZone => "slow zone",
             Self::DamageZone => "damage zone",
             Self::BuffZone => "buff zone",
+            Self::DebuffZone => "debuff zone",
+            Self::BuffDebuffZone => "buff+debuff zone",
             Self::DeployTerrain => "deploy terrain",
             Self::GrappleLine => "grapple line",
             Self::VaultLeap => "vault leap",
