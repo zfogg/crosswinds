@@ -6,7 +6,7 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 29;
+const CUE_COUNT: usize = 33;
 const BARGE_ARRIVAL: usize = 12;
 const SABLE_RHYTHM: usize = 28;
 
@@ -94,6 +94,10 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
             "../../../assets/audio/pip-priority-ready.ogg"
         )),
         cue(include_bytes!("../../../assets/audio/sable-rhythm.ogg")),
+        cue(include_bytes!("../../../assets/audio/kestral-belay.ogg")),
+        cue(include_bytes!("../../../assets/audio/kestral-crosscut.ogg")),
+        cue(include_bytes!("../../../assets/audio/kestral-vault.ogg")),
+        cue(include_bytes!("../../../assets/audio/kestral-mooring.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -365,6 +369,26 @@ mod tests {
         }
         app.update();
         assert_eq!(cues.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn every_ability_maps_to_an_in_bounds_cue_and_kestral_has_distinct_cues() {
+        for hero in crosswinds_sim::HeroDefinition::roster() {
+            for ability in &hero.abilities {
+                assert!(
+                    ability_cue(ability.id) < CUE_COUNT,
+                    "{:?} mapped out of bounds",
+                    ability.id
+                );
+            }
+        }
+        let kestral_cues = [
+            ability_cue(AbilityId::KestralBelayLine),
+            ability_cue(AbilityId::KestralCrossCut),
+            ability_cue(AbilityId::KestralLeewardVault),
+            ability_cue(AbilityId::KestralTempestMooring),
+        ];
+        assert_eq!(kestral_cues, [29, 30, 31, 32]);
     }
 
     #[test]

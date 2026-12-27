@@ -610,7 +610,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         uses_ground_target: false,
         reach: AbilityReach::Fixed("16 m line"),
         tooltip: "Snap a taut 16m line to zip off walls, yank loose cover, or clash blades-first into a foe.",
-        sound_cue: 6,
+        sound_cue: 16,
     },
     AbilityMeta {
         id: AbilityId::KestralCrossCut,
@@ -620,7 +620,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         uses_ground_target: false,
         reach: AbilityReach::Fixed("3.8 m arc"),
         tooltip: "Reset your swing and carve a 3.8m crescent; blade sparks rebound cleanly off walls and cover.",
-        sound_cue: 2,
+        sound_cue: 17,
     },
     AbilityMeta {
         id: AbilityId::KestralLeewardVault,
@@ -630,7 +630,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         uses_ground_target: false,
         reach: AbilityReach::Fixed("7.5 m vault"),
         tooltip: "Tumble 7.5m through the gale, vaulting low cover or slipping unseen into coastal brush.",
-        sound_cue: 5,
+        sound_cue: 18,
     },
     AbilityMeta {
         id: AbilityId::KestralTempestMooring,
@@ -640,7 +640,7 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         uses_ground_target: true,
         reach: AbilityReach::Fixed("16.5 m placement"),
         tooltip: "Plant a capstan ring within 16.5m; foes crossing its taut mooring lines snap them for burst damage.",
-        sound_cue: 11,
+        sound_cue: 19,
     },
 ];
 

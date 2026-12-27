@@ -4,9 +4,20 @@ The bell on the far island rings just before the bridge comes in. You can see th
 
 Crosswinds is a third-person 3D MOBA set on islands held up by a dying storm. You fight from behind your hero, aiming attacks and spells across the same ground you’re trying to hold. Storm anchors can pull a crossing into place between two islands. For a little while, both teams have a new way through.
 
-Play 5v5 Campaign on Gale Reach through matchmaking or a private room, or practice offline in Bot Match. Pick a hero, fight for the lanes, and push through three tower lines and two core guards. The roster includes a close-range anchor keeper, a ranged scout, and a storm caster.
+Play 5v5 **Campaign** on Gale Reach through public matchmaking or a private room, brawl in 5v5 **Arena** at The Bellring, practice offline in **Bot Match** (or team up in **Co-op Bot Match**), or tune into live and delayed matches in **Spectator Mode**. Fight for the lanes across three tower lines, two core guards, shifting cover, and one-way jungle gates.
 
-See the [Campaign matchmaking guide](docs/campaign-matchmaking.md) to set up the public queue, or the [private Campaign guide](docs/private-campaign.md) to host an invitation room.
+The roster features five heroes:
+- **Brann, Anchor Keeper** — close-range vanguard with heavy anchor sweeps and shockwaves
+- **Sable, Rigging Scout** — ranged marksman with piercing shots, snares, and twin-shot rhythm
+- **Ione, Storm Caller** — storm mage with arcing orbs, ground slows, shields, and static detonations
+- **Pip, the Waymaker** — courier utility specialist with deployable folding screens, wind ribbons, and delivery banners
+- **Kestral, the Rig-Dancer** — agile melee skirmisher with 3-beat scimitar chains, wall-sparking cross-cuts, belay lines, and mooring rings
+
+See the guides in `docs/` for details:
+- [Campaign matchmaking](docs/campaign-matchmaking.md) and [Campaign leaderboard & Bridge Stories](docs/campaign-ladder.md)
+- [Private Campaign rooms](docs/private-campaign.md) and [Arena at The Bellring](docs/arena.md)
+- [Movable terrain & one-way jungle gates](docs/movable-terrain.md)
+- [Scripting & capture](docs/scripting.md) and [Observability (Spaniel)](docs/observability.md)
 
 ## Development
 
@@ -44,7 +55,7 @@ Settings are saved as you change them. Set `CROSSWINDS_SETTINGS` to use a differ
 - macOS — `~/Library/Application Support/crosswinds/settings.ron`
 - Linux — `$XDG_CONFIG_HOME/crosswinds/settings.ron`, usually `~/.config/crosswinds/settings.ron`
 
-Choose Play offline, then pick Brann, Sable, or Ione. The game captures and centers the mouse on match entry. Esc opens the match menu, where you can return to play, open Settings, exit the match, or quit Crosswinds. The match keeps running behind both menus while they have control of the mouse and keyboard. PrintScreen saves the current view, copies the image to the clipboard, and shows the destination folder.
+Choose **Bot Match** or **Arena**, then pick Brann, Sable, Ione, Pip, or Kestral. You can also browse the **Leaderboard**, manage **Friends & Party**, or watch a friend's match in **Spectator Mode** from the title screen. The game captures and centers the mouse on match entry. Esc opens the match menu, where you can return to play, open Settings, exit the match, or quit Crosswinds. The match keeps running behind both menus while they have control of the mouse and keyboard. PrintScreen saves the current view, copies the image to the clipboard, and shows the destination folder.
 
 Move with WASD relative to the shoulder camera. Left-click or press Space to start a basic attack. Direction locks when the windup starts. Brann's swing checks reach at the end of the windup, while ranged attacks release a bolt that takes time to reach the target. Shots start at the hero and stop at cover. When either core falls, use R to rematch or H to return to hero select.
 
@@ -54,7 +65,7 @@ Minion waves leave each base every 32 seconds. Hitting minions alone won't pull 
 
 Mana regenerates while you’re alive. Return to your team’s core to recover health.
 
-Use 1–4 to cast abilities. Hold Ione's ground-targeted ability keys (1, 2, or 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot by default. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
+Use 1–4 to cast abilities. Hold ground-targeted ability keys (such as Ione's 1, 2, or 4, Pip's 1 or 4, or Kestral's 4) to preview the placement, then release to cast. F1–F4 spend a skill point on the matching slot by default. Hold Tab to free the cursor and click a rank button on the HUD. Basic abilities start at rank 1. Ultimate abilities can first be learned at level 6.
 
 Casts lock the aim direction or ground target when their windup starts. You can move while casting. A cast spends mana and starts its cooldown when it releases. Dying or losing a valid ground target during the windup cancels the cast for free. Recovery briefly blocks another attack or cast.
 
