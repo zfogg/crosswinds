@@ -57,23 +57,35 @@ pub(crate) fn validate_local(
     sources: &Sources,
     arena: bool,
     hero: HeroId,
+    seed: Option<crosswinds_sim::RandomSeed>,
 ) -> Result<(), clap::Error> {
-    let game = local_game(arena, hero);
+    let game = local_game(arena, hero, seed);
     ScriptBatch::compile(&game, game.hero.instance, sources, [1280, 720], false)
         .map(|_| ())
         .map_err(|error| screenshots::cli().error(ErrorKind::InvalidValue, error))
 }
 
-fn local_game(arena: bool, hero: HeroId) -> MatchState {
+fn local_game(arena: bool, hero: HeroId, seed: Option<crosswinds_sim::RandomSeed>) -> MatchState {
     if arena {
-        // Scripted batches need the same cover layout on every replay.
-        MatchState::arena_practice_with_seed(hero, 0)
+        // Scripted batches need the same cover layout on every replay unless seeded explicitly.
+        MatchState::arena_practice_with_seed(
+            hero,
+            seed.map_or(0, crosswinds_sim::RandomSeed::as_u64),
+        )
+    } else if let Some(seed) = seed {
+        MatchState::squad_practice_with_seed(hero, seed)
     } else {
         MatchState::squad_practice(hero)
     }
 }
 
-pub(crate) struct LocalScriptPlugin(pub Sources, pub bool, pub HeroId, pub bool);
+pub(crate) struct LocalScriptPlugin(
+    pub Sources,
+    pub bool,
+    pub HeroId,
+    pub bool,
+    pub Option<crosswinds_sim::RandomSeed>,
+);
 
 impl Plugin for LocalScriptPlugin {
     fn build(&self, app: &mut App) {
@@ -90,6 +102,7 @@ impl Plugin for LocalScriptPlugin {
             arena: self.1,
             hero: self.2,
             director: self.3,
+            seed: self.4,
         })
         .add_systems(OnEnter(Screen::Title), start);
     }
@@ -106,6 +119,7 @@ pub(crate) struct LocalScripts {
     arena: bool,
     hero: HeroId,
     director: bool,
+    seed: Option<crosswinds_sim::RandomSeed>,
 }
 
 fn start(
@@ -130,7 +144,7 @@ fn start(
         "client_batch",
         &gotel::opentelemetry::Context::current(),
     );
-    let new_game = local_game(scripts.arena, scripts.hero);
+    let new_game = local_game(scripts.arena, scripts.hero, scripts.seed);
     let viewport = crate::net::script_viewport(window.single().ok());
     match ScriptBatch::compile(&new_game, new_game.hero.instance, &sources, viewport, false) {
         Ok(batch) => {
@@ -338,18 +352,18 @@ mod tests {
             parsed.iter().map(|(target, _)| *target).collect::<Vec<_>>(),
             [3, -5]
         );
-        assert!(validate_local(&parsed, false, HeroId::Pip).is_ok());
-        assert!(validate_local(&parsed, true, HeroId::Pip).is_ok());
+        assert!(validate_local(&parsed, false, HeroId::Pip, None).is_ok());
+        assert!(validate_local(&parsed, true, HeroId::Pip, None).is_ok());
         assert_eq!(
-            local_game(false, HeroId::Pip).hero.definition.id,
+            local_game(false, HeroId::Pip, None).hero.definition.id,
             HeroId::Pip
         );
         assert_eq!(
-            local_game(true, HeroId::Pip).hero.definition.id,
+            local_game(true, HeroId::Pip, None).hero.definition.id,
             HeroId::Pip
         );
         assert!(
-            validate_local(&vec![(1, "sleep: 1".into())], false, HeroId::Pip)
+            validate_local(&vec![(1, "sleep: 1".into())], false, HeroId::Pip, None)
                 .unwrap_err()
                 .to_string()
                 .contains("--script")
@@ -358,7 +372,7 @@ mod tests {
 
     #[test]
     fn director_keeps_its_orbit_while_the_primary_player_is_scripted() {
-        let mut game = local_game(true, HeroId::Pip);
+        let mut game = local_game(true, HeroId::Pip, None);
         let sources = vec![(0, "sleep: 1".to_owned()), (3, "sleep: 1".to_owned())];
         let batch =
             ScriptBatch::compile(&game, game.hero.instance, &sources, [960, 600], false).unwrap();
@@ -372,6 +386,7 @@ mod tests {
             arena: true,
             hero: HeroId::Pip,
             director: true,
+            seed: None,
         };
         let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
         look.set_test_orbit(true);
@@ -392,7 +407,7 @@ mod tests {
     #[test]
     fn arena_batch_can_rank_and_cast_a_teammate_ultimate() {
         use crosswinds_sim::{AbilityId, MatchCommand, SimEvent, Team};
-        let mut game = local_game(true, HeroId::Sable);
+        let mut game = local_game(true, HeroId::Sable, None);
         assert_eq!(game.arena_cover_seed(), Some(0));
         let actor = TeamRole::Support.hero(Team::Tide);
         assert_eq!(

@@ -29,9 +29,10 @@ pub use grand_opening::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryZone, DeliveryZoneFrame,
     DeliveryZoneTransition,
 };
-mod hero_kit;
-pub use hero_kit::{
-    ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta, SkillId, SkillType,
+pub mod skills;
+pub use skills::{
+    ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta, SkillId,
+    SkillShape, SkillType,
 };
 mod kestral;
 pub use kestral::{
@@ -52,6 +53,10 @@ mod navigation;
 pub use navigation::Navigator;
 pub mod presentation;
 mod progression;
+mod random;
+pub use random::{
+    MAX_RANDOM_SEED_GLYPHS, RANDOM_SEED_ENV, RandomSeed, RandomSeedError, RandomSeedSource, SimRng,
+};
 mod team_roles;
 mod terrain;
 mod wind_ribbon;
@@ -61,8 +66,8 @@ pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
     CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId,
-    HeroState, HeroStats, MINION_RADIUS, Minion, MinionKind, Player, Slowable, StatusEffect,
-    TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
+    HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS, Minion, MinionKind, Player, Slowable,
+    StatusEffect, TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
 };
 use bodies::{
     minions::Waves,
@@ -86,7 +91,7 @@ pub use physics::{
     ProjectileImpact, ProjectileKind, PushableWall, contested_push_ratio, hit_shape_rotation,
     visit_hit_shapes,
 };
-pub use practice::PracticeDrill;
+pub use practice::{PracticeDrill, ScriptSkillAdjustment};
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
     BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
@@ -303,6 +308,8 @@ pub struct MatchState {
     bolts: Vec<Bolt>,
     replica_projectiles: Vec<ProjectileFrame>,
     next_effect_id: u32,
+    random_seed: RandomSeed,
+    rng: SimRng,
     bot: bot::Bot,
     waves: Waves,
     towers: Vec<Tower>,
@@ -363,25 +370,29 @@ impl MatchState {
     }
 
     pub fn new(hero: HeroId) -> Self {
-        Self::on_map(hero, Terrain::gale_reach())
+        Self::new_with_seed(hero, RandomSeed::default_for_match())
+    }
+
+    pub fn new_with_seed(hero: HeroId, seed: RandomSeed) -> Self {
+        Self::on_map_with_seed(hero, Terrain::gale_reach(), seed)
     }
 
     pub fn on_map(hero: HeroId, map: &'static Terrain) -> Self {
-        Self::on_match_terrain(hero, MatchTerrain::Static(map))
+        Self::on_map_with_seed(hero, map, RandomSeed::default_for_match())
     }
 
-    fn on_match_terrain(hero: HeroId, terrain: MatchTerrain) -> Self {
+    pub fn on_map_with_seed(hero: HeroId, map: &'static Terrain, seed: RandomSeed) -> Self {
+        Self::on_match_terrain(hero, MatchTerrain::Static(map), seed)
+    }
+
+    fn on_match_terrain(hero: HeroId, terrain: MatchTerrain, seed: RandomSeed) -> Self {
         let map = &*terrain;
+        let enemy_id = TeamRole::Top.hero(Team::Gale);
         let mut state = Self {
             map: terrain.clone(),
             time: 0.0,
             hero: HeroState::at_spawn(TeamRole::Top.hero(Team::Tide), hero, Team::Tide, map),
-            enemy: HeroState::at_spawn(
-                TeamRole::Top.hero(Team::Gale),
-                HeroId::Sable,
-                Team::Gale,
-                map,
-            ),
+            enemy: HeroState::at_spawn(enemy_id, HeroId::Sable, Team::Gale, map),
             other_heroes: Vec::new(),
             campaign_bots: Vec::new(),
             anchor: AnchorState::Ready,
@@ -408,8 +419,10 @@ impl MatchState {
             replica_projectiles: Vec::new(),
             next_effect_id: 1,
             objective_log: objectives::ObjectiveLog::default(),
-            bot: bot::Bot::default(),
-            waves: Waves::default(),
+            random_seed: seed,
+            rng: seed.derive("skills", 0).rng(),
+            bot: bot::Bot::with_seed(seed.derive("bot", u64::from(enemy_id.0))),
+            waves: Waves::with_seed(seed.derive("minions", 0)),
             pushable_walls: Vec::new(),
             next_pushable_id: 0,
             towers: map
@@ -446,7 +459,20 @@ impl MatchState {
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
     ) -> Self {
-        Self::team_match_on_map(tide, gale, MatchTerrain::Static(Terrain::gale_reach()))
+        Self::campaign_with_seed(tide, gale, RandomSeed::default_for_match())
+    }
+
+    pub fn campaign_with_seed(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        seed: RandomSeed,
+    ) -> Self {
+        Self::team_match_on_map(
+            tide,
+            gale,
+            MatchTerrain::Static(Terrain::gale_reach()),
+            seed,
+        )
     }
 
     pub fn arena_on_map(
@@ -455,7 +481,13 @@ impl MatchState {
         map: &'static Terrain,
         tuning: ArenaTuning,
     ) -> Self {
-        Self::arena_on_map_with_seed(tide, gale, map, tuning, modes::arena::cover::round_seed())
+        Self::arena_on_map_with_seed(
+            tide,
+            gale,
+            map,
+            tuning,
+            RandomSeed::default_for_match().as_u64(),
+        )
     }
 
     pub fn arena_on_map_with_seed(
@@ -470,7 +502,7 @@ impl MatchState {
         } else {
             MatchTerrain::Static(map)
         };
-        let mut state = Self::team_match_on_map(tide, gale, terrain);
+        let mut state = Self::team_match_on_map(tide, gale, terrain, RandomSeed::from_u64(seed));
         state.arena = Some(ArenaScore::new(tuning));
         if let Some(site) = map.arena_site() {
             state.barge = site.barge.map(BargeObjective::new);
@@ -486,17 +518,26 @@ impl MatchState {
     }
 
     pub fn arena(tide: [HeroId; CAMPAIGN_TEAM_SIZE], gale: [HeroId; CAMPAIGN_TEAM_SIZE]) -> Self {
+        Self::arena_with_seed(tide, gale, RandomSeed::default_for_match())
+    }
+
+    pub fn arena_with_seed(
+        tide: [HeroId; CAMPAIGN_TEAM_SIZE],
+        gale: [HeroId; CAMPAIGN_TEAM_SIZE],
+        seed: RandomSeed,
+    ) -> Self {
         let map = Terrain::the_bellring();
-        Self::arena_on_map(
+        Self::arena_on_map_with_seed(
             tide,
             gale,
             map,
             map.arena_site().expect("Arena tuning").tickets,
+            seed.as_u64(),
         )
     }
 
     pub fn arena_practice(hero: HeroId) -> Self {
-        Self::arena_practice_with_seed(hero, modes::arena::cover::round_seed())
+        Self::arena_practice_with_seed(hero, RandomSeed::default_for_match().as_u64())
     }
 
     pub fn arena_practice_with_seed(hero: HeroId, seed: u64) -> Self {
@@ -516,6 +557,18 @@ impl MatchState {
             }
         }
         game
+    }
+
+    pub fn random_seed(&self) -> RandomSeed {
+        self.random_seed
+    }
+
+    pub fn rng(&mut self) -> &mut SimRng {
+        &mut self.rng
+    }
+
+    pub fn derive_rng(&self, domain: &str, salt: u64) -> SimRng {
+        self.random_seed.derive(domain, salt).rng()
     }
 
     pub fn terrain(&self) -> &Terrain {
@@ -552,9 +605,10 @@ impl MatchState {
         tide: [HeroId; CAMPAIGN_TEAM_SIZE],
         gale: [HeroId; CAMPAIGN_TEAM_SIZE],
         terrain: MatchTerrain,
+        seed: RandomSeed,
     ) -> Self {
         let map = &*terrain;
-        let mut state = Self::on_match_terrain(tide[0], terrain.clone());
+        let mut state = Self::on_match_terrain(tide[0], terrain.clone(), seed);
         state.enemy = HeroState::at_spawn(TeamRole::Top.hero(Team::Gale), gale[0], Team::Gale, map);
         for (team, picks) in [(Team::Tide, tide), (Team::Gale, gale)] {
             for (slot, (role, pick)) in TeamRole::ALL.into_iter().zip(picks).enumerate().skip(1) {
@@ -572,6 +626,10 @@ impl MatchState {
     }
 
     pub fn squad_practice(hero: HeroId) -> Self {
+        Self::squad_practice_with_seed(hero, RandomSeed::default_for_match())
+    }
+
+    pub fn squad_practice_with_seed(hero: HeroId, seed: RandomSeed) -> Self {
         let allies = [
             hero,
             HeroId::Brann,
@@ -579,7 +637,7 @@ impl MatchState {
             HeroId::Brann,
             HeroId::Sable,
         ];
-        let mut game = Self::campaign(allies, [HeroId::Sable; CAMPAIGN_TEAM_SIZE]);
+        let mut game = Self::campaign_with_seed(allies, [HeroId::Sable; CAMPAIGN_TEAM_SIZE], seed);
         for role in TeamRole::ALL {
             game.give_control_to_bot(role.hero(Team::Gale));
         }
@@ -744,7 +802,7 @@ impl MatchState {
             self.enemy.face(map.spawn_heading(self.enemy.team));
             self.enemy.aim_direction = self.enemy.facing;
             self.enemy.aim_position = None;
-            self.bot = bot::Bot::default();
+            self.bot.reset_on_respawn();
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
         if self.respawn_hero(self.hero.instance) {
@@ -1732,8 +1790,23 @@ impl MatchState {
         }
     }
 
+    fn auto_rank_bot(&mut self, id: HeroInstanceId) {
+        let Some(hero) = self.hero_instance(id) else {
+            return;
+        };
+        let rank = hero
+            .abilities()
+            .filter(|(skill, _)| hero.can_rank_up(skill.id))
+            .min_by_key(|(_, state)| state.rank)
+            .map(|(skill, _)| skill.id);
+        if let Some(ability) = rank {
+            self.rank_up_for(id, ability);
+        }
+    }
+
     fn run_bot_commands(&mut self, dt: f32) {
         if self.other_heroes.is_empty() {
+            self.auto_rank_bot(self.enemy.instance);
             let order = self.bot.decide(
                 self.time,
                 &self.map,
@@ -1750,17 +1823,7 @@ impl MatchState {
         }
         let mut bots = std::mem::take(&mut self.campaign_bots);
         for (id, bot) in &mut bots {
-            if self.arena.is_some() {
-                let hero = self.hero_instance(*id).expect("active bot");
-                let rank = hero
-                    .abilities()
-                    .filter(|(skill, _)| hero.can_rank_up(skill.id))
-                    .min_by_key(|(_, state)| state.rank)
-                    .map(|(skill, _)| skill.id);
-                if let Some(ability) = rank {
-                    self.rank_up_for(*id, ability);
-                }
-            }
+            self.auto_rank_bot(*id);
             let hero = self.hero_instance(*id).expect("active bot");
             let target = self
                 .heroes()
@@ -1800,7 +1863,10 @@ impl MatchState {
             && self.hero_instance(id).is_some()
             && !self.campaign_bots.iter().any(|(active, _)| *active == id)
         {
-            self.campaign_bots.push((id, bot::Bot::default()));
+            self.campaign_bots.push((
+                id,
+                bot::Bot::with_seed(self.random_seed.derive("bot", u64::from(id.0))),
+            ));
         }
     }
 

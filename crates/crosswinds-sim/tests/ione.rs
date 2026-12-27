@@ -52,6 +52,7 @@ fn storm_has_repeated_pulses_and_releases_targets_that_leave() {
 #[test]
 fn obstructed_ground_placement_does_not_spend_mana() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
+    common::unlock(&mut game, AbilityId::IoneGroundSlow);
     game.hero.position.z = -2.6;
     let blocked = game
         .preview_placement(AbilityId::IoneGroundSlow, Vec3::new(0.0, 0.0, -2.6))
@@ -75,6 +76,7 @@ fn a_valid_preview_matches_the_spawned_zone() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let aim = Vec3::new(-4.0, 0.0, 1.0);
     let skill = AbilityId::IoneGroundSlow;
+    common::unlock(&mut game, skill);
     let preview = game.preview_placement(skill, aim).unwrap();
     assert!(preview.ready);
     assert!(game.apply_command(MatchCommand::AimAt {
@@ -91,6 +93,7 @@ fn slow_zone_boundary_and_effect_both_stop_at_cover() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let center = Vec3::new(-5.4, 0.0, -2.6);
     let skill = AbilityId::IoneGroundSlow;
+    common::unlock(&mut game, skill);
     let preview = game.preview_placement(skill, center).unwrap();
     assert!(preview.ready);
     let edge = center + Vec3::X * preview.radius;
@@ -119,6 +122,7 @@ fn orb_preview_checks_the_arc_and_an_unintercepted_orb_ends_over_its_marker() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let target = Vec3::new(2.0, 0.0, -2.6);
     let skill = AbilityId::IoneArcingOrb;
+    common::unlock(&mut game, skill);
     game.hero.position = Vec3::new(-6.0, 1.0, -2.6);
     assert!(!game.preview_placement(skill, target).unwrap().ready);
     assert!(game.apply_command(MatchCommand::AimAt {

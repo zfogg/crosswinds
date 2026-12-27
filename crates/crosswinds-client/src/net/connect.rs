@@ -26,17 +26,27 @@ use super::playback::Playback;
 fn game_for_baseline(
     hero: crosswinds_sim::HeroId,
     arena: Option<crosswinds_protocol::ArenaFrame>,
+    load_seed: Option<u64>,
 ) -> crosswinds_sim::MatchState {
-    if arena.is_some_and(|frame| frame.push_event) {
-        let map = crosswinds_sim::Terrain::bellring_push_event();
-        crosswinds_sim::MatchState::arena_on_map(
-            [hero; 5],
-            [hero; 5],
-            map,
-            map.arena_site().expect("event Arena rules").tickets,
-        )
-    } else if arena.is_some() {
-        crosswinds_sim::MatchState::arena([hero; 5], [hero; 5])
+    if let Some(frame) = arena {
+        if frame.push_event {
+            let map = crosswinds_sim::Terrain::bellring_push_event();
+            crosswinds_sim::MatchState::arena_on_map_with_seed(
+                [hero; 5],
+                [hero; 5],
+                map,
+                map.arena_site().expect("event Arena rules").tickets,
+                load_seed.unwrap_or(frame.cover_seed),
+            )
+        } else {
+            crosswinds_sim::MatchState::arena_with_seed(
+                [hero; 5],
+                [hero; 5],
+                crosswinds_sim::RandomSeed::from_u64(frame.cover_seed),
+            )
+        }
+    } else if let Some(seed) = load_seed {
+        crosswinds_sim::MatchState::new_with_seed(hero, crosswinds_sim::RandomSeed::from_u64(seed))
     } else {
         crosswinds_sim::MatchState::new(hero)
     }
@@ -61,6 +71,7 @@ pub(crate) struct Online {
     joining_ticket: Option<Vec<u8>>,
     hello_sent: bool,
     loading: Option<MatchId>,
+    load_seed: Option<u64>,
     acked_load: Option<MatchId>,
     started: Duration,
     next_attempt: Option<Duration>,
@@ -105,6 +116,7 @@ impl Online {
             joining_ticket: None,
             hello_sent: false,
             loading: None,
+            load_seed: None,
             acked_load: None,
             started: Duration::ZERO,
             next_attempt: None,
@@ -631,7 +643,9 @@ pub(super) fn exchange(
                 }
             }
             ServerRoomMessage::Load {
-                match_id, rules, ..
+                match_id,
+                rules,
+                seed,
             } => {
                 if !rules.is_valid() {
                     online.status = "The server sent an invalid mode or map.".into();
@@ -648,6 +662,7 @@ pub(super) fn exchange(
                     online.load_span = Some(load);
                 }
                 online.loading = Some(match_id);
+                online.load_seed = Some(seed);
                 online.acked_load = None;
                 online.status = format!("Preparing {}…", rules.map.name());
             }
@@ -691,7 +706,7 @@ pub(super) fn exchange(
                 }
                 continue;
             };
-            view.0.0 = game_for_baseline(hero, arena);
+            view.0.0 = game_for_baseline(hero, arena, online.load_seed);
             round.present(&mut view.0.0, time.elapsed_secs_f64());
             *view.1 = ShoulderLook::for_spawn(view.0.0.hero.facing.to_array());
             *view.2 = positions(&view.0.0);
@@ -820,7 +835,7 @@ mod tests {
             barge: None,
             winner: None,
         };
-        let game = game_for_baseline(HeroId::Sable, Some(frame));
+        let game = game_for_baseline(HeroId::Sable, Some(frame), Some(frame.cover_seed));
         assert!(game.terrain().is_push_event());
         assert_eq!(game.pushable_walls().len(), 7);
     }

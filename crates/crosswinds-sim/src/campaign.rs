@@ -88,6 +88,12 @@ mod tests {
             [
                 (
                     id,
+                    MatchCommand::RankUp {
+                        ability: AbilityId::SablePiercingShot,
+                    },
+                ),
+                (
+                    id,
                     MatchCommand::Move {
                         direction: facing.to_array(),
                     },
@@ -107,7 +113,7 @@ mod tests {
             ]
         });
         let cast_results = state.step_campaign(commands);
-        assert_eq!(cast_results.len(), 10);
+        assert_eq!(cast_results.len(), 20);
         assert!(cast_results.iter().all(|&(_, _, accepted)| accepted));
         for &(id, spawn, _) in &spawns {
             let hero = state.hero_instance(id).unwrap();
@@ -131,6 +137,12 @@ mod tests {
         state.hero_instance_mut(first).unwrap().position = Vec3::new(0.0, 1.0, 0.0);
         state.hero_instance_mut(second).unwrap().position = Vec3::new(2.0, 1.0, 0.0);
         state.step_campaign([
+            (
+                attacker,
+                MatchCommand::RankUp {
+                    ability: AbilityId::SablePiercingShot,
+                },
+            ),
             (
                 attacker,
                 MatchCommand::Aim {

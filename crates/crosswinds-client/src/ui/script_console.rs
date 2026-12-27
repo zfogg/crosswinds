@@ -845,6 +845,69 @@ mod tests {
             app.update();
         }
         assert_eq!(controlled(&app), initial);
+
+        // skill level: up|down respects available skill points and refunds on down.
+        submit(&mut app, "skill level: 1 up");
+        for _ in 0..4 {
+            app.update();
+        }
+        {
+            use crosswinds_sim::Player;
+            let game = &app.world().resource::<Game>().0;
+            let hero = app
+                .world()
+                .resource::<super::super::ScriptSeats>()
+                .controlled(game);
+            assert!(hero.abilities().next().unwrap().1.rank >= 1);
+        }
+        let sp_before_down = {
+            let game = &app.world().resource::<Game>().0;
+            app.world()
+                .resource::<super::super::ScriptSeats>()
+                .controlled(game)
+                .skill_points
+        };
+        submit(&mut app, "skill level: 1 down");
+        for _ in 0..4 {
+            app.update();
+        }
+        {
+            let game = &app.world().resource::<Game>().0;
+            let hero = app
+                .world()
+                .resource::<super::super::ScriptSeats>()
+                .controlled(game);
+            assert_eq!(hero.skill_points, sp_before_down + 1);
+        }
+
+        // Prevent level and skill level commands outside bot matches (e.g. practice drill).
+        let mut practice = crate::practice::PracticeSession::default();
+        let mut dummy_game = Game(crosswinds_sim::MatchState::new(
+            crosswinds_sim::HeroId::Sable,
+        ));
+        practice.begin(
+            crosswinds_sim::HeroId::Sable,
+            crosswinds_sim::RandomSeed::from_u64(0),
+            &mut dummy_game,
+        );
+        app.world_mut().insert_resource(practice);
+        let level_before = controlled(&app);
+        submit(&mut app, "level: up");
+        for _ in 0..4 {
+            app.update();
+        }
+        assert_eq!(controlled(&app), level_before);
+        submit(&mut app, "skill level: 1 up");
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(
+            app.world()
+                .resource::<Transcript>()
+                .lines
+                .iter()
+                .any(|line| line.contains("only allowed in bot matches"))
+        );
     }
 
     #[test]

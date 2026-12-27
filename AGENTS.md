@@ -14,6 +14,16 @@ Run `make setup` to initialize `deps/dprint-pre-commit` and install the shared d
 
 On pushes to `main` or `master`, CI formats the branch, pushes a formatting commit when needed, and checks the exact resulting revision. GitHub's workflow token cannot update `.github/workflows/`. Format workflow YAML locally with the hook or `make format`. The final CI format check includes workflow YAML. Pull requests run the test matrix. The matrix uses the GitHub Actions cache for sccache and verifies a Rust cache hit before running workspace tests.
 
+## Simulation Randomness
+
+All gameplay randomness in `crosswinds-sim` — including character skills, minion behavior, hero bot behavior, arena cover, and any future randomized mechanics — must go through the engine's seeded randomness (`crosswinds_sim::RandomSeed` and `crosswinds_sim::SimRng`).
+
+- Accept a UTF-8 seed of at most `MAX_RANDOM_SEED_GLYPHS` (128) UTF-8 glyphs via `--random-seed` or `CROSSWINDS_RANDOM_SEED`, hashed deterministically into a simulation seed. When neither is set, initialize from the computer's current nanosecond time (`RandomSeed::from_system_time`).
+- Pull randomness from `MatchState::rng()`, subsystem `SimRng` instances (`Waves`, `Bot`), or domain-separated child streams derived with `RandomSeed::derive` / `SimRng::fork`.
+- Never use `std::collections::hash_map::RandomState`, `rand::thread_rng()`, OS entropy, wall-clock time, or unordered `HashMap`/`HashSet` iteration to drive `crosswinds-sim` outcomes.
+- Pass an explicit `RandomSeed` in tests that assert exact timings or compare two `MatchState` runs side by side, and preserve the match seed in recorded replays and network room loads.
+- Keep raw user seed strings out of OTLP telemetry; record only bounded attributes such as `random.seed_source`.
+
 ## OpenTelemetry
 
 Instrument every new feature using gotel. Record meaningful state changes, latency,

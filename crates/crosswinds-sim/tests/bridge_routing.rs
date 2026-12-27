@@ -81,8 +81,9 @@ fn shortcut_landings_join_high_road_and_low_docks_outside_tower_cover() {
 
 #[test]
 fn the_main_waves_keep_the_same_permanent_routes_with_the_shortcut_open() {
-    let mut closed = MatchState::new(HeroId::Sable);
-    let mut open = MatchState::new(HeroId::Sable);
+    let seed = crosswinds_sim::RandomSeed::parse("bridge-routing").unwrap();
+    let mut closed = MatchState::new_with_seed(HeroId::Sable, seed);
+    let mut open = MatchState::new_with_seed(HeroId::Sable, seed);
     closed.anchor = AnchorState::Cooling { remaining: 60.0 };
     open.anchor = AnchorState::Open { remaining: 60.0 };
     for _ in 0..60 * 10 {

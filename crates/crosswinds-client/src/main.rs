@@ -123,6 +123,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         script::print_builtins();
         return Ok(AppExit::Success);
     }
+    let random_seed = RandomSeedConfig::from_args(&args);
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let mut sources = script::batch::sources(&args)?;
     let targeted = !sources.is_empty();
@@ -163,7 +164,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         None
     };
     if targeted && invite.is_none() {
-        script::batch::validate_local(&sources, batch_arena, batch_hero)?;
+        script::batch::validate_local(&sources, batch_arena, batch_hero, random_seed.configured())?;
     }
     let director = if cfg!(debug_assertions) {
         args.get_one::<String>("director-script")
@@ -202,9 +203,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
                 .exit();
         }
         let result = if local_scripts.is_empty() {
-            script::run_headless(script)
+            script::run_headless(script, random_seed)
         } else {
-            script::run_headless_batch(local_scripts)
+            script::run_headless_batch(local_scripts, random_seed)
         };
         return Ok(match result {
             Ok(game) => {
@@ -238,7 +239,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             return Ok(AppExit::error());
         }
     };
-    let game = MatchState::new(HeroId::Sable);
+    let game = MatchState::new_with_seed(HeroId::Sable, random_seed.seed_for_match());
     let previous = positions(&game);
     let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     let mut app = App::new();
@@ -326,6 +327,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         batch_arena,
         batch_hero,
         director_mode,
+        random_seed.configured(),
     ))
     .add_plugins(action_recording::ActionRecording);
     #[cfg(debug_assertions)]
@@ -347,6 +349,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         brightness: 360.0,
         ..default()
     })
+    .insert_resource(random_seed)
     .insert_resource(Game(game))
     .insert_resource(previous)
     .init_resource::<PlayerInput>()

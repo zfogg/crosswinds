@@ -133,11 +133,13 @@ fn target_rank(roll: u32, count: usize) -> usize {
     if rank < count { rank } else { 0 }
 }
 
-fn target_roll(id: u32, strike: u32) -> u32 {
-    let mut value = id.wrapping_add(strike.wrapping_mul(0x9e37_79b9));
-    value = (value ^ (value >> 16)).wrapping_mul(0x7feb_352d);
-    value = (value ^ (value >> 15)).wrapping_mul(0x846c_a68b);
-    (value ^ (value >> 16)) % 100
+fn target_roll(slot: u32, strike: u32, seed: u64) -> u32 {
+    let mut value = seed
+        ^ (u64::from(slot).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ (u64::from(strike).wrapping_mul(0xbf58_476d_1ce4_e5b9));
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((value ^ (value >> 31)) % 100) as u32
 }
 
 #[derive(Debug)]
@@ -488,10 +490,19 @@ pub(crate) struct Waves {
     next_wave: u32,
     mage_majority: bool,
     next_id: u32,
+    target_seed: u64,
+    #[allow(dead_code)]
+    rng: crate::SimRng,
 }
 
 impl Default for Waves {
     fn default() -> Self {
+        Self::with_seed(crate::RandomSeed::from_u64(0))
+    }
+}
+
+impl Waves {
+    pub(crate) fn with_seed(seed: crate::RandomSeed) -> Self {
         Self {
             units: Vec::new(),
             minions_can_push_movables: false,
@@ -503,6 +514,8 @@ impl Default for Waves {
             next_wave: 0,
             mage_majority: true,
             next_id: 0,
+            target_seed: seed.derive("target", 0).as_u64(),
+            rng: seed.rng(),
         }
     }
 }
@@ -1063,8 +1076,7 @@ fn opposing_wave_target(
     reachable.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     // Spawn IDs alternate teams. Give mirrored slots the same target roll so
     // random focus fire alone does not cause a lane to snowball.
-    const TARGET_SEED: u32 = 7;
-    let roll = target_roll(unit.id / 2 + TARGET_SEED, unit.strike_count);
+    let roll = target_roll(unit.id / 2, unit.strike_count, field.waves.target_seed);
     let rank = target_rank(roll, reachable.len());
     let opposing_minion = reachable
         .get(rank)

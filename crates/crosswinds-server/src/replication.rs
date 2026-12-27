@@ -1294,6 +1294,12 @@ mod tests {
         let commands = [
             (
                 hero,
+                crosswinds_sim::MatchCommand::RankUp {
+                    ability: crosswinds_sim::AbilityId::PipGrandOpening,
+                },
+            ),
+            (
+                hero,
                 crosswinds_sim::MatchCommand::AimAt {
                     point: [0.0, 0.0, 5.0],
                 },
@@ -1812,6 +1818,12 @@ mod tests {
         let commands = [
             (
                 hero,
+                crosswinds_sim::MatchCommand::RankUp {
+                    ability: crosswinds_sim::AbilityId::PipExpressRoute,
+                },
+            ),
+            (
+                hero,
                 crosswinds_sim::MatchCommand::Aim {
                     direction: [0.0, 0.0, 1.0],
                 },
@@ -1901,6 +1913,12 @@ mod tests {
         let commands = [
             (
                 hero,
+                crosswinds_sim::MatchCommand::RankUp {
+                    ability: crosswinds_sim::AbilityId::PipParcelPost,
+                },
+            ),
+            (
+                hero,
                 crosswinds_sim::MatchCommand::AimAt {
                     point: [0.0, 1.0, 10.0],
                 },
@@ -1968,13 +1986,24 @@ mod tests {
         definition.id = crosswinds_sim::AbilityId::PipParcelPost;
         definition.windup = 0.25;
         assert!(
-            round.sim.step_campaign([(
-                enemy,
-                crosswinds_sim::MatchCommand::Cast {
-                    ability: crosswinds_sim::AbilityId::PipParcelPost
-                }
-            )])[0]
-                .2
+            round
+                .sim
+                .step_campaign([
+                    (
+                        enemy,
+                        crosswinds_sim::MatchCommand::RankUp {
+                            ability: crosswinds_sim::AbilityId::PipParcelPost,
+                        },
+                    ),
+                    (
+                        enemy,
+                        crosswinds_sim::MatchCommand::Cast {
+                            ability: crosswinds_sim::AbilityId::PipParcelPost,
+                        },
+                    ),
+                ])
+                .iter()
+                .all(|(_, _, accepted)| *accepted)
         );
         record(&round);
         round.sim.enemy.health = 0.0;
@@ -2018,6 +2047,12 @@ mod tests {
         definition.id = crosswinds_sim::AbilityId::PipParcelPost;
         definition.windup = 0.25;
         let commands = [
+            (
+                hero,
+                crosswinds_sim::MatchCommand::RankUp {
+                    ability: crosswinds_sim::AbilityId::PipParcelPost,
+                },
+            ),
             (
                 hero,
                 crosswinds_sim::MatchCommand::AimAt {

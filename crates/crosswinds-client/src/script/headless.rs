@@ -20,20 +20,26 @@ use super::{Script, ScriptInput, can_tick, frame_controls};
 
 #[cfg(test)]
 pub(super) fn console_app(script: Script) -> App {
-    make_app_with_console(script, Vec::new(), true)
+    make_app_with_console(script, Vec::new(), true, crate::RandomSeedConfig::default())
 }
 
 const MAX_TICKS: usize = MATCH_TICK_HZ as usize * 900;
 
-pub(crate) fn run(script: Script) -> Result<MatchState, String> {
+pub(crate) fn run(
+    script: Script,
+    random_seed: crate::RandomSeedConfig,
+) -> Result<MatchState, String> {
     if script.0.is_empty() && script.1.is_none() {
         return Err("headless mode needs --script, --script-file, or --script-builtin".into());
     }
-    run_app(make_app(script))
+    run_app(make_app(script, random_seed))
 }
 
-pub(crate) fn run_batch(sources: super::batch::Sources) -> Result<MatchState, String> {
-    run_app(make_app_with_batch(Script::empty(), sources))
+pub(crate) fn run_batch(
+    sources: super::batch::Sources,
+    random_seed: crate::RandomSeedConfig,
+) -> Result<MatchState, String> {
+    run_app(make_app_with_batch(Script::empty(), sources, random_seed))
 }
 
 fn run_app(mut app: App) -> Result<MatchState, String> {
@@ -78,16 +84,25 @@ fn run_app(mut app: App) -> Result<MatchState, String> {
     ))
 }
 
-fn make_app(script: Script) -> App {
-    make_app_with_batch(script, Vec::new())
+fn make_app(script: Script, random_seed: crate::RandomSeedConfig) -> App {
+    make_app_with_batch(script, Vec::new(), random_seed)
 }
 
-fn make_app_with_batch(script: Script, sources: super::batch::Sources) -> App {
-    make_app_with_console(script, sources, false)
+fn make_app_with_batch(
+    script: Script,
+    sources: super::batch::Sources,
+    random_seed: crate::RandomSeedConfig,
+) -> App {
+    make_app_with_console(script, sources, false, random_seed)
 }
-fn make_app_with_console(script: Script, sources: super::batch::Sources, console: bool) -> App {
+fn make_app_with_console(
+    script: Script,
+    sources: super::batch::Sources,
+    console: bool,
+    random_seed: crate::RandomSeedConfig,
+) -> App {
     let mut app = App::new();
-    let game = MatchState::new(HeroId::Sable);
+    let game = MatchState::new_with_seed(HeroId::Sable, random_seed.seed_for_match());
     let cadence = Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ));
     app.add_plugins((MinimalPlugins, StatesPlugin, InputPlugin, MatchMenu))
         .insert_state(Screen::Title)
@@ -95,6 +110,7 @@ fn make_app_with_console(script: Script, sources: super::batch::Sources, console
         .add_message::<WindowEvent>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(cadence.timestep()))
         .insert_resource(cadence)
+        .insert_resource(random_seed)
         .init_resource::<PlayerInput>()
         .init_resource::<ClientSettings>()
         .insert_resource(positions(&game))
@@ -103,7 +119,13 @@ fn make_app_with_console(script: Script, sources: super::batch::Sources, console
         .add_plugins((
             script,
             ActionRecording,
-            super::batch::LocalScriptPlugin(sources, false, crosswinds_sim::HeroId::Sable, false),
+            super::batch::LocalScriptPlugin(
+                sources,
+                false,
+                crosswinds_sim::HeroId::Sable,
+                false,
+                random_seed.configured(),
+            ),
         ))
         .add_systems(OnEnter(Screen::Playing), shoulder::capture_cursor)
         .add_systems(
@@ -136,7 +158,10 @@ mod tests {
     use crate::script::builtins;
 
     fn play(source: &str) -> Result<MatchState, String> {
-        run(Script::parse(source, false).unwrap())
+        run(
+            Script::parse(source, false).unwrap(),
+            crate::RandomSeedConfig::default(),
+        )
     }
 
     #[test]
@@ -146,7 +171,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let mut app = make_app(script);
+        let mut app = make_app(script, crate::RandomSeedConfig::default());
         let mut visible = false;
         let mut lost = false;
         for _ in 0..300 {
@@ -182,7 +207,11 @@ mod tests {
     fn arena_scripts_use_the_circular_map_in_both_source_formats() {
         for (separator, inline) in [("\n", false), ("|", true)] {
             let source = format!("new game: arena{separator}navigate: x=-12 y=35");
-            let game = run(Script::parse(&source, inline).unwrap()).unwrap();
+            let game = run(
+                Script::parse(&source, inline).unwrap(),
+                crate::RandomSeedConfig::default(),
+            )
+            .unwrap();
             assert_eq!(game.heroes().count(), 10);
             assert_eq!(game.terrain().arena_site().unwrap().floor_radius, 57.0);
             assert!(game.arena_barge().is_some());
@@ -198,7 +227,7 @@ mod tests {
             keyboard::{Key, KeyboardInput},
         };
 
-        let mut app = make_app(Script::empty());
+        let mut app = make_app(Script::empty(), crate::RandomSeedConfig::default());
         let window = {
             let world = app.world_mut();
             world
@@ -299,7 +328,10 @@ mod tests {
                 "new game: bot-match|scroll: x=0 y={steps}|mouse delta: x=0 y=38|sleep: 0.3|\
                  mouse click: left|key: d down|sleep: 0.2|key: d up|sleep: 1"
             );
-            let mut app = make_app(Script::parse(&source, true).unwrap());
+            let mut app = make_app(
+                Script::parse(&source, true).unwrap(),
+                crate::RandomSeedConfig::default(),
+            );
             let mut aim = None;
             let mut expected_impact = None;
             let mut impacted = false;
@@ -408,7 +440,11 @@ mod tests {
     fn inline_or_is_not_a_command_delimiter() {
         let source =
             "new game: bot-match|assert: player=self: mana: < 1 || >= 340|quit: crosswinds";
-        run(Script::parse(source, true).unwrap()).unwrap();
+        run(
+            Script::parse(source, true).unwrap(),
+            crate::RandomSeedConfig::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -427,7 +463,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let mut app = make_app(script);
+        let mut app = make_app(script, crate::RandomSeedConfig::default());
         for _ in 0..10 {
             app.update();
         }
@@ -484,13 +520,17 @@ mod tests {
 
         fn trace(rate: &str) -> (usize, Vec<Tick>) {
             let source = format!(
-                "new game: bot-match|speed: {rate}|2|wait: player=self: mana: < 335 timeout=2|\
+                "new game: bot-match|speed: {rate}|skill level: 2 up|2|wait: player=self: mana: < 335 timeout=2|\
                  key: w down|mouse delta: x=7 y=3|scroll: x=0 y=3|sleep: 0.13|key: w up|\
                  mouse click: left|navigate: x=-213.087 y=-90.515 async|\
                  sleep: 0.5|navigate: wait|assert: player=self: position: x=-213.087 y=-90.515|\
                  screenshot|quit: crosswinds"
             );
-            let mut app = make_app(Script::parse(&source, true).unwrap());
+            let seed = crate::RandomSeedConfig::from_seed(
+                crosswinds_sim::RandomSeed::parse("speed-trace").unwrap(),
+                crosswinds_sim::RandomSeedSource::Explicit,
+            );
+            let mut app = make_app(Script::parse(&source, true).unwrap(), seed);
             app.init_resource::<Trace>()
                 .add_systems(FixedUpdate, capture.after(tick).run_if(in_state(LiveMatch)));
             for frames in 1..2000 {
@@ -521,7 +561,7 @@ mod tests {
     #[test]
     fn pause_and_step_gate_the_production_match_tick() {
         let script = Script::parse("new game: bot-match\nsleep: 5", false).unwrap();
-        let mut app = make_app(script);
+        let mut app = make_app(script, crate::RandomSeedConfig::default());
         for _ in 0..20 {
             app.update();
         }
@@ -550,6 +590,30 @@ mod tests {
         assert!(
             error.contains("observed Player id=") && error.contains("alive"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn configured_random_seed_reproduces_headless_arena_matches() {
+        let seed = crate::RandomSeedConfig::from_seed(
+            crosswinds_sim::RandomSeed::parse("🌪 crosswinds-arena-seed").unwrap(),
+            crosswinds_sim::RandomSeedSource::Explicit,
+        );
+        let first = run(
+            Script::parse("new game: arena|sleep: 0.2", true).unwrap(),
+            seed,
+        )
+        .unwrap();
+        let second = run(
+            Script::parse("new game: arena|sleep: 0.2", true).unwrap(),
+            seed,
+        )
+        .unwrap();
+        assert_eq!(first.random_seed(), second.random_seed());
+        assert_eq!(first.arena_cover_seed(), Some(first.random_seed().as_u64()));
+        assert_eq!(
+            first.terrain().cover_heights(),
+            second.terrain().cover_heights()
         );
     }
 }

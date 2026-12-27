@@ -109,7 +109,15 @@ pub(crate) fn cli() -> Command {
             .help("List bundled script names and exit."))
         .arg(Arg::new("headless").long("headless").action(ArgAction::SetTrue)
             .conflicts_with_all(["screenshot", "screenshot-dir"])
-            .help("Run a script without a window or renderer."));
+            .help("Run a script without a window or renderer."))
+        .arg(
+            Arg::new("random-seed")
+                .long("random-seed")
+                .env(crosswinds_sim::RANDOM_SEED_ENV)
+                .value_name("SEED")
+                .value_parser(parse_random_seed)
+                .help("Seed simulation randomness from a UTF-8 string (up to 128 glyphs). Defaults to current nanosecond time."),
+        );
     if cfg!(debug_assertions) {
         command
             .arg(
@@ -182,6 +190,10 @@ pub(crate) fn cli() -> Command {
     } else {
         command
     }
+}
+
+fn parse_random_seed(value: &str) -> Result<crosswinds_sim::RandomSeed, String> {
+    crosswinds_sim::RandomSeed::parse(value).map_err(|error| error.to_string())
 }
 
 fn capture_options(matches: clap::ArgMatches) -> Result<(Vec<f64>, Option<PathBuf>), clap::Error> {
@@ -724,5 +736,25 @@ mod script_cli_tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn random_seed_flag_validates_utf8_glyph_limit_and_resolves_config() {
+        let valid = "🎲".repeat(crosswinds_sim::MAX_RANDOM_SEED_GLYPHS);
+        let matches = cli()
+            .try_get_matches_from(["crosswinds", "--random-seed", &valid])
+            .unwrap();
+        let config = crate::RandomSeedConfig::from_args(&matches);
+        assert_eq!(
+            config.configured(),
+            Some(crosswinds_sim::RandomSeed::parse(&valid).unwrap())
+        );
+
+        let too_long = "🎲".repeat(crosswinds_sim::MAX_RANDOM_SEED_GLYPHS + 1);
+        assert!(
+            cli()
+                .try_get_matches_from(["crosswinds", "--random-seed", &too_long])
+                .is_err()
+        );
     }
 }

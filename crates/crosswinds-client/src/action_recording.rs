@@ -13,7 +13,7 @@ use bevy::{
 };
 use chrono::{DateTime, Utc};
 use crosswinds_protocol::{GameplayEvent, MatchId, NetEntityId, PlayerId, Snapshot};
-use crosswinds_sim::{HeroId, HeroInstanceId, MatchCommand, MatchState};
+use crosswinds_sim::{HeroId, HeroInstanceId, MatchCommand, MatchState, RandomSeed};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -56,13 +56,26 @@ struct RecordedFrame {
     frame: Frame,
 }
 
+/// Fixed fallback seed used when replaying or seeking legacy tapes recorded
+/// before `seed:` headers were written.
+const LEGACY_TAPE_SEED: RandomSeed = RandomSeed::from_u64(0);
+
 #[derive(Clone, Debug)]
 pub(crate) struct Tape {
     hero: HeroId,
+    seed: Option<u64>,
     frames: Vec<RecordedFrame>,
 }
 
 impl Tape {
+    fn replay_seed(&self) -> RandomSeed {
+        self.seed.map_or(LEGACY_TAPE_SEED, RandomSeed::from_u64)
+    }
+
+    fn new_match(&self) -> MatchState {
+        MatchState::new_with_seed(self.hero, self.replay_seed())
+    }
+
     pub(crate) fn parse(body: &str) -> Result<Self, String> {
         let mut lines = body.lines().enumerate().filter_map(|(index, line)| {
             let line = line.split_once('#').map_or(line, |(code, _)| code).trim();
@@ -73,11 +86,23 @@ impl Tape {
             .strip_prefix("record: ")
             .and_then(HeroId::from_slug)
             .ok_or("1: record expects a valid hero name")?;
+        let mut seed = None;
         let mut frames = Vec::new();
         let mut reading = false;
         let mut actions = Vec::new();
         for (line, command) in lines {
-            if let Some(value) = command.strip_prefix("tick: ") {
+            if let Some(value) = command.strip_prefix("seed: ") {
+                if reading || !frames.is_empty() || seed.is_some() {
+                    return Err(format!(
+                        "{line}: seed must appear once before the first tick"
+                    ));
+                }
+                seed = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("{line}: seed expects an unsigned 64-bit integer"))?,
+                );
+            } else if let Some(value) = command.strip_prefix("tick: ") {
                 if reading || value.parse::<usize>().ok() != Some(frames.len() + 1) {
                     return Err(format!("{line}: expected tick {}", frames.len() + 1));
                 }
@@ -111,12 +136,15 @@ impl Tape {
         if reading || frames.is_empty() {
             return Err("recording must contain complete ticks".into());
         }
-        Ok(Self { hero, frames })
+        Ok(Self { hero, seed, frames })
     }
 
     fn write(&self, mut output: impl io::Write) -> io::Result<()> {
         let hero = self.hero.kit().slug();
         writeln!(output, "record: {hero}")?;
+        if let Some(seed) = self.seed {
+            writeln!(output, "seed: {seed}")?;
+        }
         for (i, RecordedFrame { actions, frame }) in self.frames.iter().enumerate() {
             writeln!(output, "tick: {}", i + 1)?;
             for action in actions {
@@ -161,9 +189,8 @@ struct IndexedReplay {
     elapsed_ticks: usize,
 }
 
-#[cfg(debug_assertions)]
 fn replay_from(tape: Tape, tick: usize) -> IndexedReplay {
-    let mut game = MatchState::new(tape.hero);
+    let mut game = tape.new_match();
     let mut look = ShoulderLook::for_spawn(game.hero.facing.to_array());
     let mut playback = VecDeque::from(tape.frames);
     let elapsed_ticks = tick.saturating_sub(1).min(playback.len());
@@ -224,6 +251,7 @@ impl History {
                 self.revision += 1;
                 self.tape = Some(Tape {
                     hero: game.hero.definition.id,
+                    seed: Some(game.random_seed().as_u64()),
                     frames: Vec::new(),
                 });
             }
@@ -486,14 +514,7 @@ fn start(
     }
     let replay = if let Some(tape) = history.pending.take() {
         info!(hero = ?tape.hero, ticks = tape.frames.len(), "Starting recorded match");
-        let game = MatchState::new(tape.hero);
-        let look = ShoulderLook::for_spawn(game.hero.facing.to_array());
-        IndexedReplay {
-            game,
-            look,
-            playback: tape.frames.into(),
-            elapsed_ticks: 0,
-        }
+        replay_from(tape, 1)
     } else if let Some(task) = &mut history.seek
         && let Some(replay) = block_on(poll_once(task))
     {
@@ -834,8 +855,277 @@ mod tests {
             "record: sable\ntick: 1",
             "record: sable\ntick: 1\nevent: now key: W down",
             "record: other",
+            "record: sable\nseed: not-a-number\ntick: 1\nframe: ()",
+            "record: sable\nseed: 1\nseed: 2\ntick: 1\nframe: ()",
         ] {
             assert!(Tape::parse(input).is_err(), "{input}");
         }
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct StateSnapshot {
+        seed: RandomSeed,
+        time: f32,
+        hero_id: HeroId,
+        hero_position: Vec3,
+        hero_facing: Vec3,
+        hero_health: f32,
+        hero_mana: f32,
+        enemy_id: HeroId,
+        enemy_position: Vec3,
+        enemy_facing: Vec3,
+        enemy_health: f32,
+        enemy_mana: f32,
+        look: ShoulderLook,
+        minions: Vec<(
+            u32,
+            crosswinds_sim::Team,
+            crosswinds_sim::MinionKind,
+            Vec3,
+            Vec3,
+            f32,
+        )>,
+        towers: Vec<f32>,
+    }
+
+    fn snapshot_state(game: &MatchState, look: &ShoulderLook) -> StateSnapshot {
+        StateSnapshot {
+            seed: game.random_seed(),
+            time: game.time,
+            hero_id: game.hero.definition.id,
+            hero_position: game.hero.position.to_array().into(),
+            hero_facing: game.hero.facing.to_array().into(),
+            hero_health: game.hero.health,
+            hero_mana: game.hero.mana,
+            enemy_id: game.enemy.definition.id,
+            enemy_position: game.enemy.position.to_array().into(),
+            enemy_facing: game.enemy.facing.to_array().into(),
+            enemy_health: game.enemy.health,
+            enemy_mana: game.enemy.mana,
+            look: look.clone(),
+            minions: game
+                .minions()
+                .iter()
+                .map(|minion| {
+                    (
+                        minion.id(),
+                        minion.team,
+                        minion.kind,
+                        minion.position.to_array().into(),
+                        minion.facing.to_array().into(),
+                        minion.health,
+                    )
+                })
+                .collect(),
+            towers: game.towers().iter().map(|tower| tower.health).collect(),
+        }
+    }
+
+    fn tape_text(hero: HeroId, seed: Option<u64>, ticks: usize) -> String {
+        let initial_seed = seed.map_or(LEGACY_TAPE_SEED, RandomSeed::from_u64);
+        let spawn_facing = MatchState::new_with_seed(hero, initial_seed)
+            .hero
+            .facing
+            .to_array();
+        let mut look = ShoulderLook::for_spawn(spawn_facing);
+        let mut out = format!("record: {}\n", hero.kit().slug());
+        if let Some(seed) = seed {
+            out.push_str(&format!("seed: {seed}\n"));
+        }
+        for tick in 1..=ticks {
+            look.face_script_direction(Vec3::new(1.0, 0.05, -0.15 + tick as f32 / 100.0));
+            look.settle_script_turn(1.0 / 60.0);
+            let facing = (look.heading() * Vec3::NEG_Z).to_array();
+            let mut commands = vec![
+                MatchCommand::Move {
+                    direction: if tick <= 120 { facing } else { [0.0; 3] },
+                },
+                MatchCommand::Face { direction: facing },
+            ];
+            if tick == 4 {
+                commands.push(MatchCommand::BasicAttack);
+            }
+            if tick == 108 {
+                commands.push(MatchCommand::Cast {
+                    ability: AbilityId::BrannShoulderCharge,
+                });
+            }
+            let frame = Frame {
+                look: look.clone(),
+                commands,
+            };
+            out.push_str(&format!(
+                "tick: {tick}\nframe: {}\n",
+                ron::to_string(&frame).unwrap()
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn legacy_seedless_tape_replays_and_seeks_deterministically() {
+        const TOTAL_TICKS: usize = 360;
+        const SEEK_TICK: usize = 180;
+
+        let legacy_text = tape_text(HeroId::Brann, None, TOTAL_TICKS);
+        assert!(!legacy_text.contains("\nseed:"));
+        let tape = Tape::parse(&legacy_text).unwrap();
+        assert_eq!(tape.seed, None);
+        assert_eq!(tape.replay_seed(), LEGACY_TAPE_SEED);
+
+        let run_full_replay = || {
+            let (mut app, _) = game_app(HeroId::Sable);
+            app.world_mut()
+                .resource_mut::<History>()
+                .stage(tape.clone());
+            app.world_mut().run_schedule(PreUpdate);
+            app.world_mut().run_schedule(StateTransition);
+
+            let mut at_seek_entry = None;
+            let mut at_seek_step = None;
+            for tick in 1..=TOTAL_TICKS {
+                app.world_mut().run_schedule(FixedUpdate);
+                if tick == SEEK_TICK - 1 {
+                    at_seek_entry = Some(snapshot_state(
+                        &app.world().resource::<Game>().0,
+                        app.world().resource::<ShoulderLook>(),
+                    ));
+                }
+                if tick == SEEK_TICK {
+                    at_seek_step = Some(snapshot_state(
+                        &app.world().resource::<Game>().0,
+                        app.world().resource::<ShoulderLook>(),
+                    ));
+                }
+            }
+            let at_end = snapshot_state(
+                &app.world().resource::<Game>().0,
+                app.world().resource::<ShoulderLook>(),
+            );
+            (at_seek_entry.unwrap(), at_seek_step.unwrap(), at_end)
+        };
+
+        let (first_entry, first_step, first_end) = run_full_replay();
+        let (second_entry, second_step, second_end) = run_full_replay();
+
+        assert_eq!(first_entry.seed, LEGACY_TAPE_SEED);
+        assert!(!first_entry.minions.is_empty());
+        assert_eq!(first_entry, second_entry);
+        assert_eq!(first_step, second_step);
+        assert_eq!(first_end, second_end);
+
+        let mut sought = replay_from(tape.clone(), SEEK_TICK);
+        assert_eq!(sought.elapsed_ticks, SEEK_TICK - 1);
+        assert_eq!(snapshot_state(&sought.game, &sought.look), first_entry);
+        let seek_frame = sought.playback.pop_front().unwrap().frame;
+        sought.look = seek_frame.look;
+        sought.game.step(seek_frame.commands);
+        assert_eq!(snapshot_state(&sought.game, &sought.look), first_step);
+        for record in sought.playback {
+            sought.look = record.frame.look;
+            sought.game.step(record.frame.commands);
+        }
+        assert_eq!(snapshot_state(&sought.game, &sought.look), first_end);
+
+        #[cfg(debug_assertions)]
+        {
+            bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+            let (mut seek_app, _) = game_app(HeroId::Sable);
+            seek_app
+                .world_mut()
+                .resource_mut::<NextState<Screen>>()
+                .set(Screen::Debug(
+                    crate::menu::DebugOrigin::Match,
+                    crate::menu::DebugPage::History,
+                ));
+            seek_app.world_mut().run_schedule(StateTransition);
+            assert!(matches!(
+                seek_app.world().resource::<State<Screen>>().get(),
+                Screen::Debug(..)
+            ));
+            {
+                let mut history = seek_app.world_mut().resource_mut::<History>();
+                history.tape = Some(tape.clone());
+                assert!(history.stage_tick(SEEK_TICK));
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                seek_app.world_mut().run_schedule(PreUpdate);
+                if seek_app.world().resource::<History>().prepared.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                seek_app.world().resource::<History>().prepared.is_some(),
+                "seek task did not complete"
+            );
+            seek_app.world_mut().run_schedule(StateTransition);
+            assert_eq!(
+                snapshot_state(
+                    &seek_app.world().resource::<Game>().0,
+                    seek_app.world().resource::<ShoulderLook>(),
+                ),
+                first_entry
+            );
+            seek_app.world_mut().run_schedule(FixedUpdate);
+            assert_eq!(
+                snapshot_state(
+                    &seek_app.world().resource::<Game>().0,
+                    seek_app.world().resource::<ShoulderLook>(),
+                ),
+                first_step
+            );
+            for _ in (SEEK_TICK + 1)..=TOTAL_TICKS {
+                seek_app.world_mut().run_schedule(FixedUpdate);
+            }
+            assert_eq!(
+                snapshot_state(
+                    &seek_app.world().resource::<Game>().0,
+                    seek_app.world().resource::<ShoulderLook>(),
+                ),
+                first_end
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_tape_seek_preserves_recorded_seed_and_matches_full_replay() {
+        const TOTAL_TICKS: usize = 240;
+        const SEEK_TICK: usize = 120;
+        const RECORDED_SEED: u64 = 0x5eed_cafe_1234_5678;
+
+        let text = tape_text(HeroId::Brann, Some(RECORDED_SEED), TOTAL_TICKS);
+        let tape = Tape::parse(&text).unwrap();
+        assert_eq!(tape.seed, Some(RECORDED_SEED));
+        assert_eq!(tape.replay_seed(), RandomSeed::from_u64(RECORDED_SEED));
+
+        let mut full = replay_from(tape.clone(), 1);
+        assert_eq!(full.game.random_seed(), RandomSeed::from_u64(RECORDED_SEED));
+        let mut expected_at_seek = None;
+        for tick in 1..=TOTAL_TICKS {
+            let frame = full.playback.pop_front().unwrap().frame;
+            full.look = frame.look;
+            full.game.step(frame.commands);
+            if tick == SEEK_TICK - 1 {
+                expected_at_seek = Some(snapshot_state(&full.game, &full.look));
+            }
+        }
+        let expected_at_end = snapshot_state(&full.game, &full.look);
+
+        let mut sought = replay_from(tape, SEEK_TICK);
+        assert_eq!(
+            sought.game.random_seed(),
+            RandomSeed::from_u64(RECORDED_SEED)
+        );
+        assert_eq!(
+            snapshot_state(&sought.game, &sought.look),
+            expected_at_seek.unwrap()
+        );
+        for record in sought.playback {
+            sought.look = record.frame.look;
+            sought.game.step(record.frame.commands);
+        }
+        assert_eq!(snapshot_state(&sought.game, &sought.look), expected_at_end);
     }
 }

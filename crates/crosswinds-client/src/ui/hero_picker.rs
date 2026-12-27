@@ -90,11 +90,11 @@ pub(crate) fn card_grid() -> Node {
         width: Val::Percent(100.0),
         grid_template_columns: vec![RepeatedGridTrack::minmax(
             GridTrackRepetition::AutoFill,
-            MinTrackSizingFunction::Px(170.0),
+            MinTrackSizingFunction::Px(248.0),
             MaxTrackSizingFunction::Fraction(1.0),
         )],
-        column_gap: Val::Px(12.0),
-        row_gap: Val::Px(10.0),
+        column_gap: Val::Px(14.0),
+        row_gap: Val::Px(14.0),
         align_items: AlignItems::Stretch,
         ..default()
     }
@@ -185,9 +185,9 @@ pub(crate) fn card(
             }
         });
         card.spawn(Node {
-            padding: UiRect::all(Val::Px(11.0)),
+            padding: UiRect::all(Val::Px(14.0)),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(3.0),
+            row_gap: Val::Px(5.0),
             ..default()
         })
         .with_children(|body| {

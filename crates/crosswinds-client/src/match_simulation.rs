@@ -9,6 +9,55 @@ pub(crate) struct PreviousPositions {
 #[derive(Resource)]
 pub(crate) struct Game(pub(crate) MatchState);
 
+#[derive(Clone, Copy, Debug, Default, Resource)]
+pub(crate) struct RandomSeedConfig {
+    seed: Option<(crosswinds_sim::RandomSeed, crosswinds_sim::RandomSeedSource)>,
+}
+
+impl RandomSeedConfig {
+    pub(crate) fn from_args(args: &clap::ArgMatches) -> Self {
+        let Some(&seed) = args.get_one::<crosswinds_sim::RandomSeed>("random-seed") else {
+            return Self::default();
+        };
+        let source = match args.value_source("random-seed") {
+            Some(clap::parser::ValueSource::EnvVariable) => {
+                crosswinds_sim::RandomSeedSource::Environment
+            }
+            _ => crosswinds_sim::RandomSeedSource::Explicit,
+        };
+        Self {
+            seed: Some((seed, source)),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_seed(
+        seed: crosswinds_sim::RandomSeed,
+        source: crosswinds_sim::RandomSeedSource,
+    ) -> Self {
+        Self {
+            seed: Some((seed, source)),
+        }
+    }
+
+    pub(crate) fn configured(self) -> Option<crosswinds_sim::RandomSeed> {
+        self.seed.map(|(seed, _)| seed)
+    }
+
+    pub(crate) fn resolve(self) -> (crosswinds_sim::RandomSeed, crosswinds_sim::RandomSeedSource) {
+        self.seed.unwrap_or_else(|| {
+            (
+                crosswinds_sim::RandomSeed::from_system_time(),
+                crosswinds_sim::RandomSeedSource::SystemTime,
+            )
+        })
+    }
+
+    pub(crate) fn seed_for_match(self) -> crosswinds_sim::RandomSeed {
+        self.resolve().0
+    }
+}
+
 pub(crate) fn positions(game: &MatchState) -> PreviousPositions {
     PreviousPositions {
         hero: Vec3::from_array(game.hero.position.to_array()),

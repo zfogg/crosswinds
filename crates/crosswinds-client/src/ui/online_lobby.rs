@@ -299,7 +299,7 @@ fn spawn(commands: &mut Commands, assets: Option<&AssetServer>) {
                 root,
                 Node {
                     width: Val::Percent(100.0),
-                    max_width: Val::Px(960.0),
+                    max_width: Val::Px(1200.0),
                     max_height: Val::Percent(100.0),
                     overflow: Overflow::scroll_y(),
                     flex_direction: FlexDirection::Column,

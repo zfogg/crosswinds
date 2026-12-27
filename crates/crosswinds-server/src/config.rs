@@ -29,6 +29,9 @@ pub struct Config {
     /// Dedicated matchmaker directory for ready, heartbeat and result files.
     #[arg(long)]
     pub managed_room: Option<PathBuf>,
+    /// Deterministic UTF-8 seed (up to 128 glyphs) for simulation randomness.
+    #[arg(long, env = crosswinds_sim::RANDOM_SEED_ENV, value_parser = parse_random_seed)]
+    pub random_seed: Option<crosswinds_sim::RandomSeed>,
     #[command(flatten)]
     pub room: RoomOptions,
 }
@@ -92,6 +95,10 @@ fn parse_map(value: &str) -> Result<RoomMap, &'static str> {
     }
 }
 
+fn parse_random_seed(value: &str) -> Result<crosswinds_sim::RandomSeed, String> {
+    crosswinds_sim::RandomSeed::parse(value).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +133,48 @@ mod tests {
         assert_eq!(
             rules(&["--mode", "arena", "--managed-room", "arena-room"]).unwrap(),
             RoomRules::for_mode(RoomMode::Arena)
+        );
+    }
+
+    #[test]
+    fn random_seed_flag_accepts_utf8_up_to_128_glyphs_and_rejects_longer() {
+        let valid = "🌪".repeat(crosswinds_sim::MAX_RANDOM_SEED_GLYPHS);
+        let parsed = Config::try_parse_from([
+            "crosswinds-server",
+            "--invites",
+            "invites",
+            "--random-seed",
+            &valid,
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.random_seed,
+            Some(crosswinds_sim::RandomSeed::parse(&valid).unwrap())
+        );
+
+        let empty = Config::try_parse_from([
+            "crosswinds-server",
+            "--invites",
+            "invites",
+            "--random-seed",
+            "",
+        ])
+        .unwrap();
+        assert_eq!(
+            empty.random_seed,
+            Some(crosswinds_sim::RandomSeed::parse("").unwrap())
+        );
+
+        let too_long = "🌪".repeat(crosswinds_sim::MAX_RANDOM_SEED_GLYPHS + 1);
+        assert!(
+            Config::try_parse_from([
+                "crosswinds-server",
+                "--invites",
+                "invites",
+                "--random-seed",
+                &too_long,
+            ])
+            .is_err()
         );
     }
 }

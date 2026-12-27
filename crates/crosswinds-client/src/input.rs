@@ -808,6 +808,7 @@ mod input_tests {
         let telemetry = crate::telemetry_config::Telemetry::start("crosswinds-client");
         let mut game = MatchState::new(HeroId::Sable);
         let ability = AbilityId::SablePiercingShot;
+        assert!(game.apply_command(MatchCommand::RankUp { ability }));
         assert!(game.cast(ability));
         for event in &game.events {
             crate::play_telemetry::match_event(
@@ -834,7 +835,14 @@ mod input_tests {
 
     #[test]
     fn focused_match_accepts_first_click_and_both_number_rows() {
-        let game = MatchState::new(HeroId::Sable);
+        let mut game = MatchState::new(HeroId::Sable);
+        game.grant_xp(100.0);
+        assert!(game.apply_command(MatchCommand::RankUp {
+            ability: AbilityId::SablePiercingShot,
+        }));
+        assert!(game.apply_command(MatchCommand::RankUp {
+            ability: AbilityId::SableSidestep,
+        }));
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, InputPlugin))
             .insert_resource(Time::<Fixed>::from_hz(f64::from(MATCH_TICK_HZ)))

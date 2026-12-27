@@ -279,6 +279,7 @@ mod tests {
     fn instant_feedback_waits_for_release_and_pulses_only_once() {
         let mut game = MatchState::new(HeroId::Sable);
         let ability = AbilityId::SableSidestep;
+        assert!(game.apply_command(crosswinds_sim::MatchCommand::RankUp { ability }));
         let metrics = FeedbackMetrics(None);
         let mut feedback = AbilityFeedback::default();
         let mut sample = |game: &MatchState, now| {
@@ -322,6 +323,7 @@ mod tests {
     fn sustained_feedback_tracks_the_real_shield_instead_of_the_cooldown() {
         let mut game = MatchState::new(HeroId::Brann);
         let ability = AbilityId::BrannGuardStance;
+        assert!(game.apply_command(crosswinds_sim::MatchCommand::RankUp { ability }));
         let metrics = FeedbackMetrics(None);
         let mut feedback = AbilityFeedback::default();
         let mut sample = |game: &MatchState, now, delta| {

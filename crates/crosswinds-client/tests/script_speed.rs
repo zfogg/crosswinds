@@ -65,7 +65,7 @@ fn uncapped_cli_still_observes_timeouts_in_simulation_time() {
 #[test]
 fn uncapped_playback_returns_to_the_game_after_using_the_match_menu() {
     let output = run(
-        "new game: bot-match|speed: uncapped|Escape|screenshot|Escape|2|wait: player=self: mana: < 335 timeout=2|quit: crosswinds",
+        "new game: bot-match|speed: uncapped|Escape|screenshot|Escape|skill level: 2 up|2|wait: player=self: mana: < 335 timeout=2|quit: crosswinds",
     );
     assert!(output.status.success(), "{output:?}");
 }
@@ -118,7 +118,7 @@ mod batches {
             "--script-for-player",
             "foe",
             "adc",
-            "2|wait: player=self: mana: < 335 timeout=1",
+            "F2|2|wait: player=self: mana: < 335 timeout=1",
         ]);
         assert!(result.status.success(), "{result:?}");
     }
@@ -176,11 +176,11 @@ mod batches {
     fn ten_scripts_can_run_both_teams_in_one_bot_match() {
         let mut args = vec![
             "--script",
-            "speed: uncapped|2|wait: player=self: mana: < 335 timeout=1",
+            "speed: uncapped|F2|2|wait: player=self: mana: < 335 timeout=1",
         ];
-        let sable = "2|wait: player=self: mana: < 335 timeout=1|sleep: 0.3";
-        let brann = "2|wait: player=self: mana: < 255 timeout=1|sleep: 0.3";
-        let ione = "2|wait: player=self: mana: < 400 timeout=1|sleep: 0.3";
+        let sable = "F2|2|wait: player=self: mana: < 335 timeout=1|sleep: 0.3";
+        let brann = "F2|2|wait: player=self: mana: < 255 timeout=1|sleep: 0.3";
+        let ione = "F2|2|wait: player=self: mana: < 400 timeout=1|sleep: 0.3";
         for (team, role, script) in [
             ("friend", "jungler", brann),
             ("friend", "mid", ione),

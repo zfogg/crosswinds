@@ -90,6 +90,9 @@ pub struct HeroDefinition {
     pub abilities: Vec<AbilityDefinition>,
 }
 
+/// Maximum hero level for LoL/Smite-style skill progression (16 total skill points).
+pub const MAX_HERO_LEVEL: u32 = 16;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AbilityDefinition {
     pub id: AbilityId,
@@ -613,7 +616,7 @@ impl HeroState {
             facing: map.spawn_heading(team),
             level: 1,
             xp: 0.0,
-            skill_points: 0,
+            skill_points: 1,
             attack_cooldown: 0.0,
             attack_serial: 0,
             statuses: Vec::new(),
@@ -735,8 +738,8 @@ impl HeroState {
 fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
     hero.abilities
         .iter()
-        .map(|ability| AbilityState {
-            rank: usize::from(ability.ranks.first().is_some_and(|rank| rank.level <= 1)),
+        .map(|_| AbilityState {
+            rank: 0,
             cooldown: 0.0,
         })
         .collect()
@@ -870,12 +873,19 @@ impl HeroState {
     }
 
     pub(crate) fn gain_xp(&mut self, amount: f32) -> u32 {
+        if self.level >= MAX_HERO_LEVEL {
+            self.xp = 0.0;
+            return 0;
+        }
         self.xp += amount;
         let start_level = self.level;
-        while self.xp >= self.xp_goal() {
+        while self.level < MAX_HERO_LEVEL && self.xp >= self.xp_goal() {
             self.xp -= self.xp_goal();
             self.level += 1;
             self.skill_points += 1;
+        }
+        if self.level >= MAX_HERO_LEVEL {
+            self.xp = 0.0;
         }
         self.level - start_level
     }

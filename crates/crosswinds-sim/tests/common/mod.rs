@@ -11,7 +11,25 @@ pub fn resolved(game: &MatchState, outcome: AttackOutcome) -> bool {
 }
 
 #[allow(dead_code)]
+pub fn unlock(game: &mut crosswinds_sim::MatchState, ability: crosswinds_sim::AbilityId) {
+    use crosswinds_sim::{MatchCommand, Player};
+    let unlocked = game
+        .hero
+        .abilities()
+        .find(|(def, _)| def.id == ability)
+        .is_some_and(|(_, state)| state.rank > 0);
+    if unlocked {
+        return;
+    }
+    if game.hero.skill_points == 0 {
+        game.hero.skill_points = 1;
+    }
+    assert!(game.apply_command(MatchCommand::RankUp { ability }));
+}
+
+#[allow(dead_code)]
 pub fn release(game: &mut crosswinds_sim::MatchState, ability: crosswinds_sim::AbilityId) {
+    unlock(game, ability);
     assert!(game.cast(ability));
     wait_for_release(game, ability);
 }

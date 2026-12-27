@@ -8,7 +8,7 @@ use crosswinds_protocol::{
     ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomChannel, RoomMode, RoomPhase, RoomProfiles,
     ScriptExit, ServerRoomMessage, ServerTick, Snapshot, SnapshotChannel,
 };
-use crosswinds_sim::MATCH_TICK_HZ;
+use crosswinds_sim::{MATCH_TICK_HZ, RandomSeed, RandomSeedSource};
 use gotel::{
     opentelemetry::{Context, trace::SpanKind},
     process::Span as Operation,
@@ -59,7 +59,8 @@ struct Room {
     spectator_signing_key: Option<String>,
     grace: Duration,
     tick: ServerTick,
-    seed: u64,
+    seed: RandomSeed,
+    seed_source: RandomSeedSource,
     round: Option<LiveRound>,
     visibility: Visibility,
     snapshot_hz: u32,
@@ -278,7 +279,21 @@ fn read_profiles(directory: Option<&Path>) -> io::Result<RoomProfiles> {
 
 fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
     let rules = config.room_rules()?;
-    let seed = u64::from_le_bytes(fresh_key()?[..8].try_into().expect("slice length"));
+    let (seed, seed_source) = match config.random_seed {
+        Some(seed) => {
+            let from_flag = std::env::args_os().any(|arg| {
+                let text = arg.to_string_lossy();
+                text == "--random-seed" || text.starts_with("--random-seed=")
+            });
+            let source = if from_flag {
+                RandomSeedSource::Explicit
+            } else {
+                RandomSeedSource::Environment
+            };
+            (seed, source)
+        }
+        None => (RandomSeed::from_system_time(), RandomSeedSource::SystemTime),
+    };
     let public = config.public_address.unwrap_or(config.bind);
     if public.ip().is_unspecified() {
         return Err(io::Error::new(
@@ -325,6 +340,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
         seed,
+        seed_source,
         round: None,
         visibility: Visibility::default(),
         snapshot_hz: config.snapshot_hz,
@@ -974,7 +990,17 @@ impl Room {
                     bevy_log::info!(name: "room.load_started", "Campaign room entered loading");
                 }
                 self.load = Some(load);
-                self.round = Some(LiveRound::new(id, self.lobby.roster(), self.arena_tickets));
+                let round_seed = if id.0 <= 1 {
+                    self.seed
+                } else {
+                    self.seed.derive("round", id.0)
+                };
+                self.round = Some(LiveRound::new_with_seed(
+                    id,
+                    self.lobby.roster(),
+                    self.arena_tickets,
+                    round_seed,
+                ));
             }
             Some(Transition::Start(_)) => {
                 if let Some(load) = self.load.take() {
@@ -988,15 +1014,21 @@ impl Room {
                     (false, _) => "private_room",
                 };
                 play.attribute("game.mode", mode);
+                play.attribute("random.seed_source", self.seed_source.as_str());
                 {
                     let _context = play.context().attach();
-                    bevy_log::info!(name: "room.round_started", { game.mode = mode }, "Campaign round started");
+                    bevy_log::info!(
+                        name: "room.round_started",
+                        { game.mode = mode, random.seed_source = self.seed_source.as_str() },
+                        "Campaign round started"
+                    );
                 }
                 let round = self.round.as_mut().expect("started round");
                 round.trace_parent = play.context();
                 let started =
                     room_operation(&round.trace_parent, self.room_id.as_deref(), "game.started");
                 started.attribute("game.mode", mode);
+                started.attribute("random.seed_source", self.seed_source.as_str());
                 started.finish("started", None);
                 self.play = Some(play);
             }
@@ -1059,7 +1091,10 @@ fn broadcast(
             sender.send::<RoomChannel>(ServerRoomMessage::Load {
                 match_id: snapshot.match_id,
                 rules: room.lobby.roster().rules,
-                seed: room.seed ^ snapshot.match_id.0,
+                seed: room.round.as_ref().map_or_else(
+                    || room.seed.as_u64(),
+                    |round| round.sim.random_seed().as_u64(),
+                ),
             });
             baselines.send::<RoomChannel>(Baseline(snapshot));
         }

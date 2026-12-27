@@ -6,7 +6,9 @@ use bevy::{
     ui_widgets::Button,
     window::{CursorOptions, PrimaryWindow, SystemCursorIcon},
 };
-use crosswinds_sim::{HeroDefinition, HeroId, MatchCommand, MatchOutcome, MatchState};
+#[cfg(test)]
+use crosswinds_sim::MatchCommand;
+use crosswinds_sim::{HeroDefinition, HeroId, MatchOutcome, MatchState};
 
 use crate::campaign_identity::{AuthStatus, Identity};
 use crate::ui::tooltip::StaticTooltip;
@@ -178,26 +180,24 @@ impl Action {
 
 pub(crate) fn reset_bot_match(
     hero: HeroId,
+    seed: crosswinds_sim::RandomSeed,
     game: &mut Game,
     look: &mut ShoulderLook,
     previous: &mut PreviousPositions,
 ) {
-    game.0 = MatchState::new(hero);
+    game.0 = MatchState::new_with_seed(hero, seed);
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
     *previous = positions(&game.0);
 }
 
 pub(crate) fn reset_arena_match(
     hero: HeroId,
-    seed: Option<u64>,
+    seed: crosswinds_sim::RandomSeed,
     game: &mut Game,
     look: &mut ShoulderLook,
     previous: &mut PreviousPositions,
 ) {
-    game.0 = seed.map_or_else(
-        || MatchState::arena_practice(hero),
-        |seed| MatchState::arena_practice_with_seed(hero, seed),
-    );
+    game.0 = MatchState::arena_practice_with_seed(hero, seed.as_u64());
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());
     *previous = positions(&game.0);
 }
@@ -506,18 +506,16 @@ fn show_menu(
         .with_children(|root| {
             let panel_node = Node {
                 width: Val::Percent(if home { 56.0 } else { 100.0 }),
-                max_width: Val::Px(
-                    if matches!(screen.get(), Screen::Heroes | Screen::Results) {
-                        920.0
-                    } else {
-                        430.0
-                    },
-                ),
+                max_width: Val::Px(match screen.get() {
+                    Screen::Heroes => 1200.0,
+                    Screen::Results => 920.0,
+                    _ => 430.0,
+                }),
                 max_height: Val::Percent(100.0),
                 overflow: Overflow::scroll_y(),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(7.0),
-                padding: UiRect::all(Val::Px(22.0)),
+                padding: UiRect::all(Val::Px(24.0)),
                 border_radius: BorderRadius::all(Val::Px(20.0)),
                 ..default()
             };
@@ -1374,9 +1372,13 @@ pub(crate) fn mode_selected(mode: &'static str, source: &'static str) {
     operation.finish("selected", None);
 }
 
-pub(crate) fn local_game_started(mode: &'static str) {
+pub(crate) fn local_game_started(
+    mode: &'static str,
+    seed_source: crosswinds_sim::RandomSeedSource,
+) {
     let operation = gotel::process::Span::start("game.started");
     operation.attribute("game.mode", mode);
+    operation.attribute("random.seed_source", seed_source.as_str());
     operation.finish("started", None);
 }
 
@@ -1388,6 +1390,7 @@ fn start_local_match(
     mut look: ResMut<ShoulderLook>,
     mut previous: ResMut<PreviousPositions>,
     practice: Option<ResMut<crate::practice::PracticeSession>>,
+    random_seed: Option<Res<crate::RandomSeedConfig>>,
 ) {
     let Some(request) = request
         .0
@@ -1396,24 +1399,30 @@ fn start_local_match(
     else {
         return;
     };
+    let (seed, seed_source) = random_seed
+        .as_deref()
+        .copied()
+        .unwrap_or_default()
+        .resolve();
     match request {
         LocalMatch::Play(hero) => {
-            reset_bot_match(hero, &mut game, &mut look, &mut previous);
-            local_game_started("bots");
+            reset_bot_match(hero, seed, &mut game, &mut look, &mut previous);
+            local_game_started("bots", seed_source);
             return;
         }
         LocalMatch::Arena(hero) => {
-            reset_arena_match(hero, None, &mut game, &mut look, &mut previous);
+            reset_arena_match(hero, seed, &mut game, &mut look, &mut previous);
+            local_game_started("arena", seed_source);
             return;
         }
         LocalMatch::Practice(hero) => {
             if let Some(mut practice) = practice {
-                practice.begin(hero, &mut game);
-                local_game_started("practice");
+                practice.begin(hero, seed, &mut game);
+                local_game_started("practice", seed_source);
             }
         }
         LocalMatch::Rematch => {
-            game.0.apply_command(MatchCommand::Rematch);
+            game.0.rematch_with_seed(seed);
         }
     }
     *look = ShoulderLook::for_spawn(game.0.hero.facing.to_array());

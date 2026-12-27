@@ -101,6 +101,7 @@ pub(super) fn validate(
             Instruction::SelectCamera(_)
             | Instruction::SelectPlayer(_)
             | Instruction::Level { .. }
+            | Instruction::SkillLevel { .. }
             | Instruction::ResetCameraPlayer
             | Instruction::ResetCameraView
                 if !screens.iter().any(|screen| screen.match_is_live()) =>

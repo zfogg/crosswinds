@@ -506,7 +506,7 @@ fn apply_font(
     mut text: Query<
         &mut TextFont,
         (
-            With<Text>,
+            Or<(With<Text>, With<TextSpan>)>,
             Added<TextFont>,
             Without<crate::script::console::ConsoleFont>,
         ),

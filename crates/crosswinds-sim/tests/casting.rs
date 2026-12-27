@@ -18,6 +18,8 @@ fn cooldown(game: &MatchState, id: AbilityId) -> f32 {
 fn cast_tracks_updated_aim_and_releases_from_the_current_origin() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let ability = AbilityId::SablePiercingShot;
+    common::unlock(&mut game, ability);
+    common::unlock(&mut game, AbilityId::SableSidestep);
     let mana = game.hero.mana;
     assert!(game.apply_command(MatchCommand::Cast { ability }));
     assert!(game.events.contains(&SimEvent::AbilityStarted(ability)));
@@ -112,6 +114,7 @@ fn attack_and_ability_with_the_same_windup_release_on_the_same_tick() {
     let mut attack = MatchState::on_map(HeroId::Sable, common::arena());
     let mut cast = MatchState::on_map(HeroId::Sable, common::arena());
     let ability = AbilityId::SablePiercingShot;
+    common::unlock(&mut cast, ability);
     attack.hero.definition.attack_windup = 0.2;
     cast.hero
         .definition
@@ -176,6 +179,7 @@ fn final_tick_aim_controls_the_authoritative_ability_release() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let player = game.hero.instance;
     let ability = AbilityId::SablePiercingShot;
+    common::unlock(&mut game, ability);
     let windup = game
         .hero
         .definition
@@ -208,6 +212,7 @@ fn final_tick_ground_target_controls_the_authoritative_zone() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let player = game.hero.instance;
     let ability = AbilityId::IoneGroundSlow;
+    common::unlock(&mut game, ability);
     let windup = game
         .hero
         .definition
@@ -248,6 +253,7 @@ fn final_tick_ground_target_controls_the_authoritative_zone() {
 fn death_during_windup_cancels_without_cost_or_cooldown() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     let ability = AbilityId::BrannGuardStance;
+    common::unlock(&mut game, ability);
     let mana = game.hero.mana;
     assert!(game.cast(ability));
     game.hero.health = 0.0;
@@ -263,6 +269,7 @@ fn death_during_windup_cancels_without_cost_or_cooldown() {
 fn a_locked_placement_that_goes_behind_cover_cancels_for_free() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let ability = AbilityId::IoneGroundSlow;
+    common::unlock(&mut game, ability);
     game.hero.position = Vec3::new(-8.0, 1.0, -0.5);
     let aim = Vec3::new(0.0, 0.0, -0.5);
     assert!(game.apply_command(MatchCommand::AimAt {
@@ -288,6 +295,7 @@ fn a_locked_placement_that_goes_behind_cover_cancels_for_free() {
 fn movement_commands_respect_slow_without_canceling_a_cast() {
     let mut game = MatchState::on_map(HeroId::Ione, common::arena());
     let ability = AbilityId::IoneShield;
+    common::unlock(&mut game, ability);
     game.hero.statuses.push(StatusEffect::Slowed {
         multiplier: 0.5,
         remaining: 1.0,
