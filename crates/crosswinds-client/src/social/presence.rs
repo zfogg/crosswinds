@@ -69,13 +69,16 @@ pub(super) fn render_watch_button(parent: &mut ChildSpawnerCommands, active: &Fr
         });
 }
 
+type SpectatorTicketReply = Result<crosswinds_protocol::spectator::SpectatorTicket, SocialError>;
+
+struct PendingWatchTicket {
+    active_match: FriendMatch,
+    token: String,
+    receiver: Mutex<mpsc::Receiver<SpectatorTicketReply>>,
+}
+
 #[derive(Resource, Default)]
-pub(super) struct WatchTicketPending(
-    Option<(
-        FriendMatch,
-        Mutex<mpsc::Receiver<Result<crosswinds_protocol::spectator::SpectatorTicket, String>>>,
-    )>,
-);
+pub(super) struct WatchTicketPending(Option<PendingWatchTicket>);
 
 pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bool>) {
     if *seeded {
@@ -139,34 +142,75 @@ pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bo
     social.match_started_toast = Some("Maya#4821".into());
 }
 
+fn apply_watch_reply(
+    active_match: FriendMatch,
+    expected_token: &str,
+    reply: SpectatorTicketReply,
+    identity: Option<&mut Identity>,
+    social: &mut Social,
+    spectator: &mut crate::spectator::SpectatorState,
+    next: &mut NextState<Screen>,
+) {
+    if identity.as_deref().and_then(Identity::token) != Some(expected_token) {
+        return;
+    }
+    match reply {
+        Ok(ticket) => {
+            spectator.pending_friend_match = Some(active_match);
+            let policy = ticket.policy;
+            let delay = ticket.delay_seconds;
+            spectator.active_ticket = Some(ticket);
+            spectator.enter(policy, delay);
+            next.set_if_different(Screen::Playing);
+        }
+        Err(SocialError::Unauthorized) => {
+            if let Some(identity) = identity {
+                identity.expire();
+            }
+            social.message = Some("Your session expired. Log in again.".into());
+        }
+        Err(SocialError::Message(err)) => {
+            social.message = Some(err);
+        }
+    }
+}
+
 pub(super) fn handle_watch(
     buttons: Query<(&WatchButton, Option<Ref<Pressed>>), With<Button>>,
     demo: Option<Res<DemoFriends>>,
-    identity: Option<Res<Identity>>,
+    mut identity: Option<ResMut<Identity>>,
     mut pending: Local<WatchTicketPending>,
     mut social: ResMut<Social>,
     mut spectator: ResMut<crate::spectator::SpectatorState>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    if let Some((active_match, receiver)) = pending.0.take() {
-        match receiver.lock().ok().and_then(|rx| rx.try_recv().ok()) {
-            Some(Ok(ticket)) => {
-                spectator.pending_friend_match = Some(active_match);
-                let policy = ticket.policy;
-                let delay = ticket.delay_seconds;
-                spectator.active_ticket = Some(ticket);
-                spectator.enter(policy, delay);
-                next.set_if_different(Screen::Playing);
-                return;
-            }
-            Some(Err(err)) => {
-                social.message = Some(err);
-                return;
-            }
-            None => {
-                pending.0 = Some((active_match, receiver));
-            }
+    if let Some(ticket) = pending.0.take()
+        && identity.as_deref().and_then(Identity::token) == Some(ticket.token.as_str())
+    {
+        let reply = ticket
+            .receiver
+            .lock()
+            .ok()
+            .and_then(|rx| match rx.try_recv() {
+                Ok(reply) => Some(reply),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Spectator request ended early.".into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(reply) = reply {
+            apply_watch_reply(
+                ticket.active_match,
+                &ticket.token,
+                reply,
+                identity.as_deref_mut(),
+                &mut social,
+                &mut spectator,
+                &mut next,
+            );
+            return;
         }
+        pending.0 = Some(ticket);
     }
     for (watch, pressed) in &buttons {
         if !pressed.is_some_and(|state| state.is_added()) {
@@ -197,20 +241,30 @@ pub(super) fn handle_watch(
             continue;
         };
         let match_id = watch.0.match_id.clone();
+        let request_token = token.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(request_spectator_ticket(&token, &match_id));
+            let _ = tx.send(request_spectator_ticket(&request_token, &match_id));
         });
-        pending.0 = Some((watch.0.clone(), Mutex::new(rx)));
+        pending.0 = Some(PendingWatchTicket {
+            active_match: watch.0.clone(),
+            token,
+            receiver: Mutex::new(rx),
+        });
     }
 }
 
 /// Calls `POST /v1/social/spectate` to request a read-only spectator ticket for a friend's match.
-pub(crate) fn request_spectator_ticket(
+pub(crate) fn request_spectator_ticket(token: &str, match_id: &str) -> SpectatorTicketReply {
+    let endpoint = matchmaker_endpoint()?.ok_or("Campaign matchmaking is not configured.")?;
+    request_spectator_ticket_from(&endpoint, token, match_id)
+}
+
+fn request_spectator_ticket_from(
+    endpoint: &str,
     token: &str,
     match_id: &str,
-) -> Result<crosswinds_protocol::spectator::SpectatorTicket, String> {
-    let endpoint = matchmaker_endpoint()?.ok_or("Campaign matchmaking is not configured.")?;
+) -> SpectatorTicketReply {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(5)))
         .max_redirects(0)
@@ -227,34 +281,49 @@ pub(crate) fn request_spectator_ticket(
             match_id: match_id.into(),
         });
     let result = match response {
-        Ok(mut response) if response.status().as_u16() == 200 => response
-            .body_mut()
-            .read_json()
-            .map_err(|_| "Could not read spectator ticket.".into()),
-        Ok(mut response) if response.status().as_u16() == 409 => response
-            .body_mut()
-            .read_to_string()
-            .ok()
-            .filter(|text| !text.is_empty())
-            .map_or_else(|| Err("That match cannot be spectated.".into()), Err),
-        Ok(_) => Err("Spectating is temporarily unavailable.".into()),
+        Ok(mut response) => match response.status().as_u16() {
+            200 => response
+                .body_mut()
+                .read_json()
+                .map_err(|_| "Could not read spectator ticket.".into()),
+            401 => Err(SocialError::Unauthorized),
+            409 => response
+                .body_mut()
+                .read_to_string()
+                .ok()
+                .filter(|text| !text.is_empty())
+                .map_or_else(
+                    || Err("That match cannot be spectated.".into()),
+                    |text| Err(SocialError::Message(text)),
+                ),
+            _ => Err("Spectating is temporarily unavailable.".into()),
+        },
         Err(_) => Err("Could not reach the Campaign matchmaker.".into()),
     };
     span.finish(
         if result.is_ok() { "ok" } else { "failed" },
-        result.as_ref().err().map(|_| "social.spectate_ticket"),
+        result.as_ref().err().map(|error| match error {
+            SocialError::Unauthorized => "social.spectate_unauthorized",
+            SocialError::Message(_) => "social.spectate_ticket",
+        }),
     );
     result
 }
+
+const HOME_SIGNED_OUT_BG: Color = Color::srgba(0.105, 0.105, 0.17, 0.68);
+const HOME_SIGNED_OUT_BORDER: Color = Color::srgba(0.36, 0.32, 0.42, 0.42);
+const HOME_ACTIVE_BORDER: Color = Color::srgba(0.36, 0.32, 0.42, 0.85);
 
 pub(crate) fn home_friends(root: &mut ChildSpawnerCommands) {
     root.spawn((
         HomeFriends,
         BackgroundColor(style::PANEL),
+        BorderColor::all(HOME_ACTIVE_BORDER),
         Node {
             width: Val::Percent(40.0),
             max_width: Val::Px(340.0),
             max_height: Val::Percent(100.0),
+            border: UiRect::all(Val::Px(1.0)),
             ..style::card()
         },
     ));
@@ -286,13 +355,25 @@ pub(super) enum HomePresence {
     },
 }
 
+type HomeFriendsSlot<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Children>,
+        Option<&'static mut BackgroundColor>,
+        Option<&'static mut BorderColor>,
+    ),
+    With<HomeFriends>,
+>;
+
 pub(super) fn render_home(
     mut commands: Commands,
     social: Res<Social>,
-    slots: Query<(Entity, Option<&Children>), With<HomeFriends>>,
+    mut slots: HomeFriendsSlot,
     mut snapshot: Local<Option<HomePresence>>,
 ) {
-    let Ok((slot, children)) = slots.single() else {
+    let Ok((slot, children, bg, border)) = slots.single_mut() else {
         return;
     };
     if !social.is_changed() && children.is_some() {
@@ -325,6 +406,21 @@ pub(super) fn render_home(
     if children.is_some() && snapshot.as_ref() == Some(&next) {
         return;
     }
+    let signed_out = matches!(next, HomePresence::SignedOut);
+    if let Some(mut bg) = bg {
+        bg.set_if_neq(BackgroundColor(if signed_out {
+            HOME_SIGNED_OUT_BG
+        } else {
+            style::PANEL
+        }));
+    }
+    if let Some(mut border) = border {
+        border.set_if_neq(BorderColor::all(if signed_out {
+            HOME_SIGNED_OUT_BORDER
+        } else {
+            HOME_ACTIVE_BORDER
+        }));
+    }
     for child in children.into_iter().flatten() {
         commands.entity(*child).despawn();
     }
@@ -341,7 +437,11 @@ pub(super) fn render_home(
         card.spawn((
             Text::new(heading),
             style::heading(19.0),
-            TextColor(style::CREAM),
+            TextColor(if signed_out {
+                style::MUTED
+            } else {
+                style::CREAM
+            }),
         ));
         match &next {
             HomePresence::SignedOut => text(card, "Log in to see who's online.", style::MUTED),
@@ -870,11 +970,180 @@ mod tests {
     #[test]
     fn home_explains_why_presence_is_missing_before_sign_in() {
         let mut world = World::new();
-        world.spawn(HomeFriends);
+        let slot = world
+            .spawn((
+                HomeFriends,
+                BackgroundColor(style::PANEL),
+                BorderColor::all(HOME_ACTIVE_BORDER),
+            ))
+            .id();
         world.init_resource::<Social>();
         world.run_system_cached(render_home).unwrap();
         let mut text = world.query::<&Text>();
         assert!(text.iter(&world).any(|label| label.0 == "Online friends"));
-        assert!(text.iter(&world).any(|label| label.0.contains("Log in")));
+        assert!(
+            text.iter(&world)
+                .any(|label| label.0 == "Log in to see who's online.")
+        );
+        assert_eq!(
+            world.get::<BackgroundColor>(slot).unwrap().0,
+            HOME_SIGNED_OUT_BG
+        );
+        assert_eq!(
+            *world.get::<BorderColor>(slot).unwrap(),
+            BorderColor::all(HOME_SIGNED_OUT_BORDER)
+        );
+    }
+
+    #[test]
+    fn spectator_ticket_401_maps_to_unauthorized_and_expires_identity() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        use crosswinds_protocol::accounts::{AccountSession, PlayerProfile};
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let responder = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            let mut content_length = 0usize;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    content_length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_length > 0 {
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        });
+        let result = request_spectator_ticket_from(&endpoint, "expired", "match-1");
+        responder.join().unwrap();
+        assert!(matches!(result, Err(SocialError::Unauthorized)));
+
+        let mut identity = Identity::with_test_session(AccountSession {
+            access_token: "expired".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("acc".into(), "Viewer".into(), 1),
+        });
+        let mut social = Social::default();
+        let mut spectator = crate::spectator::SpectatorState::default();
+        let mut next = NextState::<Screen>::Unchanged;
+        apply_watch_reply(
+            FriendMatch {
+                tag: "000002".into(),
+                match_id: "match-1".into(),
+                mode: "Campaign".into(),
+                hero: "Sable".into(),
+                started_at: 0,
+                policy: SpectatePolicy::Live,
+                delay_seconds: 0,
+                private_room: false,
+            },
+            "expired",
+            result,
+            Some(&mut identity),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(!identity.signed_in());
+        assert!(matches!(next, NextState::Unchanged));
+    }
+
+    #[test]
+    fn stale_spectator_ticket_reply_is_ignored_after_logout_or_session_switch() {
+        use crosswinds_protocol::{
+            accounts::{AccountSession, PlayerProfile},
+            spectator::SpectatorTicket,
+        };
+
+        let active_match = FriendMatch {
+            tag: "000002".into(),
+            match_id: "match-1".into(),
+            mode: "Campaign".into(),
+            hero: "Sable".into(),
+            started_at: 0,
+            policy: SpectatePolicy::Live,
+            delay_seconds: 0,
+            private_room: false,
+        };
+        let ticket = SpectatorTicket {
+            match_id: "match-1".into(),
+            region: "local".into(),
+            port: 5900,
+            policy: SpectatePolicy::Live,
+            delay_seconds: 0,
+            token: "spectate-token".into(),
+            expires_at: 9_999_999_999,
+        };
+
+        // Late Ok(ticket) after logout must not enter Screen::Playing.
+        let mut logged_out = Identity::default();
+        let mut social = Social::default();
+        let mut spectator = crate::spectator::SpectatorState::default();
+        let mut next = NextState::<Screen>::Unchanged;
+        apply_watch_reply(
+            active_match.clone(),
+            "old-token",
+            Ok(ticket.clone()),
+            Some(&mut logged_out),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(spectator.active_ticket.is_none());
+        assert!(spectator.pending_friend_match.is_none());
+        assert!(matches!(next, NextState::Unchanged));
+
+        // Late 401 from an old token must not expire a newly signed-in session.
+        let mut new_session = Identity::with_test_session(AccountSession {
+            access_token: "new-token".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("acc-2".into(), "NewViewer".into(), 2),
+        });
+        apply_watch_reply(
+            active_match.clone(),
+            "old-token",
+            Err(SocialError::Unauthorized),
+            Some(&mut new_session),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(new_session.signed_in());
+        assert_eq!(new_session.token(), Some("new-token"));
+        assert!(social.message.is_none());
+
+        // Late Ok(ticket) from an old token must also be ignored on a new session.
+        apply_watch_reply(
+            active_match,
+            "old-token",
+            Ok(ticket),
+            Some(&mut new_session),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(spectator.active_ticket.is_none());
+        assert!(matches!(next, NextState::Unchanged));
     }
 }

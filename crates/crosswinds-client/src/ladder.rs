@@ -47,9 +47,11 @@ impl Plugin for CampaignLadder {
             )
             .add_systems(
                 Update,
-                (controls, collect, render, update_search).chain().run_if(
-                    |screen: Res<State<Screen>>| matches!(screen.get(), Screen::Leaderboard(_)),
-                ),
+                (controls, collect, guard_leaderboard, render, update_search)
+                    .chain()
+                    .run_if(|screen: Res<State<Screen>>| {
+                        matches!(screen.get(), Screen::Leaderboard(_))
+                    }),
             )
             .add_systems(
                 Update,
@@ -217,7 +219,7 @@ fn request(endpoint: &str, page: Page, token: Option<&str>, context: &Context) -
         404 => Ok(Payload::Missing),
         401 => Err(RequestError {
             kind: "ladder.unauthorized",
-            message: "Sign in to view standings around your rank.".into(),
+            message: "Log in to view standings around your rank.".into(),
         }),
         _ => Err(RequestError {
             kind: if matches!(status, 408 | 429 | 500..=599) {
@@ -331,6 +333,9 @@ impl Ladder {
 fn open_top(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>) {
     let external = ladder.external.take();
     *ladder = Ladder::default();
+    if identity.as_deref().is_some_and(|id| !id.signed_in()) {
+        return;
+    }
     if let Some((origin, tag)) = external {
         ladder.return_screen = Some(origin);
         ladder.show(Page::Player(tag), identity.as_deref());
@@ -341,6 +346,9 @@ fn open_top(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>) {
 
 fn open_match(mut ladder: ResMut<Ladder>, online: Res<Online>, identity: Option<Res<Identity>>) {
     *ladder = Ladder::default();
+    if identity.as_deref().is_some_and(|id| !id.signed_in()) {
+        return;
+    }
     let page = online
         .managed_match_id()
         .map_or_else(top, |id| Page::Match(id.to_owned()));
@@ -357,9 +365,19 @@ fn clear(mut commands: Commands, panels: Query<Entity, With<LadderPanel>>) {
     }
 }
 
-fn collect(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>, time: Res<Time<Real>>) {
+fn collect(
+    mut ladder: ResMut<Ladder>,
+    mut identity: Option<ResMut<Identity>>,
+    time: Res<Time<Real>>,
+) {
     let now = time.elapsed_secs_f64();
     if let Some(reply) = receive(&mut ladder.request) {
+        if let Err(error) = &reply
+            && error.kind == "ladder.unauthorized"
+            && let Some(identity) = identity.as_deref_mut()
+        {
+            identity.expire();
+        }
         ladder.match_request_after = now + result_retry_delay(&reply).unwrap_or_default();
         ladder.payload = Some(reply);
         ladder.redraw = true;
@@ -373,6 +391,23 @@ fn collect(mut ladder: ResMut<Ladder>, identity: Option<Res<Identity>>, time: Re
         && let Some(page @ Page::Match(_)) = &ladder.page
     {
         ladder.request = Some(fetch(page, identity.as_deref()));
+    }
+}
+
+fn guard_leaderboard(
+    mut ladder: ResMut<Ladder>,
+    identity: Option<Res<Identity>>,
+    mut next: ResMut<NextState<Screen>>,
+    transition: Option<Res<crate::view_transition::ViewTransition>>,
+) {
+    if identity.as_deref().is_some_and(|id| !id.signed_in()) {
+        ladder.request = None;
+        ladder.redraw = false;
+        if matches!(*next, NextState::Unchanged)
+            && crate::view_transition::accepts_input(transition)
+        {
+            next.set_if_different(Screen::Title);
+        }
     }
 }
 
@@ -403,6 +438,7 @@ fn controls(
 ) {
     if transition.as_ref().is_some_and(|fade| fade.blocks_input())
         || context.is_some_and(|context| context.is_open())
+        || identity.as_deref().is_some_and(|id| !id.signed_in())
     {
         events.clear();
         sync_search_modifiers(&mut modifiers, &keys);
@@ -542,6 +578,11 @@ fn render(
     panels: Query<Entity, With<LadderPanel>>,
     identity: Option<Res<Identity>>,
 ) {
+    if identity.as_deref().is_some_and(|id| !id.signed_in()) {
+        ladder.redraw = false;
+        clear(commands.reborrow(), panels);
+        return;
+    }
     if !std::mem::take(&mut ladder.redraw) {
         return;
     }
@@ -981,11 +1022,17 @@ fn result_players(
 
 fn poll_result(
     mut published: ResMut<Published>,
-    identity: Option<Res<Identity>>,
+    mut identity: Option<ResMut<Identity>>,
     time: Res<Time<Real>>,
 ) {
     let now = time.elapsed_secs_f64();
     if let Some(reply) = receive(&mut published.request) {
+        if let Err(error) = &reply
+            && error.kind == "ladder.unauthorized"
+            && let Some(identity) = identity.as_deref_mut()
+        {
+            identity.expire();
+        }
         published.next = now + result_retry_delay(&reply).unwrap_or_default();
         published.payload = Some(reply);
     }
@@ -1391,6 +1438,110 @@ mod tests {
                 "0:20 · Gale opened the bridge",
                 "Neither team completed a crossing.",
             ]
+        );
+    }
+
+    #[test]
+    fn collect_401_expires_identity_and_redirects_leaderboard_to_title() {
+        let mut app = App::new();
+        let (send, receive) = mpsc::channel();
+        app.insert_resource(Identity::with_test_session(AccountSession {
+            access_token: "expired-token".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("account".into(), "Stormcrow".into(), 1),
+        }))
+        .insert_resource(Ladder {
+            request: Some(Mutex::new(receive)),
+            ..default()
+        })
+        .insert_resource(State::new(Screen::Leaderboard(false)))
+        .init_resource::<NextState<Screen>>()
+        .init_resource::<Time<Real>>()
+        .add_systems(Update, (collect, guard_leaderboard, render).chain());
+        send.send(Err(RequestError {
+            kind: "ladder.unauthorized",
+            message: "Log in to view standings around your rank.".into(),
+        }))
+        .unwrap();
+        app.update();
+        assert!(!app.world().resource::<Identity>().signed_in());
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::PendingIfDifferent(Screen::Title)
+        ));
+        assert_eq!(
+            app.world_mut()
+                .query::<&LadderPanel>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn poll_result_401_expires_identity() {
+        let mut app = App::new();
+        let (send, receive) = mpsc::channel();
+        app.insert_resource(Identity::with_test_session(AccountSession {
+            access_token: "expired-token".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("account".into(), "Stormcrow".into(), 1),
+        }))
+        .insert_resource(Published {
+            id: Some("match-1".into()),
+            request: Some(Mutex::new(receive)),
+            ..default()
+        })
+        .init_resource::<Time<Real>>();
+        send.send(Err(RequestError {
+            kind: "ladder.unauthorized",
+            message: "Log in to view standings around your rank.".into(),
+        }))
+        .unwrap();
+        app.world_mut().run_system_cached(poll_result).unwrap();
+        assert!(!app.world().resource::<Identity>().signed_in());
+    }
+
+    #[test]
+    fn leaderboard_guard_redirects_when_signed_out_and_renders_when_identity_absent() {
+        let mut app = App::new();
+        app.init_resource::<Identity>()
+            .insert_resource(Ladder {
+                redraw: true,
+                ..default()
+            })
+            .insert_resource(State::new(Screen::Leaderboard(false)))
+            .init_resource::<NextState<Screen>>()
+            .add_systems(Update, (guard_leaderboard, render).chain());
+        app.update();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::PendingIfDifferent(Screen::Title)
+        ));
+        assert_eq!(
+            app.world_mut()
+                .query::<&LadderPanel>()
+                .iter(app.world())
+                .count(),
+            0
+        );
+
+        let mut test_world = World::new();
+        test_world.insert_resource(Ladder {
+            redraw: true,
+            ..default()
+        });
+        test_world.insert_resource(State::new(Screen::Leaderboard(false)));
+        test_world.init_resource::<NextState<Screen>>();
+        test_world.run_system_cached(guard_leaderboard).unwrap();
+        test_world.run_system_cached(render).unwrap();
+        assert!(matches!(
+            test_world.resource::<NextState<Screen>>(),
+            NextState::Unchanged
+        ));
+        assert_eq!(
+            test_world.query::<&LadderPanel>().iter(&test_world).count(),
+            1
         );
     }
 }

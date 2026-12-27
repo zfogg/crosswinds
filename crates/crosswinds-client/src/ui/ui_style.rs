@@ -37,6 +37,11 @@ pub(crate) struct FocusScope;
 #[derive(Component)]
 pub(crate) struct ModalFocusScope;
 
+/// Marks a `Button` (such as a fullscreen modal backdrop dismiss veil) that
+/// should be skipped by keyboard `Tab` focus cycling.
+#[derive(Component)]
+pub(crate) struct SkipKeyboardNav;
+
 #[derive(Component)]
 struct VerticalScrollTrack;
 
@@ -138,6 +143,53 @@ impl HoverEffect for TintedHover {
     }
 }
 
+struct FieldHover;
+
+impl HoverEffect for FieldHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        HoverVisualStyle {
+            background: CARD.mix(&SURFACE, 0.55 * state.ease),
+            border: None,
+            scale: 1.0,
+        }
+    }
+}
+
+struct TabHover;
+
+impl HoverEffect for TabHover {
+    fn evaluate(&self, state: HoverVisualState) -> HoverVisualStyle {
+        use bevy::color::Mix;
+
+        if state.disabled {
+            return HoverVisualStyle {
+                background: DISABLED_SURFACE,
+                border: None,
+                scale: 1.0,
+            };
+        }
+        let background = if state.selected {
+            LOGIN_BLUE
+        } else {
+            CARD.mix(&SURFACE_HOVER, state.ease)
+        };
+        HoverVisualStyle {
+            background,
+            border: None,
+            scale: 1.0,
+        }
+    }
+}
+
 struct DataRowHover;
 
 impl HoverEffect for DataRowHover {
@@ -218,6 +270,14 @@ impl HoverMotion {
         Self::custom(TintedHover { base, hover })
     }
 
+    pub(crate) fn field() -> Self {
+        Self::custom(FieldHover)
+    }
+
+    pub(crate) fn tab() -> Self {
+        Self::custom(TabHover)
+    }
+
     pub(crate) fn data() -> Self {
         Self::custom(DataRowHover)
     }
@@ -238,6 +298,10 @@ impl HoverMotion {
 
     pub(crate) fn select(&mut self, selected: bool) {
         self.selected = selected;
+    }
+
+    pub(crate) fn is_selected(&self) -> bool {
+        self.selected
     }
 }
 
@@ -336,6 +400,7 @@ fn navigate_menu(
         (
             Or<(With<Button>, With<Slider>)>,
             Without<InteractionDisabled>,
+            Without<SkipKeyboardNav>,
         ),
     >,
     (scopes, modal_scopes, parents, context, recovery): (
@@ -388,6 +453,13 @@ fn navigate_menu(
                 overlay.map_or_else(|| scopes.contains(parent), |overlay| overlay == parent)
             })
     };
+    if keyboard.selected.is_some()
+        && focus.get() != keyboard.selected
+        && let Some(old) = keyboard.selected.take()
+        && let Ok(mut button) = commands.get_entity(old)
+    {
+        button.remove::<Outline>();
+    }
     if keys.just_pressed(KeyCode::Tab) {
         let options = stack
             .uinodes
@@ -399,8 +471,8 @@ fn navigate_menu(
             return;
         }
         let reverse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        let previous = keyboard
-            .selected
+        let current_focus = keyboard.selected.or_else(|| focus.get());
+        let previous = current_focus
             .and_then(|selected| options.iter().position(|&entity| entity == selected));
         let index = match (previous, reverse) {
             (Some(index), false) => (index + 1) % options.len(),
@@ -657,5 +729,65 @@ mod tests {
         world.run_system_cached(animate_hover).unwrap();
         assert_eq!(world.get::<UiTransform>(button).unwrap().scale, Vec2::ONE);
         assert_eq!(world.get::<BackgroundColor>(row).unwrap().0, CARD);
+    }
+
+    #[test]
+    fn tab_navigation_advances_from_click_or_enter_input_focus() {
+        use bevy::state::app::StatesPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<crate::menu::Screen>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<InputFocus>()
+            .init_resource::<UiStack>()
+            .add_systems(Update, navigate_menu);
+
+        let scope = app.world_mut().spawn(FocusScope).id();
+        let make_button = |app: &mut App| {
+            let computed = ComputedNode {
+                size: Vec2::new(100.0, 32.0),
+                ..default()
+            };
+            app.world_mut()
+                .spawn((
+                    Button,
+                    computed,
+                    InheritedVisibility::VISIBLE,
+                    ChildOf(scope),
+                ))
+                .id()
+        };
+        let first = make_button(&mut app);
+        let second = make_button(&mut app);
+        let third = make_button(&mut app);
+        app.world_mut().resource_mut::<UiStack>().uinodes = vec![first, second, third];
+        app.update();
+
+        // Clicking `second` sets InputFocus without prior Tab navigation; Tab should advance to `third`.
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(second, FocusCause::Pressed);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(third));
+        assert!(app.world().entity(third).contains::<Outline>());
+
+        // Moving InputFocus programmatically (like Enter advancing a field) clears old Outline and Tab continues from `first`.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(first, FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(second));
+        assert!(!app.world().entity(third).contains::<Outline>());
+        assert!(app.world().entity(second).contains::<Outline>());
     }
 }

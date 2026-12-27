@@ -2,7 +2,7 @@ use bevy::{
     picking::{cursor::EntityCursor, hover::Hovered},
     prelude::*,
     text::FontSize,
-    ui::{InteractionDisabled, Pressed, UiScale},
+    ui::{InteractionDisabled, Pressed},
     ui_widgets::Button,
     window::{CursorOptions, PrimaryWindow, SystemCursorIcon},
 };
@@ -10,7 +10,8 @@ use bevy::{
 use crosswinds_sim::MatchCommand;
 use crosswinds_sim::{HeroDefinition, HeroId, MatchOutcome, MatchState};
 
-use crate::campaign_identity::Identity;
+use crate::campaign_identity::{AuthStatus, Identity};
+use crate::ui::tooltip::StaticTooltip;
 use crate::view_transition::{ViewTransition, ViewTransitions};
 use crate::{Game, PlayerInput, PreviousPositions, ShoulderLook, modal, positions, shoulder};
 use crate::{campaign_account_ui, hero_picker, ui_style as style};
@@ -112,6 +113,7 @@ enum Action {
     JoinPrivate,
     Online,
     LogIn,
+    RetryRestore,
     Account,
     LogOut,
     Title,
@@ -134,13 +136,22 @@ impl Action {
     fn requires_login(self) -> bool {
         matches!(
             self,
-            Self::ArenaOnline | Self::Online | Self::JoinPrivate | Self::Social | Self::Standings
+            Self::ArenaOnline
+                | Self::Online
+                | Self::QueueAgain
+                | Self::JoinPrivate
+                | Self::Social
+                | Self::Standings
         )
     }
 
     fn destination(self, screen: Screen) -> Screen {
         match self {
-            Self::ToggleBotMatch | Self::LogIn | Self::Account | Self::LogOut => screen,
+            Self::ToggleBotMatch
+            | Self::LogIn
+            | Self::RetryRestore
+            | Self::Account
+            | Self::LogOut => screen,
             Self::Heroes | Self::ArenaHeroes => Screen::Heroes,
             Self::JoinPrivate => Screen::OnlineRoom,
             Self::Online | Self::ArenaOnline => Screen::CampaignQueue,
@@ -210,19 +221,27 @@ struct Overlay;
 struct LoginLocked;
 
 #[derive(Component)]
-struct LoginTooltip;
-
-#[derive(Component)]
 struct BotMatchChevron;
 
 #[derive(Component)]
 struct BotMatchSubmenu;
 
 #[derive(Component)]
-struct TitleLoginSlot;
+struct TitleAuthHeaderRow;
 
 #[derive(Component)]
-struct TitleSignedInSlot;
+struct TitleContentRow;
+
+#[derive(Component)]
+struct TitleAuthBar;
+
+#[derive(Clone, Copy, Component, Eq, PartialEq)]
+enum TitleAuthSlot {
+    Restoring,
+    Offline,
+    Login,
+    SignedIn,
+}
 
 #[derive(Component)]
 struct TitleAccountHandle;
@@ -271,13 +290,23 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Exiting))
                     .run_if(crate::view_transition::accepts_input),
             )
-            .add_systems(Update, menu_input.run_if(crate::too_small::fits))
             .add_systems(
                 Update,
-                (sync_title_menu, update_login_tooltip)
-                    .chain()
+                menu_input
+                    .after(campaign_account_ui::ModalInputSystems)
+                    .run_if(crate::too_small::fits),
+            )
+            .add_systems(
+                Update,
+                sync_title_menu
                     .after(menu_input)
                     .run_if(in_state(Screen::Title)),
+            )
+            .add_systems(
+                Update,
+                sync_results_menu
+                    .after(menu_input)
+                    .run_if(in_state(Screen::Results)),
             );
         for screen in [
             Screen::Loading,
@@ -321,6 +350,7 @@ fn show_menu(
             actions.push((Action::Social, "", "Friends & Party".into()));
             actions.push((Action::Standings, "", "Leaderboard".into()));
             actions.push((Action::Settings, "S", "Settings".into()));
+            actions.push((Action::ExitCrosswinds, "", "Exit Crosswinds".into()));
             ("Crosswinds", "Select game mode")
         }
         Screen::Heroes => {
@@ -375,25 +405,16 @@ fn show_menu(
                 .is_some_and(|session| session.round.is_some())
             {
                 if online.as_ref().is_some_and(|session| session.managed) {
-                    if social
-                        .as_deref()
-                        .is_some_and(crate::social::Social::in_party)
-                    {
-                        actions.push((Action::Social, "R", "Return to party".into()));
-                    } else if online
-                        .as_deref()
-                        .and_then(crate::net::Online::managed_match_id)
-                        .is_some()
-                    {
-                        actions.push((Action::QueueAgain, "R", "Queue again".into()));
-                    }
-                    if online
-                        .as_deref()
-                        .and_then(crate::net::Online::managed_match_id)
-                        .is_some()
-                    {
-                        actions.push((Action::Standings, "", "View match".into()));
-                    }
+                    actions.extend(managed_results_actions(
+                        identity.signed_in(),
+                        social
+                            .as_deref()
+                            .is_some_and(crate::social::Social::in_party),
+                        online
+                            .as_deref()
+                            .and_then(crate::net::Online::managed_match_id)
+                            .is_some(),
+                    ));
                 } else {
                     actions.push((Action::Rematch, "R", "Return to room".into()));
                 }
@@ -422,7 +443,6 @@ fn show_menu(
     };
     let home = *screen.get() == Screen::Title;
     let signed_in = identity.signed_in();
-    let handle = identity.profile().map(|profile| profile.handle.as_str());
     let contents = |panel: &mut ChildSpawnerCommands| {
         let result = (*screen.get() == Screen::Results).then(|| {
             (
@@ -439,7 +459,6 @@ fn show_menu(
             result,
             home,
             signed_in,
-            handle,
             bot_match.0,
         );
     };
@@ -463,9 +482,19 @@ fn show_menu(
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                align_items: AlignItems::Center,
+                flex_direction: if home {
+                    FlexDirection::Column
+                } else {
+                    FlexDirection::Row
+                },
+                row_gap: if home { Val::Px(12.0) } else { Val::Px(0.0) },
+                align_items: if home {
+                    AlignItems::Stretch
+                } else {
+                    AlignItems::Center
+                },
                 justify_content: if home {
-                    JustifyContent::SpaceBetween
+                    JustifyContent::FlexStart
                 } else {
                     JustifyContent::Start
                 },
@@ -475,55 +504,91 @@ fn show_menu(
             BackgroundColor(Color::srgba(0.02, 0.05, 0.08, veil)),
         ))
         .with_children(|root| {
-            style::scroll_panel(
-                root,
-                Node {
-                    width: Val::Percent(if home { 56.0 } else { 100.0 }),
-                    max_width: Val::Px(match screen.get() {
-                        Screen::Heroes => 1200.0,
-                        Screen::Results => 920.0,
-                        _ => 430.0,
-                    }),
-                    max_height: Val::Percent(100.0),
-                    overflow: Overflow::scroll_y(),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(7.0),
-                    padding: UiRect::all(Val::Px(24.0)),
-                    border_radius: BorderRadius::all(Val::Px(20.0)),
-                    ..default()
-                },
-                BackgroundColor(style::PANEL),
-                contents,
-            );
+            let panel_node = Node {
+                width: Val::Percent(if home { 56.0 } else { 100.0 }),
+                max_width: Val::Px(match screen.get() {
+                    Screen::Heroes => 1200.0,
+                    Screen::Results => 920.0,
+                    _ => 430.0,
+                }),
+                max_height: Val::Percent(100.0),
+                overflow: Overflow::scroll_y(),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(7.0),
+                padding: UiRect::all(Val::Px(24.0)),
+                border_radius: BorderRadius::all(Val::Px(20.0)),
+                ..default()
+            };
             if home {
-                crate::social::home_friends(root);
+                root.spawn((
+                    TitleAuthHeaderRow,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::FlexEnd,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|header| {
+                    spawn_title_auth_bar(header, &identity);
+                });
+                root.spawn((
+                    TitleContentRow,
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        min_height: Val::Px(0.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(16.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    style::scroll_panel(row, panel_node, BackgroundColor(style::PANEL), contents);
+                    crate::social::home_friends(row);
+                });
+            } else {
+                style::scroll_panel(root, panel_node, BackgroundColor(style::PANEL), contents);
             }
         });
-    if home {
-        commands
-            .spawn((
-                Overlay,
-                LoginTooltip,
-                GlobalZIndex(40),
-                Pickable::IGNORE,
-                BackgroundColor(style::CARD),
-                BorderColor::all(style::RULE),
-                Node {
-                    position_type: PositionType::Absolute,
-                    display: Display::None,
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(7.0)),
-                    ..default()
-                },
-            ))
-            .with_child((
-                Pickable::IGNORE,
-                Text::new("Please log in"),
-                style::text(13.0),
-                TextColor(style::CREAM),
-            ));
+}
+
+fn managed_results_rematch_action(
+    signed_in: bool,
+    in_party: bool,
+    has_managed_match_id: bool,
+) -> Option<Action> {
+    if !signed_in {
+        return None;
     }
+    if in_party {
+        Some(Action::Social)
+    } else if has_managed_match_id {
+        Some(Action::QueueAgain)
+    } else {
+        None
+    }
+}
+
+fn managed_results_actions(
+    signed_in: bool,
+    in_party: bool,
+    has_managed_match_id: bool,
+) -> Vec<(Action, &'static str, String)> {
+    let mut actions = Vec::new();
+    if signed_in {
+        if in_party {
+            actions.push((Action::Social, "R", "Return to party".into()));
+        } else if has_managed_match_id {
+            actions.push((Action::QueueAgain, "R", "Queue again".into()));
+        }
+        if has_managed_match_id {
+            actions.push((Action::Standings, "", "View match".into()));
+        }
+    }
+    actions
 }
 
 fn draw_menu(
@@ -535,7 +600,6 @@ fn draw_menu(
     result: Option<(&MatchState, Option<&crate::net::Playback>)>,
     home: bool,
     signed_in: bool,
-    handle: Option<&str>,
     bot_match_expanded: bool,
 ) {
     panel.spawn((
@@ -614,9 +678,6 @@ fn draw_menu(
             menu_button(panel, action, key, label, locked);
         }
     }
-    if home {
-        title_auth_controls(panel, signed_in, handle);
-    }
 }
 
 fn bot_match_group(panel: &mut ChildSpawnerCommands, label: String, expanded: bool) {
@@ -681,100 +742,190 @@ fn bot_match_group(panel: &mut ChildSpawnerCommands, label: String, expanded: bo
         });
 }
 
-fn title_auth_controls(panel: &mut ChildSpawnerCommands, signed_in: bool, handle: Option<&str>) {
-    panel
+fn spawn_title_auth_bar(header: &mut ChildSpawnerCommands, identity: &Identity) {
+    let status = identity.status();
+    let handle = identity.profile().map(|profile| profile.handle.as_str());
+    header
         .spawn((
-            TitleLoginSlot,
+            TitleAuthBar,
+            BackgroundColor(style::PANEL.with_alpha(0.94)),
+            BorderColor::all(style::RULE),
             Node {
-                display: if signed_in {
-                    Display::None
-                } else {
-                    Display::Flex
-                },
-                margin: UiRect::top(Val::Px(8.0)),
-                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(Val::Px(10.0), Val::Px(8.0)),
+                column_gap: Val::Px(8.0),
+                align_items: AlignItems::Center,
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(12.0)),
                 ..default()
             },
         ))
-        .with_children(|slot| {
-            slot.spawn((
-                Button,
-                style::HoverMotion::tinted(style::LOGIN_BLUE, style::LOGIN_BLUE_HOVER),
-                EntityCursor::System(SystemCursorIcon::Pointer),
-                Action::LogIn,
+        .with_children(|bar| {
+            bar.spawn((
+                TitleAuthSlot::Restoring,
+                BackgroundColor(style::SURFACE),
                 Node {
-                    min_height: Val::Px(37.0),
+                    display: if status == AuthStatus::Restoring {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    min_height: Val::Px(34.0),
                     padding: UiRect::horizontal(Val::Px(12.0)),
                     align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
                     border_radius: BorderRadius::all(Val::Px(8.0)),
                     ..default()
                 },
-                BackgroundColor(style::LOGIN_BLUE),
             ))
             .with_child((
-                Text::new("Log in"),
-                style::heading(17.0),
-                TextColor(style::CREAM),
+                Text::new("Checking session…"),
+                style::text(14.0),
+                TextColor(style::MUTED),
             ));
-        });
-    panel
-        .spawn((
-            TitleSignedInSlot,
-            Node {
-                display: if signed_in {
-                    Display::Flex
-                } else {
-                    Display::None
-                },
-                margin: UiRect::top(Val::Px(8.0)),
-                column_gap: Val::Px(7.0),
-                ..default()
-            },
-        ))
-        .with_children(|slot| {
-            slot.spawn((
-                Button,
-                style::HoverMotion::button(false),
-                EntityCursor::System(SystemCursorIcon::Pointer),
-                Action::Account,
+
+            bar.spawn((
+                TitleAuthSlot::Offline,
                 Node {
-                    min_height: Val::Px(37.0),
-                    flex_grow: 1.0,
-                    padding: UiRect::horizontal(Val::Px(11.0)),
+                    display: if status == AuthStatus::Offline {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
                     align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    column_gap: Val::Px(7.0),
                     ..default()
                 },
-                BackgroundColor(style::SURFACE),
             ))
-            .with_child((
-                TitleAccountHandle,
-                Text::new(handle.unwrap_or("Account")),
-                style::text(15.0),
-                TextColor(style::CREAM),
-            ));
-            slot.spawn((
-                Button,
-                style::HoverMotion::tinted(style::LOGOUT_RED, style::LOGOUT_RED_HOVER),
-                EntityCursor::System(SystemCursorIcon::Pointer),
-                Action::LogOut,
+            .with_children(|slot| {
+                slot.spawn((
+                    BackgroundColor(style::CARD),
+                    BorderColor::all(style::PEACH),
+                    Node {
+                        min_height: Val::Px(34.0),
+                        padding: UiRect::horizontal(Val::Px(10.0)),
+                        align_items: AlignItems::Center,
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                ))
+                .with_child((
+                    Text::new("Offline"),
+                    style::heading(13.0),
+                    TextColor(style::PEACH),
+                ));
+                slot.spawn((
+                    Button,
+                    style::HoverMotion::button(false),
+                    EntityCursor::System(SystemCursorIcon::Pointer),
+                    Action::RetryRestore,
+                    BackgroundColor(style::SURFACE),
+                    Node {
+                        min_height: Val::Px(34.0),
+                        padding: UiRect::horizontal(Val::Px(12.0)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                ))
+                .with_child((
+                    Text::new("Retry"),
+                    style::heading(14.0),
+                    TextColor(style::CREAM),
+                ));
+            });
+
+            bar.spawn((
+                TitleAuthSlot::Login,
                 Node {
-                    min_height: Val::Px(37.0),
-                    padding: UiRect::horizontal(Val::Px(14.0)),
+                    display: if matches!(status, AuthStatus::SignedOut | AuthStatus::Offline) {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
                     align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border_radius: BorderRadius::all(Val::Px(8.0)),
                     ..default()
                 },
-                BackgroundColor(style::LOGOUT_RED),
             ))
-            .with_child((
-                Text::new("Log out"),
-                style::heading(16.0),
-                TextColor(style::CREAM),
-            ));
+            .with_children(|slot| {
+                slot.spawn((
+                    Button,
+                    style::HoverMotion::tinted(style::LOGIN_BLUE, style::LOGIN_BLUE_HOVER),
+                    EntityCursor::System(SystemCursorIcon::Pointer),
+                    Action::LogIn,
+                    Node {
+                        min_height: Val::Px(34.0),
+                        padding: UiRect::horizontal(Val::Px(14.0)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(style::LOGIN_BLUE),
+                ))
+                .with_child((
+                    Text::new("Log in"),
+                    style::heading(15.0),
+                    TextColor(style::CREAM),
+                ));
+            });
+
+            bar.spawn((
+                TitleAuthSlot::SignedIn,
+                Node {
+                    display: if status == AuthStatus::SignedIn {
+                        Display::Flex
+                    } else {
+                        Display::None
+                    },
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(7.0),
+                    ..default()
+                },
+            ))
+            .with_children(|slot| {
+                slot.spawn((
+                    Button,
+                    style::HoverMotion::button(false),
+                    EntityCursor::System(SystemCursorIcon::Pointer),
+                    Action::Account,
+                    Node {
+                        min_height: Val::Px(34.0),
+                        padding: UiRect::horizontal(Val::Px(12.0)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(style::SURFACE),
+                ))
+                .with_child((
+                    TitleAccountHandle,
+                    Text::new(handle.unwrap_or("Account")),
+                    style::text(14.0),
+                    TextColor(style::CREAM),
+                ));
+                slot.spawn((
+                    Button,
+                    style::HoverMotion::tinted(style::LOGOUT_RED, style::LOGOUT_RED_HOVER),
+                    EntityCursor::System(SystemCursorIcon::Pointer),
+                    Action::LogOut,
+                    Node {
+                        min_height: Val::Px(34.0),
+                        padding: UiRect::horizontal(Val::Px(14.0)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border_radius: BorderRadius::all(Val::Px(8.0)),
+                        ..default()
+                    },
+                    BackgroundColor(style::LOGOUT_RED),
+                ))
+                .with_child((
+                    Text::new("Log out"),
+                    style::heading(15.0),
+                    TextColor(style::CREAM),
+                ));
+            });
         });
 }
 
@@ -825,7 +976,11 @@ fn menu_button(
         }),
     ));
     if locked {
-        button.insert((InteractionDisabled, LoginLocked));
+        button.insert((
+            InteractionDisabled,
+            LoginLocked,
+            StaticTooltip::text("Please log in"),
+        ));
     }
     button.with_children(|row| {
         row.spawn((
@@ -895,9 +1050,10 @@ fn menu_input(
         ResMut<Identity>,
     ),
     mut buttons: MenuButtons,
-    (mut online, mut queue): (
+    (mut online, mut queue, social): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
+        Option<Res<crate::social::Social>>,
     ),
 ) {
     if transition.blocks_input() || campaign_account_ui::modal_open(&identity, *screen.get()) {
@@ -934,7 +1090,10 @@ fn menu_input(
     let Some(mut action) = action else {
         return;
     };
-    if *screen.get() == Screen::Title && action.requires_login() && !identity.signed_in() {
+    if matches!(*screen.get(), Screen::Title | Screen::Results)
+        && action.requires_login()
+        && !identity.signed_in()
+    {
         return;
     }
     match action {
@@ -944,6 +1103,10 @@ fn menu_input(
         }
         Action::LogIn | Action::Account => {
             identity.open();
+            return;
+        }
+        Action::RetryRestore => {
+            identity.retry_restore();
             return;
         }
         Action::LogOut => {
@@ -959,15 +1122,19 @@ fn menu_input(
             .as_ref()
             .is_some_and(|session| session.managed && session.round.is_some());
     if managed_result && matches!(action, Action::Rematch) {
-        action = if online
-            .as_deref()
-            .and_then(crate::net::Online::managed_match_id)
-            .is_none()
-        {
-            Action::Social
-        } else {
-            Action::QueueAgain
+        let Some(next_action) = managed_results_rematch_action(
+            identity.signed_in(),
+            social
+                .as_deref()
+                .is_some_and(crate::social::Social::in_party),
+            online
+                .as_deref()
+                .and_then(crate::net::Online::managed_match_id)
+                .is_some(),
+        ) else {
+            return;
         };
+        action = next_action;
     }
     if needs_leave_confirmation(
         *screen.get(),
@@ -1075,34 +1242,13 @@ fn sync_title_menu(
     bot_match: Res<BotMatchExpanded>,
     mut buttons: TitleActionButtons,
     mut texts: Query<&mut TextColor>,
-    mut submenu: Query<
-        &mut Node,
-        (
-            With<BotMatchSubmenu>,
-            Without<TitleLoginSlot>,
-            Without<TitleSignedInSlot>,
-        ),
-    >,
+    mut submenu: Query<&mut Node, (With<BotMatchSubmenu>, Without<TitleAuthSlot>)>,
     mut chevron: Query<&mut UiTransform, With<BotMatchChevron>>,
-    mut login_slot: Query<
-        &mut Node,
-        (
-            With<TitleLoginSlot>,
-            Without<BotMatchSubmenu>,
-            Without<TitleSignedInSlot>,
-        ),
-    >,
-    mut signed_in_slot: Query<
-        &mut Node,
-        (
-            With<TitleSignedInSlot>,
-            Without<BotMatchSubmenu>,
-            Without<TitleLoginSlot>,
-        ),
-    >,
+    mut auth_slots: Query<(&TitleAuthSlot, &mut Node), Without<BotMatchSubmenu>>,
     mut handle_label: Query<&mut Text, With<TitleAccountHandle>>,
 ) {
     let signed_in = identity.signed_in();
+    let status = identity.status();
     for (entity, action, was_locked, children, mut bg, mut cursor) in &mut buttons {
         if !action.requires_login() {
             continue;
@@ -1110,9 +1256,11 @@ fn sync_title_menu(
         let locked = !signed_in;
         if locked != was_locked {
             if locked {
-                commands
-                    .entity(entity)
-                    .insert((InteractionDisabled, LoginLocked));
+                commands.entity(entity).insert((
+                    InteractionDisabled,
+                    LoginLocked,
+                    StaticTooltip::text("Please log in"),
+                ));
                 bg.set_if_neq(BackgroundColor(style::DISABLED_SURFACE));
                 *cursor = EntityCursor::System(SystemCursorIcon::NotAllowed);
                 for &child in children {
@@ -1123,7 +1271,7 @@ fn sync_title_menu(
             } else {
                 commands
                     .entity(entity)
-                    .remove::<(InteractionDisabled, LoginLocked)>();
+                    .remove::<(InteractionDisabled, LoginLocked, StaticTooltip)>();
                 bg.set_if_neq(BackgroundColor(style::SURFACE));
                 *cursor = EntityCursor::System(SystemCursorIcon::Pointer);
                 for &child in children {
@@ -1154,24 +1302,16 @@ fn sync_title_menu(
             transform.rotation = rotation;
         }
     }
-    let login_display = if signed_in {
-        Display::None
-    } else {
-        Display::Flex
-    };
-    for mut node in &mut login_slot {
-        if node.display != login_display {
-            node.display = login_display;
-        }
-    }
-    let signed_in_display = if signed_in {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    for mut node in &mut signed_in_slot {
-        if node.display != signed_in_display {
-            node.display = signed_in_display;
+    for (&slot, mut node) in &mut auth_slots {
+        let shown = match slot {
+            TitleAuthSlot::Restoring => status == AuthStatus::Restoring,
+            TitleAuthSlot::Offline => status == AuthStatus::Offline,
+            TitleAuthSlot::Login => matches!(status, AuthStatus::SignedOut | AuthStatus::Offline),
+            TitleAuthSlot::SignedIn => status == AuthStatus::SignedIn,
+        };
+        let display = if shown { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
         }
     }
     if let Some(profile) = identity.profile() {
@@ -1181,46 +1321,47 @@ fn sync_title_menu(
     }
 }
 
-fn update_login_tooltip(
+fn sync_results_menu(
+    mut commands: Commands,
     identity: Res<Identity>,
-    locked_hovered: Query<&Hovered, With<LoginLocked>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    ui_scale: Option<Res<UiScale>>,
-    mut tooltip: Query<(&mut Node, &ComputedNode), With<LoginTooltip>>,
+    mut buttons: TitleActionButtons,
+    mut texts: Query<&mut TextColor>,
 ) {
-    let Ok((mut node, computed)) = tooltip.single_mut() else {
-        return;
-    };
-    let show = !campaign_account_ui::modal_open(&identity, Screen::Title)
-        && locked_hovered.iter().any(Hovered::get);
-    if !show {
-        if node.display != Display::None {
-            node.display = Display::None;
+    let signed_in = identity.signed_in();
+    for (entity, action, was_locked, children, mut bg, mut cursor) in &mut buttons {
+        if !action.requires_login() {
+            continue;
         }
-        return;
-    }
-    let Ok(window) = windows.single() else {
-        node.display = Display::None;
-        return;
-    };
-    let Some(cursor) = window.cursor_position() else {
-        node.display = Display::None;
-        return;
-    };
-    let scale = ui_scale.map_or(1.0, |scale| scale.0).max(0.1);
-    let viewport = crate::ui::tooltip::ui_viewport(window, scale);
-    let tip_size = crate::ui::tooltip::measured_ui_size(computed, Vec2::new(112.0, 28.0));
-    let placement = crate::ui::tooltip::place_tooltip_around_cursor(
-        cursor / scale,
-        tip_size,
-        viewport,
-        crate::ui::tooltip::DEFAULT_CURSOR_OFFSET,
-        crate::ui::tooltip::DEFAULT_EDGE_MARGIN,
-    );
-    node.left = Val::Px(placement.position.x);
-    node.top = Val::Px(placement.position.y);
-    if node.display != Display::Flex {
-        node.display = Display::Flex;
+        let locked = !signed_in;
+        if locked != was_locked {
+            if locked {
+                commands.entity(entity).insert((
+                    InteractionDisabled,
+                    LoginLocked,
+                    StaticTooltip::text("Please log in"),
+                ));
+                bg.set_if_neq(BackgroundColor(style::DISABLED_SURFACE));
+                *cursor = EntityCursor::System(SystemCursorIcon::NotAllowed);
+                for &child in children {
+                    if let Ok(mut color) = texts.get_mut(child) {
+                        color.set_if_neq(TextColor(style::DISABLED_TEXT));
+                    }
+                }
+            } else {
+                commands
+                    .entity(entity)
+                    .remove::<(InteractionDisabled, LoginLocked, StaticTooltip)>();
+                let primary = matches!(action, Action::QueueAgain);
+                bg.set_if_neq(BackgroundColor(style::control_color(primary, false)));
+                *cursor = EntityCursor::System(SystemCursorIcon::Pointer);
+                let ink = if primary { style::INK } else { style::CREAM };
+                for &child in children {
+                    if let Ok(mut color) = texts.get_mut(child) {
+                        color.set_if_neq(TextColor(ink));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1613,7 +1754,11 @@ mod tests {
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<bevy::input_focus::InputFocus>()
         .add_message::<bevy::input::keyboard::KeyboardInput>()
-        .add_plugins((MatchMenu, campaign_account_ui::AccountUi));
+        .add_plugins((
+            MatchMenu,
+            campaign_account_ui::AccountUi,
+            crate::ui::tooltip::TooltipPlugin,
+        ));
 
         let mut window = Window {
             resolution: bevy::window::WindowResolution::new(1280, 720),
@@ -1636,23 +1781,35 @@ mod tests {
         let mut app = title_test_app();
         let screen = |app: &App| *app.world().resource::<State<Screen>>().get();
 
-        // All login-gated actions start disabled with NotAllowed cursor.
+        // All login-gated actions start disabled with NotAllowed cursor and StaticTooltip.
         let mut locked_query = app.world_mut().query::<(
             &Action,
             Has<InteractionDisabled>,
             Has<LoginLocked>,
+            Has<StaticTooltip>,
             &EntityCursor,
         )>();
         let gated_count = locked_query
             .iter(app.world())
-            .filter(|(action, _, _, _)| action.requires_login())
-            .inspect(|(_, disabled, locked, cursor)| {
+            .filter(|(action, _, _, _, _)| action.requires_login())
+            .inspect(|(_, disabled, locked, has_tooltip, cursor)| {
                 assert!(*disabled);
                 assert!(*locked);
+                assert!(*has_tooltip);
                 assert_eq!(**cursor, EntityCursor::System(SystemCursorIcon::NotAllowed));
             })
             .count();
         assert_eq!(gated_count, 5);
+
+        // Exit Crosswinds is always present and unlocked on Screen::Title.
+        let exit_locked = app
+            .world_mut()
+            .query::<(&Action, Has<InteractionDisabled>, Has<LoginLocked>)>()
+            .iter(app.world())
+            .find(|(action, _, _)| matches!(action, Action::ExitCrosswinds))
+            .map(|(_, disabled, locked)| (disabled, locked))
+            .unwrap();
+        assert_eq!(exit_locked, (false, false));
 
         // Hotkeys for locked online modes do nothing while logged out.
         for key in [KeyCode::KeyA, KeyCode::KeyC, KeyCode::KeyJ] {
@@ -1667,7 +1824,7 @@ mod tests {
             assert_eq!(screen(&app), Screen::Title);
         }
 
-        // Hovering a locked button displays the "Please log in" tooltip near the cursor.
+        // Hovering a locked button displays the StaticTooltipPopup with "Please log in" near the cursor.
         let campaign_entity = app
             .world_mut()
             .query::<(Entity, &Action)>()
@@ -1679,14 +1836,62 @@ mod tests {
             .entity_mut(campaign_entity)
             .insert(Hovered(true));
         app.update();
-        let tip_node = app
+        let (tip_vis, tip_node) = app
             .world_mut()
-            .query_filtered::<&Node, With<LoginTooltip>>()
+            .query_filtered::<(&Visibility, &Node), With<crate::ui::tooltip::StaticTooltipPopup>>()
             .single(app.world())
             .unwrap();
-        assert_eq!(tip_node.display, Display::Flex);
+        assert_eq!(*tip_vis, Visibility::Inherited);
         assert_eq!(tip_node.left, Val::Px(214.0));
         assert_eq!(tip_node.top, Val::Px(168.0));
+        let tip_title = app
+            .world_mut()
+            .query::<(&crate::ui::tooltip::StaticTooltipLine, &Text)>()
+            .iter(app.world())
+            .find(|(line, _)| line.0 == 0)
+            .map(|(_, text)| text.0.clone())
+            .unwrap();
+        assert_eq!(tip_title, "Please log in");
+
+        // Opening the Login modal hides the tooltip even while the locked button remains hovered.
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+        let tip_vis = *app
+            .world_mut()
+            .query_filtered::<&Visibility, With<crate::ui::tooltip::StaticTooltipPopup>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(tip_vis, Visibility::Hidden);
+        app.world_mut().resource_mut::<Identity>().close();
+        app.update();
+        let tip_vis = *app
+            .world_mut()
+            .query_filtered::<&Visibility, With<crate::ui::tooltip::StaticTooltipPopup>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(tip_vis, Visibility::Inherited);
+
+        // Top-right auth bar lives in its own non-overlapping header row above the main content row.
+        let header_row = app
+            .world_mut()
+            .query_filtered::<&Node, With<TitleAuthHeaderRow>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(header_row.justify_content, JustifyContent::FlexEnd);
+        assert_eq!(header_row.flex_shrink, 0.0);
+        let content_row = app
+            .world_mut()
+            .query_filtered::<&Node, With<TitleContentRow>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(content_row.flex_grow, 1.0);
+        assert_eq!(content_row.min_height, Val::Px(0.0));
+        let auth_bar = app
+            .world_mut()
+            .query_filtered::<&Node, With<TitleAuthBar>>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(auth_bar.position_type, PositionType::Relative);
 
         // Bot Match chevron starts collapsed and toggles open to reveal Arena & Campaign bots.
         let sub_display = |app: &mut App| {
@@ -1758,12 +1963,14 @@ mod tests {
             &Action,
             Has<InteractionDisabled>,
             Has<LoginLocked>,
+            Has<StaticTooltip>,
             &EntityCursor,
         )>();
-        for (action, disabled, locked, cursor) in unlocked_query.iter(app.world()) {
+        for (action, disabled, locked, has_tooltip, cursor) in unlocked_query.iter(app.world()) {
             if action.requires_login() {
                 assert!(!disabled);
                 assert!(!locked);
+                assert!(!has_tooltip);
                 assert_eq!(*cursor, EntityCursor::System(SystemCursorIcon::Pointer));
             }
         }
@@ -1792,5 +1999,224 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<Identity>().confirm_logout);
         assert!(app.world().resource::<Identity>().signed_in());
+
+        // Re-opening logout confirm and clicking Confirm performs instant local sign-out.
+        app.world_mut().resource_mut::<Identity>().confirm_logout = true;
+        app.update();
+        let confirm_btn = app
+            .world_mut()
+            .query::<(Entity, &campaign_account_ui::LogoutControl)>()
+            .iter(app.world())
+            .find(|(_, control)| matches!(control, campaign_account_ui::LogoutControl::Confirm))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(confirm_btn).insert(Pressed);
+        app.update();
+        app.update();
+        assert!(!app.world().resource::<Identity>().signed_in());
+        assert_eq!(
+            app.world().resource::<Identity>().status(),
+            AuthStatus::SignedOut
+        );
+    }
+
+    fn slot_display(app: &mut App, target: TitleAuthSlot) -> Display {
+        app.world_mut()
+            .query::<(&TitleAuthSlot, &Node)>()
+            .iter(app.world())
+            .find(|(slot, _)| **slot == target)
+            .unwrap()
+            .1
+            .display
+    }
+
+    #[test]
+    fn title_auth_header_reflects_restoring_and_offline_states_and_retries_restore() {
+        let mut app = title_test_app();
+
+        // SignedOut: only Login slot is visible.
+        assert_eq!(slot_display(&mut app, TitleAuthSlot::Login), Display::Flex);
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Restoring),
+            Display::None
+        );
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Offline),
+            Display::None
+        );
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::SignedIn),
+            Display::None
+        );
+
+        // Restoring: only Checking session pill is visible.
+        app.world_mut()
+            .insert_resource(Identity::with_test_status(AuthStatus::Restoring));
+        app.update();
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Restoring),
+            Display::Flex
+        );
+        assert_eq!(slot_display(&mut app, TitleAuthSlot::Login), Display::None);
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Offline),
+            Display::None
+        );
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::SignedIn),
+            Display::None
+        );
+
+        // Offline: Offline badge + Retry button AND blue Log in button are visible.
+        app.world_mut().insert_resource(
+            Identity::with_test_status(AuthStatus::Offline)
+                .with_test_endpoint("http://127.0.0.1:9"),
+        );
+        app.update();
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Offline),
+            Display::Flex
+        );
+        assert_eq!(slot_display(&mut app, TitleAuthSlot::Login), Display::Flex);
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Restoring),
+            Display::None
+        );
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::SignedIn),
+            Display::None
+        );
+
+        // Clicking Retry invokes retry_restore() and leaves Offline state.
+        let retry_btn = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, action)| matches!(action, Action::RetryRestore))
+            .unwrap()
+            .0;
+        app.world_mut().entity_mut(retry_btn).insert(Pressed);
+        app.update();
+        assert_ne!(
+            app.world().resource::<Identity>().status(),
+            AuthStatus::Offline
+        );
+        assert_eq!(
+            slot_display(&mut app, TitleAuthSlot::Offline),
+            Display::None
+        );
+    }
+
+    #[test]
+    fn results_screen_gates_online_actions_when_signed_out() {
+        // Managed Results buttons are omitted when logged out.
+        assert!(managed_results_actions(false, true, true).is_empty());
+        assert!(managed_results_actions(false, false, true).is_empty());
+
+        let party_actions = managed_results_actions(true, true, true);
+        assert!(
+            party_actions
+                .iter()
+                .any(|(action, _, _)| matches!(action, Action::Social))
+        );
+        assert!(
+            party_actions
+                .iter()
+                .any(|(action, _, _)| matches!(action, Action::Standings))
+        );
+
+        let solo_actions = managed_results_actions(true, false, true);
+        assert!(
+            solo_actions
+                .iter()
+                .any(|(action, _, _)| matches!(action, Action::QueueAgain))
+        );
+        assert!(
+            solo_actions
+                .iter()
+                .any(|(action, _, _)| matches!(action, Action::Standings))
+        );
+
+        // KeyR rematch routing mirrors managed_results_actions exactly.
+        assert!(managed_results_rematch_action(false, true, true).is_none());
+        assert!(matches!(
+            managed_results_rematch_action(true, true, true),
+            Some(Action::Social)
+        ));
+        assert!(matches!(
+            managed_results_rematch_action(true, false, true),
+            Some(Action::QueueAgain)
+        ));
+        assert!(managed_results_rematch_action(true, false, false).is_none());
+
+        // If session expires while already on Screen::Results, online buttons become locked and blocked.
+        let mut app = title_test_app();
+        app.world_mut().resource_mut::<Game>().0.outcome = MatchOutcome::TideVictory;
+        app.world_mut()
+            .resource_mut::<NextState<Screen>>()
+            .set(Screen::Results);
+        app.update();
+        while app.world().resource::<ViewTransition>().blocks_input() {
+            app.update();
+        }
+        let queue_again = app
+            .world_mut()
+            .spawn((
+                Overlay,
+                Button,
+                Hovered(false),
+                Action::QueueAgain,
+                BackgroundColor(style::PINK),
+                EntityCursor::System(SystemCursorIcon::Pointer),
+            ))
+            .with_child((Text::new("Queue again"), TextColor(style::INK)))
+            .id();
+        app.update();
+        assert!(
+            app.world()
+                .entity(queue_again)
+                .contains::<InteractionDisabled>()
+        );
+        assert!(app.world().entity(queue_again).contains::<StaticTooltip>());
+        app.world_mut().entity_mut(queue_again).insert(Pressed);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<State<Screen>>().get(),
+            Screen::Results
+        );
+    }
+
+    #[test]
+    fn closing_account_modal_with_enter_does_not_leak_to_title_menu() {
+        let mut app = title_test_app();
+        app.world_mut().resource_mut::<Identity>().open();
+        app.update();
+
+        let back = app
+            .world_mut()
+            .query::<(Entity, &campaign_account_ui::Control)>()
+            .iter(app.world())
+            .find(|(_, control)| matches!(control, campaign_account_ui::Control::Back))
+            .unwrap()
+            .0;
+        app.world_mut()
+            .resource_mut::<bevy::input_focus::InputFocus>()
+            .set(back, bevy::input_focus::FocusCause::Navigated);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.update();
+        while app.world().resource::<ViewTransition>().blocks_input() {
+            app.update();
+        }
+        assert!(!app.world().resource::<Identity>().opened);
+        assert_eq!(
+            *app.world().resource::<State<Screen>>().get(),
+            Screen::Title
+        );
     }
 }

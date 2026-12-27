@@ -737,3 +737,34 @@ impl GetClaimRaceStateStmt {
         }
     }
 }
+pub struct GetSessionExpiresAtStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn get_session_expires_at() -> GetSessionExpiresAtStmt {
+    GetSessionExpiresAtStmt(
+        "SELECT expires_at FROM account_sessions WHERE token_digest = $1",
+        None,
+    )
+}
+impl GetSessionExpiresAtStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::BytesSql>(
+        &'s self,
+        client: &'c C,
+        token_digest: &'a T1,
+    ) -> I64Query<'c, 'a, 's, C, i64, 1> {
+        I64Query {
+            client,
+            params: [token_digest],
+            typed_params: Some([(token_digest, postgres_types::Type::BYTEA)]),
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor: |row| Ok(row.try_get(0)?),
+            mapper: |it| it,
+        }
+    }
+}

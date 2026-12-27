@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{self, Write},
+    fs, io,
     path::PathBuf,
     sync::{Mutex, mpsc},
     time::{Duration, Instant},
@@ -52,23 +51,16 @@ impl From<&str> for QueueFailure {
 }
 
 impl Connection {
-    pub(super) fn configured(
-        token: Option<&str>,
-        accounts_required: bool,
-    ) -> Result<Option<Self>, String> {
+    pub(super) fn configured(token: Option<&str>) -> Result<Option<Self>, String> {
         let Some(endpoint) = matchmaker_endpoint()? else {
             return Ok(None);
         };
-        let credential = match token {
-            Some(token) => token.to_owned(),
-            None if accounts_required => return Ok(None),
-            None => credential()
-                .map_err(|error| format!("Could not open your Campaign profile. {error}"))?
-                .to_string(),
+        let Some(token) = token else {
+            return Ok(None);
         };
         Ok(Some(Self {
             endpoint,
-            credential,
+            credential: token.to_owned(),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
@@ -151,11 +143,11 @@ pub(super) fn queue_state(status: &QueueStatus) -> &'static str {
     }
 }
 
-pub(super) fn matchmaker_endpoint() -> Result<Option<String>, String> {
-    let Ok(endpoint) = std::env::var("CROSSWINDS_MATCHMAKER") else {
+pub(crate) fn parse_matchmaker_endpoint(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let endpoint = endpoint.trim_end_matches('/').to_owned();
+    let endpoint = raw.trim_end_matches('/').to_owned();
     let uri: ureq::http::Uri = endpoint
         .parse()
         .map_err(|_| "Campaign matchmaking address is invalid.".to_owned())?;
@@ -169,6 +161,15 @@ pub(super) fn matchmaker_endpoint() -> Result<Option<String>, String> {
         return Err("Campaign needs an HTTPS matchmaking address.".into());
     }
     Ok(Some(endpoint))
+}
+
+pub(crate) fn matchmaker_endpoint() -> Result<Option<String>, String> {
+    let runtime = std::env::var("CROSSWINDS_MATCHMAKER").ok();
+    let raw = runtime
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .or(option_env!("CROSSWINDS_DEFAULT_MATCHMAKER"));
+    parse_matchmaker_endpoint(raw)
 }
 
 fn exchange(
@@ -386,35 +387,40 @@ pub(super) fn existing_credential() -> io::Result<Option<Uuid>> {
     }
 }
 
-fn credential() -> io::Result<Uuid> {
-    let path = credential_path()?;
-    if path.try_exists()? {
-        return read_credential(path);
-    }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let secret = Uuid::new_v4();
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(&path) {
-        Ok(mut file) => {
-            writeln!(file, "{secret}")?;
-            Ok(secret)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_credential(path),
-        Err(error) => Err(error),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn read_credential(path: PathBuf) -> io::Result<Uuid> {
-    Uuid::parse_str(fs::read_to_string(path)?.trim()).map_err(io::Error::other)
+    #[test]
+    fn parse_matchmaker_endpoint_accepts_https_and_loopback_http() {
+        assert_eq!(parse_matchmaker_endpoint(None).unwrap(), None);
+        assert_eq!(parse_matchmaker_endpoint(Some("   ")).unwrap(), None);
+        assert_eq!(
+            parse_matchmaker_endpoint(Some("https://play.crosswinds.gg/")).unwrap(),
+            Some("https://play.crosswinds.gg".into())
+        );
+        assert_eq!(
+            parse_matchmaker_endpoint(Some("http://127.0.0.1:5808/")).unwrap(),
+            Some("http://127.0.0.1:5808".into())
+        );
+        assert_eq!(
+            parse_matchmaker_endpoint(Some("http://[::1]:5808")).unwrap(),
+            Some("http://[::1]:5808".into())
+        );
+    }
+
+    #[test]
+    fn parse_matchmaker_endpoint_rejects_insecure_and_malformed_addresses() {
+        for invalid in [
+            "http://play.crosswinds.gg",
+            "https://user@play.crosswinds.gg",
+            "https://play.crosswinds.gg?token=1",
+            "not a url",
+        ] {
+            assert!(
+                parse_matchmaker_endpoint(Some(invalid)).is_err(),
+                "expected {invalid} to fail validation"
+            );
+        }
+    }
 }

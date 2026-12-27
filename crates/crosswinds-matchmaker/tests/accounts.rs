@@ -436,16 +436,16 @@ async fn postgres_racing_first_sign_ins_keep_one_profile_and_independent_session
         let concurrent = concurrent?.unwrap();
         let id = first.account.id;
         assert_eq!(id, concurrent.account.id);
-        assert_eq!(first.expires_at, 43_300);
+        assert_eq!(first.expires_at, 100 + accounts::SESSION_SECONDS);
         assert_eq!(
-            accounts::authenticate(&pool, &first.token, 43_299)
+            accounts::authenticate(&pool, &first.token, first.expires_at - 1)
                 .await?
                 .unwrap()
                 .id,
             id
         );
         assert!(
-            accounts::authenticate(&pool, &first.token, 43_300)
+            accounts::authenticate(&pool, &concurrent.token, concurrent.expires_at)
                 .await?
                 .is_none()
         );
@@ -486,6 +486,167 @@ async fn postgres_racing_first_sign_ins_keep_one_profile_and_independent_session
                 .profile(),
             renamed
         );
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+async fn session_expires_at(pool: &db_exec::DbPool, token: &str) -> db_exec::DbResult<Option<i64>> {
+    let client = db_exec::get_client(pool).await?;
+    let digest = blake3::hash(token.as_bytes());
+    let digest_slice = digest.as_bytes().as_slice();
+    Ok(get_session_expires_at()
+        .bind(&client, &digest_slice)
+        .opt()
+        .await?)
+}
+
+#[tokio::test]
+async fn postgres_sliding_session_ttl_and_renewal() {
+    test_database::run(|pool| async move {
+        let issued_at = 1_000_i64;
+        let session = accounts::issue_session(&pool, "sliding-player", None, issued_at)
+            .await?
+            .unwrap();
+        let initial_expiry = issued_at + accounts::SESSION_SECONDS;
+        assert_eq!(accounts::SESSION_SECONDS, 30 * 24 * 60 * 60);
+        assert_eq!(accounts::RENEW_THRESHOLD_SECONDS, 15 * 24 * 60 * 60);
+        assert_eq!(session.expires_at, initial_expiry);
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(initial_expiry)
+        );
+
+        // Authenticating with >15 days remaining does not write a new expiry.
+        let plenty_remaining = issued_at + 10 * 24 * 60 * 60;
+        assert_eq!(
+            accounts::authenticate(&pool, &session.token, plenty_remaining)
+                .await?
+                .unwrap()
+                .id,
+            session.account.id
+        );
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(initial_expiry)
+        );
+
+        // Exactly at the 15-day remaining boundary still does not renew.
+        let at_threshold = initial_expiry - accounts::RENEW_THRESHOLD_SECONDS;
+        assert_eq!(
+            accounts::authenticate(&pool, &session.token, at_threshold)
+                .await?
+                .unwrap()
+                .id,
+            session.account.id
+        );
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(initial_expiry)
+        );
+
+        // Below 15 days remaining extends expires_at to now + 30 days.
+        let below_threshold = at_threshold + 1;
+        let expected_renewed = below_threshold + accounts::SESSION_SECONDS;
+        assert_eq!(
+            accounts::authenticate(&pool, &session.token, below_threshold)
+                .await?
+                .unwrap()
+                .id,
+            session.account.id
+        );
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(expected_renewed)
+        );
+
+        // Normal poll immediately after renewal does not extend expires_at again.
+        assert_eq!(
+            accounts::authenticate(&pool, &session.token, below_threshold + 60)
+                .await?
+                .unwrap()
+                .id,
+            session.account.id
+        );
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(expected_renewed)
+        );
+
+        // Expired sessions are rejected and never renewed.
+        assert!(
+            accounts::authenticate(&pool, &session.token, expected_renewed)
+                .await?
+                .is_none()
+        );
+        assert_eq!(
+            session_expires_at(&pool, &session.token).await?,
+            Some(expected_renewed)
+        );
+
+        // Revoked sessions are rejected and never renewed even within the renewal window.
+        let revocable = accounts::issue_session(&pool, "sliding-player", None, issued_at)
+            .await?
+            .unwrap();
+        assert!(accounts::revoke(&pool, &revocable.token, issued_at + 1).await?);
+        assert!(
+            accounts::authenticate(&pool, &revocable.token, below_threshold)
+                .await?
+                .is_none()
+        );
+        assert_eq!(session_expires_at(&pool, &revocable.token).await?, None);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn postgres_me_endpoint_renews_session_within_threshold() {
+    test_database::run(|pool| async move {
+        let app = auth_api::router(pool.clone(), StubPlayFab);
+
+        // Fresh session issued via POST /v1/auth/session lasts 30 days and is not extended on immediate /v1/me.
+        let before = storage::now();
+        let response = request(
+            &app,
+            Method::POST,
+            "/v1/auth/session",
+            None,
+            Some(json!({"playfab_session_ticket": "ok"})),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let fresh: AccountSession = response_json(response).await;
+        let fresh_expiry = session_expires_at(&pool, &fresh.access_token)
+            .await?
+            .unwrap();
+        assert!(fresh_expiry >= before + accounts::SESSION_SECONDS);
+        let response = request(&app, Method::GET, "/v1/me", Some(&fresh.access_token), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            session_expires_at(&pool, &fresh.access_token).await?,
+            Some(fresh_expiry)
+        );
+
+        // Session with <15 days remaining is renewed automatically by GET /v1/me.
+        let now = storage::now();
+        let aged_issued_at =
+            now - (accounts::SESSION_SECONDS - accounts::RENEW_THRESHOLD_SECONDS) - 60;
+        let aged = accounts::issue_session(&pool, "VerifiedPlayer", None, aged_issued_at)
+            .await?
+            .unwrap();
+        assert!(aged.expires_at - now < accounts::RENEW_THRESHOLD_SECONDS);
+        let response = request(&app, Method::GET, "/v1/me", Some(&aged.token), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json::<PlayerProfile>(response).await,
+            aged.account.profile()
+        );
+        let renewed_expiry = session_expires_at(&pool, &aged.token).await?.unwrap();
+        assert!(renewed_expiry >= now + accounts::SESSION_SECONDS);
+        assert!(renewed_expiry > aged.expires_at);
         Ok(())
     })
     .await
