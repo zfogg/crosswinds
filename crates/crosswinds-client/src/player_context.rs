@@ -192,7 +192,9 @@ fn update(
             }
             Some(Action::Profile) => {
                 commands.entity(menu.entity).despawn();
-                ladder.open_player(menu.player.tag, screen, identity.as_deref(), &mut next);
+                if identity.as_deref().is_none_or(Identity::signed_in) {
+                    ladder.open_player(menu.player.tag, screen, identity.as_deref(), &mut next);
+                }
                 return;
             }
             Some(Action::Report | Action::Back) if menu.request.is_none() => {
@@ -297,6 +299,7 @@ fn render(
     let width = 244.0_f32.min((menu.right - 16.0).max(0.0));
     let left = menu.anchor.x.min(menu.right - width - 8.0).max(8.0);
     let top = menu.anchor.y.min(menu.bottom - 350.0).max(8.0);
+    let can_view_profile = identity.is_none_or(Identity::signed_in);
     let can_moderate = identity.and_then(Identity::token).is_some()
         && menu
             .account
@@ -362,7 +365,9 @@ fn render(
                             entry(panel, "Back", Action::Back);
                         }
                     } else if menu.request.is_none() {
-                        entry(panel, "View profile", Action::Profile);
+                        if can_view_profile {
+                            entry(panel, "View profile", Action::Profile);
+                        }
                         if can_moderate {
                             entry(panel, "Report…", Action::Report);
                             entry(
@@ -383,6 +388,13 @@ fn render(
                                 },
                                 Action::Mute(MuteChannel::Text, !text_muted),
                             );
+                        }
+                        if !can_view_profile && !can_moderate && menu.notice.is_none() {
+                            panel.spawn((
+                                Text::new("Log in to view profile or moderate."),
+                                style::text(14.0),
+                                TextColor(style::MUTED),
+                            ));
                         }
                     }
                     if let Some(notice) = &menu.notice {
@@ -594,5 +606,37 @@ mod tests {
         assert!(!world.resource::<Identity>().signed_in());
         assert!(!world.resource::<PlayerContext>().is_open());
         assert_eq!(world.query::<&ContextOverlay>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn signed_out_context_menu_hides_and_blocks_view_profile_on_results() {
+        let (mut world, _) = context_test_world(Screen::Results, Identity::default());
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(world.resource::<PlayerContext>().is_open());
+        assert!(
+            !world
+                .query::<&Action>()
+                .iter(&world)
+                .any(|action| matches!(action, Action::Profile))
+        );
+        assert!(
+            world
+                .query::<&Text>()
+                .iter(&world)
+                .any(|label| label.0 == "Log in to view profile or moderate.")
+        );
+
+        // Even if Action::Profile is pressed while signed out, stay on Screen::Results.
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        world.spawn((Action::Profile, Pressed));
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        assert!(matches!(
+            *world.resource::<NextState<Screen>>(),
+            NextState::Unchanged
+        ));
     }
 }

@@ -71,10 +71,14 @@ pub(super) fn render_watch_button(parent: &mut ChildSpawnerCommands, active: &Fr
 
 type SpectatorTicketReply = Result<crosswinds_protocol::spectator::SpectatorTicket, SocialError>;
 
+struct PendingWatchTicket {
+    active_match: FriendMatch,
+    token: String,
+    receiver: Mutex<mpsc::Receiver<SpectatorTicketReply>>,
+}
+
 #[derive(Resource, Default)]
-pub(super) struct WatchTicketPending(
-    Option<(FriendMatch, Mutex<mpsc::Receiver<SpectatorTicketReply>>)>,
-);
+pub(super) struct WatchTicketPending(Option<PendingWatchTicket>);
 
 pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bool>) {
     if *seeded {
@@ -140,12 +144,16 @@ pub(super) fn seed_demo_friends(mut social: ResMut<Social>, mut seeded: Local<bo
 
 fn apply_watch_reply(
     active_match: FriendMatch,
+    expected_token: &str,
     reply: SpectatorTicketReply,
     identity: Option<&mut Identity>,
     social: &mut Social,
     spectator: &mut crate::spectator::SpectatorState,
     next: &mut NextState<Screen>,
 ) {
+    if identity.as_deref().and_then(Identity::token) != Some(expected_token) {
+        return;
+    }
     match reply {
         Ok(ticket) => {
             spectator.pending_friend_match = Some(active_match);
@@ -176,17 +184,24 @@ pub(super) fn handle_watch(
     mut spectator: ResMut<crate::spectator::SpectatorState>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    if let Some((active_match, receiver)) = pending.0.take() {
-        let reply = receiver.lock().ok().and_then(|rx| match rx.try_recv() {
-            Ok(reply) => Some(reply),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err("Spectator request ended early.".into()))
-            }
-            Err(mpsc::TryRecvError::Empty) => None,
-        });
+    if let Some(ticket) = pending.0.take()
+        && identity.as_deref().and_then(Identity::token) == Some(ticket.token.as_str())
+    {
+        let reply = ticket
+            .receiver
+            .lock()
+            .ok()
+            .and_then(|rx| match rx.try_recv() {
+                Ok(reply) => Some(reply),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Spectator request ended early.".into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
         if let Some(reply) = reply {
             apply_watch_reply(
-                active_match,
+                ticket.active_match,
+                &ticket.token,
                 reply,
                 identity.as_deref_mut(),
                 &mut social,
@@ -195,7 +210,7 @@ pub(super) fn handle_watch(
             );
             return;
         }
-        pending.0 = Some((active_match, receiver));
+        pending.0 = Some(ticket);
     }
     for (watch, pressed) in &buttons {
         if !pressed.is_some_and(|state| state.is_added()) {
@@ -226,11 +241,16 @@ pub(super) fn handle_watch(
             continue;
         };
         let match_id = watch.0.match_id.clone();
+        let request_token = token.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(request_spectator_ticket(&token, &match_id));
+            let _ = tx.send(request_spectator_ticket(&request_token, &match_id));
         });
-        pending.0 = Some((watch.0.clone(), Mutex::new(rx)));
+        pending.0 = Some(PendingWatchTicket {
+            active_match: watch.0.clone(),
+            token,
+            receiver: Mutex::new(rx),
+        });
     }
 }
 
@@ -1038,6 +1058,7 @@ mod tests {
                 delay_seconds: 0,
                 private_room: false,
             },
+            "expired",
             result,
             Some(&mut identity),
             &mut social,
@@ -1045,6 +1066,84 @@ mod tests {
             &mut next,
         );
         assert!(!identity.signed_in());
+        assert!(matches!(next, NextState::Unchanged));
+    }
+
+    #[test]
+    fn stale_spectator_ticket_reply_is_ignored_after_logout_or_session_switch() {
+        use crosswinds_protocol::{
+            accounts::{AccountSession, PlayerProfile},
+            spectator::SpectatorTicket,
+        };
+
+        let active_match = FriendMatch {
+            tag: "000002".into(),
+            match_id: "match-1".into(),
+            mode: "Campaign".into(),
+            hero: "Sable".into(),
+            started_at: 0,
+            policy: SpectatePolicy::Live,
+            delay_seconds: 0,
+            private_room: false,
+        };
+        let ticket = SpectatorTicket {
+            match_id: "match-1".into(),
+            region: "local".into(),
+            port: 5900,
+            policy: SpectatePolicy::Live,
+            delay_seconds: 0,
+            token: "spectate-token".into(),
+            expires_at: 9_999_999_999,
+        };
+
+        // Late Ok(ticket) after logout must not enter Screen::Playing.
+        let mut logged_out = Identity::default();
+        let mut social = Social::default();
+        let mut spectator = crate::spectator::SpectatorState::default();
+        let mut next = NextState::<Screen>::Unchanged;
+        apply_watch_reply(
+            active_match.clone(),
+            "old-token",
+            Ok(ticket.clone()),
+            Some(&mut logged_out),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(spectator.active_ticket.is_none());
+        assert!(spectator.pending_friend_match.is_none());
+        assert!(matches!(next, NextState::Unchanged));
+
+        // Late 401 from an old token must not expire a newly signed-in session.
+        let mut new_session = Identity::with_test_session(AccountSession {
+            access_token: "new-token".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("acc-2".into(), "NewViewer".into(), 2),
+        });
+        apply_watch_reply(
+            active_match.clone(),
+            "old-token",
+            Err(SocialError::Unauthorized),
+            Some(&mut new_session),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(new_session.signed_in());
+        assert_eq!(new_session.token(), Some("new-token"));
+        assert!(social.message.is_none());
+
+        // Late Ok(ticket) from an old token must also be ignored on a new session.
+        apply_watch_reply(
+            active_match,
+            "old-token",
+            Ok(ticket),
+            Some(&mut new_session),
+            &mut social,
+            &mut spectator,
+            &mut next,
+        );
+        assert!(spectator.active_ticket.is_none());
         assert!(matches!(next, NextState::Unchanged));
     }
 }

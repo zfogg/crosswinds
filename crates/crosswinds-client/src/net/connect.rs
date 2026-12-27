@@ -65,6 +65,7 @@ pub(crate) struct Online {
     started: Duration,
     next_attempt: Option<Duration>,
     initial_launch: bool,
+    awaiting_login_for_invite: bool,
     leaving: bool,
     room_id: Option<String>,
     connection_span: Option<Operation>,
@@ -108,6 +109,7 @@ impl Online {
             started: Duration::ZERO,
             next_attempt: None,
             initial_launch,
+            awaiting_login_for_invite: false,
             leaving: false,
             room_id: None,
             connection_span: None,
@@ -205,6 +207,7 @@ impl Online {
         self.managed = false;
         self.managed_invite = None;
         self.leaving = true;
+        self.awaiting_login_for_invite = false;
         self.invite = None;
         self.round = None;
         self.roster = None;
@@ -292,6 +295,7 @@ fn handle_initial_launch(
 ) {
     if !require_login {
         online.initial_launch = false;
+        online.awaiting_login_for_invite = false;
         next.set(Screen::OnlineRoom);
         return;
     }
@@ -299,16 +303,27 @@ fn handle_initial_launch(
         Some(identity) if identity.restoring() => {}
         Some(identity) if identity.signed_in() => {
             online.initial_launch = false;
+            online.awaiting_login_for_invite = false;
             next.set(Screen::OnlineRoom);
         }
+        Some(identity) if online.awaiting_login_for_invite => {
+            if !identity.opened && !identity.busy() {
+                online.initial_launch = false;
+                online.awaiting_login_for_invite = false;
+                online.invite = None;
+                online.status.clear();
+            }
+        }
         Some(identity) => {
-            online.initial_launch = false;
+            online.awaiting_login_for_invite = true;
             online.status = "Log in before joining a private room.".into();
             identity.open();
             identity.notice = "Log in before joining a private room.".into();
         }
         None => {
             online.initial_launch = false;
+            online.awaiting_login_for_invite = false;
+            online.invite = None;
             online.status = "Log in before joining a private room.".into();
         }
     }
@@ -964,28 +979,56 @@ mod tests {
         assert!(!identity.opened);
         assert!(matches!(next, NextState::Pending(Screen::OnlineRoom)));
 
-        // Release runs without a session stay on Title and open the login modal.
+        // Release runs while restoring wait without opening the login modal or dropping invite.
+        let mut online = Online::new(Some(PathBuf::from("seat.invite")));
+        let mut identity = crate::campaign_identity::Identity::with_test_status(
+            crate::campaign_identity::AuthStatus::Restoring,
+        );
+        let mut next = NextState::<Screen>::Unchanged;
+        handle_initial_launch(&mut online, Some(&mut identity), &mut next, true);
+        assert!(online.initial_launch);
+        assert!(!online.awaiting_login_for_invite);
+        assert!(online.invite.is_some());
+        assert!(!identity.opened);
+        assert!(matches!(next, NextState::Unchanged));
+
+        // Release runs without a session open the login modal and resume once signed in.
         let mut online = Online::new(Some(PathBuf::from("seat.invite")));
         let mut identity = crate::campaign_identity::Identity::default();
         let mut next = NextState::<Screen>::Unchanged;
         handle_initial_launch(&mut online, Some(&mut identity), &mut next, true);
-        assert!(!online.initial_launch);
+        assert!(online.initial_launch);
+        assert!(online.awaiting_login_for_invite);
+        assert!(online.invite.is_some());
         assert!(identity.opened);
         assert_eq!(online.status, "Log in before joining a private room.");
         assert_eq!(identity.notice, "Log in before joining a private room.");
         assert!(matches!(next, NextState::Unchanged));
 
-        // Release runs with an active session enter OnlineRoom automatically.
-        let mut online = Online::new(Some(PathBuf::from("seat.invite")));
-        let mut identity = crate::campaign_identity::Identity::with_test_session(AccountSession {
+        // Completing login smoothly enters OnlineRoom with the invite still intact.
+        let mut signed_in = crate::campaign_identity::Identity::with_test_session(AccountSession {
             access_token: "valid-token".into(),
             expires_at: String::new(),
             player: PlayerProfile::new("acc".into(), "Player".into(), 1),
         });
+        handle_initial_launch(&mut online, Some(&mut signed_in), &mut next, true);
+        assert!(!online.initial_launch);
+        assert!(!online.awaiting_login_for_invite);
+        assert!(online.invite.is_some());
+        assert!(matches!(next, NextState::Pending(Screen::OnlineRoom)));
+
+        // Dismissing the login modal cancels the pending launch invite so it cannot leak later.
+        let mut online = Online::new(Some(PathBuf::from("seat.invite")));
+        let mut identity = crate::campaign_identity::Identity::default();
         let mut next = NextState::<Screen>::Unchanged;
         handle_initial_launch(&mut online, Some(&mut identity), &mut next, true);
+        assert!(identity.opened);
+        identity.close();
+        handle_initial_launch(&mut online, Some(&mut identity), &mut next, true);
         assert!(!online.initial_launch);
-        assert!(!identity.opened);
-        assert!(matches!(next, NextState::Pending(Screen::OnlineRoom)));
+        assert!(!online.awaiting_login_for_invite);
+        assert!(online.invite.is_none());
+        assert!(online.status.is_empty());
+        assert!(matches!(next, NextState::Unchanged));
     }
 }

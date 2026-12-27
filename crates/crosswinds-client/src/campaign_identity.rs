@@ -43,6 +43,112 @@ pub(crate) trait SessionStore: Send + Sync {
     fn load(&self, endpoint: &str) -> Result<Option<String>, StoreError>;
     fn save(&self, endpoint: &str, token: &str) -> Result<(), StoreError>;
     fn clear(&self, endpoint: &str) -> Result<(), StoreError>;
+    fn clear_if_matches(&self, endpoint: &str, expected_token: &str) -> Result<(), StoreError> {
+        match self.load(endpoint)? {
+            Some(current) if current == expected_token => self.clear(endpoint),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SessionStoreGuard {
+    inner: Arc<SessionStoreInner>,
+}
+
+struct SessionStoreInner {
+    store: Arc<dyn SessionStore>,
+    generation: Mutex<u64>,
+}
+
+impl SessionStoreGuard {
+    fn new(store: Arc<dyn SessionStore>) -> Self {
+        Self {
+            inner: Arc::new(SessionStoreInner {
+                store,
+                generation: Mutex::new(0),
+            }),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        *self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn advance_generation(&self) -> u64 {
+        let mut generation = self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *generation = generation.wrapping_add(1);
+        *generation
+    }
+
+    fn load(&self, endpoint: &str) -> Result<Option<String>, StoreError> {
+        let _guard = self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.inner.store.load(endpoint)
+    }
+
+    fn save_if_generation(
+        &self,
+        endpoint: &str,
+        token: &str,
+        expected_generation: u64,
+    ) -> Result<bool, StoreError> {
+        let mut generation = self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *generation != expected_generation {
+            return Ok(false);
+        }
+        self.inner.store.save(endpoint, token)?;
+        *generation = generation.wrapping_add(1);
+        Ok(true)
+    }
+
+    fn clear_if_matches(
+        &self,
+        endpoint: &str,
+        expected_token: &str,
+        expected_generation: u64,
+    ) -> Result<(), StoreError> {
+        let generation = self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *generation != expected_generation {
+            return Ok(());
+        }
+        self.inner.store.clear_if_matches(endpoint, expected_token)
+    }
+
+    fn clear_if_generation(
+        &self,
+        endpoint: &str,
+        expected_generation: u64,
+    ) -> Result<(), StoreError> {
+        let generation = self
+            .inner
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *generation != expected_generation {
+            return Ok(());
+        }
+        self.inner.store.clear(endpoint)
+    }
 }
 
 struct KeyringSessionStore;
@@ -100,13 +206,13 @@ impl SessionStore for KeyringSessionStore {
 }
 
 #[cfg(not(test))]
-fn default_session_store() -> Arc<dyn SessionStore> {
-    Arc::new(KeyringSessionStore)
+fn default_session_store() -> SessionStoreGuard {
+    SessionStoreGuard::new(Arc::new(KeyringSessionStore))
 }
 
 #[cfg(test)]
-fn default_session_store() -> Arc<dyn SessionStore> {
-    Arc::new(tests::MemorySessionStore::default())
+fn default_session_store() -> SessionStoreGuard {
+    SessionStoreGuard::new(Arc::new(tests::MemorySessionStore::default()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -248,13 +354,18 @@ enum Update {
     StandaloneAdded,
 }
 
+enum ActionError {
+    Unauthorized,
+    Message(String),
+}
+
 struct ActionOutcome {
-    result: Result<Update, String>,
+    result: Result<Update, ActionError>,
     store_unavailable: Option<bool>,
 }
 
 struct AccountResponse {
-    result: Result<Update, String>,
+    result: Result<Update, ActionError>,
     store_unavailable: Option<bool>,
     context: Context,
 }
@@ -280,7 +391,7 @@ pub(crate) struct Identity {
     restore_pending: Option<Mutex<mpsc::Receiver<RestoreResponse>>>,
     restore_started: bool,
     store_unavailable: bool,
-    store: Arc<dyn SessionStore>,
+    store: SessionStoreGuard,
     #[cfg(test)]
     endpoint_override: Option<String>,
     #[cfg(test)]
@@ -452,18 +563,20 @@ impl Identity {
     }
 
     fn start_restore(&mut self, endpoint: String) {
-        let store = Arc::clone(&self.store);
+        let store = self.store.clone();
+        let generation = store.generation();
         let (sender, receiver) = mpsc::channel();
         self.status = AuthStatus::Restoring;
         self.restore_pending = Some(Mutex::new(receiver));
         std::thread::spawn(move || {
-            let response = restore_from_store(&*store, &endpoint);
+            let response = restore_from_store(&store, &endpoint, generation);
             let _ = sender.send(response);
         });
     }
 
     pub(crate) fn sign_out(&mut self) {
         let token = self.session.take().map(|session| session.access_token);
+        let clear_generation = self.store.advance_generation();
         self.status = AuthStatus::SignedOut;
         self.restore_pending = None;
         self.pending = None;
@@ -483,13 +596,17 @@ impl Identity {
         let Ok(Some(endpoint)) = self.configured_endpoint() else {
             return;
         };
-        let store = Arc::clone(&self.store);
+        let store = self.store.clone();
         let request = Span::start("account.client_request");
         request.attribute("account.action", "sign_out");
         std::thread::spawn(move || {
             let _context = request.context().attach();
             let mut failed = false;
-            if let Err(error) = store.clear(&endpoint) {
+            let clear_result = match token.as_deref() {
+                Some(token) => store.clear_if_matches(&endpoint, token, clear_generation),
+                None => store.clear_if_generation(&endpoint, clear_generation),
+            };
+            if let Err(error) = clear_result {
                 failed = true;
                 log_store_error(error, "Could not remove session from OS credential store");
             }
@@ -508,9 +625,11 @@ impl Identity {
     }
 
     pub(crate) fn expire(&mut self) {
-        if self.session.take().is_some() {
+        let token = self.session.take().map(|session| session.access_token);
+        if token.is_some() {
             info!(name: "account.session_expired", "Campaign session expired");
         }
+        let clear_generation = self.store.advance_generation();
         self.status = AuthStatus::SignedOut;
         self.restore_pending = None;
         self.pending = None;
@@ -526,9 +645,13 @@ impl Identity {
             self.steam_unlinked = false;
         }
         if let Ok(Some(endpoint)) = self.configured_endpoint() {
-            let store = Arc::clone(&self.store);
+            let store = self.store.clone();
             std::thread::spawn(move || {
-                if let Err(error) = store.clear(&endpoint) {
+                let clear_result = match token.as_deref() {
+                    Some(token) => store.clear_if_matches(&endpoint, token, clear_generation),
+                    None => store.clear_if_generation(&endpoint, clear_generation),
+                };
+                if let Err(error) = clear_result {
                     log_store_error(
                         error,
                         "Could not clear expired session from OS credential store",
@@ -544,7 +667,10 @@ impl Identity {
             return;
         }
         let token = self.token().map(str::to_owned);
-        let store = Arc::clone(&self.store);
+        let store = self.store.clone();
+        let store_generation = store.generation();
+        let rename_endpoint =
+            matches!(action, Action::Rename(_)).then(|| self.configured_endpoint());
         #[cfg(feature = "steam")]
         let steam_session_ticket = if matches!(action, Action::AddStandalone { .. }) {
             self.steam_session_ticket.clone()
@@ -576,7 +702,9 @@ impl Identity {
                 run_action(
                     action,
                     token,
-                    &*store,
+                    rename_endpoint,
+                    &store,
+                    store_generation,
                     #[cfg(feature = "steam")]
                     steam_session_ticket,
                 )
@@ -670,7 +798,9 @@ impl Identity {
             Err(mpsc::TryRecvError::Disconnected) => {
                 warn!(name: "account.worker_stopped", "Campaign account worker stopped before responding");
                 AccountResponse {
-                    result: Err("Campaign account request stopped.".into()),
+                    result: Err(ActionError::Message(
+                        "Campaign account request stopped.".into(),
+                    )),
                     store_unavailable: None,
                     context: Context::current(),
                 }
@@ -728,7 +858,8 @@ impl Identity {
                 self.steam_session_ticket = None;
                 self.notice = "You can now log in with your email and password.".into();
             }
-            Err(message) => self.notice = message,
+            Err(ActionError::Unauthorized) => self.expire(),
+            Err(ActionError::Message(message)) => self.notice = message,
         }
     }
 }
@@ -742,7 +873,11 @@ fn http_agent() -> ureq::Agent {
         .into()
 }
 
-fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreResponse {
+fn restore_from_store(
+    store: &SessionStoreGuard,
+    endpoint: &str,
+    generation: u64,
+) -> RestoreResponse {
     let token = match store.load(endpoint) {
         Ok(Some(token)) => token,
         Ok(None) => {
@@ -792,7 +927,7 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
             }
         }
         Ok(response) if response.status() == 401 => {
-            if let Err(error) = store.clear(endpoint) {
+            if let Err(error) = store.clear_if_matches(endpoint, &token, generation) {
                 let _guard = context.clone().attach();
                 log_store_error(
                     error,
@@ -813,10 +948,17 @@ fn restore_from_store(store: &dyn SessionStore, endpoint: &str) -> RestoreRespon
     }
 }
 
-fn rename_profile(display_name: String, token: Option<String>) -> Result<Update, String> {
-    let endpoint = campaign_api::matchmaker_endpoint()?
-        .ok_or_else(|| "Crosswinds matchmaking is unavailable.".to_owned())?;
-    let token = token.ok_or_else(|| "Log in again to update your display name.".to_owned())?;
+fn rename_profile(
+    endpoint: Result<Option<String>, String>,
+    display_name: String,
+    token: Option<String>,
+) -> Result<Update, ActionError> {
+    let endpoint = endpoint
+        .map_err(ActionError::Message)?
+        .ok_or_else(|| ActionError::Message("Crosswinds matchmaking is unavailable.".to_owned()))?;
+    let token = token.ok_or_else(|| {
+        ActionError::Message("Log in again to update your display name.".to_owned())
+    })?;
     let client = AccountClient::for_endpoint(endpoint);
     let response = inject(
         client.agent.patch(format!("{}/v1/me", client.endpoint)),
@@ -824,20 +966,28 @@ fn rename_profile(display_name: String, token: Option<String>) -> Result<Update,
     )
     .header("Authorization", format!("Bearer {token}"))
     .send_json(RenameProfile { display_name })
-    .map_err(|_| "Could not reach Crosswinds accounts.".to_owned())?;
-    decode(response).map(Update::Renamed)
+    .map_err(|_| ActionError::Message("Could not reach Crosswinds accounts.".to_owned()))?;
+    if response.status() == 401 {
+        return Err(ActionError::Unauthorized);
+    }
+    decode(response)
+        .map(Update::Renamed)
+        .map_err(ActionError::Message)
 }
 
 fn run_action(
     action: Action,
     token: Option<String>,
-    store: &dyn SessionStore,
+    rename_endpoint: Option<Result<Option<String>, String>>,
+    store: &SessionStoreGuard,
+    store_generation: u64,
     #[cfg(feature = "steam")] steam_session_ticket: Option<String>,
 ) -> ActionOutcome {
     let provider_action = match action {
         Action::Rename(display_name) => {
+            let endpoint = rename_endpoint.unwrap_or_else(campaign_api::matchmaker_endpoint);
             return ActionOutcome {
-                result: rename_profile(display_name, token),
+                result: rename_profile(endpoint, display_name, token),
                 store_unavailable: None,
             };
         }
@@ -881,7 +1031,7 @@ fn run_action(
         Ok(client) => client,
         Err(error) => {
             return ActionOutcome {
-                result: Err(error),
+                result: Err(ActionError::Message(error)),
                 store_unavailable: None,
             };
         }
@@ -894,7 +1044,7 @@ fn run_action(
         Ok(update) => update,
         Err(error) => {
             return ActionOutcome {
-                result: Err(error),
+                result: Err(ActionError::Message(error)),
                 store_unavailable: None,
             };
         }
@@ -905,21 +1055,24 @@ fn run_action(
         Update::SteamSignedIn(session, _) => Some(session.access_token.as_str()),
         _ => None,
     };
-    let store_unavailable = new_token.and_then(|token| match store.save(&client.endpoint, token) {
-        Ok(()) => Some(false),
-        Err(StoreError::Unavailable) => {
-            log_store_error(
-                StoreError::Unavailable,
-                "Could not persist session token in OS credential store",
-            );
-            Some(true)
-        }
-        Err(StoreError::Failed) => {
-            log_store_error(
-                StoreError::Failed,
-                "Could not persist session token in OS credential store",
-            );
-            None
+    let store_unavailable = new_token.and_then(|token| {
+        match store.save_if_generation(&client.endpoint, token, store_generation) {
+            Ok(true) => Some(false),
+            Ok(false) => None,
+            Err(StoreError::Unavailable) => {
+                log_store_error(
+                    StoreError::Unavailable,
+                    "Could not persist session token in OS credential store",
+                );
+                Some(true)
+            }
+            Err(StoreError::Failed) => {
+                log_store_error(
+                    StoreError::Failed,
+                    "Could not persist session token in OS credential store",
+                );
+                None
+            }
         }
     });
     ActionOutcome {
@@ -1183,7 +1336,7 @@ fn provider_message(code: Option<&str>) -> &'static str {
 mod tests {
     use std::{
         collections::HashMap,
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         thread,
         time::Instant,
@@ -1251,6 +1404,18 @@ mod tests {
                         break;
                     }
                     headers.push_str(&line);
+                }
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if content_length > 0 {
+                    let mut request_body = vec![0; content_length];
+                    reader.read_exact(&mut request_body).unwrap();
                 }
                 write!(
                     socket,
@@ -1390,7 +1555,7 @@ mod tests {
         let mut identity = Identity {
             status: AuthStatus::SignedIn,
             session: Some(sample_session("token")),
-            store: store.clone(),
+            store: SessionStoreGuard::new(store.clone()),
             endpoint_override: Some(endpoint.clone()),
             opened: true,
             confirm_logout: true,
@@ -1419,7 +1584,7 @@ mod tests {
         store.save(&endpoint, "secret-token").unwrap();
 
         let mut identity = Identity {
-            store: store.clone(),
+            store: SessionStoreGuard::new(store.clone()),
             endpoint_override: Some(endpoint.clone()),
             ..Default::default()
         };
@@ -1458,7 +1623,7 @@ mod tests {
         store.save(&endpoint, "kept-token").unwrap();
 
         let mut identity = Identity {
-            store: store.clone(),
+            store: SessionStoreGuard::new(store.clone()),
             endpoint_override: Some(endpoint.clone()),
             ..Default::default()
         };
@@ -1489,7 +1654,7 @@ mod tests {
             error: StoreError::Unavailable,
         });
         let mut identity = Identity {
-            store,
+            store: SessionStoreGuard::new(store),
             endpoint_override: Some("http://127.0.0.1:1".into()),
             ..Default::default()
         };
@@ -1518,7 +1683,7 @@ mod tests {
         let mut identity = Identity {
             status: AuthStatus::SignedIn,
             session: Some(sample_session("active-token")),
-            store: store.clone(),
+            store: SessionStoreGuard::new(store.clone()),
             endpoint_override: Some(endpoint.clone()),
             opened: true,
             confirm_logout: true,
@@ -1589,10 +1754,11 @@ mod tests {
     fn restore_from_store_restores_valid_profile() {
         let profile = PlayerProfile::new("player-1".into(), "Gale".into(), 42);
         let (endpoint, server) = serve_me("200 OK", serde_json::to_string(&profile).unwrap());
-        let store = MemorySessionStore::default();
-        store.save(&endpoint, "secret-token").unwrap();
+        let backing = Arc::new(MemorySessionStore::default());
+        backing.save(&endpoint, "secret-token").unwrap();
+        let store = SessionStoreGuard::new(backing.clone());
 
-        let response = restore_from_store(&store, &endpoint);
+        let response = restore_from_store(&store, &endpoint, store.generation());
         let headers = server.join().unwrap();
         assert!(
             headers
@@ -1608,7 +1774,7 @@ mod tests {
         }
         assert_eq!(response.store_unavailable, Some(false));
         assert_eq!(
-            store.load(&endpoint).unwrap().as_deref(),
+            backing.load(&endpoint).unwrap().as_deref(),
             Some("secret-token")
         );
     }
@@ -1619,27 +1785,158 @@ mod tests {
             "401 Unauthorized",
             r#"{"code":"invalid_session","message":"expired"}"#.into(),
         );
-        let store = MemorySessionStore::default();
-        store.save(&endpoint, "expired-token").unwrap();
+        let backing = Arc::new(MemorySessionStore::default());
+        backing.save(&endpoint, "expired-token").unwrap();
+        let store = SessionStoreGuard::new(backing.clone());
 
-        let response = restore_from_store(&store, &endpoint);
+        let response = restore_from_store(&store, &endpoint, store.generation());
         server.join().unwrap();
         assert!(matches!(response.outcome, RestoreOutcome::Expired));
-        assert!(store.load(&endpoint).unwrap().is_none());
+        assert!(backing.load(&endpoint).unwrap().is_none());
     }
 
     #[test]
     fn restore_from_store_preserves_token_on_server_error() {
         let (endpoint, server) = serve_me("503 Service Unavailable", "{}".into());
-        let store = MemorySessionStore::default();
-        store.save(&endpoint, "kept-token").unwrap();
+        let backing = Arc::new(MemorySessionStore::default());
+        backing.save(&endpoint, "kept-token").unwrap();
+        let store = SessionStoreGuard::new(backing.clone());
 
-        let response = restore_from_store(&store, &endpoint);
+        let response = restore_from_store(&store, &endpoint, store.generation());
         server.join().unwrap();
         assert!(matches!(response.outcome, RestoreOutcome::Failed));
         assert_eq!(
-            store.load(&endpoint).unwrap().as_deref(),
+            backing.load(&endpoint).unwrap().as_deref(),
             Some("kept-token")
         );
+    }
+
+    #[test]
+    fn stale_background_clear_does_not_wipe_newer_saved_token() {
+        // 1. In-flight restore GET /v1/me returns 401 AFTER a newer login saves a fresh token.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (got_request_tx, got_request_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            got_request_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            let body = r#"{"code":"invalid_session","message":"expired"}"#;
+            write!(
+                socket,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+
+        let backing = Arc::new(MemorySessionStore::default());
+        backing.save(&endpoint, "old-token").unwrap();
+        let guard = SessionStoreGuard::new(backing.clone());
+        let restore_gen = guard.generation();
+        let worker_guard = guard.clone();
+        let worker_endpoint = endpoint.clone();
+        let restore_thread =
+            thread::spawn(move || restore_from_store(&worker_guard, &worker_endpoint, restore_gen));
+
+        // Wait until the restore worker has loaded "old-token" and sent GET /v1/me.
+        got_request_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Simulate manual login succeeding and saving a new token while restore is still in flight.
+        assert!(
+            guard
+                .save_if_generation(&endpoint, "new-token", restore_gen)
+                .unwrap()
+        );
+        // Release the 401 response for the stale restore.
+        release_tx.send(()).unwrap();
+        let response = restore_thread.join().unwrap();
+        server.join().unwrap();
+        assert!(matches!(response.outcome, RestoreOutcome::Expired));
+        assert_eq!(
+            backing.load(&endpoint).unwrap().as_deref(),
+            Some("new-token")
+        );
+
+        // 2. Stale sign_out/expire clear cannot wipe a token written by a subsequent login.
+        let sign_out_gen = guard.advance_generation();
+        assert!(
+            guard
+                .save_if_generation(&endpoint, "newest-token", sign_out_gen)
+                .unwrap()
+        );
+        guard
+            .clear_if_matches(&endpoint, "new-token", sign_out_gen)
+            .unwrap();
+        guard.clear_if_generation(&endpoint, sign_out_gen).unwrap();
+        assert_eq!(
+            backing.load(&endpoint).unwrap().as_deref(),
+            Some("newest-token")
+        );
+
+        // 3. Direct clear_if_matches only removes when the token matches.
+        backing.clear_if_matches(&endpoint, "wrong-token").unwrap();
+        assert_eq!(
+            backing.load(&endpoint).unwrap().as_deref(),
+            Some("newest-token")
+        );
+        backing.clear_if_matches(&endpoint, "newest-token").unwrap();
+        assert!(backing.load(&endpoint).unwrap().is_none());
+
+        // 4. An interrupted login save with an outdated generation cannot overwrite after logout.
+        let stale_login_gen = guard.generation();
+        guard.advance_generation();
+        assert!(
+            !guard
+                .save_if_generation(&endpoint, "zombie-token", stale_login_gen)
+                .unwrap()
+        );
+        assert!(backing.load(&endpoint).unwrap().is_none());
+    }
+
+    #[test]
+    fn rename_profile_401_expires_session_and_clears_store() {
+        let (endpoint, server) = serve_me(
+            "401 Unauthorized",
+            r#"{"code":"invalid_session","message":"expired"}"#.into(),
+        );
+        let backing = Arc::new(MemorySessionStore::default());
+        backing.save(&endpoint, "expired-token").unwrap();
+
+        let mut identity = Identity {
+            status: AuthStatus::SignedIn,
+            session: Some(sample_session("expired-token")),
+            store: SessionStoreGuard::new(backing.clone()),
+            endpoint_override: Some(endpoint.clone()),
+            opened: true,
+            ..Default::default()
+        };
+
+        identity.start(Action::Rename("Stormcrow".into()));
+        assert!(identity.busy());
+        poll_until(&mut identity, |id| !id.busy());
+
+        let headers = server.join().unwrap();
+        assert!(headers.starts_with("PATCH /v1/me "));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer expired-token")
+        );
+        assert_eq!(identity.status(), AuthStatus::SignedOut);
+        assert!(!identity.signed_in());
+        assert!(identity.token().is_none());
+        assert!(identity.profile().is_none());
+        assert!(!identity.opened);
+        assert!(identity.notice.contains("Log in again"));
+        wait_for(|| backing.load(&endpoint).unwrap().is_none());
     }
 }
