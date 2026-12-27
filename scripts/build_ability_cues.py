@@ -73,9 +73,9 @@ def synthesize(index: int) -> bytes:
             elif ability == 1:
                 # Cross-Cut: twin scimitar crescent slash with sharp metallic overtone.
                 body = math.sin(phase * 1.8) * math.exp(-t * 10.5) * 0.45
-                ring = (
-                    math.sin(phase * 4.2) * 0.34 + math.sin(phase * 6.1) * 0.18
-                ) * math.exp(-t * 13.0)
+                ring = (math.sin(phase * 4.2) * 0.34 + math.sin(phase * 6.1) * 0.18) * math.exp(
+                    -t * 13.0
+                )
                 texture = (noise - filtered_noise) * math.exp(-t * 9.5) * 0.55
             elif ability == 2:
                 # Leeward Vault: airy sail snap and swift gale whoosh.
@@ -88,9 +88,9 @@ def synthesize(index: int) -> bytes:
                     math.sin(phase * 0.45) * math.exp(-t * 4.2) * 0.78
                     + math.sin(phase * 0.90) * math.exp(-t * 5.8) * 0.30
                 )
-                ring = (
-                    math.sin(phase * 2.5) * 0.28 + math.sin(phase * 3.75) * 0.16
-                ) * math.exp(-t * 6.5)
+                ring = (math.sin(phase * 2.5) * 0.28 + math.sin(phase * 3.75) * 0.16) * math.exp(
+                    -t * 6.5
+                )
                 texture = filtered_noise * math.exp(-t * 14.0) * 0.65
         value = attack * (body + ring + texture) * (1.0 - u) ** 1.4
         if sample >= delay:

@@ -7,6 +7,7 @@ Crosswinds is a third-person 3D MOBA set on islands held up by a dying storm. Yo
 Play 5v5 **Campaign** on Gale Reach through public matchmaking or a private room, brawl in 5v5 **Arena** at The Bellring, practice offline in **Bot Match** (or team up in **Co-op Bot Match**), or tune into live and delayed matches in **Spectator Mode**. Fight for the lanes across three tower lines, two core guards, shifting cover, and one-way jungle gates.
 
 The roster features five heroes:
+
 - **Brann, Anchor Keeper** — close-range vanguard with heavy anchor sweeps and shockwaves
 - **Sable, Rigging Scout** — ranged marksman with piercing shots, snares, and twin-shot rhythm
 - **Ione, Storm Caller** — storm mage with arcing orbs, ground slows, shields, and static detonations
@@ -14,6 +15,7 @@ The roster features five heroes:
 - **Kestral, the Rig-Dancer** — agile melee skirmisher with 3-beat scimitar chains, wall-sparking cross-cuts, belay lines, and mooring rings
 
 See the guides in `docs/` for details:
+
 - [Campaign matchmaking](docs/campaign-matchmaking.md) and [Campaign leaderboard & Bridge Stories](docs/campaign-ladder.md)
 - [Private Campaign rooms](docs/private-campaign.md) and [Arena at The Bellring](docs/arena.md)
 - [Movable terrain & one-way jungle gates](docs/movable-terrain.md)
