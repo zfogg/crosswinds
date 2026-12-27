@@ -184,13 +184,15 @@ pub async fn seed_database_accounts(
     let span = Operation::start("sim.seed_accounts");
     span.attribute("sim.players", count as i64);
 
-    let (client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
+    let (mut client, connection) =
+        tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(async move {
         if let Err(error) = connection.await {
             bevy_log::warn!("PostgreSQL seed connection ended: {error}");
         }
     });
 
+    let tx = client.transaction().await?;
     let expires_at = now_secs() + SESSION_SECONDS;
     let mut accounts = Vec::with_capacity(count);
     let mut created = 0i64;
@@ -201,7 +203,7 @@ pub async fn seed_database_accounts(
         let display_name = display_name_for(index);
         let (rating, uncertainty) = initial_rating(index, count);
 
-        let inserted = client
+        let inserted = tx
             .execute(
                 "INSERT INTO players (id, playfab_id, display_name, public_tag, rating, uncertainty)
                  VALUES ($1, $2, $3, nextval('player_public_tags'), $4, $5)
@@ -211,7 +213,7 @@ pub async fn seed_database_accounts(
             .await?;
         created += inserted as i64;
 
-        let row = client
+        let row = tx
             .query_one(
                 "SELECT id, display_name FROM players WHERE playfab_id = $1",
                 &[&playfab_id],
@@ -223,13 +225,12 @@ pub async fn seed_database_accounts(
         let token = fresh_session_token();
         let digest = blake3::hash(token.as_bytes());
         let digest_bytes = digest.as_bytes().as_slice();
-        client
-            .execute(
-                "INSERT INTO account_sessions (token_digest, player_id, expires_at)
-                 VALUES ($1, $2, $3)",
-                &[&digest_bytes, &player_id, &expires_at],
-            )
-            .await?;
+        tx.execute(
+            "INSERT INTO account_sessions (token_digest, player_id, expires_at)
+             VALUES ($1, $2, $3)",
+            &[&digest_bytes, &player_id, &expires_at],
+        )
+        .await?;
 
         let (primary_role, secondary_role) = role_preferences(index);
         let (ping_ms, max_ping_ms) = simulated_ping(index);
@@ -245,6 +246,7 @@ pub async fn seed_database_accounts(
         });
     }
 
+    tx.commit().await?;
     drop(client);
     let _ = driver.await;
 
@@ -263,27 +265,29 @@ pub async fn extend_sessions(
     accounts: &[SimAccount],
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let span = Operation::start("sim.refresh_sessions");
-    let (client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
+    let (mut client, connection) =
+        tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
     let driver = tokio::spawn(async move {
         if let Err(error) = connection.await {
             bevy_log::warn!("PostgreSQL session refresh connection ended: {error}");
         }
     });
 
+    let tx = client.transaction().await?;
     let expires_at = now_secs() + SESSION_SECONDS;
     for account in accounts {
         let digest = blake3::hash(account.bearer_token.as_bytes());
         let digest_bytes = digest.as_bytes().as_slice();
-        client
-            .execute(
-                "INSERT INTO account_sessions (token_digest, player_id, expires_at)
-                 VALUES ($1, $2, $3)
-                 ON CONFLICT (token_digest) DO UPDATE SET expires_at = EXCLUDED.expires_at",
-                &[&digest_bytes, &account.player_id, &expires_at],
-            )
-            .await?;
+        tx.execute(
+            "INSERT INTO account_sessions (token_digest, player_id, expires_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (token_digest) DO UPDATE SET expires_at = EXCLUDED.expires_at",
+            &[&digest_bytes, &account.player_id, &expires_at],
+        )
+        .await?;
     }
 
+    tx.commit().await?;
     drop(client);
     let _ = driver.await;
     span.finish("refreshed", None);

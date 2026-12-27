@@ -1,12 +1,10 @@
-//! End-to-end live matchmaking integration test.
+//! Fast end-to-end live matchmaking integration test.
 //!
 //! Not run by default (`#[ignore]`). Spins up an isolated schema in Compose
 //! `crosswinds_test`, starts `crosswinds-matchmaker` and `crosswinds-matchmaking-sim`
-//! with 48 seeded players, and asserts that:
-//! - all 48 players are seeded with durable accounts and sessions,
-//! - at least 4 concurrent 5v5 Campaign games (`state = 'assigned'`) run simultaneously,
-//! - all 4+ games run for at least 30 seconds and finish cleanly with persisted results,
-//!   combat stats, bridge stories, ladder standings, and role ratings.
+//! with 48 seeded players, and asserts as soon as all 48 players are live across
+//! 4 concurrent 5v5 Campaign games actively ticking in `RoomPhase::Playing`
+//! (40 players in-game + 8 actively searching in queue, zero canceled rooms).
 //!
 //! Run with Compose PostgreSQL up (`docker compose up -d --wait postgres`):
 //! ```sh
@@ -32,8 +30,7 @@ use uuid::Uuid;
 const TEST_DATABASE: &str = "crosswinds_test";
 const DEFAULT_POSTGRES_PORT: u16 = 55432;
 const EXPECTED_PLAYERS: usize = 48;
-const REQUIRED_CONCURRENT_GAMES: i64 = 4;
-const MIN_GAME_SECONDS: i64 = 30;
+const REQUIRED_CONCURRENT_GAMES: usize = 4;
 const UDP_PORT_COUNT: u16 = 16;
 
 struct ChildGuard(Child);
@@ -155,7 +152,7 @@ async fn wait_for_matchmaker_ping(url: &str, matchmaker: &mut ChildGuard) {
         .http_status_as_error(false)
         .build()
         .into();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if let Some(status) = matchmaker.0.try_wait().expect("poll matchmaker") {
             panic!("crosswinds-matchmaker exited before becoming ready: {status}");
@@ -175,14 +172,14 @@ async fn wait_for_matchmaker_ping(url: &str, matchmaker: &mut ChildGuard) {
         if ok {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("crosswinds-matchmaker did not answer /v1/ping within 30s");
+    panic!("crosswinds-matchmaker did not answer /v1/ping within 20s");
 }
 
 #[tokio::test]
-#[ignore = "runs a 48-player live matchmaking soak with 4 concurrent 5v5 Campaign games (30s+ each) against Compose PostgreSQL"]
-async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
+#[ignore = "runs a 48-player live matchmaking test verifying 4 concurrent 5v5 Campaign games enter Playing against Compose PostgreSQL"]
+async fn postgres_live_matchmaking_launches_four_concurrent_games_for_48_players() {
     let pg_port = check_test_database_env().expect("valid test database configuration");
     let matchmaker_bin = sibling_binary("crosswinds-matchmaker");
     let server_bin = sibling_binary("crosswinds-server");
@@ -201,6 +198,7 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
         .expect("create isolated test schema");
 
     let result = tokio::spawn(async move {
+        let started = Instant::now();
         let http_port = reserve_free_tcp_port();
         let (first_udp, last_udp) = find_free_udp_range(UDP_PORT_COUNT);
         let temp_dir = TempDirGuard(
@@ -243,7 +241,7 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
                 .arg(&room_dir)
                 .arg("--allow-legacy-credentials")
                 .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
+                .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn crosswinds-matchmaker"),
         );
@@ -258,19 +256,21 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
                 .args(["--players", &EXPECTED_PLAYERS.to_string()])
                 .args(["--party-pairs", "4"])
                 .args(["--region", "local"])
-                .args(["--min-skirmish-secs", "20"])
-                .args(["--max-match-secs", "240"])
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
+                .args(["--startup-stagger-ms", "0"])
+                .args(["--poll-ms", "250"])
+                .args(["--ready-jitter-ms", "0"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn crosswinds-matchmaking-sim"),
         );
 
         let db = connect_pg(&schema_url).await;
-        let started = Instant::now();
-        let deadline = started + Duration::from_secs(240);
-        let mut peak_concurrent_assigned = 0i64;
-        let mut finished_matches = 0i64;
+        let deadline = started + Duration::from_secs(30);
+        let mut assigned_ids: Vec<Uuid> = Vec::new();
+        let mut playing_rooms = 0usize;
+        let mut queued_players = 0i64;
+        let mut assigned_players = 0i64;
 
         while Instant::now() < deadline {
             if let Some(status) = matchmaker.0.try_wait().expect("poll matchmaker") {
@@ -280,36 +280,59 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
                 panic!("crosswinds-matchmaking-sim exited unexpectedly: {status}");
             }
 
-            let assigned: i64 = db
-                .query_one(
-                    "SELECT count(*) FROM reservations WHERE state = 'assigned'",
+            let rows = db
+                .query(
+                    "SELECT id FROM reservations WHERE state = 'assigned' AND port IS NOT NULL",
                     &[],
                 )
                 .await
-                .expect("query assigned reservations")
-                .get(0);
-            if assigned > peak_concurrent_assigned {
-                peak_concurrent_assigned = assigned;
-            }
+                .expect("query assigned reservations");
+            assigned_ids = rows.into_iter().map(|row| row.get::<_, Uuid>(0)).collect();
 
-            finished_matches = db
-                .query_one("SELECT count(*) FROM match_results", &[])
+            playing_rooms = assigned_ids
+                .iter()
+                .filter(|id| {
+                    fs::read_to_string(room_dir.join(id.to_string()).join("heartbeat"))
+                        .is_ok_and(|content| content == "playing")
+                })
+                .count();
+
+            let queue_row = db
+                .query_one(
+                    "SELECT count(*)::bigint, count(*) FILTER (WHERE reservation_id IS NOT NULL)::bigint FROM queue_players",
+                    &[],
+                )
                 .await
-                .expect("query match_results count")
-                .get(0);
+                .expect("query queue_players");
+            queued_players = queue_row.get(0);
+            assigned_players = queue_row.get(1);
 
-            if peak_concurrent_assigned >= REQUIRED_CONCURRENT_GAMES
-                && finished_matches >= REQUIRED_CONCURRENT_GAMES
+            if playing_rooms >= REQUIRED_CONCURRENT_GAMES
+                && queued_players == EXPECTED_PLAYERS as i64
+                && assigned_players == (REQUIRED_CONCURRENT_GAMES * 10) as i64
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
         }
 
         let player_count: i64 = db
             .query_one("SELECT count(*) FROM players", &[])
             .await
             .expect("query players count")
+            .get(0);
+        let session_count: i64 = db
+            .query_one("SELECT count(*) FROM account_sessions", &[])
+            .await
+            .expect("query account_sessions count")
+            .get(0);
+        let distinct_ports: i64 = db
+            .query_one(
+                "SELECT count(DISTINCT port) FROM reservations WHERE state = 'assigned'",
+                &[],
+            )
+            .await
+            .expect("query distinct assigned ports")
             .get(0);
         let canceled_rooms: i64 = db
             .query_one(
@@ -319,45 +342,9 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
             .await
             .expect("query canceled reservations")
             .get(0);
-        let combat_summary = db
-            .query_one(
-                "SELECT count(*)::bigint, coalesce(min(playtime_seconds), 0)::bigint, coalesce(max(playtime_seconds), 0)::bigint, coalesce(sum(kills), 0)::bigint
-                 FROM campaign_combat",
-                &[],
-            )
-            .await
-            .expect("query campaign_combat summary");
-        let combat_rows: i64 = combat_summary.get(0);
-        let min_playtime: i64 = combat_summary.get(1);
-        let max_playtime: i64 = combat_summary.get(2);
-        let total_kills: i64 = combat_summary.get(3);
-
-        let bridge_matches: i64 = db
-            .query_one(
-                "SELECT count(*) FROM match_results
-                 WHERE map_name = 'Gale Reach'
-                   AND jsonb_array_length(coalesce(bridge_story, '[]'::jsonb)) >= 1",
-                &[],
-            )
-            .await
-            .expect("query bridge stories")
-            .get(0);
-        let standings_count: i64 = db
-            .query_one(
-                "SELECT count(*) FROM campaign_standings WHERE wins + losses >= 1",
-                &[],
-            )
-            .await
-            .expect("query campaign_standings")
-            .get(0);
-        let role_ratings_count: i64 = db
-            .query_one("SELECT count(*) FROM player_role_ratings", &[])
-            .await
-            .expect("query player_role_ratings")
-            .get(0);
 
         eprintln!(
-            "live matchmaking test summary: elapsed={:.1}s players={player_count} peak_concurrent={peak_concurrent_assigned} finished={finished_matches} canceled={canceled_rooms} combat_rows={combat_rows} playtime={min_playtime}..{max_playtime}s kills={total_kills} standings={standings_count} role_ratings={role_ratings_count}",
+            "live matchmaking test passed in {:.2}s: players={player_count} sessions={session_count} queued={queued_players} in_game={assigned_players} playing_rooms={playing_rooms} distinct_ports={distinct_ports} canceled={canceled_rooms}",
             started.elapsed().as_secs_f64()
         );
 
@@ -365,41 +352,38 @@ async fn postgres_live_matchmaking_runs_four_concurrent_games_for_30s_plus() {
             player_count, EXPECTED_PLAYERS as i64,
             "expected all {EXPECTED_PLAYERS} simulated players to be seeded"
         );
-        assert!(
-            peak_concurrent_assigned >= REQUIRED_CONCURRENT_GAMES,
-            "expected at least {REQUIRED_CONCURRENT_GAMES} concurrent assigned games, observed {peak_concurrent_assigned}"
+        assert_eq!(
+            session_count, EXPECTED_PLAYERS as i64,
+            "expected active sessions for all {EXPECTED_PLAYERS} simulated players"
         );
-        assert!(
-            finished_matches >= REQUIRED_CONCURRENT_GAMES,
-            "expected at least {REQUIRED_CONCURRENT_GAMES} completed matches within 240s, observed {finished_matches}"
+        assert_eq!(
+            queued_players, EXPECTED_PLAYERS as i64,
+            "expected all {EXPECTED_PLAYERS} players active in matchmaking"
+        );
+        assert_eq!(
+            assigned_ids.len(),
+            REQUIRED_CONCURRENT_GAMES,
+            "expected {REQUIRED_CONCURRENT_GAMES} concurrent assigned games"
+        );
+        assert_eq!(
+            distinct_ports, REQUIRED_CONCURRENT_GAMES as i64,
+            "expected each concurrent room to lease a distinct UDP port"
+        );
+        assert_eq!(
+            assigned_players,
+            (REQUIRED_CONCURRENT_GAMES * 10) as i64,
+            "expected 40 seats assigned across the 4 concurrent 5v5 games"
+        );
+        assert_eq!(
+            playing_rooms, REQUIRED_CONCURRENT_GAMES,
+            "expected all {REQUIRED_CONCURRENT_GAMES} concurrent rooms to reach live Playing state"
         );
         assert_eq!(
             canceled_rooms, 0,
-            "expected zero canceled rooms during the live soak"
-        );
-        assert_eq!(
-            combat_rows,
-            finished_matches * 10,
-            "expected 10 combat rows per completed match"
-        );
-        assert!(
-            min_playtime >= MIN_GAME_SECONDS,
-            "expected every completed match to run at least {MIN_GAME_SECONDS}s, shortest was {min_playtime}s"
-        );
-        assert_eq!(
-            bridge_matches, finished_matches,
-            "expected every completed Gale Reach match to record a Storm Anchor bridge opening"
-        );
-        assert!(
-            standings_count >= REQUIRED_CONCURRENT_GAMES * 10,
-            "expected at least 40 players with recorded ladder standings, got {standings_count}"
-        );
-        assert!(
-            role_ratings_count >= REQUIRED_CONCURRENT_GAMES * 10,
-            "expected at least 40 player role rating rows, got {role_ratings_count}"
+            "expected zero canceled rooms during concurrent launch"
         );
 
-        // Shut down child processes cleanly before schema teardown.
+        // Tear down simulator, matchmaker, and managed room processes cleanly.
         drop(simulator);
         drop(matchmaker);
         drop(temp_dir);

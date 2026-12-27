@@ -83,6 +83,19 @@ struct Cli {
     #[arg(long, env = "CROSSWINDS_SIM_STARTUP_STAGGER_MS", default_value_t = 20)]
     startup_stagger_ms: u64,
 
+    /// Milliseconds between `/v1/queue` status polls while waiting for a match.
+    #[arg(
+        long,
+        env = "CROSSWINDS_SIM_POLL_MS",
+        default_value_t = 500,
+        value_parser = clap::value_parser!(u64).range(50..=5000)
+    )]
+    poll_ms: u64,
+
+    /// Maximum random jitter (milliseconds) before accepting a ready check.
+    #[arg(long, env = "CROSSWINDS_SIM_READY_JITTER_MS", default_value_t = 450)]
+    ready_jitter_ms: u64,
+
     /// Minimum seconds a player rests after a match finishes before re-queueing.
     #[arg(long, env = "CROSSWINDS_SIM_REQUEUE_MIN_SECS", default_value_t = 2)]
     requeue_min_secs: u64,
@@ -389,6 +402,8 @@ async fn run_async(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sy
         let shutdown = Arc::clone(&shutdown);
         let region = cli.region.clone();
         let startup_delay = Duration::from_millis(cli.startup_stagger_ms * account.index as u64);
+        let poll_interval = Duration::from_millis(cli.poll_ms);
+        let ready_jitter_ms = cli.ready_jitter_ms;
         let requeue_min = cli.requeue_min_secs;
         let requeue_max = cli.requeue_max_secs.max(requeue_min);
 
@@ -402,6 +417,8 @@ async fn run_async(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sy
                 shutdown,
                 region,
                 startup_delay,
+                poll_interval,
+                ready_jitter_ms,
                 requeue_min,
                 requeue_max,
             )
@@ -449,6 +466,8 @@ async fn run_player(
     shutdown: Arc<AtomicBool>,
     region: String,
     startup_delay: Duration,
+    poll_interval: Duration,
+    ready_jitter_ms: u64,
     requeue_min: u64,
     requeue_max: u64,
 ) {
@@ -495,7 +514,7 @@ async fn run_player(
             | QueueStatus::Searching { .. }
             | QueueStatus::Starting { .. } => {
                 transition_counter(&counters, &mut phase, PlayerPhase::Searching);
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                tokio::time::sleep(poll_interval).await;
             }
             QueueStatus::Ready {
                 match_id,
@@ -504,8 +523,11 @@ async fn run_player(
             } => {
                 transition_counter(&counters, &mut phase, PlayerPhase::Ready);
                 if !you_accepted {
-                    let jitter_ms = 100 + ((account.index as u64 * 37 + round_number * 53) % 450);
-                    tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                    if ready_jitter_ms > 0 {
+                        let jitter_ms = 100
+                            + ((account.index as u64 * 37 + round_number * 53) % ready_jitter_ms);
+                        tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                    }
                     if let Err(error) = http
                         .answer_ready(&account.bearer_token, match_id, true)
                         .await
@@ -516,7 +538,7 @@ async fn run_player(
                         );
                     }
                 } else {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(poll_interval).await;
                 }
             }
             QueueStatus::Assigned {
