@@ -1,8 +1,8 @@
 # Campaign matchmaking
 
-Crosswinds opens on mode select. **Bot Match** goes straight to hero select. **Campaign** opens the public queue. When all ten players accept, the game opens Campaign hero select with the assigned teams and roles. Pick a hero and ready up there to start loading Gale Reach.
+Crosswinds opens on mode select with a top-right account bar. **Bot Match** expands via its chevron to launch **Campaign** or **Arena** bot matches offline (going straight to hero select without an account). Online modes — **Campaign**, **Arena**, **Join private room**, **Friends & Party**, and **Leaderboard** — are locked while logged out (hovering displays `Please log in`). Log in from the top-right **Log in** button to unlock them. When signed in, **Campaign** opens the public queue. When all ten players accept, the game opens Campaign hero select with the assigned teams and roles. Pick a hero and ready up there to start loading Gale Reach.
 
-Choose a primary and optionally a secondary role, or leave both open to queue as Flex. The role order is Top, Jungler, Mid, Support, and ADC. Set a ping limit before searching. **Join a private room** opens the invitation flow.
+Choose a primary and optionally a secondary role, or leave both open to queue as Flex. The role order is Top, Jungler, Mid, Support, and ADC. Set a ping limit before searching. **Join private room** opens the invitation flow.
 
 To queue together, select a party size, create and copy the invite, and share it. Everyone pastes the same invite, sets their own roles and ping limit, and presses **Find match**. The search begins once the party is full. If a ready check fails, only the players who declined or missed the check leave the queue. Their teammates keep searching together with their original queue time.
 
@@ -31,7 +31,7 @@ Start the local PostgreSQL service with `docker compose up -d --wait postgres`. 
 crosswinds-matchmaker serve --database-url postgres://crosswinds:crosswinds-local@127.0.0.1:55432/crosswinds --regions regions.json --server /path/to/crosswinds-server --room-dir /path/to/rooms
 ```
 
-Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. Sign in with a distinct Crosswinds account for each seat. During the legacy compatibility window, clients using installation credentials can set `CROSSWINDS_QUEUE_IDENTITY` to a distinct file path for each process on the same OS account.
+Set `CROSSWINDS_MATCHMAKER=http://127.0.0.1:5808` for the desktop client and launch it. On Windows use the `.exe` binaries. Log in with a distinct Crosswinds account for each seat. During the legacy compatibility window, clients using installation credentials can set `CROSSWINDS_QUEUE_IDENTITY` to a distinct file path for each process on the same OS account.
 
 For a shared deployment, point `DATABASE_URL` at a dedicated PostgreSQL database with permission to create its schema. Put HTTPS in front of the matchmaking API and set `CROSSWINDS_MATCHMAKER` to its HTTPS URL. Players need UDP access to the configured room ports. Each probe URL should terminate in its room's region. The client measures HTTP round-trip times to the probes as an estimate of game latency. The matchmaker enforces each player's cap against those measurements. The worker launches Campaign servers on local interfaces. Keep the database and the room directory across restarts, and limit write access to the matchmaker and its Campaign server processes.
 
@@ -51,13 +51,12 @@ Use shadow mode before enabling calibrated limits in the reserving policy. Compa
 
 ## Campaign accounts
 
-Set `CROSSWINDS_PLAYFAB_TITLE_ID` on both the client and the matchmaker. Set
-`CROSSWINDS_PLAYFAB_SECRET_KEY` only on the matchmaker. The standalone build can
-register, sign in, and request a password reset with PlayFab. In Campaign, use
+Set `CROSSWINDS_PLAYFAB_TITLE_ID` on both the client and the matchmaker (or bake defaults into release builds via `CROSSWINDS_DEFAULT_PLAYFAB_TITLE_ID` and `CROSSWINDS_DEFAULT_MATCHMAKER`). Set
+`CROSSWINDS_PLAYFAB_SECRET_KEY` only on the matchmaker. From the main menu, click the top-right **Log in** button to open the tabbed account modal (**Log in**, **Register**, and **Recover**) backed by PlayFab. Use
 **Keep existing Campaign progress** on the first sign-in to claim the profile on
-that installation. A claimed profile keeps its rating and match history. You
-can change the display name from the account panel. The numeric part of the
-handle stays the same.
+that installation. A claimed profile keeps its rating and match history. Once signed in, click your player handle in the top-right header to change your display name (the numeric part of the handle stays the same), or click **Log out** to confirm and sign out locally immediately while revoking the session in the background.
+
+Crosswinds persists the session token in the OS credential store (macOS Keychain, Windows Credential Manager, or Linux Secret Service) scoped per matchmaker endpoint. On launch, the client automatically validates the saved token via `GET /v1/me` (displaying **Checking session…** while restoring, or **Offline** with a **Retry** button if the matchmaker is unreachable). Sessions last 30 days and slide forward by another 30 days whenever authenticated activity occurs with fewer than 15 days remaining. If the OS credential store is unavailable, sign-in still works for the current run and the account panel notes that you may need to log in again after restarting. If a session expires (`401`) while in use, the client clears the saved token and returns online screens to the title menu.
 
 If you keep the key in 1Password, run `scripts/update-dotenv.sh --title-id YOUR_TITLE_ID`
 to save both settings to the checkout's ignored `.env`. The updater defaults to
@@ -69,8 +68,7 @@ The matchmaker requires both PlayFab settings at startup by default. During a
 staged deployment, run it with `--allow-legacy-credentials` to let older clients
 into the queue while players move to accounts. Turn the flag off at cutover.
 Players can still claim their original profile after cutover while its
-installation credential is retained. Private room invitations and offline Bot
-Match work without a Campaign account.
+installation credential is retained. Offline **Bot Match** (both **Campaign** and **Arena**) works without a Campaign account; in release builds, online modes — including **Campaign**, **Arena**, **Join private room** (and CLI `--invite`), **Friends & Party**, and **Leaderboard** — require logging in first. In debug builds and automated scripts, CLI `--invite` remains usable without logging in for local LAN testing.
 
 Ship the default client build for standalone PlayFab sign-in. Steam support is
 opt-in through the `steam` Cargo feature and needs a Crosswinds Steam App ID
@@ -176,9 +174,9 @@ With Compose PostgreSQL running, use `cargo test --locked -p crosswinds-matchmak
 
 ## Friends & Party
 
-Open **Friends & Party** from the title menu. Add a friend using their full Crosswinds handle, accept their request, then invite them to a party. Pick an open role or move through **Unassigned** to swap. The party leader picks **Find Campaign match** or **Play Co-op Bot Match**, waits for the active lineup to ready up, then starts it.
+Log in from the title menu to unlock **Friends & Party** and live online status in the title screen's **Online friends** card. Add a friend using their full Crosswinds handle, accept their request, then invite them to a party. Pick an open role or move through **Unassigned** to swap. The party leader picks **Find Campaign match** or **Play Co-op Bot Match**, waits for the active lineup to ready up, then starts it.
 
-Co-op puts your party on Tide and fills the vacant seats on both teams with bots. It uses the same hero select and Gale Reach map as Campaign. Co-op does not change matchmaking ratings or appear in public results. Solo Bot Match remains available offline.
+Co-op puts your party on Tide and fills the vacant seats on both teams with bots. It uses the same hero select and Gale Reach map as Campaign. Co-op does not change matchmaking ratings or appear in public results. Solo **Bot Match** (**Campaign** and **Arena**) remains available offline via the title screen's **Bot Match** chevron.
 
 **Party chat** accepts messages from the current party. Select **Join voice**, then hold **B** to transmit from the party screen or during a match while the game window is focused. Voice continues through a match until you leave voice, leave the party, or lose your session. It uses the system default microphone and output device. Mute is local. Block hides text and voice in both directions, and a message report saves that message for moderation. Voice audio is relayed in memory and is not recorded.
 

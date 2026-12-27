@@ -100,10 +100,10 @@ fn update(
         ResMut<ButtonInput<KeyCode>>,
         Res<InputFocus>,
     ),
-    (screen, transition, identity): (
+    (screen, transition, mut identity): (
         Res<State<Screen>>,
         Option<Res<ViewTransition>>,
-        Option<Res<Identity>>,
+        Option<ResMut<Identity>>,
     ),
     (stack, targets, parents): (
         Res<UiStack>,
@@ -120,15 +120,20 @@ fn update(
     ),
 ) {
     let screen = *screen.get();
-    let identity = identity.as_deref();
     let account = identity
+        .as_deref()
         .and_then(Identity::profile)
-        .map(|profile| profile.public_tag.as_str());
+        .map(|profile| profile.public_tag.clone());
     let mut action = actions.iter().next().copied();
-    let available = eligible(screen) && !(screen == Screen::Social && social.party_matchmaking());
+    let modal_open = identity
+        .as_deref()
+        .is_some_and(|id| crate::campaign_account_ui::modal_open(id, screen));
+    let available = eligible(screen)
+        && !(screen == Screen::Social && social.party_matchmaking())
+        && !modal_open;
     if let Some(mut menu) = context.open.take() {
         if menu.screen != screen
-            || menu.account.as_deref() != account
+            || menu.account != account
             || !available
             || transition
                 .as_ref()
@@ -161,14 +166,23 @@ fn update(
         let mut redraw = reply.is_some();
         if let Some(reply) = reply {
             menu.request = None;
-            menu.notice = Some(match reply {
+            match reply {
                 Ok(state) => {
                     social.refresh_mutes(state);
                     menu.reporting = false;
-                    menu.submitted.unwrap_or_default().into()
+                    menu.notice = Some(menu.submitted.unwrap_or_default().into());
                 }
-                Err(message) => message,
-            });
+                Err(social::SocialError::Unauthorized) => {
+                    if let Some(identity) = identity.as_deref_mut() {
+                        identity.expire();
+                    }
+                    commands.entity(menu.entity).despawn();
+                    return;
+                }
+                Err(social::SocialError::Message(message)) => {
+                    menu.notice = Some(message);
+                }
+            }
         }
         match action {
             Some(Action::Dismiss) => {
@@ -178,7 +192,7 @@ fn update(
             }
             Some(Action::Profile) => {
                 commands.entity(menu.entity).despawn();
-                ladder.open_player(menu.player.tag, screen, identity, &mut next);
+                ladder.open_player(menu.player.tag, screen, identity.as_deref(), &mut next);
                 return;
             }
             Some(Action::Report | Action::Back) if menu.request.is_none() => {
@@ -187,7 +201,7 @@ fn update(
                 redraw = true;
             }
             Some(Action::Reason(_) | Action::Mute(..)) if menu.request.is_none() => {
-                if let Some(token) = identity.and_then(Identity::token) {
+                if let Some(token) = identity.as_deref().and_then(Identity::token) {
                     let tag = menu.player.tag.clone();
                     let (request, notice) = match action {
                         Some(Action::Reason(reason)) => {
@@ -217,7 +231,7 @@ fn update(
         }
         if redraw {
             commands.entity(menu.entity).despawn();
-            menu.entity = render(&mut commands, &menu, &social, identity);
+            menu.entity = render(&mut commands, &menu, &social, identity.as_deref());
         }
         context.open = Some(menu);
         return;
@@ -257,7 +271,7 @@ fn update(
     let mut menu = OpenMenu {
         player: player.clone(),
         screen,
-        account: account.map(str::to_owned),
+        account,
         entity: Entity::PLACEHOLDER,
         anchor: anchor / scale.0,
         right: window.width() / scale.0,
@@ -267,7 +281,7 @@ fn update(
         request: None,
         submitted: None,
     };
-    menu.entity = render(&mut commands, &menu, &social, identity);
+    menu.entity = render(&mut commands, &menu, &social, identity.as_deref());
     context.open = Some(menu);
     let opened = Span::start("player.context.open");
     opened.attribute("input.method", if keyboard { "keyboard" } else { "mouse" });
@@ -456,5 +470,129 @@ mod tests {
             *world.resource::<NextState<Screen>>(),
             NextState::Pending(Screen::Leaderboard(false))
         ));
+    }
+
+    fn context_test_world(screen: Screen, identity: Identity) -> (World, Entity) {
+        let mut world = World::new();
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::new(30.0, 30.0)));
+        world.spawn((window, PrimaryWindow));
+        let row = world
+            .spawn((PlayerTarget::new("000042", "Moth#000042"), Hovered(true)))
+            .id();
+        #[allow(clippy::single_range_in_vec_init)]
+        world.insert_resource(UiStack {
+            uinodes: vec![row],
+            partition: vec![0..1],
+        });
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<InputFocus>();
+        world.init_resource::<UiScale>();
+        world.init_resource::<PlayerContext>();
+        world.init_resource::<Ladder>();
+        world.init_resource::<Social>();
+        world.init_resource::<NextState<Screen>>();
+        world.insert_resource(State::new(screen));
+        world.insert_resource(identity);
+        (world, row)
+    }
+
+    #[test]
+    fn context_menu_refuses_to_open_and_dismisses_when_account_modal_is_open() {
+        let mut identity = Identity::default();
+        identity.opened = true;
+        let (mut world, row) = context_test_world(Screen::Title, identity);
+
+        // Right-click cannot open while Login modal is open.
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+
+        // Shift+F10 cannot open while Login modal is open.
+        world
+            .resource_mut::<InputFocus>()
+            .set(row, bevy::input_focus::FocusCause::Navigated);
+        {
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::ShiftLeft);
+            keys.press(KeyCode::F10);
+        }
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+
+        // Closing the Login modal allows opening, and reopening dismisses it.
+        world.resource_mut::<Identity>().opened = false;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(world.resource::<PlayerContext>().is_open());
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+
+        world.resource_mut::<Identity>().opened = true;
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        assert_eq!(world.query::<&ContextOverlay>().iter(&world).count(), 0);
+
+        // Logout confirmation modal also blocks opening and dismisses an open menu.
+        world.resource_mut::<Identity>().opened = false;
+        world.resource_mut::<Identity>().confirm_logout = true;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+
+        world.resource_mut::<Identity>().confirm_logout = false;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(world.resource::<PlayerContext>().is_open());
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+
+        world.resource_mut::<Identity>().confirm_logout = true;
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<PlayerContext>().is_open());
+        assert_eq!(world.query::<&ContextOverlay>().iter(&world).count(), 0);
+    }
+
+    #[test]
+    fn context_menu_unauthorized_reply_expires_identity_and_dismisses() {
+        use crosswinds_protocol::accounts::{AccountSession, PlayerProfile};
+
+        let identity = Identity::with_test_session(AccountSession {
+            access_token: "expired-token".into(),
+            expires_at: String::new(),
+            player: PlayerProfile::new("acc".into(), "Viewer".into(), 1),
+        });
+        let (mut world, _) = context_test_world(Screen::Social, identity);
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        world.run_system_cached(update).unwrap();
+        assert!(world.resource::<PlayerContext>().is_open());
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear_just_pressed(MouseButton::Right);
+
+        let (send, receive) = mpsc::channel();
+        send.send(Err(social::SocialError::Unauthorized)).unwrap();
+        world
+            .resource_mut::<PlayerContext>()
+            .open
+            .as_mut()
+            .unwrap()
+            .request = Some(Mutex::new(receive));
+        world.run_system_cached(update).unwrap();
+        assert!(!world.resource::<Identity>().signed_in());
+        assert!(!world.resource::<PlayerContext>().is_open());
+        assert_eq!(world.query::<&ContextOverlay>().iter(&world).count(), 0);
     }
 }

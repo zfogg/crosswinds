@@ -59,7 +59,25 @@ impl Plugin for FriendsParty {
     }
 }
 
-pub(crate) type Reply = Result<SocialState, String>;
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SocialError {
+    Unauthorized,
+    Message(String),
+}
+
+impl From<&str> for SocialError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_owned())
+    }
+}
+
+impl From<String> for SocialError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+pub(crate) type Reply = Result<SocialState, SocialError>;
 
 mod presence;
 pub(crate) use presence::home_friends;
@@ -145,6 +163,7 @@ struct ChatLabel;
 #[derive(Clone, Component)]
 enum Control {
     Back,
+    LogIn,
     Campaign,
     Edit,
     RequestFriend,
@@ -216,20 +235,26 @@ fn request(token: &str, mut action: Option<SocialAction>) -> Reply {
                 .body_mut()
                 .read_json()
                 .map_err(|_| "Could not read Friends & Party.".into()),
-            401 => Err("Log in to use Friends & Party.".into()),
+            401 => Err(SocialError::Unauthorized),
             400 | 409 => response
                 .body_mut()
                 .read_to_string()
                 .ok()
                 .filter(|text| !text.is_empty())
-                .map_or_else(|| Err("That action is unavailable.".into()), Err),
+                .map_or_else(
+                    || Err("That action is unavailable.".into()),
+                    |text| Err(SocialError::Message(text)),
+                ),
             _ => Err("Friends & Party is temporarily unavailable.".into()),
         },
         Err(_) => Err("Could not reach the Campaign matchmaker.".into()),
     };
     operation.finish(
         if result.is_ok() { "ok" } else { "failed" },
-        result.as_ref().err().map(|_| "social.request"),
+        result.as_ref().err().map(|error| match error {
+            SocialError::Unauthorized => "social.unauthorized",
+            SocialError::Message(_) => "social.request",
+        }),
     );
     result
 }
@@ -237,7 +262,7 @@ fn request(token: &str, mut action: Option<SocialAction>) -> Reply {
 fn update(
     mut social: ResMut<Social>,
     demo: Option<Res<DemoFriends>>,
-    identity: Option<Res<Identity>>,
+    mut identity: Option<ResMut<Identity>>,
     time: Res<Time<Real>>,
     screen: Res<State<Screen>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -248,8 +273,9 @@ fn update(
     if demo.is_some() {
         return;
     }
-    let identity = identity.as_deref();
+    let accepts_input = crate::view_transition::accepts_input(transition);
     let viewer = identity
+        .as_deref()
         .and_then(Identity::profile)
         .map(|profile| profile.public_tag.clone());
     if social.viewer != viewer {
@@ -345,7 +371,21 @@ fn update(
                 social.redraw |= social.state.as_ref() != Some(&state);
                 social.state = Some(state);
             }
-            Err(message) => {
+            Err(SocialError::Unauthorized) => {
+                if let Some(identity) = identity.as_deref_mut() {
+                    identity.expire();
+                }
+                social.voice.stop();
+                social.muted.clear();
+                social.draft.clear();
+                social.viewer = None;
+                social.queue_handoff = false;
+                social.state = None;
+                social.presence_changes.clear();
+                social.message = Some("Your session expired. Log in again.".into());
+                social.redraw = true;
+            }
+            Err(SocialError::Message(message)) => {
                 social.redraw |= social.message.as_ref() != Some(&message);
                 social.message = Some(message);
             }
@@ -371,12 +411,17 @@ fn update(
         social.voice.update(talking, &muted);
         social.redraw |= status != social.voice.status();
     }
-    if *screen.get() == Screen::CampaignQueue {
+    if *screen.get() == Screen::Social && identity.as_deref().is_some_and(|id| !id.signed_in()) {
+        social.queue_handoff = false;
+        if matches!(*next, NextState::Unchanged) && accepts_input {
+            next.set_if_different(Screen::Title);
+        }
+    } else if *screen.get() == Screen::CampaignQueue {
         social.queue_handoff = false;
     } else if social.queue_handoff
         && matches!(screen.get(), Screen::Title | Screen::Social)
         && matches!(*next, NextState::Unchanged)
-        && crate::view_transition::accepts_input(transition)
+        && accepts_input
     {
         next.set_if_different(Screen::CampaignQueue);
     }
@@ -385,7 +430,7 @@ fn update(
     }
     if social.request.is_none()
         && now >= social.poll_at
-        && let Some(token) = identity.and_then(Identity::token)
+        && let Some(token) = identity.as_deref().and_then(Identity::token)
     {
         social.request = Some(fetch(token.to_owned(), None));
     }
@@ -398,7 +443,7 @@ fn input(
     mut labels: Query<&mut Text, (With<HandleLabel>, Without<ChatLabel>)>,
     mut chat_labels: Query<&mut Text, (With<ChatLabel>, Without<HandleLabel>)>,
     buttons: Query<(Ref<Pressed>, &Control)>,
-    identity: Option<Res<Identity>>,
+    mut identity: Option<ResMut<Identity>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
     if context.is_some_and(|context| context.is_open()) {
@@ -445,6 +490,12 @@ fn input(
     let mut action = None;
     match control {
         Some(Control::Back) => next.set(Screen::Title),
+        Some(Control::LogIn) => {
+            if let Some(identity) = identity.as_deref_mut() {
+                identity.open();
+            }
+            next.set(Screen::Title);
+        }
         Some(Control::Campaign) => next.set(Screen::CampaignQueue),
         Some(Control::Edit) => {
             social.editing = true;
@@ -565,10 +616,10 @@ fn render(mut commands: Commands, mut social: ResMut<Social>, panels: Query<Enti
                     if social.viewer.is_none() {
                         text(
                             panel,
-                            "Sign in to invite friends and play Campaign together.",
+                            "Log in to invite friends and play Campaign together.",
                             style::MUTED,
                         );
-                        control(panel, "Open Campaign sign-in", Control::Campaign, true);
+                        control(panel, "Log in", Control::LogIn, true);
                         return;
                     }
                     let Some(state) = &social.state else {
@@ -1150,5 +1201,67 @@ mod tests {
             .insert_resource(NextState::<Screen>::Unchanged);
         app.world_mut().run_system_cached(update).unwrap();
         assert!(!app.world().resource::<Social>().queue_handoff);
+    }
+
+    #[test]
+    fn unauthorized_reply_expires_identity_and_redirects_from_social_screen() {
+        let profile = PlayerProfile::new("test-account".into(), "Player".into(), 1);
+        let tag = profile.public_tag.clone();
+        let (send, receive) = mpsc::channel();
+        let mut app = App::new();
+        app.insert_resource(Identity::with_test_session(AccountSession {
+            access_token: "expired-token".into(),
+            expires_at: String::new(),
+            player: profile,
+        }))
+        .insert_resource(Social {
+            viewer: Some(tag),
+            request: Some(Mutex::new(receive)),
+            ..Default::default()
+        })
+        .insert_resource(State::new(Screen::Social))
+        .init_resource::<Time<Real>>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<NextState<Screen>>();
+        send.send(Err(SocialError::Unauthorized)).unwrap();
+        app.world_mut().run_system_cached(update).unwrap();
+        let identity = app.world().resource::<Identity>();
+        assert!(!identity.signed_in());
+        assert!(identity.token().is_none());
+        let social = app.world().resource::<Social>();
+        assert!(social.viewer.is_none());
+        assert!(social.state.is_none());
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::PendingIfDifferent(Screen::Title)
+        ));
+    }
+
+    #[test]
+    fn social_screen_redirects_to_title_when_signed_out_and_offers_login_action() {
+        let mut app = App::new();
+        app.init_resource::<Identity>()
+            .insert_resource(Social {
+                redraw: true,
+                ..Default::default()
+            })
+            .insert_resource(State::new(Screen::Social))
+            .init_resource::<Time<Real>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<NextState<Screen>>();
+        app.world_mut().run_system_cached(update).unwrap();
+        assert!(matches!(
+            app.world().resource::<NextState<Screen>>(),
+            NextState::PendingIfDifferent(Screen::Title)
+        ));
+        app.world_mut().run_system_cached(render).unwrap();
+        let labels = app
+            .world_mut()
+            .query::<&Text>()
+            .iter(app.world())
+            .map(|text| text.0.clone())
+            .collect::<Vec<_>>();
+        assert!(labels.iter().any(|text| text == "Log in"));
+        assert!(!labels.iter().any(|text| text == "Open Campaign sign-in"));
     }
 }
