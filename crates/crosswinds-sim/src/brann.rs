@@ -43,6 +43,7 @@ impl Shockwave {
         self.caster
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
         dt: f32,

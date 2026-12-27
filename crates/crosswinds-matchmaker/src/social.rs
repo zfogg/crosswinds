@@ -145,7 +145,9 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
         };
         list.push(player);
     }
-    let active_matches: Vec<(i64, Uuid, i64, Option<String>, Option<String>)> = sqlx::query_as(
+    let now = storage::now();
+    type ActiveMatchRow = (i64, Uuid, i64, Option<String>, Option<String>);
+    let active_matches: Vec<ActiveMatchRow> = sqlx::query_as(
         "SELECT p.public_tag,
                 r.id,
                 COALESCE(q.flushed_at, r.deadline),
@@ -158,9 +160,12 @@ pub async fn view(pool: &PgPool, player: Uuid) -> sqlx::Result<SocialState> {
          WHERE $1 IN (f.low_player, f.high_player)
            AND f.accepted
            AND r.state = 'assigned'
+           AND (r.expires_at IS NULL OR r.expires_at > $2)
+           AND NOT EXISTS (SELECT 1 FROM match_results mr WHERE mr.match_id = r.id)
          ORDER BY COALESCE(q.flushed_at, r.deadline) DESC, p.public_tag",
     )
     .bind(player)
+    .bind(now)
     .fetch_all(&mut *tx)
     .await?;
     for (tag, reservation_id, started_at, mode, hero) in active_matches {
@@ -266,12 +271,15 @@ pub async fn issue_spectator_ticket(
     match_id: &str,
 ) -> Result<SpectatorTicket, Error> {
     let reservation_id = Uuid::parse_str(match_id).map_err(|_| Error::Conflict)?;
+    let now = storage::now();
     let row: Option<(String, Option<i32>)> = sqlx::query_as(
         "SELECT r.region, r.port
          FROM reservations r
          WHERE r.id = $1
            AND r.state = 'assigned'
            AND r.port IS NOT NULL
+           AND (r.expires_at IS NULL OR r.expires_at > $3)
+           AND NOT EXISTS (SELECT 1 FROM match_results mr WHERE mr.match_id = r.id)
            AND EXISTS (
                SELECT 1
                FROM queue_players q
@@ -283,13 +291,13 @@ pub async fn issue_spectator_ticket(
     )
     .bind(reservation_id)
     .bind(viewer)
+    .bind(now)
     .fetch_optional(pool)
     .await?;
     let Some((region, Some(port))) = row else {
         return Err(Error::Conflict);
     };
     let port = u16::try_from(port).map_err(|_| Error::Conflict)?;
-    let now = storage::now();
     let delay_seconds = 120;
     let expires_at = now + 300;
     let match_id_str = reservation_id.to_string();
@@ -303,23 +311,6 @@ pub async fn issue_spectator_ticket(
         token,
         expires_at,
     })
-}
-
-#[cfg(test)]
-mod spectator_token_tests {
-    use super::*;
-
-    #[test]
-    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
-        let match_id = "11111111-1111-4111-8111-111111111111";
-        let now = 1_700_000_000;
-        let token = sign_spectator_token(match_id, 120, now + 300);
-        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
-        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
-        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
-        let tampered = format!("{token}0");
-        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
-    }
 }
 
 async fn chat_history(
@@ -967,4 +958,21 @@ async fn party_action(
         _ => return Err(Error::Conflict),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod spectator_token_tests {
+    use super::*;
+
+    #[test]
+    fn signed_spectator_token_verifies_and_rejects_tamper_or_expiry() {
+        let match_id = "11111111-1111-4111-8111-111111111111";
+        let now = 1_700_000_000;
+        let token = sign_spectator_token(match_id, 120, now + 300);
+        assert_eq!(verify_spectator_token(&token, match_id, now), Some(120));
+        assert_eq!(verify_spectator_token(&token, "other-match", now), None);
+        assert_eq!(verify_spectator_token(&token, match_id, now + 301), None);
+        let tampered = format!("{token}0");
+        assert_eq!(verify_spectator_token(&tampered, match_id, now), None);
+    }
 }

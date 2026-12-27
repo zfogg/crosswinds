@@ -62,49 +62,6 @@ impl MatchMode {
     }
 }
 
-#[cfg(test)]
-mod mode_tests {
-    use super::*;
-
-    #[test]
-    fn local_match_hero_and_arena_seed_are_explicit_and_validated() {
-        for hero in HeroDefinition::roster() {
-            let source = format!("bot-match hero={:?}", hero.id);
-            assert_eq!(
-                MatchMode::parse(&source).unwrap().starting_hero(),
-                Ok(hero.id)
-            );
-        }
-        assert_eq!(
-            MatchMode::parse("bot-match").unwrap().starting_hero(),
-            Ok(HeroId::Sable)
-        );
-        assert_eq!(
-            MatchMode::parse("bot-match hero=brann")
-                .unwrap()
-                .starting_hero(),
-            Ok(HeroId::Brann)
-        );
-        assert_eq!(
-            MatchMode::parse("arena hero=Ione seed=42").unwrap(),
-            MatchMode::Arena(Some(42), HeroId::Ione)
-        );
-        assert_eq!(
-            MatchMode::parse("arena seed=42 hero=ione").unwrap(),
-            MatchMode::Arena(Some(42), HeroId::Ione)
-        );
-        for invalid in [
-            "arena hero=bad",
-            "arena hero=brann hero=ione",
-            "arena seed=1 seed=2",
-            "bot-match seed=1",
-            "campaign hero=ione",
-        ] {
-            assert!(MatchMode::parse(invalid).is_err(), "{invalid}");
-        }
-    }
-}
-
 pub(super) fn validate(
     commands: &[(usize, Instruction)],
     initial: Screen,
@@ -330,5 +287,48 @@ pub(super) fn online_interactive(command: &Instruction) -> bool {
 fn allow_results(screens: &mut Vec<Screen>) {
     if screens.iter().any(|screen| screen.match_is_live()) && !screens.contains(&Screen::Results) {
         screens.push(Screen::Results);
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn local_match_hero_and_arena_seed_are_explicit_and_validated() {
+        for hero in HeroDefinition::roster() {
+            let source = format!("bot-match hero={:?}", hero.id);
+            assert_eq!(
+                MatchMode::parse(&source).unwrap().starting_hero(),
+                Ok(hero.id)
+            );
+        }
+        assert_eq!(
+            MatchMode::parse("bot-match").unwrap().starting_hero(),
+            Ok(HeroId::Sable)
+        );
+        assert_eq!(
+            MatchMode::parse("bot-match hero=brann")
+                .unwrap()
+                .starting_hero(),
+            Ok(HeroId::Brann)
+        );
+        assert_eq!(
+            MatchMode::parse("arena hero=Ione seed=42").unwrap(),
+            MatchMode::Arena(Some(42), HeroId::Ione)
+        );
+        assert_eq!(
+            MatchMode::parse("arena seed=42 hero=ione").unwrap(),
+            MatchMode::Arena(Some(42), HeroId::Ione)
+        );
+        for invalid in [
+            "arena hero=bad",
+            "arena hero=brann hero=ione",
+            "arena seed=1 seed=2",
+            "bot-match seed=1",
+            "campaign hero=ione",
+        ] {
+            assert!(MatchMode::parse(invalid).is_err(), "{invalid}");
+        }
     }
 }

@@ -193,7 +193,11 @@ impl MatchState {
                 });
                 continue;
             }
-            let probe_distance = (speed * motion_dt).min(travelled);
+            // If a collider overlaps the closed pose on the final sub-centimeter
+            // approach, keep enough probe distance for walk_with_push_slide to
+            // clear the body contact skin margin (0.0005m); final position is
+            // still clamped strictly to rail.origin below.
+            let probe_distance = (speed * motion_dt).min(travelled.max(0.01));
             let step = -rail.direction * probe_distance;
             let motion = self.map.walk_with_push_slide(
                 footprint,
@@ -222,5 +226,40 @@ impl MatchState {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HeroId, test_arena};
+
+    #[test]
+    fn closing_gate_completes_final_sub_centimeter_push_into_cooldown() {
+        let mut game = MatchState::on_map(HeroId::Sable, test_arena());
+        game.hero.position = Vec3::new(5.0, 1.0, 0.0);
+        game.enemy.position = Vec3::new(-10.0, 1.0, 0.0);
+        let bounds = TerrainBox {
+            center: [0.0, 1.0, 0.0],
+            size: [1.0, 2.0, 4.0],
+        };
+        let gate = game
+            .add_one_way_wall(bounds, 0.5, Vec3::NEG_X, 4.0)
+            .expect("one-way gate");
+        // Place gate 1.2mm shy of rail.origin in Closing phase with Sable overlapping
+        // the closed pose by a few millimeters on the closed (+X) side.
+        game.pushable_walls[gate].bounds.center = [-0.00122, 1.0, 0.0];
+        game.pushable_walls[gate].set_gate_phase(GatePhase::Closing);
+        game.hero.position = Vec3::new(0.985, 1.0, 0.0);
+
+        for _ in 0..10 {
+            game.advance_gates(1.0 / 60.0);
+        }
+
+        assert_eq!(game.pushable_walls[gate].bounds.center[0], 0.0);
+        assert!(
+            game.pushable_walls[gate].is_cooling_down(),
+            "closing gate must enter cooldown rather than stalling shy of rail.origin"
+        );
     }
 }

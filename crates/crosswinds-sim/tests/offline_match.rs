@@ -103,6 +103,10 @@ fn every_hero_kit_has_distinct_costs() {
                     ability: ability.id
                 }));
             }
+            let point = state.hero.position + Vec3::new(3.0, -1.0, 4.0);
+            assert!(state.apply_command(MatchCommand::AimAt {
+                point: point.to_array(),
+            }));
             common::release(&mut state, ability.id);
             assert_eq!(state.hero.mana, before - cost);
         }

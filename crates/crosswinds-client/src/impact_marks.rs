@@ -185,20 +185,18 @@ fn collect(game: Res<Game>, fixed: Res<Time<Fixed>>, mut history: ResMut<MarkHis
             tick_fraction,
             ..
         } = *event
+            && point.is_finite()
+            && normal.is_finite()
+            && normal.length_squared() > 0.5
+            && tick_fraction.is_finite()
+            && (0.0..=1.0).contains(&tick_fraction)
         {
-            if point.is_finite()
-                && normal.is_finite()
-                && normal.length_squared() > 0.5
-                && tick_fraction.is_finite()
-                && (0.0..=1.0).contains(&tick_fraction)
-            {
-                history.pending.push(PendingMark {
-                    target,
-                    point: point.into(),
-                    normal: normal.into(),
-                    at: tick_event_time(game.0.time, fixed.timestep().as_secs_f32(), tick_fraction),
-                });
-            }
+            history.pending.push(PendingMark {
+                target,
+                point,
+                normal,
+                at: tick_event_time(game.0.time, fixed.timestep().as_secs_f32(), tick_fraction),
+            });
         }
     }
 }

@@ -113,7 +113,7 @@ impl SkillSlotDescriptor for AbilityDescriptor<'_> {
     fn stats(&self) -> String {
         match self.state {
             Some(state) => {
-                let rank = usize::from(state.rank.max(1)) - 1;
+                let rank = state.rank.max(1) - 1;
                 let cooldown = self
                     .definition
                     .ranks
@@ -797,7 +797,7 @@ pub(crate) fn build_entry(
             let desc = AbilityDescriptor {
                 definition: ability,
                 state,
-                reach: reach_label(&def, ability.id),
+                reach: reach_label(def, ability.id),
                 keybind,
             };
             Some(SkillTooltipEntry::from_descriptor(&desc))

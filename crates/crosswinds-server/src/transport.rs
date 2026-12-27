@@ -56,6 +56,7 @@ struct Room {
     lobby: Lobby,
     sessions: [Session; SEAT_COUNT],
     spectators: std::collections::HashMap<Entity, crate::spectator_host::SpectatorId>,
+    spectator_signing_key: Option<String>,
     grace: Duration,
     tick: ServerTick,
     seed: u64,
@@ -86,6 +87,73 @@ type Connections<'w, 's> = Query<
     ),
     With<Connected>,
 >;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SpectatorAdmission {
+    Allow,
+    AlreadyJoined,
+    Reject,
+}
+
+fn admit_spectator_role(is_player: bool, is_spectator: bool) -> SpectatorAdmission {
+    if is_player {
+        SpectatorAdmission::Reject
+    } else if is_spectator {
+        SpectatorAdmission::AlreadyJoined
+    } else {
+        SpectatorAdmission::Allow
+    }
+}
+
+#[cfg(test)]
+mod spectator_isolation_tests {
+    use super::*;
+    use crate::spectator_host::SpectatorHost;
+    use crosswinds_protocol::social::SpectatePolicy;
+    use std::collections::HashMap;
+
+    #[test]
+    fn role_transitions_repeat_admission_and_disconnect_cleanup() {
+        let mut host = SpectatorHost::new(8);
+        let mut spectators = HashMap::new();
+
+        let e1 = Entity::from_raw_u32(1).unwrap();
+        let e2 = Entity::from_raw_u32(2).unwrap();
+
+        // Player cannot also join as spectator.
+        let player_seat = Some(e1);
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e1), spectators.contains_key(&e1)),
+            SpectatorAdmission::Reject
+        );
+
+        // Fresh entity can join as spectator once.
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::Allow
+        );
+        let spec_id = host.connect(SpectatePolicy::Live, 0);
+        spectators.insert(e2, spec_id);
+        assert_eq!(host.len(), 1);
+
+        // Repeat spectator join is idempotent and does not leak a second session.
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::AlreadyJoined
+        );
+        assert_eq!(host.len(), 1);
+
+        // Disconnect removes spectator session and allows clean future admission.
+        if let Some(removed) = spectators.remove(&e2) {
+            assert!(host.disconnect(removed));
+        }
+        assert!(host.is_empty());
+        assert_eq!(
+            admit_spectator_role(player_seat == Some(e2), spectators.contains_key(&e2)),
+            SpectatorAdmission::Allow
+        );
+    }
+}
 
 fn fresh_key() -> io::Result<Key> {
     try_generate_key().map_err(|error| io::Error::other(error.to_string()))
@@ -253,6 +321,7 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
             .with_bots(bots),
         sessions: std::array::from_fn(|_| Session::default()),
         spectators: std::collections::HashMap::new(),
+        spectator_signing_key: std::env::var("SPECTATOR_SIGNING_KEY").ok(),
         grace: Duration::from_secs(u64::from(config.reconnect_grace)),
         tick: 0,
         seed,
@@ -336,12 +405,22 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         let slot = usize::from(player.0);
         for message in messages.iter_mut().flat_map(|receiver| receiver.receive()) {
             if let ClientRoomMessage::SpectatorJoin { match_id, token } = message {
-                let Some(round) = &mut room.round else {
-                    sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
-                    continue;
-                };
-                let secret = std::env::var("SPECTATOR_SIGNING_KEY").ok();
-                let verified_delay = secret.as_deref().and_then(|s| {
+                let is_player = room.sessions.iter().any(|s| s.connection == Some(entity));
+                let is_spectator = room.spectators.contains_key(&entity);
+                match admit_spectator_role(is_player, is_spectator) {
+                    SpectatorAdmission::Reject => {
+                        sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                        continue;
+                    }
+                    SpectatorAdmission::AlreadyJoined => {
+                        sender.send::<RoomChannel>(ServerRoomMessage::Roster(
+                            room.lobby.roster().clone(),
+                        ));
+                        continue;
+                    }
+                    SpectatorAdmission::Allow => {}
+                }
+                let verified_delay = room.spectator_signing_key.as_deref().and_then(|s| {
                     let key = crosswinds_protocol::spectator::spectator_key_from_secret(s);
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -351,6 +430,18 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                         &key, &token, &match_id, now,
                     )
                 });
+                let expected_match_id = room.room_id.clone().unwrap_or_default();
+                let Some(round) = &mut room.round else {
+                    sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                    continue;
+                };
+                let round_id_str = round.id.0.to_string();
+                if match_id != round_id_str
+                    && (expected_match_id.is_empty() || match_id != expected_match_id)
+                {
+                    sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
+                    continue;
+                }
                 let Some(delay_seconds) = verified_delay else {
                     sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
                     continue;
@@ -361,9 +452,17 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     crosswinds_protocol::social::SpectatePolicy::Delayed
                 };
                 let delay_ticks = u64::from(delay_seconds) * u64::from(MATCH_TICK_HZ);
-                let spec_id = round.spectator_host.connect(policy, delay_ticks);
+                let spec_id = round.spectator_host.connect_with_context(
+                    policy,
+                    delay_ticks,
+                    &round.trace_parent,
+                );
                 room.spectators.insert(entity, spec_id);
                 sender.send::<RoomChannel>(ServerRoomMessage::Roster(room.lobby.roster().clone()));
+                continue;
+            }
+            if room.spectators.contains_key(&entity) {
+                sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
                 continue;
             }
             if let ClientRoomMessage::Hello {
@@ -511,7 +610,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
         for input in inputs.iter_mut().flat_map(|receiver| receiver.receive()) {
             if let Some(&spec_id) = room.spectators.get(&entity) {
-                if let Some(round) = &room.round {
+                if let Some(round) = &mut room.round {
                     let _ = round.spectator_host.reject_input(spec_id, &input);
                 }
                 continue;
@@ -544,8 +643,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         let team = usize::from(player.0) / crosswinds_protocol::TEAM_SIZE;
         for session in room
             .sessions
-            .chunks_exact(crosswinds_protocol::TEAM_SIZE)
-            .nth(team)
+            .as_chunks::<{ crosswinds_protocol::TEAM_SIZE }>()
+            .0
+            .get(team)
             .into_iter()
             .flatten()
         {
@@ -717,7 +817,8 @@ fn tick_room(
         rate != new_rate || now * snapshot_hz / tick_hz != (now - 1) * snapshot_hz / tick_hz;
     if finished || (snapshot_due && matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }))
     {
-        if let Some(snapshot) = room.spectator_snapshot()
+        if room.spectator_capture_enabled()
+            && let Some(snapshot) = room.spectator_snapshot()
             && let Some(round) = &mut room.round
         {
             round.spectator_host.push_snapshot(snapshot);
@@ -907,6 +1008,7 @@ impl Room {
                 }
                 self.play = None;
                 self.round = None;
+                self.spectators.clear();
                 for session in &mut self.sessions {
                     session.input = SeatInput::default();
                     session.reserved_until = None;
@@ -923,6 +1025,10 @@ impl Room {
             self.tick,
             self.sessions[i].input.last_processed(),
         ))
+    }
+
+    fn spectator_capture_enabled(&self) -> bool {
+        self.spectator_signing_key.is_some() || !self.spectators.is_empty()
     }
 
     fn spectator_snapshot(&self) -> Option<Snapshot> {

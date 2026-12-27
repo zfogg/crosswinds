@@ -194,7 +194,7 @@ fn refresh(
                 style::PEACH,
             )
         } else {
-            match hero.abilities().last() {
+            match hero.abilities().next_back() {
                 Some((_, ability)) if ability.rank > 0 && ability.cooldown <= 0.0 => {
                     ("Ult ready".into(), style::MINT)
                 }

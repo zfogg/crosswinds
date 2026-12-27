@@ -613,6 +613,7 @@ impl Terrain {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn move_with_bodies(
         &self,
         footprint: crate::CollisionFootprint,
@@ -658,6 +659,7 @@ impl Terrain {
         self.solve_grounded(footprint, step, true, bridge_open, body, true, blockers)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn solve_grounded(
         &self,
         footprint: crate::CollisionFootprint,

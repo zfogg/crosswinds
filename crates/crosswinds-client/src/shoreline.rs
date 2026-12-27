@@ -216,10 +216,10 @@ fn read_vertices(path: &std::path::Path, count: usize) -> Option<(Vec<[f32; 3]>,
     }
     let mut positions = Vec::with_capacity(count);
     let mut colors = Vec::with_capacity(count);
-    for vertex in bytes.chunks_exact(28) {
+    for vertex in bytes.as_chunks::<28>().0 {
         let mut values = [0.0_f32; 7];
-        for (value, bytes) in values.iter_mut().zip(vertex.chunks_exact(4)) {
-            *value = f32::from_le_bytes(bytes.try_into().ok()?);
+        for (value, bytes) in values.iter_mut().zip(vertex.as_chunks::<4>().0) {
+            *value = f32::from_le_bytes(*bytes);
             if !value.is_finite() {
                 return None;
             }

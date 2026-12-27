@@ -27,7 +27,7 @@ fn an_idle_wave_attacks_an_enemy_hero_in_reach() {
 }
 
 #[test]
-fn a_player_can_hit_back_and_an_idle_minion_hit_consumes_shield() {
+fn a_player_can_hit_back_and_a_retaliating_minion_hit_consumes_shield() {
     let mut game = MatchState::on_map(HeroId::Brann, common::arena());
     for _ in 0..148 {
         game.tick(1.0 / 60.0);
@@ -67,8 +67,12 @@ fn a_player_can_hit_back_and_an_idle_minion_hit_consumes_shield() {
         });
     }
     assert!(minion_hit);
-    assert!(game.minion(minion_id).unwrap().focused_hero().is_none());
+    assert_eq!(
+        game.minion(minion_id).unwrap().focused_hero(),
+        Some(game.hero.team)
+    );
     assert!(game.hero.shield_amount() < before);
     game.tick(2.5);
     assert_eq!(game.hero.shield_amount(), 0.0);
+    assert!(game.minion(minion_id).unwrap().focused_hero().is_none());
 }

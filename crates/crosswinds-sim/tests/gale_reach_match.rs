@@ -170,7 +170,7 @@ fn command_driven_stormway_push_wins_and_rematches_on_gale_reach() {
         {
             if position.distance_squared(point + Vec3::Y) >= 0.25 {
                 let heading =
-                    navigator.walking_heading(&map, position, point.xz(), game.shortcut_active());
+                    navigator.walking_heading(map, position, point.xz(), game.shortcut_active());
                 commands.push(MatchCommand::Move {
                     direction: heading.to_array(),
                 });

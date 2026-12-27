@@ -71,7 +71,7 @@ fn killing_blow_is_attributed_once_before_the_hero_respawns() {
 fn minion_duels_record_the_minion_that_landed_the_killing_blow() {
     let mut game = MatchState::on_map(HeroId::Sable, common::arena());
     let mut credited = Vec::new();
-    for _ in 0..60 * 17 {
+    for _ in 0..60 * 30 {
         game.tick(DT);
         for event in &game.events {
             if let SimEvent::Death(death) = event

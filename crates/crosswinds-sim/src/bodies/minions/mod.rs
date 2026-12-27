@@ -661,6 +661,7 @@ impl Waves {
         self.advance(dt, map, heroes, events, towers, &mut walls, false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn advance(
         &mut self,
         dt: f32,
@@ -952,7 +953,7 @@ fn track_hero_focus<'a>(
         .focus
         .map(|focus| focus.hero)
         .or(unit.nearby_hero)
-        .or_else(|| match unit.attack {
+        .or(match unit.attack {
             Some((WaveTarget::NearbyHero(id), _)) => Some(id),
             _ => None,
         })
