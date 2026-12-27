@@ -22,6 +22,12 @@ pub struct AuthenticateAccountSessionParams<T1: crate::BytesSql> {
     pub now: i64,
 }
 #[derive(Debug)]
+pub struct RenewAccountSessionParams<T1: crate::BytesSql> {
+    pub new_expires_at: i64,
+    pub token_digest: T1,
+    pub now: i64,
+}
+#[derive(Debug)]
 pub struct RevokeAccountSessionParams<T1: crate::BytesSql> {
     pub token_digest: T1,
     pub now: i64,
@@ -136,11 +142,13 @@ pub struct AuthenticateAccountSession {
     pub id: uuid::Uuid,
     pub display_name: String,
     pub public_tag: i64,
+    pub expires_at: i64,
 }
 pub struct AuthenticateAccountSessionBorrowed<'a> {
     pub id: uuid::Uuid,
     pub display_name: &'a str,
     pub public_tag: i64,
+    pub expires_at: i64,
 }
 impl<'a> From<AuthenticateAccountSessionBorrowed<'a>> for AuthenticateAccountSession {
     fn from(
@@ -148,12 +156,14 @@ impl<'a> From<AuthenticateAccountSessionBorrowed<'a>> for AuthenticateAccountSes
             id,
             display_name,
             public_tag,
+            expires_at,
         }: AuthenticateAccountSessionBorrowed<'a>,
     ) -> Self {
         Self {
             id,
             display_name: display_name.into(),
             public_tag,
+            expires_at,
         }
     }
 }
@@ -1171,7 +1181,7 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::StringSql>
 pub struct AuthenticateAccountSessionStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn authenticate_account_session() -> AuthenticateAccountSessionStmt {
     AuthenticateAccountSessionStmt(
-        "SELECT p.id, p.display_name, p.public_tag FROM account_sessions s JOIN players p ON p.id = s.player_id WHERE s.token_digest = $1 AND s.expires_at > $2 AND p.playfab_id IS NOT NULL",
+        "SELECT p.id, p.display_name, p.public_tag, s.expires_at FROM account_sessions s JOIN players p ON p.id = s.player_id WHERE s.token_digest = $1 AND s.expires_at > $2 AND p.playfab_id IS NOT NULL",
         None,
     )
 }
@@ -1205,6 +1215,7 @@ impl AuthenticateAccountSessionStmt {
                     id: row.try_get(0)?,
                     display_name: row.try_get(1)?,
                     public_tag: row.try_get(2)?,
+                    expires_at: row.try_get(3)?,
                 })
             },
             mapper: |it| AuthenticateAccountSession::from(it),
@@ -1227,6 +1238,71 @@ impl<'c, 'a, 's, C: GenericClient, T1: crate::BytesSql>
         params: &'a AuthenticateAccountSessionParams<T1>,
     ) -> AuthenticateAccountSessionQuery<'c, 'a, 's, C, AuthenticateAccountSession, 2> {
         self.bind(client, &params.token_digest, &params.now)
+    }
+}
+pub struct RenewAccountSessionStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn renew_account_session() -> RenewAccountSessionStmt {
+    RenewAccountSessionStmt(
+        "UPDATE account_sessions SET expires_at = $1 WHERE token_digest = $2 AND expires_at > $3 AND expires_at < $1",
+        None,
+    )
+}
+impl RenewAccountSessionStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub async fn bind<'c, 'a, 's, C: GenericClient, T1: crate::BytesSql>(
+        &'s self,
+        client: &'c C,
+        new_expires_at: &'a i64,
+        token_digest: &'a T1,
+        now: &'a i64,
+    ) -> Result<u64, tokio_postgres::Error> {
+        let typed_params: Option<[(&(dyn postgres_types::ToSql + Sync), postgres_types::Type); 3]> =
+            Some([
+                (new_expires_at, postgres_types::Type::INT8),
+                (token_digest, postgres_types::Type::BYTEA),
+                (now, postgres_types::Type::INT8),
+            ]);
+        crate::client::async_::execute(
+            client,
+            self.0,
+            &[new_expires_at, token_digest, now],
+            typed_params.as_ref().map(|params| params.as_slice()),
+            self.1.as_ref(),
+        )
+        .await
+    }
+}
+impl<'a, C: GenericClient + Send + Sync, T1: crate::BytesSql>
+    crate::client::async_::Params<
+        'a,
+        'a,
+        'a,
+        RenewAccountSessionParams<T1>,
+        std::pin::Pin<
+            Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+        >,
+        C,
+    > for RenewAccountSessionStmt
+{
+    fn params(
+        &'a self,
+        client: &'a C,
+        params: &'a RenewAccountSessionParams<T1>,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Future<Output = Result<u64, tokio_postgres::Error>> + Send + 'a>,
+    > {
+        Box::pin(self.bind(
+            client,
+            &params.new_expires_at,
+            &params.token_digest,
+            &params.now,
+        ))
     }
 }
 pub struct RevokeAccountSessionStmt(&'static str, Option<tokio_postgres::Statement>);

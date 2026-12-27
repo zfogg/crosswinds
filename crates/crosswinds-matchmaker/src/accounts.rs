@@ -3,9 +3,11 @@
 use crate::db_exec::{self, DbPool, DbResult, DbTx, get_client, traced, traced_opt};
 use crosswinds_db::queries::accounts as q;
 use crosswinds_protocol::{RoomProfile, RoomProfiles, accounts::PlayerProfile};
+use gotel::{opentelemetry::trace::FutureExt, process::Span};
 use uuid::Uuid;
 
-const SESSION_SECONDS: i64 = 12 * 60 * 60;
+pub const SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
+pub const RENEW_THRESHOLD_SECONDS: i64 = 15 * 24 * 60 * 60;
 
 pub struct Account {
     pub id: Uuid,
@@ -78,7 +80,7 @@ pub async fn issue_session(
 
     let token = format!("cw_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let digest = blake3::hash(token.as_bytes());
-    let expires_at = now + SESSION_SECONDS;
+    let expires_at = now.saturating_add(SESSION_SECONDS);
     let digest_slice = digest.as_bytes().as_slice();
     traced("create_account_session", 3, || async {
         let stmt = q::create_account_session();
@@ -137,12 +139,47 @@ pub async fn authenticate(pool: &DbPool, token: &str, now: i64) -> DbResult<Opti
     };
     let client = get_client(pool).await?;
     let digest_slice = digest.as_bytes().as_slice();
-    Ok(traced_opt("authenticate_account_session", 2, || async {
+    let Some(row) = traced_opt("authenticate_account_session", 2, || async {
         let stmt = q::authenticate_account_session();
         stmt.bind(&client, &digest_slice, &now).opt().await
     })
     .await?
-    .map(|r| Account::from_row(r.id, r.display_name, r.public_tag)))
+    else {
+        return Ok(None);
+    };
+    if row.expires_at.saturating_sub(now) < RENEW_THRESHOLD_SECONDS {
+        let new_expires_at = now.saturating_add(SESSION_SECONDS);
+        let renew = Span::start("account.session_renew");
+        let renewed = traced("renew_account_session", 3, || async {
+            let stmt = q::renew_account_session();
+            stmt.bind(&client, &new_expires_at, &digest_slice, &now)
+                .await
+        })
+        .with_context(renew.context())
+        .await;
+        match renewed {
+            Ok(0) => {
+                renew.finish("skipped", None);
+            }
+            Ok(_) => {
+                let _context = renew.context().attach();
+                bevy_log::info!(
+                    name: "account.session_renewed",
+                    "Campaign account session renewed"
+                );
+                renew.finish("renewed", None);
+            }
+            Err(error) => {
+                bevy_log::warn!("Failed to renew Campaign account session: {error}");
+                renew.finish("unavailable", None);
+            }
+        }
+    }
+    Ok(Some(Account::from_row(
+        row.id,
+        row.display_name,
+        row.public_tag,
+    )))
 }
 
 pub async fn revoke(pool: &DbPool, token: &str, now: i64) -> DbResult<bool> {

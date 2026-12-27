@@ -58,3 +58,8 @@ SELECT
     (SELECT count(*) FROM account_sessions) AS total_sessions
 FROM players
 WHERE id = :id;
+
+--! get_session_expires_at
+SELECT expires_at
+FROM account_sessions
+WHERE token_digest = :token_digest;

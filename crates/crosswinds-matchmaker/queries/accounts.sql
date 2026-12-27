@@ -74,12 +74,20 @@ RETURNING
 SELECT
     p.id,
     p.display_name,
-    p.public_tag
+    p.public_tag,
+    s.expires_at
 FROM account_sessions s
 JOIN players p ON p.id = s.player_id
 WHERE s.token_digest = :token_digest
     AND s.expires_at > :now
     AND p.playfab_id IS NOT NULL;
+
+--! renew_account_session
+UPDATE account_sessions
+SET expires_at = :new_expires_at
+WHERE token_digest = :token_digest
+    AND expires_at > :now
+    AND expires_at < :new_expires_at;
 
 --! revoke_account_session
 DELETE FROM account_sessions
