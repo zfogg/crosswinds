@@ -1,7 +1,8 @@
+use std::time::Duration;
+#[cfg(target_os = "linux")]
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 
 use bevy::{
@@ -221,6 +222,7 @@ fn connector_prefix_matches(full: &str, prefix: &str) -> bool {
 }
 
 /// Parses an EDID monitor name descriptor (`00 00 00 FC`) from raw EDID bytes.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
     if edid.len() < 128 {
         return None;
