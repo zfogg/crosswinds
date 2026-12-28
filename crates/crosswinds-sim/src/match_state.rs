@@ -8,13 +8,13 @@ use crate::{
     AbilityId, AimContact, AnchorState, AttackOutcome, AttackResolution, AttackStyle,
     BasicWindupView, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CombatBody, Combatant,
     DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
-    DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId,
-    HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
-    MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
-    MovableResponse, PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame,
-    PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng,
-    SkillId, Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring,
-    Terrain, Tower, WindRibbon, ZoneBehavior, ZoneKind,
+    DeliveryZoneTransition, DeployedZone, Friend, GroundArea, HeroId, HeroInstanceId, HeroState,
+    Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS, MOORING_CAPSTAN_RADIUS,
+    MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction, MovableResponse,
+    PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame, PushableWall,
+    RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng, SkillId,
+    Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring, Terrain,
+    Tower, WindRibbon, ZoneBehavior, ZoneKind,
     bodies::{
         self,
         minions::Waves,
@@ -1671,17 +1671,21 @@ impl MatchState {
         }
     }
 
+    fn hero_slots(&self) -> SeatMap<&HeroState> {
+        let mut map = SeatMap::default();
+        map.insert(self.hero.instance, &self.hero);
+        map.insert(self.enemy.instance, &self.enemy);
+        for (id, other) in self.other_heroes.iter() {
+            map.insert(id, other);
+        }
+        map
+    }
+
     fn auto_rank_bot(&mut self, id: HeroInstanceId) {
-        let Some(hero) = self.hero_instance(id) else {
-            return;
-        };
-        let rank = hero
-            .abilities()
-            .filter(|(skill, _)| hero.can_rank_up(skill.id))
-            .min_by_key(|(_, state)| state.rank)
-            .map(|(skill, _)| skill.id);
-        if let Some(ability) = rank {
-            self.rank_up_for(id, ability);
+        while let Some(ability) = self.hero_instance(id).and_then(bot::choose_rank_up) {
+            if !self.apply_hero_command(id, MatchCommand::RankUp { ability }, 0.0, true) {
+                break;
+            }
         }
     }
 
@@ -1692,30 +1696,28 @@ impl MatchState {
             let Some(hero) = self.hero_instance(id) else {
                 continue;
             };
-            let Some(target) = self
-                .heroes()
-                .filter(|opponent| opponent.is_foe_of(hero.team()))
-                .min_by(|a, b| {
-                    b.is_alive().cmp(&a.is_alive()).then_with(|| {
-                        a.position
-                            .distance_squared(hero.position)
-                            .total_cmp(&b.position.distance_squared(hero.position))
-                    })
-                })
-            else {
-                continue;
-            };
-            let order = bot.decide(
-                self.time,
-                &self.map,
-                self.anchor,
-                [hero, target],
-                bot::Field {
-                    minions: &self.waves.units,
-                    towers: &self.towers,
-                    barge: self.arena_barge(),
-                },
-            );
+            let role = hero
+                .instance
+                .team_role()
+                .map_or(TeamRole::Mid, |(_, role)| role);
+            let heroes = self.hero_slots();
+            let barge = self.arena_barge();
+            let order = bot.decide(bot::BotTickInput {
+                time: self.time,
+                dt,
+                map: &self.map,
+                self_id: id,
+                role,
+                heroes,
+                minions: &self.waves.units,
+                towers: &self.towers,
+                anchor: self.anchor,
+                barge,
+                pushables: &self.pushable_walls,
+                delivery_zones: &self.delivery_zones,
+                tempest_moorings: &self.tempest_moorings,
+                placed_zones: &self.zones,
+            });
             self.apply_bot_order(id, order, dt);
         }
         self.bots = bots;
@@ -1749,18 +1751,26 @@ impl MatchState {
                     self.apply_hero_command(id, MatchCommand::BasicAttack, 0.0, true);
                 }
             }
-            bot::Order::Cast(ability, point) => {
-                let hero = self.hero_instance(id).expect("active bot");
-                let direction = (point - hero.position).to_array();
-                self.apply_hero_command(id, MatchCommand::Face { direction }, 0.0, true);
-                if self.apply_hero_command(
-                    id,
-                    MatchCommand::AimAt {
-                        point: point.to_array(),
-                    },
-                    0.0,
-                    true,
-                ) {
+            bot::Order::Cast(ability, aim) => {
+                let Some(hero) = self.hero_instance(id) else {
+                    return;
+                };
+                let (face, aim_cmd) = match aim {
+                    bot::BotAim::Direction(dir) => (
+                        dir.to_array(),
+                        MatchCommand::Aim {
+                            direction: dir.to_array(),
+                        },
+                    ),
+                    bot::BotAim::GroundPoint(point) => (
+                        (point - hero.position).to_array(),
+                        MatchCommand::AimAt {
+                            point: point.to_array(),
+                        },
+                    ),
+                };
+                self.apply_hero_command(id, MatchCommand::Face { direction: face }, 0.0, true);
+                if self.apply_hero_command(id, aim_cmd, 0.0, true) {
                     self.apply_hero_command(id, MatchCommand::Cast { ability }, 0.0, true);
                 }
             }
