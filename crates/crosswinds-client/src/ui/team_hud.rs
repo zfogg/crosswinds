@@ -140,6 +140,19 @@ pub(crate) struct TeamSignals {
 }
 
 impl TeamSignals {
+    pub(crate) fn vgs_open(&self) -> bool {
+        self.vgs_open_at.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_vgs_open_for_test(&mut self, open: bool) {
+        self.vgs_open_at = open.then_some(1.0);
+    }
+
+    pub(crate) fn wheel_open(&self) -> bool {
+        self.wheel.is_some()
+    }
+
     /// Active non-expired pings with their age in seconds (for minimap ripples & 3D world beacons).
     pub(crate) fn active_pings(&self, now: f64) -> impl Iterator<Item = (TacticalPing, f64)> + '_ {
         self.pings.iter().filter_map(move |(ping, at)| {
@@ -378,7 +391,7 @@ fn spawn(mut commands: Commands) {
 #[allow(clippy::too_many_arguments)]
 fn update_signals(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     time: Res<Time<Real>>,
     game: Res<Game>,
@@ -429,7 +442,10 @@ fn update_signals(
 
     // 1. VGS chord menu (`V` opens, second key sends callout, `Escape` or timeout cancels).
     if let Some(opened_at) = signals.vgs_open_at {
-        if now - opened_at >= VGS_TIMEOUT_SECONDS || keys.just_pressed(KeyCode::Escape) {
+        if keys.just_pressed(KeyCode::Escape) {
+            signals.vgs_open_at = None;
+            keys.clear_just_pressed(KeyCode::Escape);
+        } else if now - opened_at >= VGS_TIMEOUT_SECONDS {
             signals.vgs_open_at = None;
         } else if let Some((_, callout)) = VGS_KEYS
             .into_iter()

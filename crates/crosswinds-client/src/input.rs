@@ -22,10 +22,11 @@ pub(crate) fn sample_input(
     game: Res<Game>,
     settings: Res<settings::ClientSettings>,
     mut input: ResMut<PlayerInput>,
-    (seats, device, spectator): (
+    (seats, device, spectator, signals): (
         Option<Res<script::ScriptSeats>>,
         Option<Res<script::ScriptDevice>>,
         Option<Res<spectator::SpectatorState>>,
+        Option<Res<team_hud::TeamSignals>>,
     ),
     (previous, fixed): (Res<PreviousPositions>, Res<Time<Fixed>>),
 ) {
@@ -50,6 +51,15 @@ pub(crate) fn sample_input(
             look.cursor_mode == hud_input::CursorMode::CombatHud
                 && matches!(command, MatchCommand::RankUp { .. })
         });
+        return;
+    }
+    if signals
+        .as_deref()
+        .is_some_and(team_hud::TeamSignals::vgs_open)
+    {
+        // Suppress movement, ability casts, ranks, and ward keys while choosing a VGS chord.
+        input.movement = Vec3::ZERO;
+        input.placement = None;
         return;
     }
     let bindings = settings.bindings();
@@ -982,6 +992,42 @@ mod input_tests {
                 .unwrap()
                 .physical_cursor_position(),
             Some(Vec2::new(640.0, 360.0))
+        );
+    }
+
+    #[test]
+    fn vgs_chord_menu_suppresses_ability_and_movement_input() {
+        let mut app = App::new();
+        let game = MatchState::new(HeroId::Sable);
+        let mut look = ShoulderLook::default();
+        look.captured = true;
+        look.cursor_mode = hud_input::CursorMode::Aim;
+        let mut signals = team_hud::TeamSignals::default();
+        signals.set_vgs_open_for_test(true);
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<settings::ClientSettings>()
+            .init_resource::<PlayerInput>()
+            .init_resource::<Time<Fixed>>()
+            .insert_resource(positions(&game))
+            .insert_resource(Game(game))
+            .insert_resource(look)
+            .insert_resource(signals)
+            .add_systems(Update, sample_input);
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::Digit1);
+            keys.press(KeyCode::KeyA);
+        }
+        app.update();
+        let input = app.world().resource::<PlayerInput>();
+        assert_eq!(input.movement, Vec3::ZERO);
+        assert!(input.selected_cast.is_none());
+        assert!(
+            !input
+                .pending
+                .iter()
+                .any(|cmd| matches!(cmd, MatchCommand::Cast { .. }))
         );
     }
 }

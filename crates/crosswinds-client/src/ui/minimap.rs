@@ -540,7 +540,9 @@ fn refresh(
         }
     }
     for wall in game.0.pushable_walls() {
-        if wall.folding_screen().is_some() && !game.0.can_scout_screen(game.0.hero.team, wall) {
+        if wall.folding_screen().is_some()
+            && !fog_team.is_none_or(|team| game.0.can_scout_screen(team, wall))
+        {
             continue;
         }
         let bounds = wall.bounds();
@@ -674,7 +676,7 @@ fn refresh(
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
         canvas.dot(marker, 3.0, team_ink(hero.team));
     }
-    if game.0.hero.health > 0.0 {
+    if active_spec.is_none() && game.0.hero.health > 0.0 {
         let at = projection.hero(game.0.hero.position, PLAYER_RADIUS, view.zoom);
         if let Some((heading, slope)) = cone {
             canvas.cone(at, heading, slope, CONE_LENGTH, PLAYER);

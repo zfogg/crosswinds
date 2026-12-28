@@ -55,6 +55,7 @@ fn combatant_visible_to(
     sim: &MatchState,
     team: crosswinds_sim::Team,
     combatant: crosswinds_sim::Combatant,
+    fallback_pos: Option<glam::Vec3>,
 ) -> bool {
     match combatant {
         crosswinds_sim::Combatant::Hero { id, .. } => hero_visible_to(sim, team, id),
@@ -67,13 +68,24 @@ fn combatant_visible_to(
                     .minions()
                     .iter()
                     .find(|unit| unit.id() == id)
-                    .is_none_or(|unit| {
-                        sim.can_team_see(
-                            team,
-                            unit.position + glam::Vec3::Y * 0.5,
-                            crosswinds_sim::SightQuery::standard(),
-                        )
-                    })
+                    .map_or_else(
+                        || {
+                            fallback_pos.is_some_and(|pos| {
+                                sim.can_team_see(
+                                    team,
+                                    pos + glam::Vec3::Y * 0.5,
+                                    crosswinds_sim::SightQuery::standard(),
+                                )
+                            })
+                        },
+                        |unit| {
+                            sim.can_team_see(
+                                team,
+                                unit.position + glam::Vec3::Y * 0.5,
+                                crosswinds_sim::SightQuery::standard(),
+                            )
+                        },
+                    )
         }
         _ => true,
     }
@@ -87,7 +99,7 @@ fn mark_target_visible_to(
 ) -> bool {
     match target {
         crosswinds_sim::ImpactMarkTarget::Body(combatant) => {
-            combatant_visible_to(sim, team, combatant)
+            combatant_visible_to(sim, team, combatant, Some(point))
         }
         crosswinds_sim::ImpactMarkTarget::Movable(id) => sim
             .pushable_walls()
@@ -112,15 +124,24 @@ fn sim_event_visibility(
 ) -> (bool, bool) {
     match *event {
         SimEvent::ProjectileImpact(hit) => {
-            let visible = combatant_visible_to(sim, team, hit.source)
+            let visible = combatant_visible_to(sim, team, hit.source, Some(hit.from))
                 && hit
                     .target
                     .is_none_or(|target| mark_target_visible_to(sim, team, target, hit.center));
             (visible, true)
         }
-        SimEvent::AttackStarted { source, .. } => (combatant_visible_to(sim, team, source), true),
-        SimEvent::Damage(damage) => (combatant_visible_to(sim, team, damage.target), true),
-        SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
+        SimEvent::AttackStarted { source, position } => (
+            combatant_visible_to(sim, team, source, Some(position)),
+            true,
+        ),
+        SimEvent::Damage(damage) => (
+            combatant_visible_to(sim, team, damage.target, Some(damage.position)),
+            true,
+        ),
+        SimEvent::Death(death) => (
+            true,
+            combatant_visible_to(sim, team, death.victim, Some(death.position)),
+        ),
         SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
         SimEvent::PassiveTriggered {
             owner, position, ..
@@ -135,7 +156,13 @@ fn sim_event_visibility(
                 .iter()
                 .find(|unit| unit.id() == id)
                 .map_or_else(
-                    || sim.can_scout_point_for_team(team, position),
+                    || {
+                        sim.can_team_see(
+                            team,
+                            position + glam::Vec3::Y * 0.5,
+                            crosswinds_sim::SightQuery::standard(),
+                        )
+                    },
                     |unit| {
                         unit.team == team
                             || sim.can_team_see(
@@ -160,17 +187,13 @@ fn sim_event_visibility(
                 ),
             true,
         ),
-        SimEvent::WardDestroyed { id, .. } => (
-            sim.wards()
-                .iter()
-                .find(|ward| ward.id == id)
-                .is_none_or(|ward| sim.can_team_see_ward(team, ward)),
-            true,
-        ),
+        // Destroyed wards are already removed from `sim.wards()` before event recording,
+        // carry no world coordinates, and in 2-team play both owner and killer know.
+        SimEvent::WardDestroyed { .. } => (true, true),
         SimEvent::ImpactFeedback { target, .. } => {
             let visible = match target {
                 crosswinds_sim::ImpactFeedbackTarget::Body(combatant) => {
-                    combatant_visible_to(sim, team, combatant)
+                    combatant_visible_to(sim, team, combatant, None)
                 }
                 crosswinds_sim::ImpactFeedbackTarget::Movable(id) => sim
                     .pushable_walls()
@@ -186,7 +209,7 @@ fn sim_event_visibility(
             point,
             ..
         } => {
-            let visible = combatant_visible_to(sim, team, source)
+            let visible = combatant_visible_to(sim, team, source, Some(point))
                 && mark_target_visible_to(sim, team, target, point);
             (visible, true)
         }

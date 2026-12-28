@@ -1050,10 +1050,11 @@ fn menu_input(
         ResMut<Identity>,
     ),
     mut buttons: MenuButtons,
-    (mut online, mut queue, social): (
+    (mut online, mut queue, social, signals): (
         Option<ResMut<crate::net::Online>>,
         Option<ResMut<crate::campaign_queue::Queue>>,
         Option<Res<crate::social::Social>>,
+        Option<Res<crate::team_hud::TeamSignals>>,
     ),
 ) {
     if transition.blocks_input() || campaign_account_ui::modal_open(&identity, *screen.get()) {
@@ -1084,6 +1085,14 @@ fn menu_input(
             if keys.just_pressed(KeyCode::Digit2) {
                 return Some(Action::Heroes);
             }
+        }
+        if *screen.get() == Screen::Playing
+            && keys.just_pressed(KeyCode::Escape)
+            && signals
+                .as_deref()
+                .is_some_and(crate::team_hud::TeamSignals::vgs_open)
+        {
+            return None;
         }
         keyboard_action(*screen.get(), &keys)
     });

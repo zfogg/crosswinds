@@ -1598,3 +1598,45 @@ fn managed_coop_admits_its_human_role_and_denies_bot_seats() {
         ServerRoomMessage::Welcome { player, .. } if player == role)
     );
 }
+
+#[test]
+fn old_protocol_version_35_is_rejected_at_handshake_before_snapshot_admission() {
+    assert_eq!(crosswinds_protocol::PROTOCOL_VERSION, 36);
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        snapshot_hz: 60,
+        load_timeout: 10,
+        reconnect_grace: 10,
+        profile: false,
+        managed_room: None,
+        random_seed: None,
+        room: Default::default(),
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invite = ticket(address, key, player, false).unwrap();
+    let mut legacy = TestClient::connect(address, &invite);
+    let legacy_compat = Compatibility {
+        version: 35,
+        ..Compatibility::current()
+    };
+    assert_eq!(
+        legacy.exchange(&mut server, legacy_compat, None),
+        ServerRoomMessage::Incompatible(Incompatible::ProtocolVersion),
+        "legacy v35 client must be rejected before receiving v36 Fog-of-War snapshots"
+    );
+    assert!(
+        server.world().resource::<Room>().sessions[0]
+            .connection
+            .is_none(),
+        "rejected legacy client must not occupy a seat"
+    );
+
+    assert!(matches!(
+        legacy.exchange(&mut server, Compatibility::current(), None),
+        ServerRoomMessage::Welcome { player: admitted, .. } if admitted == player
+    ));
+}

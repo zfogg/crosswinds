@@ -516,10 +516,12 @@ impl MatchState {
             return false;
         }
         let horizontal = (raw_target - hero_pos).with_y(0.0);
+        let clamped = horizontal.length_squared() > WARD_PLACE_RANGE * WARD_PLACE_RANGE;
         let clamped_horizontal = horizontal.clamp_length_max(WARD_PLACE_RANGE);
+        let candidate_y = if clamped { hero_pos.y } else { raw_target.y };
         let candidate = Vec3::new(
             hero_pos.x + clamped_horizontal.x,
-            raw_target.y,
+            candidate_y,
             hero_pos.z + clamped_horizontal.z,
         );
         let Some(center) = self.map.ground_point(candidate, self.shortcut_active()) else {
@@ -620,7 +622,7 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HeroId, MATCH_TICK_SECONDS, MatchCommand, Terrain};
+    use crate::{HeroId, MATCH_TICK_SECONDS, MatchCommand};
 
     #[test]
     fn vision_sources_include_heroes_minions_towers_and_wards() {
@@ -794,14 +796,60 @@ mod tests {
     }
 
     #[test]
-    fn terrain_walls_block_vision_line_of_sight() {
-        let mut game = MatchState::new(HeroId::Sable);
-        let map = Terrain::gale_reach();
-        // Place Tide hero and Gale hero far apart across the map -> outside vision.
-        game.hero.position = map.core_position(Team::Tide) + Vec3::Y;
-        game.enemy.position = map.core_position(Team::Gale) + Vec3::Y;
-        assert!(!game.can_team_see_hero(Team::Tide, &game.enemy));
+    fn terrain_walls_and_pushables_block_vision_line_of_sight() {
+        let mut game = MatchState::on_map(HeroId::Sable, crate::test_arena());
+        game.towers.clear();
+        // `test_arena` has a static cover wall at (-4.0, 1.4, -2.6) with size (1.0, 2.8, 2.6).
+        // Place Tide and Gale within 24m (6m apart) on opposite sides of that wall.
+        game.hero.position = Vec3::new(-7.0, 1.0, -2.6);
+        game.enemy.position = Vec3::new(-1.0, 1.0, -2.6);
+        assert!(game.hero.position.distance(game.enemy.position) < HERO_VISION_RADIUS);
+        assert!(
+            !game.can_team_see_hero(Team::Tide, &game.enemy),
+            "static terrain wall must block LOS even within vision radius"
+        );
         assert!(game.hero_unseen_by(Team::Tide, &game.enemy));
+
+        // Move both to open ground (clear LOS) and verify vision returns, then place a pushable wall
+        // between them and confirm pushable cover also blocks LOS.
+        game.hero.position = Vec3::new(0.0, 1.0, -7.0);
+        game.enemy.position = Vec3::new(6.0, 1.0, -7.0);
+        assert!(game.can_team_see_hero(Team::Tide, &game.enemy));
+        let index = game
+            .add_pushable_wall(
+                crate::TerrainBox {
+                    center: [3.0, 1.4, -7.0],
+                    size: [1.0, 2.8, 3.0],
+                },
+                0.3,
+            )
+            .expect("add pushable wall");
+        let screen = &game.pushable_walls()[index];
+        assert!(
+            screen
+                .sphere_cast(game.hero.position, game.enemy.position, 0.01)
+                .is_some()
+        );
+        assert!(
+            !game.can_team_see_hero(Team::Tide, &game.enemy),
+            "pushable cover must block LOS"
+        );
+    }
+
+    #[test]
+    fn clamped_ward_placement_uses_hero_elevation_when_aiming_downhill_past_range() {
+        let mut game = MatchState::new(HeroId::Sable);
+        // Stand on Tide's elevated headland and aim downhill past WARD_PLACE_RANGE (12m).
+        let core = game.terrain().core_position(Team::Tide);
+        game.hero.position = core + Vec3::new(0.0, 1.0, 0.0);
+        let far_downhill = core + Vec3::new(40.0, -8.0, 0.0);
+        assert!(
+            game.place_ward_for(game.hero.instance, WardKind::Sight, Some(far_downhill)),
+            "clamped ward placement from elevated ground aiming downhill past 12m must succeed"
+        );
+        let ward = &game.wards()[0];
+        let horiz = (ward.center - game.hero.position).with_y(0.0).length();
+        assert!(horiz <= WARD_PLACE_RANGE + 0.1);
     }
 
     #[test]

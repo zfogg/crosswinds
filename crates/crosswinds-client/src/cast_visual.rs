@@ -491,7 +491,7 @@ pub(crate) fn present(
         .timestep()
         .saturating_sub(fixed.overstep())
         .as_secs_f32();
-    if !game.hero_hidden_in_bush(game.hero.team, &game.enemy)
+    if !game.hero_unseen_by(game.hero.team, &game.enemy)
         && let Some(windup) = game.basic_windup(game.enemy.team, before_tick)
     {
         let origin = previous.enemy.lerp(
