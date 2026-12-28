@@ -47,14 +47,10 @@ impl PlacedZone {
         }
     }
 
+    /// Geometry-only reach check used by `advance_zones` (including final pulses right as
+    /// `remaining` reaches `0.0`), sharing [`super::point_within_ground_reach`] with [`GroundArea`].
     pub(crate) fn reaches(&self, map: &Terrain, feet: Vec3, bridge: bool) -> bool {
-        let offset = feet - self.center;
-        if offset.with_y(0.0).length_squared() > self.radius * self.radius || offset.y.abs() > 3.0 {
-            return false;
-        }
-        let reached = map.zone_reach(self.center, feet, bridge);
-        let difference = reached - feet;
-        difference.with_y(0.0).length_squared() < 0.015 * 0.015 && difference.y.abs() < 0.20
+        super::point_within_ground_reach(map, self.center, self.radius, feet, bridge)
     }
 }
 

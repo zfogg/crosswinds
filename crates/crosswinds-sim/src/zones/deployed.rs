@@ -27,6 +27,7 @@ pub trait ZoneBehavior: Send + Sync {
 /// A ground-planted, damageable zone with a shared health/lifetime/hurtbox contract.
 #[derive(Debug, Clone)]
 pub struct DeployedZone<B: ZoneBehavior> {
+    pub id: u32,
     pub owner: HeroInstanceId,
     pub team: Team,
     pub center: Vec3,
@@ -62,6 +63,7 @@ impl<B: ZoneBehavior> DeployedZone<B> {
         behavior: B,
     ) -> Self {
         Self {
+            id: 0,
             owner,
             team,
             center,
@@ -97,9 +99,14 @@ impl<B: ZoneBehavior> DeployedZone<B> {
     }
 }
 
+/// [`GroundArea`] implementation for destructible deployed zones.
+///
+/// Unlike [`GroundArea`]'s default `Terrain::zone_reach` + ground-feet check, deployed zones
+/// intentionally enforce a raw `±3m` vertical cylinder (`Self::contains`) with no terrain-reach
+/// raycast or `- Vec3::Y` adjustment.
 impl<B: ZoneBehavior> GroundArea for DeployedZone<B> {
     fn area_id(&self) -> u32 {
-        u32::from(self.owner.0)
+        self.id
     }
 
     fn owner_hero(&self) -> Option<HeroInstanceId> {
@@ -126,10 +133,12 @@ impl<B: ZoneBehavior> GroundArea for DeployedZone<B> {
         DeployedZone::is_active(self)
     }
 
+    /// Uses a raw `±3m` vertical cylinder without `Terrain::zone_reach`.
     fn contains_point(&self, _map: &Terrain, point: Vec3, _bridge: bool) -> bool {
         self.contains(point)
     }
 
+    /// Uses a raw `±3m` vertical cylinder directly against the actor's position (no `- Vec3::Y`).
     fn contains_actor(&self, _map: &Terrain, position: Vec3, _bridge: bool) -> bool {
         self.contains(position)
     }

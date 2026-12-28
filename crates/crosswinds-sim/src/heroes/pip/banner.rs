@@ -176,6 +176,7 @@ impl MatchState {
                 return false;
             }
             zones.push(DeployedZone {
+                id: 0,
                 owner,
                 team: frame.team,
                 center,
@@ -217,8 +218,9 @@ impl MatchState {
             self.events
                 .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Replaced));
         }
-        self.delivery_zones
-            .push(DeliveryZone::new_banner(owner, team, center));
+        let mut zone = DeliveryZone::new_banner(owner, team, center);
+        zone.id = self.alloc_effect_id();
+        self.delivery_zones.push(zone);
         self.events
             .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Created));
         true

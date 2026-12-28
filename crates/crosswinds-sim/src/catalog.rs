@@ -16,6 +16,8 @@ pub trait CatalogEntry: Sized {
 #[derive(Clone, Debug)]
 pub struct RonCatalog<T: CatalogEntry> {
     entries: Vec<T>,
+    /// O(1) lookup index only — never iterate `by_id` for gameplay logic (see `AGENTS.md`
+    /// Simulation Randomness); always iterate `entries` to preserve deterministic RON order.
     by_id: HashMap<T::Id, usize>,
 }
 

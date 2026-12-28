@@ -7,8 +7,10 @@ pub const SEAT_COUNT: usize = CAMPAIGN_TEAM_SIZE * 2;
 
 /// Fixed-capacity, stack-backed table indexed by [`HeroInstanceId`].
 ///
-/// Eliminates split `hero`/`enemy`/`other_heroes` and `bot`/`campaign_bots` storage
-/// as well as per-tick `Vec` allocations on the 60 Hz simulation hot path.
+/// Unifies per-seat storage (`other_heroes`, `bots`, `bush_visibility`, and
+/// `IonePassiveState::charges`) while eliminating per-tick `Vec` allocations on the 60 Hz
+/// simulation hot path (`MatchState` intentionally retains `pub hero` / `pub enemy` alongside
+/// `other_heroes: SeatMap<HeroState>` for downstream compatibility).
 #[derive(Clone, Copy, Debug)]
 pub struct SeatMap<T> {
     slots: [Option<T>; SEAT_COUNT],
@@ -35,6 +37,10 @@ impl<T> SeatMap<T> {
         self.slots.get_mut(usize::from(id.0))?.as_mut()
     }
 
+    /// Inserts `value` at seat `id`, returning the previous value if occupied.
+    ///
+    /// Out-of-bounds seat indices (`usize::from(id.0) >= SEAT_COUNT`) are a silent no-op:
+    /// `value` is dropped and `None` is returned (same as inserting into an empty valid slot).
     pub fn insert(&mut self, id: HeroInstanceId, value: T) -> Option<T> {
         let slot = self.slots.get_mut(usize::from(id.0))?;
         slot.replace(value)

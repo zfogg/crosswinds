@@ -194,7 +194,25 @@ impl HeroPassiveState {
         }
     }
 
-    pub fn is_ready(&self, now: f32) -> bool {
+    /// Returns whether the hero's passive is currently primed based on the latest decayed state.
+    ///
+    /// Prefer [`Self::is_ready_at`] when querying before [`Self::tick_decay`] has run for `now`.
+    pub fn is_ready(&self) -> bool {
+        use crate::StackingPassive;
+        match self {
+            Self::Brann(state) => state.ballast.stacks() >= state.ballast.max_stacks(),
+            Self::Sable(state) => state.twin_shot_until > 0.0,
+            Self::Ione(state) => state
+                .charges
+                .values()
+                .any(|counter| counter.stacks() >= counter.max_stacks()),
+            Self::Pip { streak } => streak.ready(),
+            Self::Kestral(state) => state.ambush_lash_ready,
+        }
+    }
+
+    /// Returns whether the hero's passive is primed and unexpired at match timestamp `now`.
+    pub fn is_ready_at(&self, now: f32) -> bool {
         use crate::StackingPassive;
         match self {
             Self::Brann(state) => {
@@ -495,12 +513,37 @@ impl HeroDefinition {
 
 impl HeroState {
     /// Returns whether `skill` of arity `skill_type` is currently ready on this hero.
+    ///
+    /// For passives, this reflects the latest decayed state (updated each tick by `tick_passives`).
+    /// Use [`Self::skill_is_ready_at`] to evaluate timed passive windows against a specific timestamp.
     pub fn skill_is_ready(&self, skill: crate::SkillId, skill_type: crate::SkillType) -> bool {
+        self.skill_is_ready_inner(skill, skill_type, None)
+    }
+
+    /// Returns whether `skill` of arity `skill_type` is ready at match timestamp `now`.
+    pub fn skill_is_ready_at(
+        &self,
+        skill: crate::SkillId,
+        skill_type: crate::SkillType,
+        now: f32,
+    ) -> bool {
+        self.skill_is_ready_inner(skill, skill_type, Some(now))
+    }
+
+    fn skill_is_ready_inner(
+        &self,
+        skill: crate::SkillId,
+        skill_type: crate::SkillType,
+        now: Option<f32>,
+    ) -> bool {
         if skill.skill_type() != skill_type || skill.hero() != self.definition.id {
             return false;
         }
         match skill_type {
-            crate::SkillType::SkillPassive => self.passive.is_ready(0.0),
+            crate::SkillType::SkillPassive => match now {
+                Some(now) => self.passive.is_ready_at(now),
+                None => self.passive.is_ready(),
+            },
             crate::SkillType::SkillPrimary
             | crate::SkillType::SkillSecondary
             | crate::SkillType::SkillTertiary
@@ -982,5 +1025,61 @@ mod tests {
         let boosted = game.hero.position.distance(start);
         assert!((normal - 1.0).abs() < 0.001);
         assert!((boosted - 1.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn passive_is_ready_at_respects_expiration_before_tick_decay() {
+        use crate::{SkillId, SkillType, StackingPassive};
+
+        let mut sable = HeroState::at_spawn(
+            HeroInstanceId(0),
+            HeroId::Sable,
+            Team::Tide,
+            crate::test_arena(),
+        );
+        sable.sable_state_mut().unwrap().twin_shot_until = 5.0;
+        assert!(sable.skill_is_ready(SkillId::SableRiggingRhythm, SkillType::SkillPassive));
+        assert!(sable.skill_is_ready_at(SkillId::SableRiggingRhythm, SkillType::SkillPassive, 5.0));
+        assert!(!sable.skill_is_ready_at(
+            SkillId::SableRiggingRhythm,
+            SkillType::SkillPassive,
+            5.1
+        ));
+        sable.passive.tick_decay(5.1);
+        assert!(!sable.skill_is_ready(SkillId::SableRiggingRhythm, SkillType::SkillPassive));
+
+        let mut brann = HeroState::at_spawn(
+            HeroInstanceId(1),
+            HeroId::Brann,
+            Team::Tide,
+            crate::test_arena(),
+        );
+        brann
+            .brann_state_mut()
+            .unwrap()
+            .ballast
+            .add_stack(3, 1.0, 4.0);
+        assert!(brann.skill_is_ready_at(
+            SkillId::BrannDeadweightMomentum,
+            SkillType::SkillPassive,
+            4.9
+        ));
+        assert!(!brann.skill_is_ready_at(
+            SkillId::BrannDeadweightMomentum,
+            SkillType::SkillPassive,
+            5.0
+        ));
+
+        let mut pip = HeroState::at_spawn(
+            HeroInstanceId(2),
+            HeroId::Pip,
+            Team::Tide,
+            crate::test_arena(),
+        );
+        pip.pip_streak_mut().unwrap().hit_enemy_hero();
+        pip.pip_streak_mut().unwrap().hit_enemy_hero();
+        assert!(pip.skill_is_ready_at(SkillId::PipPriorityParcel, SkillType::SkillPassive, 100.0));
+        pip.passive.on_death();
+        assert!(!pip.skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive));
     }
 }

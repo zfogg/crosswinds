@@ -137,6 +137,7 @@ impl TempestMooring {
 
     pub fn from_frame(frame: TempestMooringFrame) -> Self {
         DeployedZone {
+            id: 0,
             owner: HeroInstanceId(frame.owner),
             team: frame.team,
             center: Vec3::from_array(frame.center),
@@ -707,7 +708,7 @@ impl MatchState {
         let team = hero.team;
         let max_health = MOORING_HEALTH * power;
         self.tempest_moorings.retain(|zone| zone.owner != owner);
-        self.tempest_moorings.push(DeployedZone::new(
+        let mut zone = DeployedZone::new(
             owner,
             team,
             center,
@@ -717,7 +718,9 @@ impl MatchState {
             TempestMooringBehavior {
                 snapped_until: Vec::new(),
             },
-        ));
+        );
+        zone.id = self.alloc_effect_id();
+        self.tempest_moorings.push(zone);
         self.events
             .push(SimEvent::Kestral(KestralTransition::MooringPlanted));
         true

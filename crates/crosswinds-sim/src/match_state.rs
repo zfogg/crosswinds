@@ -637,7 +637,11 @@ impl MatchState {
             }
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
-        if self.respawn_hero(self.hero.instance) {
+        let hero_id = self.hero.instance;
+        if self.respawn_hero(hero_id) {
+            if let Some(bot) = self.bots.get_mut(hero_id) {
+                bot.reset_on_respawn();
+            }
             self.events.push(SimEvent::HeroRespawned(self.hero.team));
         }
         for id in other_ids.into_iter().flatten() {
@@ -660,6 +664,8 @@ impl MatchState {
             .iter_mut()
             .map(|bolt| &mut bolt.id)
             .chain(self.zones.iter_mut().map(|zone| &mut zone.id))
+            .chain(self.delivery_zones.iter_mut().map(|zone| &mut zone.id))
+            .chain(self.tempest_moorings.iter_mut().map(|zone| &mut zone.id))
             .chain(self.shockwaves.iter_mut().map(|wave| &mut wave.id))
             .filter(|id| **id == 0)
         {
@@ -808,6 +814,12 @@ impl MatchState {
                 && !self.can_scout_hero(team, hero))
     }
 
+    pub(crate) fn alloc_effect_id(&mut self) -> u32 {
+        let id = self.next_effect_id;
+        self.next_effect_id += 1;
+        id
+    }
+
     pub(crate) fn record_bush_visibility(&mut self) {
         let mut observed = SeatMap::default();
         for hero in self.heroes() {
@@ -817,12 +829,15 @@ impl MatchState {
             );
         }
         for (id, &hidden) in observed.iter() {
-            if let Some(previous) = self.bush_visibility.insert(id, hidden)
-                && previous != hidden
+            if self
+                .bush_visibility
+                .get(id)
+                .is_some_and(|&prev| prev != hidden)
             {
                 self.events.push(SimEvent::BushVisibility { hidden });
             }
         }
+        self.bush_visibility = observed;
     }
 
     /// All ground-placed areas (placed zones, delivery banners, and tempest moorings).
