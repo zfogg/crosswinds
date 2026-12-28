@@ -4,10 +4,11 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AttackResolution, Combatant, ContestedPushTransition, Damage, Death,
-    DeliveryTransition, DeliveryZoneTransition, ExpressDashTransition, HeroInstanceId,
-    KestralTransition, PassiveTriggerKind, ProjectileImpact, ScreenTransition, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    AbilityId, AttackResolution, CampBuffKind, CampId, CcKind, ChannelInterrupt, ChannelKind,
+    CleanseFilter, Combatant, ContestedPushTransition, Damage, Death, DeliveryTransition,
+    DeliveryZoneTransition, ExpressDashTransition, HeroInstanceId, KestralTransition, NeutralKind,
+    PassiveTriggerKind, ProjectileImpact, ScreenTransition, Team, TerrainImpulseSource,
+    TerrainImpulseTransition, TerrainSurface,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -138,6 +139,22 @@ pub enum SimEvent {
     BossPitBargeSummoned {
         team: Team,
     },
+    CampCleared {
+        camp: CampId,
+        kind: NeutralKind,
+        killer_team: Team,
+        killer_hero: HeroInstanceId,
+        stolen: bool,
+        respawn_at: f32,
+        position: Vec3,
+    },
+    CampBuffGranted {
+        hero: HeroInstanceId,
+        team: Team,
+        kind: CampBuffKind,
+        duration_s: f32,
+        transferred: bool,
+    },
     Dash,
     ShieldApplied,
     ZoneCreated,
@@ -168,6 +185,26 @@ pub enum SimEvent {
         kind: PassiveTriggerKind,
         position: Vec3,
     },
+    CrowdControlApplied {
+        source: Combatant,
+        target: Combatant,
+        kind: CcKind,
+        duration: f32,
+    },
+    CrowdControlCleansed {
+        target: Combatant,
+        filter: CleanseFilter,
+        removed: usize,
+    },
+    ChannelCompleted {
+        hero: HeroInstanceId,
+        kind: ChannelKind,
+    },
+    ChannelInterrupted {
+        hero: HeroInstanceId,
+        kind: ChannelKind,
+        reason: ChannelInterrupt,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,4 +218,5 @@ pub enum WindRibbonTransition {
 pub enum AbilityRejection {
     Cooldown,
     Mana,
+    CrowdControlled,
 }

@@ -20,8 +20,9 @@ pub use handshake::{Compatibility, Incompatible, PROTOCOL_VERSION};
 pub use ids::{MatchId, NetEntityId, PlayerId, ServerTick};
 pub use input::{AbilitySlot, Action, Aim, InputFrame};
 pub use replication::{
-    AbilityFrame, AnchorFrame, ArenaFrame, Baseline, CastFrame, CoreFrame, GameplayEvent,
-    HeroFrame, HeroVitals, ImpactFeedbackRecipient, ImpactMarkRecipient, MatchEvent, MinionFrame,
+    AbilityFrame, AnchorFrame, ArenaFrame, Baseline, CampBuffFrame, CampTimerFrame,
+    CampaignBargeFrame, CastFrame, CoreFrame, GameplayEvent, HeroFrame, HeroVitals,
+    ImpactFeedbackRecipient, ImpactMarkRecipient, MatchEvent, MinionFrame, NeutralFrame,
     ProjectileFrame, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
 };
 pub use room::{

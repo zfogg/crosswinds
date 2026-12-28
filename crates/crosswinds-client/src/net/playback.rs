@@ -11,7 +11,9 @@ use crosswinds_sim::{
     MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
     ProjectileImpact, SimEvent, ZoneKind,
     modes::arena::BargeStatus,
-    presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
+    presentation::{
+        CampaignBargeView, HeroView, MinionView, NeutralView, ShockwaveView, TowerView, ZoneView,
+    },
 };
 use lightyear::prelude::{Connected, MessageSender};
 
@@ -141,6 +143,31 @@ fn record_rejected_wind_lift_snapshot() {
     operation.attribute("reason", "invalid_snapshot");
     let _guard = operation.context().attach();
     warn!(name: "game.wind_lift_snapshot_rejected", reason = "invalid_snapshot", "game.wind_lift_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
+fn record_rejected_neutral_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.neutral_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.neutral_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.neutral_snapshot_rejected", reason = "invalid_snapshot", "game.neutral_snapshot_rejected");
     operation.finish("rejected", None);
 }
 
@@ -354,6 +381,7 @@ impl Playback {
         if let Some(Action::Cast(slot)) = frame.action
             && let Some(hero) = newest.heroes.iter().find(|hero| hero.player == self.player)
             && hero.alive
+            && !hero.cc_mask.blocks_casts()
             && hero.cast.is_none()
             && hero.abilities[slot.index()].rank > 0
             && hero.abilities[slot.index()].cooldown <= 0.0
@@ -461,7 +489,7 @@ impl Playback {
                 cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
             }
         }
-        if hero.health > 0.0 && !local.dashing {
+        if hero.health > 0.0 && !local.dashing && !local.cc_mask.blocks_movement() {
             let map = game.terrain();
             let blockers = newest
                 .heroes
@@ -690,6 +718,107 @@ impl Playback {
                 max_radius: wave.max_radius,
             })
         }));
+        let valid_neutral = |unit: &crosswinds_protocol::NeutralFrame| {
+            unit.position.iter().all(|v| v.is_finite())
+                && unit.facing.iter().all(|v| v.is_finite())
+                && unit.health.is_finite()
+                && unit.max_health.is_finite()
+                && unit.max_health > 0.0
+                && unit.attack_pose.is_finite()
+                && unit.boss_telegraph.is_none_or(|(origin, radius, _)| {
+                    origin.iter().all(|v| v.is_finite()) && radius.is_finite() && radius >= 0.0
+                })
+        };
+        let valid_barge = |barge: &crosswinds_protocol::CampaignBargeFrame| {
+            barge.position.iter().all(|v| v.is_finite())
+                && barge.facing.iter().all(|v| v.is_finite())
+                && barge.health.is_finite()
+                && barge.health >= 0.0
+                && barge.max_health.is_finite()
+                && barge.max_health > 0.0
+        };
+        let neutrals_valid = before.neutrals.iter().all(valid_neutral)
+            && after.neutrals.iter().all(valid_neutral)
+            && newest.camp_timers.iter().all(|timer| {
+                timer.position.iter().all(|v| v.is_finite())
+                    && match timer.status {
+                        crosswinds_sim::CampTimerStatus::Alive => true,
+                        crosswinds_sim::CampTimerStatus::Waiting { remaining }
+                        | crosswinds_sim::CampTimerStatus::Respawning { remaining } => {
+                            remaining.is_finite() && remaining >= 0.0
+                        }
+                    }
+            })
+            && before.campaign_barge.as_ref().is_none_or(valid_barge)
+            && after.campaign_barge.as_ref().is_none_or(valid_barge)
+            && newest.campaign_barge.as_ref().is_none_or(valid_barge);
+        if neutrals_valid {
+            let neutrals = before.neutrals.iter().map(|unit| {
+                let next = after
+                    .neutrals
+                    .iter()
+                    .find(|next| next.id == unit.id)
+                    .unwrap_or(unit);
+                let position =
+                    Vec3::from_array(unit.position).lerp(Vec3::from_array(next.position), blend);
+                NeutralView {
+                    id: unit.id,
+                    camp: unit.camp,
+                    kind: unit.kind,
+                    previous: sim_vec(Vec3::from_array(unit.position)),
+                    position: sim_vec(position),
+                    facing: sim_vec(
+                        Vec3::from_array(unit.facing)
+                            .lerp(Vec3::from_array(next.facing), blend)
+                            .normalize_or(Vec3::NEG_Z),
+                    ),
+                    health: unit.health,
+                    max_health: unit.max_health,
+                    attack_pose: unit.attack_pose + (next.attack_pose - unit.attack_pose) * blend,
+                    leashing: unit.leashing,
+                    cc_mask: unit.cc_mask,
+                    boss_telegraph: unit
+                        .boss_telegraph
+                        .map(|(origin, radius, kind)| (origin.into(), radius, kind)),
+                }
+            });
+            let timers = newest
+                .camp_timers
+                .iter()
+                .map(|timer| crosswinds_sim::CampTimerView {
+                    camp: timer.camp,
+                    kind: timer.kind,
+                    position: timer.position.into(),
+                    status: timer.status,
+                    buff: timer.buff,
+                });
+            game.replace_neutral_views(neutrals, timers);
+            let barge_view = newest.campaign_barge.map(|barge| {
+                let (position, facing) = match (before.campaign_barge, after.campaign_barge) {
+                    (Some(from), Some(to)) if from.id == barge.id && to.id == barge.id => (
+                        Vec3::from_array(from.position).lerp(Vec3::from_array(to.position), blend),
+                        Vec3::from_array(from.facing)
+                            .lerp(Vec3::from_array(to.facing), blend)
+                            .normalize_or(Vec3::NEG_Z),
+                    ),
+                    _ => (
+                        Vec3::from_array(barge.position),
+                        Vec3::from_array(barge.facing).normalize_or(Vec3::NEG_Z),
+                    ),
+                };
+                CampaignBargeView {
+                    id: barge.id,
+                    team: barge.team.into(),
+                    position: sim_vec(position),
+                    facing: sim_vec(facing),
+                    health: barge.health,
+                    max_health: barge.max_health,
+                }
+            });
+            game.set_replica_campaign_barge(barge_view);
+        } else {
+            record_rejected_neutral_snapshot();
+        }
         game.set_replica_arena(newest.arena.map(|arena| {
             let barge = arena.barge.map(|mut status| {
                 if let BargeStatus::UnderTow { id, position, .. } = &mut status
@@ -756,9 +885,12 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         position: frame.position.into(),
         facing: frame.facing.into(),
         health,
+        max_health: frame.vitals.map_or(0.0, |vitals| vitals.max_health),
         mana: frame.vitals.map_or(0.0, |vitals| vitals.mana),
+        max_mana: frame.vitals.map_or(0.0, |vitals| vitals.max_mana),
         shield: frame.vitals.map_or(0.0, |vitals| vitals.shield),
         slowed: frame.slowed,
+        cc_mask: frame.cc_mask,
         level: frame.level,
         xp: frame.xp,
         skill_points: frame.skill_points,
@@ -770,6 +902,12 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         revealed_to_viewer: frame.revealed_to_viewer,
         hidden_in_bush: frame.hidden_in_bush,
         dashing: frame.dashing,
+        camp_buffs: frame
+            .camp_buffs
+            .iter()
+            .filter(|buff| buff.remaining.is_finite() && buff.remaining > 0.0)
+            .map(|buff| (buff.kind, buff.remaining))
+            .collect(),
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -794,25 +932,35 @@ fn sim_vec(vector: Vec3) -> crosswinds_sim::presentation::Position {
 }
 
 fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
-    let actor = |id, team: Team| match id {
+    let actor = |id, team: Option<Team>| match id {
         NetEntityId::Hero(player) => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
             Some(Combatant::Hero {
-                team: team.into(),
+                team: team?.into(),
                 id: player.into(),
                 hero: hero.pick.into(),
             })
         }
         NetEntityId::Minion(id) => Some(Combatant::Minion {
-            team: team.into(),
+            team: team?.into(),
             id,
         }),
+        NetEntityId::Neutral(id) => {
+            let (camp, kind) = frame.neutrals.iter().find(|unit| unit.id == id).map_or(
+                (
+                    crosswinds_sim::CampId(0),
+                    crosswinds_sim::NeutralKind::GaleWisp,
+                ),
+                |u| (u.camp, u.kind),
+            );
+            Some(Combatant::Neutral { id, camp, kind })
+        }
         NetEntityId::Tower(id) => Some(Combatant::Tower {
-            team: team.into(),
+            team: team?.into(),
             id,
         }),
         NetEntityId::Barge(id) => Some(Combatant::Barge {
-            team: team.into(),
+            team: team?.into(),
             id,
         }),
         _ => None,
@@ -932,7 +1080,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 AttackOutcome::Missed
             };
             Some(SimEvent::ProjectileImpact(ProjectileImpact {
-                source: actor(source, team)?,
+                source: actor(source, Some(team))?,
                 from: from.into(),
                 center: position.into(),
                 direction: direction.into(),
@@ -944,6 +1092,18 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 target: None,
             }))
         }
+        GameplayEvent::CrowdControlApplied {
+            source,
+            target,
+            teams,
+            kind,
+            duration,
+        } => Some(SimEvent::CrowdControlApplied {
+            source: actor(source, teams[0])?,
+            target: actor(target, teams[1])?,
+            kind,
+            duration,
+        }),
         GameplayEvent::AbilityStarted { player, slot }
         | GameplayEvent::AbilityReleased { player, slot } => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
@@ -993,6 +1153,40 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             landed,
             tick_fraction,
         }),
+        GameplayEvent::CampCleared {
+            camp,
+            kind,
+            killer_team,
+            stolen,
+            position,
+        } => Some(SimEvent::CampCleared {
+            camp,
+            kind,
+            killer_team: killer_team.into(),
+            killer_hero: crosswinds_sim::HeroInstanceId(0),
+            stolen,
+            respawn_at: 0.0,
+            position: position.into(),
+        }),
+        GameplayEvent::CampBuffGranted {
+            player,
+            kind,
+            duration_s,
+            transferred,
+        } => {
+            let team = frame
+                .heroes
+                .iter()
+                .find(|hero| hero.player == player)
+                .map_or(crosswinds_sim::Team::Tide, |hero| hero.team.into());
+            Some(SimEvent::CampBuffGranted {
+                hero: player.into(),
+                team,
+                kind,
+                duration_s,
+                transferred,
+            })
+        }
         _ => None,
     }
 }
@@ -1354,10 +1548,10 @@ pub(in crate::net) mod tests {
         let snapshot = world(120);
         let mark = GameplayEvent::ImpactMark {
             source: NetEntityId::Hero(snapshot.heroes[0].player),
-            source_team: snapshot.heroes[0].team,
+            source_team: Some(snapshot.heroes[0].team),
             target: ImpactMarkRecipient::Body {
                 id: NetEntityId::Minion(7),
-                team: Team::Gale,
+                team: Some(Team::Gale),
             },
             point: [1.0, 2.0, 3.0],
             normal: [0.0, 1.0, 0.0],
@@ -1572,7 +1766,9 @@ pub(in crate::net) mod tests {
             hidden_in_bush: false,
             vitals: Some(HeroVitals {
                 health: 480.0,
+                max_health: 480.0,
                 mana: 340.0,
+                max_mana: 340.0,
                 shield: 0.0,
             }),
             stats: Default::default(),
@@ -1584,8 +1780,10 @@ pub(in crate::net) mod tests {
             attack_serial: 0,
             respawn_seconds: 0.0,
             slowed: false,
+            cc_mask: Default::default(),
             speed_multiplier: 1.0,
             dashing: false,
+            camp_buffs: Vec::new(),
             abilities: [AbilityFrame {
                 rank: 1,
                 cooldown: 0.0,
@@ -1606,6 +1804,9 @@ pub(in crate::net) mod tests {
                 hero(5, crosswinds_sim::Team::Gale),
             ],
             minions: Vec::new(),
+            neutrals: Vec::new(),
+            camp_timers: Vec::new(),
+            campaign_barge: None,
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),
@@ -1643,7 +1844,7 @@ pub(in crate::net) mod tests {
             ordinal: 0,
             effect: GameplayEvent::Attack {
                 source: NetEntityId::Hero(enemy),
-                team: Team::Gale,
+                team: Some(Team::Gale),
                 position: visible.heroes[1].position,
             },
         });

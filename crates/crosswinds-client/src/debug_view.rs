@@ -79,7 +79,10 @@ fn draw_body(gizmos: &mut Gizmos, body: &impl CombatBody) {
     }
     let origin = body.hurtbox().position;
     let rotation = hit_shape_rotation(body.facing());
-    let color = team_color(body.combatant().team());
+    let color = match body.combatant().team_opt() {
+        Some(team) => team_color(team),
+        None => Color::srgb(0.95, 0.78, 0.24),
+    };
     body.visit_hit_shapes(&mut |shape| match shape {
         HitShape::Ellipsoid { center, size } => {
             let center = origin + rotation * center;

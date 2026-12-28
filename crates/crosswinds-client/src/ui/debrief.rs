@@ -155,7 +155,7 @@ fn story_events(events: &[ObjectiveEvent]) -> Vec<&ObjectiveEvent> {
             | ObjectiveKind::FirstCrossing { opening: id, .. }
             | ObjectiveKind::BridgeClosed { opening: id } => opening == Some(id),
             ObjectiveKind::TowerFell { opening: id, .. } => id == opening,
-            ObjectiveKind::CoreFell(_) => true,
+            ObjectiveKind::CampClaimed { .. } | ObjectiveKind::CoreFell(_) => true,
         })
         .collect();
     if selected.len() > 8 {
@@ -194,6 +194,15 @@ fn describe(kind: ObjectiveKind) -> String {
                 format!("{} lost a {tier}.", team_name(team))
             } else {
                 format!("{} lost a tower.", team_name(team))
+            }
+        }
+        ObjectiveKind::CampClaimed {
+            kind, team, stolen, ..
+        } => {
+            if stolen {
+                format!("{} stole {}!", team_name(team), kind.display_name())
+            } else {
+                format!("{} claimed {}.", team_name(team), kind.display_name())
             }
         }
         ObjectiveKind::CoreFell(team) => format!("{}’s core fell.", team_name(team)),

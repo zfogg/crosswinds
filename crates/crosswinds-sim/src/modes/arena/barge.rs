@@ -41,16 +41,43 @@ pub enum BargeStatus {
 }
 
 #[derive(Debug)]
-pub(crate) struct Barge {
+pub struct Barge {
     pub(crate) id: u32,
     pub(crate) team: Team,
-    pub(crate) position: Vec3,
-    pub(crate) max_health: f32,
+    pub position: Vec3,
+    pub max_health: f32,
     facing: Vec3,
     health: f32,
 }
 
 impl Barge {
+    pub(crate) fn new_campaign(
+        id: u32,
+        team: Team,
+        position: Vec3,
+        facing: Vec3,
+        max_health: f32,
+    ) -> Self {
+        Self {
+            id,
+            team,
+            position,
+            max_health,
+            facing: facing.with_y(0.0).try_normalize().unwrap_or(Vec3::NEG_Z),
+            health: max_health,
+        }
+    }
+
+    pub(crate) fn set_facing(&mut self, facing: Vec3) {
+        if let Some(heading) = facing.with_y(0.0).try_normalize() {
+            self.facing = heading;
+        }
+    }
+
+    pub(crate) fn set_health(&mut self, health: f32) {
+        self.health = health.clamp(0.0, self.max_health);
+    }
+
     pub(crate) fn from_view(view: BargeStatus) -> Option<Self> {
         let BargeStatus::UnderTow {
             id,

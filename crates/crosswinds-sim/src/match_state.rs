@@ -5,19 +5,22 @@ use std::{ops::Deref, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    AbilityId, AimContact, AnchorState, AttackOutcome, AttackResolution, AttackStyle,
-    BasicWindupView, BossPitPhase, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CombatBody,
-    Combatant, DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
-    DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId,
-    HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
-    MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
-    MovableResponse, PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame,
-    PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng,
-    SkillId, Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring,
-    Terrain, Tower, WindRibbon, ZoneBehavior, ZoneKind,
+    AbilityId, ActiveChannel, AimContact, AnchorState, AttackOutcome, AttackResolution,
+    AttackStyle, BasicWindupView, BossPitPhase, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS,
+    CampBuffKind, CampId, CampState, CampTimerView, CampaignBarge, CcKind, CcOutcome,
+    ChannelAction, CleanseFilter, CombatBody, Combatant, CrowdControllable, DELIVERY_BANNER_RADIUS,
+    Damage, Damageable, Death, DeliveryTransition, DeliveryZone, DeliveryZoneTransition,
+    DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId, HeroState, Hurtbox,
+    ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS, MOORING_CAPSTAN_RADIUS, MatchCommand,
+    MatchOutcome, Minion, MovableContext, MovableInteraction, MovableResponse, NeutralUnit,
+    PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame, PushableWall,
+    RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng, SkillId,
+    Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring, Terrain,
+    Tower, WindRibbon, ZoneBehavior, ZoneKind,
     bodies::{
         self,
         minions::Waves,
+        neutral::JungleState,
         player::AttackWindup,
         towers::{self, core_protected},
     },
@@ -98,6 +101,7 @@ pub struct MatchState {
     pub(crate) random_seed: RandomSeed,
     pub(crate) rng: SimRng,
     pub(crate) waves: Waves,
+    pub(crate) jungle: JungleState,
     pub(crate) towers: Vec<Tower>,
     pub(crate) pushable_walls: Vec<PushableWall>,
     pub(crate) next_pushable_id: u32,
@@ -137,8 +141,10 @@ fn damage_deployed_zone<B: ZoneBehavior>(
 enum BasicTarget {
     Hero(HeroInstanceId),
     Minion(usize),
+    Neutral(u32),
     Tower(usize),
     Barge,
+    CampaignBarge,
     Core,
     Screen(usize),
     Banner(usize),
@@ -230,6 +236,7 @@ impl MatchState {
             random_seed: seed,
             rng: seed.derive("skills", 0).rng(),
             waves: Waves::with_seed(seed.derive("minions", 0)),
+            jungle: JungleState::from_terrain(map),
             pushable_walls: Vec::new(),
             next_pushable_id: 0,
             towers: map
@@ -502,6 +509,7 @@ impl MatchState {
             hero.previous_position = hero.position;
         }
         self.waves.remember_positions();
+        self.jungle.remember_positions();
     }
 
     pub fn tick(&mut self, dt: f32) {
@@ -544,6 +552,7 @@ impl MatchState {
         for hero in self.heroes_mut() {
             hero.tick_vitals(dt, hero.healing_center(&terrain));
         }
+        self.advance_hero_channels(dt);
         if self.map.anchor_site().is_some() {
             self.anchor.update(
                 dt,
@@ -608,6 +617,8 @@ impl MatchState {
             self.advance_basic_attack(id, dt);
             self.advance_cast_for(id, dt);
         }
+        self.jungle.record_damage_from_events(&self.events);
+        self.advance_jungle(dt);
         self.award_defeat_xp();
         if let Some(site) = arena_site {
             self.award_passive_xp(site.passive_xp_per_second * dt);
@@ -749,28 +760,62 @@ impl MatchState {
 
     pub(crate) fn record_defeat(&mut self, death: Death) {
         const ASSIST_WINDOW_SECONDS: f32 = 10.0;
+        let pvp_killer = match death.killer {
+            Combatant::Hero { id, team, .. } => Some((id, team)),
+            _ => None,
+        };
+        let mut transferred_buffs = Vec::new();
         let recent_attackers = match death.victim {
-            Combatant::Hero { id, .. } => self.hero_instance_mut(id).map(|hero| {
+            Combatant::Hero {
+                id,
+                team: victim_team,
+                ..
+            } => self.hero_instance_mut(id).map(|hero| {
                 hero.stats.deaths += 1;
+                if let Some((killer_id, killer_team)) = pvp_killer
+                    && killer_team != victim_team
+                {
+                    transferred_buffs = bodies::neutral::transfer_camp_buffs_on_pvp_kill(
+                        hero,
+                        killer_id,
+                        killer_team,
+                    );
+                } else {
+                    // Always clear camp buffs on non-PvP executions (neutrals/towers)
+                    // so dead heroes do not retain/replicate active buffs until respawn.
+                    hero.statuses
+                        .retain(|status| !matches!(status, StatusEffect::CampBuff { .. }));
+                }
                 std::mem::take(&mut hero.recent_attackers)
             }),
             _ => None,
         };
-        let Combatant::Hero {
-            id: killer, team, ..
-        } = death.killer
-        else {
+        let Some((killer, team)) = pvp_killer else {
             return;
         };
-        if team == death.victim.team() {
+        if death.victim.team_opt() == Some(team) {
             return;
+        }
+        for (kind, duration_s) in transferred_buffs {
+            if let Some(killer_hero) = self.hero_instance_mut(killer)
+                && killer_hero.is_alive()
+            {
+                killer_hero.grant_camp_buff(kind, duration_s);
+                self.events.push(SimEvent::CampBuffGranted {
+                    hero: killer,
+                    team,
+                    kind,
+                    duration_s,
+                    transferred: true,
+                });
+            }
         }
         let Some(hero) = self.hero_instance_mut(killer) else {
             return;
         };
         match death.victim {
             Combatant::Hero { .. } => hero.stats.kills += 1,
-            Combatant::Minion { .. } => hero.stats.minion_kills += 1,
+            Combatant::Minion { .. } | Combatant::Neutral { .. } => hero.stats.minion_kills += 1,
             _ => {}
         }
         if let Combatant::Hero { id: victim, .. } = death.victim
@@ -941,9 +986,73 @@ impl MatchState {
         })
     }
 
+    /// Apply crowd control to a hero, interrupting channels if required and emitting
+    /// [`SimEvent::CrowdControlApplied`] (and [`SimEvent::ChannelInterrupted`]) on success.
+    pub fn apply_cc_to_hero(
+        &mut self,
+        source: Combatant,
+        target_id: HeroInstanceId,
+        kind: CcKind,
+        base_duration: f32,
+    ) -> CcOutcome {
+        let mut events = std::mem::take(&mut self.events);
+        let outcome = self
+            .hero_instance_mut(target_id)
+            .map_or(CcOutcome::IgnoredWeaker, |target| {
+                target.apply_cc_with_events(source, kind, base_duration, &mut events)
+            });
+        self.events = events;
+        outcome
+    }
+
+    /// Cleanse crowd control from a hero matching `filter` and emit
+    /// [`SimEvent::CrowdControlCleansed`] when at least one effect was removed.
+    pub fn cleanse_hero(&mut self, target_id: HeroInstanceId, filter: CleanseFilter) -> usize {
+        let Some(target) = self.hero_instance_mut(target_id) else {
+            return 0;
+        };
+        let target_combatant = target.combatant();
+        let removed = target.cleanse(filter);
+        if removed > 0 {
+            self.events.push(SimEvent::CrowdControlCleansed {
+                target: target_combatant,
+                filter,
+                removed,
+            });
+        }
+        removed
+    }
+
+    /// Start an interruptible [`ActiveChannel`] on `id`.
+    pub fn start_hero_channel(&mut self, id: HeroInstanceId, channel: ActiveChannel) -> bool {
+        self.hero_instance_mut(id)
+            .is_some_and(|hero| hero.start_channel(channel))
+    }
+
+    fn advance_hero_channels(&mut self, dt: f32) {
+        let mut completed = Vec::new();
+        for hero in self.heroes_mut() {
+            if !hero.is_alive() {
+                hero.active_channel = None;
+                continue;
+            }
+            let Some(channel) = hero.active_channel.as_mut() else {
+                continue;
+            };
+            if channel.advance(dt) {
+                let kind = channel.kind();
+                hero.active_channel = None;
+                completed.push((hero.instance, kind));
+            }
+        }
+        for (hero, kind) in completed {
+            self.events.push(SimEvent::ChannelCompleted { hero, kind });
+        }
+    }
+
     pub(crate) fn advance_basic_attack(&mut self, id: HeroInstanceId, dt: f32) {
         let actor = self.hero_instance_mut(id).expect("active hero");
-        if !actor.is_alive() {
+        if !actor.is_alive() || actor.cc_mask().blocks_attacks() {
             if actor.pending_attack.take().is_some() {
                 let source = actor.combatant();
                 self.events.push(SimEvent::AttackCanceled { source });
@@ -968,7 +1077,7 @@ impl MatchState {
         let origin = attacker.position;
         let killer = attacker.combatant();
         let range = attacker.definition.attack_range;
-        let damage = attacker.definition.attack_damage;
+        let damage = attacker.effective_stats().attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
         let attacker_id_kind = attacker.definition.id;
         let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
@@ -1040,6 +1149,12 @@ impl MatchState {
             .enumerate()
             .filter(|(_, unit)| Damageable::can_be_damaged_by(*unit, team))
             .map(|(i, unit)| (BasicTarget::Minion(i), unit.position));
+        let neutrals = self
+            .jungle
+            .units()
+            .into_iter()
+            .filter(|unit| Damageable::can_be_damaged_by(*unit, team))
+            .map(|unit| (BasicTarget::Neutral(unit.id), unit.position));
         let heroes = self
             .heroes()
             .filter(|hero| Damageable::can_be_damaged_by(*hero, team))
@@ -1060,6 +1175,12 @@ impl MatchState {
             .and_then(|barge| barge.body.as_ref())
             .filter(|body| Damageable::can_be_damaged_by(*body, team))
             .map(|body| (BasicTarget::Barge, body.position));
+        let campaign_barge = self
+            .jungle
+            .campaign_barge
+            .as_ref()
+            .filter(|barge| Damageable::can_be_damaged_by(&barge.body, team))
+            .map(|barge| (BasicTarget::CampaignBarge, barge.body.position));
         let screens = self
             .pushable_walls
             .iter()
@@ -1095,8 +1216,10 @@ impl MatchState {
             });
         let target = heroes
             .chain(minions)
+            .chain(neutrals)
             .chain(towers)
             .chain(barge)
+            .chain(campaign_barge)
             .chain(screens)
             .chain(banners)
             .chain(moorings)
@@ -1104,7 +1227,15 @@ impl MatchState {
             .filter_map(|(target, position)| {
                 let offset = position - origin;
                 let distance = offset.length();
-                (distance <= range && offset.normalize_or_zero().dot(direction) >= 0.35)
+                let bonus_reach = match target {
+                    BasicTarget::Neutral(neutral_id) => self
+                        .jungle
+                        .find_unit(neutral_id)
+                        .map_or(0.0, |u| (u.radius() - MINION_RADIUS).max(0.0)),
+                    _ => 0.0,
+                };
+                (distance <= range + bonus_reach
+                    && offset.normalize_or_zero().dot(direction) >= 0.35)
                     .then_some((target, position, distance))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
@@ -1144,6 +1275,10 @@ impl MatchState {
                 BasicTarget::Minion(index) => {
                     melee_surface_mark(&self.waves.units[index], origin, position)
                 }
+                BasicTarget::Neutral(neutral_id) => self
+                    .jungle
+                    .find_unit(neutral_id)
+                    .and_then(|unit| melee_surface_mark(unit, origin, position)),
                 BasicTarget::Tower(index) => {
                     melee_surface_mark(&self.towers[index], origin, position)
                 }
@@ -1152,6 +1287,11 @@ impl MatchState {
                     .as_ref()
                     .and_then(|barge| barge.body.as_ref())
                     .and_then(|body| melee_surface_mark(body, origin, position)),
+                BasicTarget::CampaignBarge => self
+                    .jungle
+                    .campaign_barge
+                    .as_ref()
+                    .and_then(|barge| melee_surface_mark(&barge.body, origin, position)),
                 BasicTarget::Screen(index) => self.pushable_walls[index]
                     .sphere_contact(origin, position, 0.02)
                     .map(|(fraction, normal)| {
@@ -1222,16 +1362,37 @@ impl MatchState {
                     tick_fraction: 1.0,
                 });
             }
+            let has_reef_might = self
+                .hero_instance(id)
+                .is_some_and(|hero| hero.has_camp_buff(CampBuffKind::ReefMight));
             match target {
                 BasicTarget::Hero(id) => {
                     let mut events = std::mem::take(&mut self.events);
-                    self.hero_instance_mut(id)
-                        .expect("melee target")
-                        .receive_hit(killer, damage, &mut events);
+                    let victim = self.hero_instance_mut(id).expect("melee target");
+                    victim.receive_hit(killer, damage, &mut events);
+                    if has_reef_might {
+                        victim.apply_cc_with_events(
+                            killer,
+                            CcKind::Slow { multiplier: 0.80 },
+                            1.5,
+                            &mut events,
+                        );
+                    }
                     self.events = events;
                 }
                 BasicTarget::Minion(i) => {
-                    self.waves.units[i].receive_hit(killer, damage, &mut self.events)
+                    self.waves.units[i].receive_hit(killer, damage, &mut self.events);
+                    if has_reef_might {
+                        self.waves.units[i].apply_slow(0.80, 1.5);
+                    }
+                }
+                BasicTarget::Neutral(neutral_id) => {
+                    if let Some(unit) = self.jungle.unit_mut(neutral_id) {
+                        unit.receive_hit(killer, damage, &mut self.events);
+                        if has_reef_might {
+                            unit.apply_slow(0.80, 1.5);
+                        }
+                    }
                 }
                 BasicTarget::Tower(i) => {
                     self.towers[i].receive_hit(killer, damage, &mut self.events)
@@ -1244,6 +1405,11 @@ impl MatchState {
                     .as_mut()
                     .unwrap()
                     .receive_hit(killer, damage, &mut self.events),
+                BasicTarget::CampaignBarge => {
+                    if let Some(barge) = &mut self.jungle.campaign_barge {
+                        barge.body.receive_hit(killer, damage, &mut self.events);
+                    }
+                }
                 BasicTarget::Core => {
                     if self.core_is_protected(team.opponent()) {
                         self.events.push(AttackResolution::event(
@@ -1353,6 +1519,12 @@ impl MatchState {
         let bridge_open = self.shortcut_active();
         let secondary_bridge_open = self.secondary_shortcut_active();
         let mut heroes = hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
+        let mut neutrals: Vec<&mut NeutralUnit> = self
+            .jungle
+            .camps
+            .iter_mut()
+            .flat_map(|camp| camp.units.iter_mut())
+            .collect();
         self.shockwaves.retain_mut(|wave| {
             wave.step(
                 dt,
@@ -1361,6 +1533,7 @@ impl MatchState {
                 secondary_bridge_open,
                 &mut heroes,
                 &mut self.waves.units,
+                &mut neutrals,
                 &self.towers,
                 &self.pushable_walls,
                 self.barge.as_mut().and_then(|barge| barge.body.as_mut()),
@@ -1412,6 +1585,20 @@ impl MatchState {
                 AttackOutcome::Hit,
                 unit.position,
             ));
+        }
+        for camp in &mut self.jungle.camps {
+            for unit in camp
+                .units
+                .iter_mut()
+                .filter(|unit| unit.is_alive() && reaches(unit.hurtbox()))
+            {
+                unit.receive_ability_hit(killer, damage, ability, &mut self.events);
+                self.events.push(AttackResolution::event(
+                    killer,
+                    AttackOutcome::Hit,
+                    unit.position,
+                ));
+            }
         }
         self.delivery_zones.retain_mut(|zone| {
             let position = zone.banner_center();
@@ -1502,7 +1689,15 @@ impl MatchState {
                         {
                             zone_static_hits.push((id, hero.instance));
                         }
-                    } else if hero.apply_slow(0.45, 0.6) {
+                    } else if matches!(
+                        hero.apply_cc_with_events(
+                            killer,
+                            CcKind::Slow { multiplier: 0.45 },
+                            0.6,
+                            &mut self.events,
+                        ),
+                        CcOutcome::Applied { .. }
+                    ) {
                         self.events
                             .push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
                         if let Combatant::Hero {
@@ -1534,6 +1729,28 @@ impl MatchState {
                         );
                     } else {
                         unit.apply_slow(0.45, 0.6);
+                    }
+                }
+                for camp in &mut self.jungle.camps {
+                    for unit in camp.units.iter_mut().filter(|unit| {
+                        unit.is_alive()
+                            && zone.reaches_with_bridges(
+                                map,
+                                unit.position - Vec3::Y * unit.radius(),
+                                bridge,
+                                secondary_bridge,
+                            )
+                    }) {
+                        if zone.kind == ZoneKind::Storm {
+                            unit.receive_ability_hit(
+                                killer,
+                                zone.damage,
+                                AbilityId::IoneStormZone,
+                                &mut self.events,
+                            );
+                        } else {
+                            unit.apply_slow(0.45, 0.6);
+                        }
                     }
                 }
                 if zone.kind == ZoneKind::Storm {
@@ -1589,6 +1806,109 @@ impl MatchState {
         let units = self.minions();
         let index = units.binary_search_by_key(&id, Minion::id).ok()?;
         Some(&units[index])
+    }
+
+    pub fn camps(&self) -> &[CampState] {
+        &self.jungle.camps
+    }
+
+    pub fn neutrals(&self) -> Vec<&NeutralUnit> {
+        self.jungle.units()
+    }
+
+    pub fn neutral(&self, id: u32) -> Option<&NeutralUnit> {
+        self.jungle.find_unit(id)
+    }
+
+    pub fn camp_timers(&self) -> Vec<CampTimerView> {
+        self.jungle.timers_for_team(self.time, Some(self.hero.team))
+    }
+
+    pub fn camp_timers_for_team(&self, viewer_team: Option<Team>) -> Vec<CampTimerView> {
+        self.jungle.timers_for_team(self.time, viewer_team)
+    }
+
+    pub fn campaign_barge(&self) -> Option<&CampaignBarge> {
+        if let Some(replica) = &self.jungle.replica_campaign_barge {
+            return replica.as_ref();
+        }
+        self.jungle.campaign_barge.as_ref()
+    }
+
+    pub fn campaign_barge_mut(&mut self) -> Option<&mut CampaignBarge> {
+        self.jungle.campaign_barge.as_mut()
+    }
+
+    /// Force spawn a neutral camp immediately (for tests and scripted practice drills).
+    pub fn force_spawn_camp(&mut self, camp_id: CampId) -> bool {
+        self.jungle.force_spawn_camp(camp_id, &self.map)
+    }
+
+    fn advance_jungle(&mut self, dt: f32) {
+        if self.jungle.camps.is_empty() && self.jungle.campaign_barge.is_none() {
+            return;
+        }
+        let bridge_open = self.primary_bridge_open();
+        let outcome = {
+            let mut hero_slots =
+                hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
+            self.jungle.advance(
+                self.time,
+                dt,
+                &self.map,
+                bridge_open,
+                &mut hero_slots,
+                &mut self.towers,
+                &self.pushable_walls,
+                &mut self.events,
+            )
+        };
+        if outcome.core_damage[0] > 0.0 && !self.core_is_protected(Team::Tide) {
+            self.tide_core = (self.tide_core - outcome.core_damage[0]).max(0.0);
+        }
+        if outcome.core_damage[1] > 0.0 && !self.core_is_protected(Team::Gale) {
+            self.gale_core = (self.gale_core - outcome.core_damage[1]).max(0.0);
+        }
+        for (hero_id, team, kind, duration_s) in outcome.hero_buffs {
+            if let Some(hero) = self.hero_instance_mut(hero_id)
+                && hero.is_alive()
+            {
+                hero.grant_camp_buff(kind, duration_s);
+                self.events.push(SimEvent::CampBuffGranted {
+                    hero: hero_id,
+                    team,
+                    kind,
+                    duration_s,
+                    transferred: false,
+                });
+            }
+        }
+        for (team, kind, duration_s) in outcome.team_buffs {
+            let mut granted = Vec::new();
+            for hero in self.heroes_mut() {
+                if hero.team == team && hero.is_alive() {
+                    hero.grant_camp_buff(kind, duration_s);
+                    granted.push(hero.instance);
+                }
+            }
+            for hero_id in granted {
+                self.events.push(SimEvent::CampBuffGranted {
+                    hero: hero_id,
+                    team,
+                    kind,
+                    duration_s,
+                    transferred: false,
+                });
+            }
+        }
+        if let Some(duration_s) = outcome.dual_bridge_override_s {
+            self.trigger_dual_bridge_override(duration_s);
+        }
+        if let Some((team, pos, rules)) = outcome.summon_barge {
+            self.jungle
+                .spawn_campaign_barge(team, pos, rules, &self.map);
+            self.notify_boss_pit_barge_summoned(team);
+        }
     }
 
     pub fn bot_route(&self) -> impl Iterator<Item = Vec3> + '_ {
@@ -1772,7 +2092,7 @@ impl MatchState {
                 TargetVitals {
                     kind: TargetKind::Hero(hero.instance),
                     health: hero.health,
-                    max_health: hero.definition.health,
+                    max_health: hero.effective_stats().max_health,
                 },
             );
         }
@@ -1783,6 +2103,26 @@ impl MatchState {
                     kind: TargetKind::Minion,
                     health: unit.health,
                     max_health: self.map.minion_health,
+                },
+            );
+        }
+        for unit in self.jungle.units() {
+            consider(
+                contact(unit),
+                TargetVitals {
+                    kind: TargetKind::Neutral(unit.kind),
+                    health: unit.health,
+                    max_health: unit.max_health,
+                },
+            );
+        }
+        if let Some(barge) = &self.jungle.campaign_barge {
+            consider(
+                contact(&barge.body),
+                TargetVitals {
+                    kind: TargetKind::Barge,
+                    health: barge.body.health(),
+                    max_health: barge.body.max_health,
                 },
             );
         }
@@ -1995,6 +2335,25 @@ impl MatchState {
                     )
                     .map(|hit| (hit, BasicTarget::Minion(i)))
                 });
+            let neutrals = self
+                .jungle
+                .units()
+                .into_iter()
+                .filter(|unit| {
+                    !matches!(bolt.source, Combatant::Tower { .. })
+                        && bolt.effect.can_hit_neutral(unit.id)
+                })
+                .filter_map(|unit| {
+                    unit.swept_hit_radius(
+                        bolt.team,
+                        bolt.position,
+                        end,
+                        unit.previous_position(),
+                        fraction,
+                        projectile_radius,
+                    )
+                    .map(|hit| (hit, BasicTarget::Neutral(unit.id)))
+                });
             let core = map.core_position(target_team) + Vec3::Y * CORE_RADIUS;
             let core_hit = (!arena)
                 .then(|| unit_hit_fraction_radius(bolt.position, end, core, core, CORE_RADIUS, projectile_radius))
@@ -2011,6 +2370,9 @@ impl MatchState {
             let barge = self.barge.as_ref().and_then(|barge| barge.body.as_ref())
                 .and_then(|body| body.swept_hit_radius(bolt.team, bolt.position, end, body.position, fraction, projectile_radius))
                 .map(|hit| (hit, BasicTarget::Barge));
+            let campaign_barge = self.jungle.campaign_barge.as_ref()
+                .and_then(|barge| barge.body.swept_hit_radius(bolt.team, bolt.position, end, barge.body.position, fraction, projectile_radius))
+                .map(|hit| (hit, BasicTarget::CampaignBarge));
             let banners = self.delivery_zones.iter().enumerate()
                 .filter(|(_, zone)| zone.team != bolt.team && zone.health > 0.0)
                 .filter_map(|(index, zone)| {
@@ -2020,8 +2382,10 @@ impl MatchState {
                 });
             let target = hero_hits
                 .chain(minions)
+                .chain(neutrals)
                 .chain(towers)
                 .chain(barge)
+                .chain(campaign_barge)
                 .chain(banners)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -2124,6 +2488,10 @@ impl MatchState {
                         unit.swept_contact_details(bolt.position, end, unit.previous_position(), fraction, projectile_radius)
                             .map(|(_, normal)| (ImpactMarkTarget::Body(unit.combatant()), normal))
                     }
+                    BasicTarget::Neutral(neutral_id) => self.jungle.find_unit(neutral_id).and_then(|unit| {
+                        unit.swept_contact_details(bolt.position, end, unit.previous_position(), fraction, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(unit.combatant()), normal))
+                    }),
                     BasicTarget::Tower(index) => {
                         let tower = &self.towers[index];
                         tower.swept_contact_details(bolt.position, end, tower.position, 1.0, projectile_radius)
@@ -2132,6 +2500,10 @@ impl MatchState {
                     BasicTarget::Barge => self.barge.as_ref().and_then(|barge| barge.body.as_ref()).and_then(|body| {
                         body.swept_contact_details(bolt.position, end, body.position, fraction, projectile_radius)
                             .map(|(_, normal)| (ImpactMarkTarget::Body(body.combatant()), normal))
+                    }),
+                    BasicTarget::CampaignBarge => self.jungle.campaign_barge.as_ref().and_then(|barge| {
+                        barge.body.swept_contact_details(bolt.position, end, barge.body.position, fraction, projectile_radius)
+                            .map(|(_, normal)| (ImpactMarkTarget::Body(barge.body.combatant()), normal))
                     }),
                     BasicTarget::Core => (bolt.position.lerp(end, contact) - core).try_normalize()
                         .map(|normal| (ImpactMarkTarget::Core(target_team), normal)),
@@ -2159,12 +2531,15 @@ impl MatchState {
                 let recipient = match target {
                     BasicTarget::Hero(id) => heroes.get(id).map(|hero| hero.combatant()),
                     BasicTarget::Minion(index) => Some(self.waves.units[index].combatant()),
+                    BasicTarget::Neutral(neutral_id) => {
+                        self.jungle.find_unit(neutral_id).map(CombatBody::combatant)
+                    }
                     _ => None,
                 };
                 if let Some(recipient) = recipient {
                     self.events.push(SimEvent::ImpactFeedback {
                         target: ImpactFeedbackTarget::Body(recipient),
-                        friendly: recipient.team() == bolt.team,
+                        friendly: recipient.is_friend_of(bolt.team),
                         tick_fraction,
                     });
                 }
@@ -2175,12 +2550,21 @@ impl MatchState {
                         .get(id)
                         .map(|hero| ImpactMarkTarget::Body(hero.combatant())),
                     BasicTarget::Minion(i) => Some(ImpactMarkTarget::Body(self.waves.units[i].combatant())),
+                    BasicTarget::Neutral(neutral_id) => self
+                        .jungle
+                        .find_unit(neutral_id)
+                        .map(|unit| ImpactMarkTarget::Body(unit.combatant())),
                     BasicTarget::Tower(i) => Some(ImpactMarkTarget::Body(self.towers[i].combatant())),
                     BasicTarget::Barge => self
                         .barge
                         .as_ref()
                         .and_then(|barge| barge.body.as_ref())
                         .map(|body| ImpactMarkTarget::Body(body.combatant())),
+                    BasicTarget::CampaignBarge => self
+                        .jungle
+                        .campaign_barge
+                        .as_ref()
+                        .map(|barge| ImpactMarkTarget::Body(barge.body.combatant())),
                     BasicTarget::Core => Some(ImpactMarkTarget::Core(target_team)),
                     BasicTarget::Screen(_) => None,
                     BasicTarget::Banner(index) => Some(ImpactMarkTarget::Banner(u32::from(
@@ -2190,12 +2574,23 @@ impl MatchState {
                         self.tempest_moorings[index].owner.0,
                     ))),
                 };
+                let bolt_has_reef_might = bolt.ability.is_none()
+                    && matches!(bolt.source, Combatant::Hero { id, .. }
+                        if heroes.get(id).is_some_and(|hero| hero.has_camp_buff(CampBuffKind::ReefMight)));
                 match target {
                     BasicTarget::Hero(id) => {
                         let opponent = heroes.get_mut(id).expect("projectile target");
                         let friendly_parcel = matches!(bolt.effect, BoltEffect::Parcel(_)) && opponent.team == bolt.team;
                         if !friendly_parcel {
                             opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                            if bolt_has_reef_might {
+                                opponent.apply_cc_with_events(
+                                    bolt.source,
+                                    CcKind::Slow { multiplier: 0.80 },
+                                    1.5,
+                                    &mut self.events,
+                                );
+                            }
                         }
                         if matches!(bolt.delivery, Some(DeliveryShot::Priority | DeliveryShot::Ricochet)) {
                             let remaining = (2.0 - (1.0 - tick_fraction) * dt).max(0.0);
@@ -2209,8 +2604,24 @@ impl MatchState {
                                 hit_heroes.push(opponent.instance);
                                 continues = true;
                             }
-                            BoltEffect::Snare(remaining) => {
-                                opponent.apply_slow(0.45, *remaining);
+                            BoltEffect::Snare {
+                                slow_duration,
+                                root_duration,
+                            } => {
+                                opponent.apply_cc_with_events(
+                                    bolt.source,
+                                    CcKind::Slow { multiplier: 0.45 },
+                                    *slow_duration,
+                                    &mut self.events,
+                                );
+                                if let Some(root_s) = *root_duration {
+                                    opponent.apply_cc_with_events(
+                                        bolt.source,
+                                        CcKind::Root,
+                                        root_s,
+                                        &mut self.events,
+                                    );
+                                }
                                 if let Some(ability) = bolt.ability {
                                     self.events.push(SimEvent::AbilityControl(ability));
                                 }
@@ -2223,7 +2634,12 @@ impl MatchState {
                                     opponent.statuses.push(StatusEffect::Haste { multiplier: 1.25, remaining: (1.5 - elapsed).max(0.0) });
                                     self.events.push(SimEvent::AbilityShield { ability: AbilityId::PipParcelPost, amount });
                                 } else {
-                                    opponent.apply_slow(0.7, (1.5 - elapsed).max(0.0));
+                                    opponent.apply_cc_with_events(
+                                        bolt.source,
+                                        CcKind::Slow { multiplier: 0.7 },
+                                        (1.5 - elapsed).max(0.0),
+                                        &mut self.events,
+                                    );
                                 }
                                 self.events.push(SimEvent::AbilityControl(AbilityId::PipParcelPost));
                             }
@@ -2247,13 +2663,22 @@ impl MatchState {
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
                         unit.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        if bolt_has_reef_might {
+                            unit.apply_slow(0.80, 1.5);
+                        }
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_minions, .. } => {
                                 hit_minions.push(unit.id);
                                 continues = true;
                             }
-                            BoltEffect::Snare(remaining) => {
-                                unit.apply_slow(0.45, *remaining);
+                            BoltEffect::Snare {
+                                slow_duration,
+                                root_duration,
+                            } => {
+                                unit.apply_slow(0.45, *slow_duration);
+                                if let Some(root_s) = *root_duration {
+                                    unit.apply_cc(CcKind::Root, root_s);
+                                }
                             }
                             BoltEffect::Parcel(_) => {
                                 unit.apply_slow(0.7, 1.5);
@@ -2261,9 +2686,48 @@ impl MatchState {
                             BoltEffect::Stop => {}
                         }
                     }
+                    BasicTarget::Neutral(neutral_id) => {
+                        if let Some(unit) = self.jungle.unit_mut(neutral_id) {
+                            unit.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                            if bolt_has_reef_might {
+                                unit.apply_slow(0.80, 1.5);
+                            }
+                            match &mut bolt.effect {
+                                BoltEffect::Pierce { hit_neutrals, .. } => {
+                                    hit_neutrals.push(unit.id);
+                                    continues = true;
+                                }
+                                BoltEffect::Snare {
+                                    slow_duration,
+                                    root_duration,
+                                } => {
+                                    unit.apply_slow(0.45, *slow_duration);
+                                    if let Some(root_s) = *root_duration
+                                        && let CcOutcome::Applied { effective_duration, .. } = unit.apply_cc(CcKind::Root, root_s)
+                                    {
+                                        self.events.push(SimEvent::CrowdControlApplied {
+                                            source: bolt.source,
+                                            target: unit.combatant(),
+                                            kind: CcKind::Root,
+                                            duration: effective_duration,
+                                        });
+                                    }
+                                }
+                                BoltEffect::Parcel(_) => {
+                                    unit.apply_slow(0.7, 1.5);
+                                }
+                                BoltEffect::Stop => {}
+                            }
+                        }
+                    }
                     BasicTarget::Tower(i) => self.towers[i].receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
                     BasicTarget::Barge => self.barge.as_mut().unwrap().body.as_mut().unwrap()
                         .receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
+                    BasicTarget::CampaignBarge => {
+                        if let Some(barge) = &mut self.jungle.campaign_barge {
+                            barge.body.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        }
+                    }
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
                             bolt.resolve_target(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true, impact_target);
@@ -2308,7 +2772,7 @@ impl MatchState {
                 if bolt.delivery == Some(DeliveryShot::Basic) && let Combatant::Hero { id, .. } = bolt.source {
                     delivery_outcomes.push((id, false));
                 }
-                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_heroes, hit_minions } if !hit_heroes.is_empty() || !hit_minions.is_empty()) {
+                if !matches!(&bolt.effect, BoltEffect::Pierce { hit_heroes, hit_minions, hit_neutrals } if !hit_heroes.is_empty() || !hit_minions.is_empty() || !hit_neutrals.is_empty()) {
                     bolt.resolve(&mut self.events, end, 1.0, fraction, AttackOutcome::Missed, true);
                 }
                 return false;

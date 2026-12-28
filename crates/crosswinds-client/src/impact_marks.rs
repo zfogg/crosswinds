@@ -261,6 +261,7 @@ fn spawn(
         let parent = match mark.target {
             ImpactMarkTarget::Body(Combatant::Hero { .. }) => closest(&actors, mark, &game),
             ImpactMarkTarget::Body(Combatant::Minion { .. }) => closest(&minions, mark, &game),
+            ImpactMarkTarget::Body(Combatant::Neutral { .. }) => None,
             ImpactMarkTarget::Body(Combatant::Tower { .. }) => closest(&towers, mark, &game),
             ImpactMarkTarget::Body(Combatant::Barge { .. }) => closest(&barges, mark, &game),
             ImpactMarkTarget::Movable(_) => closest(&walls, mark, &game),

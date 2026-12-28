@@ -1,9 +1,9 @@
 use glam::Vec3;
 
 use crate::{
-    AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant, Foe,
-    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SEAT_COUNT,
-    SeatMap, SimEvent, Terrain, Tower,
+    AttackOutcome, AttackResolution, CcKind, CcOutcome, CollisionFootprint, CombatBody, Combatant,
+    CrowdControllable, Foe, HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider,
+    Hurtbox, SEAT_COUNT, SeatMap, SimEvent, Terrain, Tower,
     modes::arena::Barge,
     physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
 };
@@ -16,9 +16,11 @@ pub struct Shockwave {
     pub radius: f32,
     pub max_radius: f32,
     power: f32,
+    damage_scale: f32,
     caster: Combatant,
     hit_heroes: Vec<HeroInstanceId>,
     hit_minions: Vec<u32>,
+    hit_neutrals: Vec<u32>,
     hit_barge: Option<u32>,
     hit_banners: Vec<HeroInstanceId>,
 }
@@ -31,12 +33,18 @@ impl Shockwave {
             radius: 0.0,
             max_radius: 7.25 * power.sqrt(),
             power,
+            damage_scale: 1.0,
             caster,
             hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
+            hit_neutrals: Vec::new(),
             hit_barge: None,
             hit_banners: Vec::new(),
         }
+    }
+
+    pub(crate) fn set_damage_scale(&mut self, scale: f32) {
+        self.damage_scale = scale;
     }
 
     pub fn owner(&self) -> Combatant {
@@ -52,6 +60,7 @@ impl Shockwave {
         secondary_bridge_open: bool,
         heroes: &mut SeatMap<&mut HeroState>,
         minions: &mut [crate::Minion],
+        neutrals: &mut [&mut crate::NeutralUnit],
         towers: &[Tower],
         walls: &[crate::PushableWall],
         barge: Option<&mut Barge>,
@@ -102,6 +111,8 @@ impl Shockwave {
                         .filter_map(crate::Minion::collision_footprint),
                 )
                 .chain(fixed.clone());
+            let inner_ring =
+                (hero.position - self.origin).with_y(0.0).length() <= self.max_radius * 0.5;
             hero.position = map.move_with_bodies_and_bridges(
                 CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
                 knockback(hero.position),
@@ -114,10 +125,18 @@ impl Shockwave {
             );
             hero.receive_ability_hit(
                 self.caster,
-                90.0 * self.power,
+                90.0 * self.power * self.damage_scale,
                 crate::AbilityId::BrannShockwave,
                 events,
             );
+            if inner_ring
+                && matches!(
+                    hero.apply_cc_with_events(self.caster, CcKind::Stun, 0.6, events),
+                    CcOutcome::Applied { .. }
+                )
+            {
+                events.push(SimEvent::AbilityControl(crate::AbilityId::BrannShockwave));
+            }
             self.hit_heroes.push(hero.instance);
             events.push(AttackResolution::event(
                 self.caster,
@@ -130,6 +149,8 @@ impl Shockwave {
             let (unit, after) = tail.split_first_mut().expect("active minion");
             if unit.is_alive() && !self.hit_minions.contains(&unit.id) && can_reach(unit.hurtbox())
             {
+                let inner_ring =
+                    (unit.position - self.origin).with_y(0.0).length() <= self.max_radius * 0.5;
                 let blockers = before
                     .iter()
                     .chain(after.iter())
@@ -151,11 +172,71 @@ impl Shockwave {
                 );
                 unit.receive_ability_hit(
                     self.caster,
-                    90.0 * self.power,
+                    90.0 * self.power * self.damage_scale,
                     crate::AbilityId::BrannShockwave,
                     events,
                 );
+                if inner_ring
+                    && unit.is_alive()
+                    && let CcOutcome::Applied {
+                        effective_duration, ..
+                    } = unit.apply_cc(CcKind::Stun, 0.6)
+                {
+                    events.push(SimEvent::CrowdControlApplied {
+                        source: self.caster,
+                        target: unit.combatant(),
+                        kind: CcKind::Stun,
+                        duration: effective_duration,
+                    });
+                }
                 self.hit_minions.push(unit.id);
+                events.push(AttackResolution::event(
+                    self.caster,
+                    AttackOutcome::Hit,
+                    unit.position,
+                ));
+            }
+        }
+        for unit in neutrals.iter_mut() {
+            if unit.is_alive() && !self.hit_neutrals.contains(&unit.id) && can_reach(unit.hurtbox())
+            {
+                let inner_ring =
+                    (unit.position - self.origin).with_y(0.0).length() <= self.max_radius * 0.5;
+                if !unit.kind.profile().hard_cc_immune {
+                    let blockers = heroes
+                        .values()
+                        .filter_map(|hero| hero.collision_footprint())
+                        .chain(fixed.clone());
+                    unit.position = map.move_with_bodies(
+                        CollisionFootprint::neutral(unit.position, unit.radius()),
+                        knockback(unit.position),
+                        false,
+                        false,
+                        GroundedBody::Minion,
+                        BodyInteraction::Block,
+                        blockers,
+                    );
+                }
+                unit.receive_ability_hit(
+                    self.caster,
+                    90.0 * self.power * self.damage_scale,
+                    crate::AbilityId::BrannShockwave,
+                    events,
+                );
+                if inner_ring
+                    && unit.is_alive()
+                    && let CcOutcome::Applied {
+                        effective_duration, ..
+                    } = unit.apply_cc(CcKind::Stun, 0.6)
+                {
+                    events.push(SimEvent::CrowdControlApplied {
+                        source: self.caster,
+                        target: unit.combatant(),
+                        kind: CcKind::Stun,
+                        duration: effective_duration,
+                    });
+                }
+                self.hit_neutrals.push(unit.id);
                 events.push(AttackResolution::event(
                     self.caster,
                     AttackOutcome::Hit,
@@ -171,7 +252,7 @@ impl Shockwave {
                     crate::DELIVERY_BANNER_RADIUS,
                     banner.team,
                 ))
-                && banner.damage(self.caster.team(), 90.0 * self.power)
+                && banner.damage(self.caster.team(), 90.0 * self.power * self.damage_scale)
             {
                 self.hit_banners.push(banner.owner);
                 events.push(AttackResolution::event(
@@ -195,7 +276,7 @@ impl Shockwave {
         {
             body.receive_ability_hit(
                 self.caster,
-                90.0 * self.power,
+                90.0 * self.power * self.damage_scale,
                 crate::AbilityId::BrannShockwave,
                 events,
             );
@@ -266,6 +347,7 @@ mod tests {
             false,
             &mut heroes,
             &mut game.waves.units,
+            &mut [],
             &[],
             &[],
             None,

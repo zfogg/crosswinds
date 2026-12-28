@@ -50,6 +50,7 @@ fn spawn(mut commands: Commands, game: Res<Game>, fixed: Res<Time<Fixed>>) {
         };
         let lift = match hit.target {
             Combatant::Minion { .. } => 0.48,
+            Combatant::Neutral { kind, .. } => kind.radius() * 1.4,
             Combatant::Hero { .. } => 1.16,
             Combatant::Tower { .. } => 0.9,
             Combatant::Barge { .. } => 0.2,

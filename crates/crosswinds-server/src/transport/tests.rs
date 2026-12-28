@@ -113,6 +113,12 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
     let initial = ticket(address, key, player, false).unwrap();
     let mut client = TestClient::connect(address, &initial);
     let mut wrong = Compatibility::current();
+    wrong.version = crosswinds_protocol::PROTOCOL_VERSION - 1;
+    assert_eq!(
+        client.exchange(&mut server, wrong, None),
+        ServerRoomMessage::Incompatible(Incompatible::ProtocolVersion)
+    );
+    let mut wrong = Compatibility::current();
     wrong.version += 1;
     assert_eq!(
         client.exchange(&mut server, wrong, None),
@@ -149,6 +155,45 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
     };
     assert_eq!(rejoined, player);
     assert_ne!(reconnect, rotated);
+}
+
+#[test]
+fn udp_handshake_rejects_old_protocol_version_36_against_current_37() {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 15,
+        reconnect_grace: 30,
+        snapshot_hz: 20,
+        profile: false,
+        managed_room: None,
+        random_seed: None,
+        room: Default::default(),
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let player = PlayerId(0);
+    let invite = ticket(address, key, player, false).unwrap();
+    let mut client = TestClient::connect(address, &invite);
+
+    let current = Compatibility::current();
+    assert_eq!(current.version, 37);
+    let old = Compatibility {
+        version: 36,
+        ..current
+    };
+    assert_eq!(
+        client.exchange(&mut server, old, None),
+        ServerRoomMessage::Incompatible(Incompatible::ProtocolVersion)
+    );
+    assert!(matches!(
+        client.exchange(&mut server, current, None),
+        ServerRoomMessage::Welcome {
+            player: admitted,
+            ..
+        } if admitted == player
+    ));
 }
 
 #[test]

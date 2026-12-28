@@ -228,12 +228,13 @@ pub(crate) fn play(
             }
             SimEvent::Death(death) => match death.victim {
                 Combatant::Hero { .. } => (7, 0.70),
-                Combatant::Minion { .. } => {
+                Combatant::Minion { .. } | Combatant::Neutral { .. } => {
                     let distance = (death.position - game.0.hero.position).length();
-                    (8, 0.32 * (1.0 - distance / 16.0).max(0.0))
+                    (8, 0.36 * (1.0 - distance / 20.0).max(0.0))
                 }
                 Combatant::Tower { .. } | Combatant::Barge { .. } => continue,
             },
+            SimEvent::CampCleared { kind, .. } if kind.is_boss() => (6, 0.65),
             SimEvent::MinionStrike {
                 position, landed, ..
             } => {

@@ -22,6 +22,7 @@ struct AbilityStats {
     controls: u64,
     cooldown: u64,
     mana_rejected: u64,
+    crowd_controlled: u64,
     placement: u64,
     hits: u64,
 
@@ -76,6 +77,7 @@ impl RoundStats {
                 match reason {
                     AbilityRejection::Cooldown => stats.cooldown += 1,
                     AbilityRejection::Mana => stats.mana_rejected += 1,
+                    AbilityRejection::CrowdControlled => stats.crowd_controlled += 1,
                 }
             }
             SimEvent::AbilityCost {
@@ -117,7 +119,7 @@ impl RoundStats {
                 }
                 let target = match hit.target {
                     Combatant::Hero { .. } => 0,
-                    Combatant::Minion { .. } => 1,
+                    Combatant::Minion { .. } | Combatant::Neutral { .. } => 1,
                     Combatant::Tower { .. } => 2,
                     Combatant::Barge { .. } => 3,
                 };
@@ -137,7 +139,10 @@ impl RoundStats {
                     combat.duels[a][b] += damage;
                 }
             }
-            SimEvent::Death(death) if death.killer.team() != death.victim.team() => {
+            SimEvent::Death(death)
+                if death.killer.team_opt().is_none()
+                    || death.killer.team_opt() != death.victim.team_opt() =>
+            {
                 if let Combatant::Hero { id: killer, .. } = death.killer {
                     match death.victim {
                         Combatant::Hero { id: victim, .. } => {
@@ -150,7 +155,9 @@ impl RoundStats {
                             }
                             combat.last_killer[victim] = Some(killer);
                         }
-                        Combatant::Minion { .. } => combat.last_hits += 1,
+                        Combatant::Minion { .. } | Combatant::Neutral { .. } => {
+                            combat.last_hits += 1
+                        }
                         _ => {}
                     }
                 } else if let Combatant::Hero { id, .. } = death.victim {
@@ -176,6 +183,7 @@ struct Instruments {
     controls: Counter<u64>,
     cooldown: Counter<u64>,
     mana_rejected: Counter<u64>,
+    crowd_controlled: Counter<u64>,
     placement: Counter<u64>,
     hits: Counter<u64>,
 
@@ -226,6 +234,9 @@ impl RoundMetrics {
                     .build(),
                 cooldown: meter.u64_counter("ability.rejected.cooldown").build(),
                 mana_rejected: meter.u64_counter("ability.rejected.mana").build(),
+                crowd_controlled: meter
+                    .u64_counter("ability.rejected.crowd_controlled")
+                    .build(),
                 placement: meter.u64_counter("ability.rejected.placement").build(),
                 hits: meter.u64_counter("ability.hits").build(),
 
@@ -298,6 +309,7 @@ impl Drop for RoundMetrics {
             add(&meters.controls, stats.controls, &attrs);
             add(&meters.cooldown, stats.cooldown, &attrs);
             add(&meters.mana_rejected, stats.mana_rejected, &attrs);
+            add(&meters.crowd_controlled, stats.crowd_controlled, &attrs);
             add(&meters.placement, stats.placement, &attrs);
             add(&meters.hits, stats.hits, &attrs);
 

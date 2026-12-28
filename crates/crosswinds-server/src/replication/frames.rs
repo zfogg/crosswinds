@@ -1,14 +1,14 @@
 //! Snapshot frame builders for heroes, minions, towers, cores, arena, anchor, props, and effects.
 
 use crosswinds_protocol::{
-    AbilityFrame, AnchorFrame, ArenaFrame, CastFrame, CoreFrame, HeroFrame, HeroVitals,
-    MinionFrame, NetEntityId, ProjectileFrame, ShockwaveFrame, TowerFrame, ZoneFrame,
-    sim::ability_slot,
+    AbilityFrame, AnchorFrame, ArenaFrame, CampBuffFrame, CampTimerFrame, CampaignBargeFrame,
+    CastFrame, CoreFrame, HeroFrame, HeroVitals, MinionFrame, NetEntityId, NeutralFrame,
+    ProjectileFrame, ShockwaveFrame, TowerFrame, ZoneFrame, sim::ability_slot,
 };
 use crosswinds_sim::{
-    CombatBody, Combatant, DeliveryZoneFrame, DynamicPushableFrame, Friend, HeroState,
-    MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType, Slowable,
-    Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
+    CombatBody, Combatant, CrowdControllable, DeliveryZoneFrame, DynamicPushableFrame, Friend,
+    HeroState, MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType,
+    Slowable, Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
 };
 
 use super::ViewerScope;
@@ -133,6 +133,8 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
                 .map(|ground| (ground.center.to_array(), ground.radius)),
         })
     });
+    let stats = hero.effective_stats();
+    let cc_mask = hero.cc_mask();
     let mut frame = HeroFrame {
         player: hero.instance_id().into(),
         pick: hero.definition().id.into(),
@@ -146,7 +148,9 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         hidden_in_bush,
         vitals: scope.can_scout_hero(hero).then(|| HeroVitals {
             health: hero.health(),
+            max_health: stats.max_health,
             mana: hero.current_mana(),
+            max_mana: stats.max_mana,
             shield: hero.shield_amount(),
         }),
         stats: hero.stats(),
@@ -158,8 +162,13 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         attack_serial: hero.attack_serial,
         respawn_seconds: hero.respawn_time_remaining(sim.time),
         slowed: hero.is_slowed(),
+        cc_mask,
         speed_multiplier: hero.speed_multiplier(),
         dashing: sim.is_express_dashing(hero.instance_id()),
+        camp_buffs: hero
+            .active_camp_buffs()
+            .map(|(kind, remaining)| CampBuffFrame { kind, remaining })
+            .collect(),
         abilities,
         cast,
     };
@@ -184,6 +193,74 @@ pub(super) fn minion_frames(scope: &ViewerScope<'_>) -> Vec<MinionFrame> {
             slowed: unit.is_slowed(),
         })
         .collect()
+}
+
+pub(super) fn neutral_frames(scope: &ViewerScope<'_>) -> Vec<NeutralFrame> {
+    scope
+        .sim()
+        .neutrals()
+        .into_iter()
+        .filter(|unit| {
+            scope.can_see_entity(NetEntityId::Neutral(unit.id()))
+                && scope.can_scout_point(unit.position)
+        })
+        .map(|unit| NeutralFrame {
+            id: unit.id(),
+            camp: unit.camp,
+            kind: unit.kind,
+            position: unit.position.to_array(),
+            facing: unit.facing.to_array(),
+            health: unit.health,
+            max_health: unit.max_health,
+            attack_pose: unit.attack_pose(0.0),
+            leashing: unit.leashing,
+            cc_mask: unit.cc_mask(),
+            boss_telegraph: unit
+                .telegraph
+                .map(|t| (t.origin.to_array(), t.radius, t.kind as u8)),
+        })
+        .collect()
+}
+
+pub(super) fn camp_timer_frames(scope: &ViewerScope<'_>) -> Vec<CampTimerFrame> {
+    scope
+        .sim()
+        .camp_timers_for_team(scope.viewer_team())
+        .into_iter()
+        .map(|view| CampTimerFrame {
+            camp: view.camp,
+            kind: view.kind,
+            position: view.position.to_array(),
+            status: view.status,
+            buff: view.buff,
+        })
+        .collect()
+}
+
+pub(super) fn campaign_barge_frame(scope: &ViewerScope<'_>) -> Option<CampaignBargeFrame> {
+    let barge = scope.sim().campaign_barge()?;
+    if !barge.body.is_alive() {
+        return None;
+    }
+    let combatant = barge.body.combatant();
+    let crosswinds_sim::Combatant::Barge { id, team } = combatant else {
+        return None;
+    };
+    if !scope.can_see_entity(NetEntityId::Barge(id)) {
+        return None;
+    }
+    let position = barge.body.hurtbox().position;
+    let visible = scope
+        .viewer_team()
+        .is_none_or(|viewer_team| viewer_team == team || scope.can_scout_point(position));
+    visible.then(|| CampaignBargeFrame {
+        id,
+        team: team.into(),
+        position: position.to_array(),
+        facing: barge.body.facing().to_array(),
+        health: barge.body.health(),
+        max_health: barge.body.max_health,
+    })
 }
 
 pub(super) fn tower_frames(scope: &ViewerScope<'_>) -> Vec<TowerFrame> {

@@ -108,6 +108,20 @@ fn filter_recorded_event(
             audible
         }
         GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
+        GameplayEvent::CrowdControlApplied { target, .. } => scope.can_see_event_entity(*target),
+        GameplayEvent::CampCleared {
+            kind,
+            killer_team,
+            position,
+            ..
+        } => {
+            kind.is_boss()
+                || scope.viewer_team().map(Into::into) == Some(*killer_team)
+                || scope.can_scout_point(glam::Vec3::from_array(*position))
+        }
+        GameplayEvent::CampBuffGranted { player, .. } => {
+            scope.can_see_event_entity(NetEntityId::Hero(*player))
+        }
     };
     keep.then_some(event)
 }
@@ -122,11 +136,11 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             tick_fraction,
         } => Some(GameplayEvent::ImpactMark {
             source: source.into(),
-            source_team: source.team().into(),
+            source_team: source.team_opt().map(Into::into),
             target: match target {
                 ImpactMarkTarget::Body(body) => ImpactMarkRecipient::Body {
                     id: body.into(),
-                    team: body.team().into(),
+                    team: body.team_opt().map(Into::into),
                 },
                 ImpactMarkTarget::Movable(id) => ImpactMarkRecipient::Movable(id),
                 ImpactMarkTarget::Terrain(TerrainSurface::Static(id)) => {
@@ -150,7 +164,7 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             target: match target {
                 ImpactFeedbackTarget::Body(body) => ImpactFeedbackRecipient::Body {
                     id: body.into(),
-                    team: body.team().into(),
+                    team: body.team_opt().map(Into::into),
                 },
                 ImpactFeedbackTarget::Movable(id) => ImpactFeedbackRecipient::Movable(id),
             },
@@ -176,19 +190,25 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
         }),
         SimEvent::AttackStarted { source, position } => Some(GameplayEvent::Attack {
             source: source.into(),
-            team: source.team().into(),
+            team: source.team_opt().map(Into::into),
             position: position.to_array(),
         }),
         SimEvent::Death(death) => Some(GameplayEvent::Death {
             source: death.killer.into(),
             victim: death.victim.into(),
-            teams: [death.killer.team().into(), death.victim.team().into()],
+            teams: [
+                death.killer.team_opt().map(Into::into),
+                death.victim.team_opt().map(Into::into),
+            ],
             position: death.position.to_array(),
         }),
         SimEvent::Damage(hit) => Some(GameplayEvent::Damage {
             source: hit.source.into(),
             target: hit.target.into(),
-            teams: [hit.source.team().into(), hit.target.team().into()],
+            teams: [
+                hit.source.team_opt().map(Into::into),
+                hit.target.team_opt().map(Into::into),
+            ],
             position: hit.position.to_array(),
             amount: hit.amount,
             tick_fraction: hit.tick_fraction,
@@ -231,6 +251,47 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             position: position.to_array(),
             landed,
             tick_fraction,
+        }),
+        SimEvent::CrowdControlApplied {
+            source,
+            target,
+            kind,
+            duration,
+        } => Some(GameplayEvent::CrowdControlApplied {
+            source: source.into(),
+            target: target.into(),
+            teams: [
+                source.team_opt().map(Into::into),
+                target.team_opt().map(Into::into),
+            ],
+            kind,
+            duration,
+        }),
+        SimEvent::CampCleared {
+            camp,
+            kind,
+            killer_team,
+            stolen,
+            position,
+            ..
+        } => Some(GameplayEvent::CampCleared {
+            camp,
+            kind,
+            killer_team: killer_team.into(),
+            stolen,
+            position: position.to_array(),
+        }),
+        SimEvent::CampBuffGranted {
+            hero,
+            kind,
+            duration_s,
+            transferred,
+            ..
+        } => Some(GameplayEvent::CampBuffGranted {
+            player: hero.into(),
+            kind,
+            duration_s,
+            transferred,
         }),
         _ => None,
     }

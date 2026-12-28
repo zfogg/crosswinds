@@ -74,8 +74,12 @@ pub(crate) enum BoltEffect {
     Pierce {
         hit_heroes: Vec<HeroInstanceId>,
         hit_minions: Vec<u32>,
+        hit_neutrals: Vec<u32>,
     },
-    Snare(f32),
+    Snare {
+        slow_duration: f32,
+        root_duration: Option<f32>,
+    },
     Parcel(f32),
 }
 
@@ -86,6 +90,10 @@ impl BoltEffect {
 
     pub fn can_hit_minion(&self, id: u32) -> bool {
         !matches!(self, Self::Pierce { hit_minions, .. } if hit_minions.contains(&id))
+    }
+
+    pub fn can_hit_neutral(&self, id: u32) -> bool {
+        !matches!(self, Self::Pierce { hit_neutrals, .. } if hit_neutrals.contains(&id))
     }
 }
 
@@ -201,7 +209,7 @@ impl Bolt {
             gravity: 0.0,
             remaining: hero.definition().attack_range,
             flight_remaining: None,
-            damage: hero.definition().attack_damage,
+            damage: hero.effective_stats().attack_damage,
             ability: None,
             effect: BoltEffect::Stop,
             delivery: None,

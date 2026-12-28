@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 
 use crate::{
-    BodyPushable, CollisionFootprint, CombatBody, Combatant, Damage, Foe, Friend, HeroInstanceId,
-    HeroState, HorizontalCollider, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape, SeatMap,
-    SimEvent, Slowable, Team, Terrain, Tower, TowerLine,
+    BodyPushable, CcKind, CcMask, CcOutcome, CcTracker, CleanseFilter, CollisionFootprint,
+    CombatBody, Combatant, CrowdControllable, Damage, Foe, Friend, HeroInstanceId, HeroState,
+    HorizontalCollider, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox, MovableContext,
+    MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape, SeatMap, SimEvent, Slowable,
+    Team, Terrain, Tower, TowerLine,
     physics::{collision::GroundedBody, locomotion::WalkCollider},
 };
 
@@ -147,6 +148,7 @@ pub struct Minion {
     pub(crate) id: u32,
     pub(crate) slow_remaining: f32,
     pub(crate) slow_multiplier: f32,
+    pub(crate) cc: CcTracker,
     pub(crate) movable_pressure: Option<MovablePressure>,
     pub position: Vec3,
     pub facing: Vec3,
@@ -207,6 +209,7 @@ impl Minion {
             id: frame.id,
             slow_remaining: if frame.slowed { 1.0 } else { 0.0 },
             slow_multiplier: if frame.slowed { 0.45 } else { 1.0 },
+            cc: CcTracker::default(),
             movable_pressure: None,
             position: frame.position,
             previous: frame.previous,
@@ -869,6 +872,7 @@ fn spawn_pending_minions(
             id: waves.next_id,
             slow_remaining: 0.0,
             slow_multiplier: 1.0,
+            cc: CcTracker::default(),
             movable_pressure: None,
             position,
             facing,
@@ -1288,7 +1292,13 @@ fn advance_minion(
     if unit.slow_remaining <= 0.0 {
         unit.slow_multiplier = 1.0;
     }
+    unit.cc.tick(dt);
     unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
+    let cc = unit.cc_mask();
+    if cc.blocks_attacks() {
+        unit.attack = None;
+        return;
+    }
     if unit.attack.is_some() && attack.is_none() {
         unit.attack = None;
         unit.attack_cooldown = 0.0;
@@ -1304,7 +1314,9 @@ fn advance_minion(
             && position.distance_squared(unit.position) < RANGED_RETREAT_DISTANCE.powi(2))
         .then_some(position)
     });
-    if let Some(threat) = closest_threat.or(recovering_from_hero_shot) {
+    if !cc.blocks_movement()
+        && let Some(threat) = closest_threat.or(recovering_from_hero_shot)
+    {
         let away = (unit.position - threat).with_y(0.0).normalize_or_zero();
         let start = unit.position;
         movement.steer(
@@ -1336,6 +1348,9 @@ fn advance_minion(
             };
             unit.attack_cooldown = unit.attack_cadence;
         }
+        return;
+    }
+    if cc.blocks_movement() {
         return;
     }
     if let Some(pursuit) = focus {
@@ -1408,6 +1423,18 @@ fn apply_wave_attacks(
     let mut damage = WaveDamage::default();
     attacks.sort_by(|a, b| a.2.total_cmp(&b.2));
     for (source, target, tick_fraction, multiplier) in attacks.drain(..) {
+        let banner_mult = if let Combatant::Minion { team, id } = source
+            && let Ok(src_idx) = units.binary_search_by_key(&id, |unit| unit.id)
+        {
+            crate::bodies::neutral::tempest_banner_minion_multiplier(
+                team,
+                units[src_idx].position,
+                heroes.values().map(|h| &**h),
+            )
+        } else {
+            1.0
+        };
+        let multiplier = multiplier * banner_mult;
         match target {
             WaveTarget::Minion(id) => {
                 if let Ok(index) = units.binary_search_by_key(&id, |unit| unit.id) {
@@ -1442,7 +1469,13 @@ impl BodyPushable for Minion {
 
 impl Slowable for Minion {
     fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
-        if duration <= 0.0 || multiplier >= 1.0 {
+        if !self.is_alive()
+            || !duration.is_finite()
+            || duration <= 0.0
+            || !multiplier.is_finite()
+            || multiplier >= 1.0
+            || self.cc.is_cc_immune()
+        {
             return false;
         }
         let multiplier = multiplier.clamp(0.05, 1.0);
@@ -1469,6 +1502,57 @@ impl Slowable for Minion {
         } else {
             1.0
         }
+    }
+}
+
+impl CrowdControllable for Minion {
+    fn cc_mask(&self) -> CcMask {
+        self.cc.mask(self.is_slowed())
+    }
+
+    fn apply_cc(&mut self, kind: CcKind, base_duration: f32) -> CcOutcome {
+        if !self.is_alive() || !base_duration.is_finite() || base_duration <= 0.0 {
+            return CcOutcome::IgnoredWeaker;
+        }
+        if self.cc.is_cc_immune() {
+            return CcOutcome::BlockedByImmunity;
+        }
+        match kind {
+            CcKind::Slow { multiplier } => {
+                if self.apply_slow(multiplier, base_duration) {
+                    CcOutcome::Applied {
+                        effective_duration: base_duration,
+                        dr_stacks: 0,
+                    }
+                } else {
+                    CcOutcome::IgnoredWeaker
+                }
+            }
+            CcKind::Root | CcKind::Silence | CcKind::Stun => {
+                let outcome = self.cc.apply_hard_cc(kind, base_duration);
+                if matches!(outcome, CcOutcome::Applied { .. }) && kind.blocks_attacks() {
+                    self.attack = None;
+                }
+                outcome
+            }
+        }
+    }
+
+    fn grant_cc_immunity(&mut self, duration: f32) {
+        self.cc.grant_cc_immunity(duration);
+    }
+
+    fn cleanse(&mut self, filter: CleanseFilter) -> usize {
+        let mut removed = 0;
+        if matches!(filter, CleanseFilter::SlowsOnly | CleanseFilter::AllCc) && self.is_slowed() {
+            self.slow_remaining = 0.0;
+            self.slow_multiplier = 1.0;
+            removed += 1;
+        }
+        if matches!(filter, CleanseFilter::HardCcOnly | CleanseFilter::AllCc) {
+            removed += self.cc.cleanse_hard_cc();
+        }
+        removed
     }
 }
 

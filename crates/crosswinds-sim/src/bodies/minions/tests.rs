@@ -1450,3 +1450,63 @@ fn sustained_gale_reach_traffic_keeps_friendly_waves_separate() {
     }
     assert!(game.time > 959.0);
 }
+
+#[test]
+fn minion_crowd_control_blocks_marching_and_attacks_and_respects_immunity_and_cleanse() {
+    let map = test_arena();
+    let mut state = MatchState::on_map(HeroId::Brann, map);
+    let mut waves = Waves::default();
+    let mut events = Vec::new();
+    waves.tick(2.0, map, &mut [], &mut events, &mut [], &[]);
+    assert!(!waves.units.is_empty());
+
+    // Root stops marching while keeping the unit alive.
+    let start = waves.units[0].position;
+    assert!(matches!(
+        waves.units[0].apply_cc(CcKind::Root, 1.0),
+        CcOutcome::Applied { .. }
+    ));
+    assert!(waves.units[0].cc_mask().rooted);
+    waves.tick(0.2, map, &mut [], &mut events, &mut [], &[]);
+    assert_eq!(
+        waves.units[0].position, start,
+        "rooted minion must not march"
+    );
+
+    // Cleanse HardCcOnly clears root and lets the minion march again.
+    assert_eq!(waves.units[0].cleanse(CleanseFilter::HardCcOnly), 1);
+    assert!(!waves.units[0].cc_mask().rooted);
+
+    // Stun cancels in-flight attacks and prevents movement or damage to a nearby hero.
+    waves.units[0].position = Vec3::new(0.0, MINION_RADIUS, 0.0);
+    state.enemy.position = Vec3::new(0.8, 1.0, 0.0);
+    waves.units[0].team = Team::Tide;
+    waves.units[0].attack = Some((WaveTarget::Hero(state.enemy.instance), 0.05));
+    assert!(matches!(
+        waves.units[0].apply_cc(CcKind::Stun, 1.0),
+        CcOutcome::Applied { .. }
+    ));
+    let hp_before = state.enemy.health;
+    waves.tick(0.1, map, &mut [&mut state.enemy], &mut events, &mut [], &[]);
+    assert_eq!(
+        state.enemy.health, hp_before,
+        "stunned minion must not strike"
+    );
+    assert_eq!(
+        waves.units[0].position,
+        Vec3::new(0.0, MINION_RADIUS, 0.0),
+        "stunned minion must not move"
+    );
+
+    // Immunity blocks both slows and hard CC on minions.
+    waves.units[0].cleanse(CleanseFilter::AllCc);
+    waves.units[0].grant_cc_immunity(2.0);
+    assert_eq!(
+        waves.units[0].apply_cc(CcKind::Slow { multiplier: 0.5 }, 1.0),
+        CcOutcome::BlockedByImmunity
+    );
+    assert_eq!(
+        waves.units[0].apply_cc(CcKind::Stun, 1.0),
+        CcOutcome::BlockedByImmunity
+    );
+}

@@ -898,37 +898,97 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
         last_input: None,
         heroes: sim
             .heroes()
-            .map(|hero| crosswinds_protocol::HeroFrame {
-                player: hero.instance_id().into(),
-                pick: hero.definition().id.into(),
-                team: hero.team().into(),
-                position: hero.position().to_array(),
-                facing: hero.facing().to_array(),
-                alive: hero.is_alive(),
-                priority_parcel_ready: false,
-                revealed_to_viewer: false,
-                hidden_in_bush: false,
-                vitals: Some(crosswinds_protocol::HeroVitals {
-                    health: hero.health(),
-                    mana: hero.current_mana(),
-                    shield: hero.shield_amount(),
-                }),
-                stats: hero.stats(),
-                level: hero.level(),
-                xp: hero.xp(),
-                skill_points: hero.skill_points(),
-                attack_cooldown: hero.attack_cooldown(),
-                attack_pose: hero.attack_pose(0.0),
-                attack_serial: hero.attack_serial,
-                respawn_seconds: hero.respawn_time_remaining(sim.time),
-                slowed: hero.is_slowed(),
-                speed_multiplier: hero.speed_multiplier(),
-                dashing: sim.is_express_dashing(hero.instance_id()),
-                abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
-                cast: None,
+            .map(|hero| {
+                let stats = hero.effective_stats();
+                crosswinds_protocol::HeroFrame {
+                    player: hero.instance_id().into(),
+                    pick: hero.definition().id.into(),
+                    team: hero.team().into(),
+                    position: hero.position().to_array(),
+                    facing: hero.facing().to_array(),
+                    alive: hero.is_alive(),
+                    priority_parcel_ready: false,
+                    revealed_to_viewer: false,
+                    hidden_in_bush: false,
+                    vitals: Some(crosswinds_protocol::HeroVitals {
+                        health: hero.health(),
+                        max_health: stats.max_health,
+                        mana: hero.current_mana(),
+                        max_mana: stats.max_mana,
+                        shield: hero.shield_amount(),
+                    }),
+                    stats: hero.stats(),
+                    level: hero.level(),
+                    xp: hero.xp(),
+                    skill_points: hero.skill_points(),
+                    attack_cooldown: hero.attack_cooldown(),
+                    attack_pose: hero.attack_pose(0.0),
+                    attack_serial: hero.attack_serial,
+                    respawn_seconds: hero.respawn_time_remaining(sim.time),
+                    slowed: hero.is_slowed(),
+                    cc_mask: crosswinds_sim::CrowdControllable::cc_mask(hero),
+                    speed_multiplier: hero.speed_multiplier(),
+                    dashing: sim.is_express_dashing(hero.instance_id()),
+                    camp_buffs: hero
+                        .active_camp_buffs()
+                        .map(|(kind, remaining)| crosswinds_protocol::CampBuffFrame {
+                            kind,
+                            remaining,
+                        })
+                        .collect(),
+                    abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
+                    cast: None,
+                }
             })
             .collect(),
         minions: Vec::new(),
+        neutrals: sim
+            .neutrals()
+            .into_iter()
+            .map(|unit| crosswinds_protocol::NeutralFrame {
+                id: unit.id(),
+                camp: unit.camp,
+                kind: unit.kind,
+                position: unit.position.to_array(),
+                facing: unit.facing.to_array(),
+                health: unit.health,
+                max_health: unit.max_health,
+                attack_pose: unit.attack_pose(0.0),
+                leashing: unit.leashing,
+                cc_mask: crosswinds_sim::CrowdControllable::cc_mask(unit),
+                boss_telegraph: unit
+                    .telegraph
+                    .map(|t| (t.origin.to_array(), t.radius, t.kind as u8)),
+            })
+            .collect(),
+        camp_timers: sim
+            .camp_timers_for_team(None)
+            .into_iter()
+            .map(|view| crosswinds_protocol::CampTimerFrame {
+                camp: view.camp,
+                kind: view.kind,
+                position: view.position.to_array(),
+                status: view.status,
+                buff: view.buff,
+            })
+            .collect(),
+        campaign_barge: sim.campaign_barge().and_then(|barge| {
+            let crosswinds_sim::Combatant::Barge { id, team } =
+                crosswinds_sim::CombatBody::combatant(&barge.body)
+            else {
+                return None;
+            };
+            Some(crosswinds_protocol::CampaignBargeFrame {
+                id,
+                team: team.into(),
+                position: crosswinds_sim::CombatBody::hurtbox(&barge.body)
+                    .position
+                    .to_array(),
+                facing: crosswinds_sim::CombatBody::facing(&barge.body).to_array(),
+                health: crosswinds_sim::CombatBody::health(&barge.body),
+                max_health: barge.body.max_health,
+            })
+        }),
         towers: sim
             .towers()
             .iter()
@@ -1124,6 +1184,9 @@ mod tests {
             last_input: None,
             heroes: Vec::new(),
             minions: Vec::new(),
+            neutrals: Vec::new(),
+            camp_timers: Vec::new(),
+            campaign_barge: None,
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),

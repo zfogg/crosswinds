@@ -4,8 +4,9 @@ use glam::Vec3;
 pub use glam::Vec3 as Position;
 
 use crate::{
-    AbilityState, AnchorState, CastView, Combatant, HeroId, HeroInstanceId, HeroState, MatchState,
-    Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
+    AbilityState, AnchorState, CampBuffKind, CampId, CampTimerView, CastView, CcMask, Combatant,
+    HeroId, HeroInstanceId, HeroState, MatchState, Minion, NeutralKind, NeutralUnit, PlacedZone,
+    ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
 };
 
 pub struct HeroView {
@@ -15,9 +16,12 @@ pub struct HeroView {
     pub position: Vec3,
     pub facing: Vec3,
     pub health: f32,
+    pub max_health: f32,
     pub mana: f32,
+    pub max_mana: f32,
     pub shield: f32,
     pub slowed: bool,
+    pub cc_mask: CcMask,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
@@ -29,8 +33,33 @@ pub struct HeroView {
     pub revealed_to_viewer: bool,
     pub hidden_in_bush: bool,
     pub dashing: bool,
+    pub camp_buffs: Vec<(CampBuffKind, f32)>,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
+}
+
+pub struct NeutralView {
+    pub id: u32,
+    pub camp: CampId,
+    pub kind: NeutralKind,
+    pub position: Vec3,
+    pub previous: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub max_health: f32,
+    pub attack_pose: f32,
+    pub leashing: bool,
+    pub cc_mask: CcMask,
+    pub boss_telegraph: Option<(Vec3, f32, u8)>,
+}
+
+pub struct CampaignBargeView {
+    pub id: u32,
+    pub team: Team,
+    pub position: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub max_health: f32,
 }
 
 pub struct MinionView {
@@ -93,7 +122,9 @@ impl MatchState {
             hero.hidden_from_viewer = frame.hidden_in_bush;
             hero.set_replica_express_dashing(frame.dashing);
             hero.health = frame.health;
+            hero.replica_max_health = (frame.max_health > 0.0).then_some(frame.max_health);
             hero.mana = frame.mana;
+            hero.replica_max_mana = (frame.max_mana > 0.0).then_some(frame.max_mana);
             hero.level = frame.level;
             hero.xp = frame.xp;
             hero.skill_points = frame.skill_points;
@@ -109,6 +140,7 @@ impl MatchState {
             }
             hero.replica_cast = frame.cast;
             hero.statuses.clear();
+            hero.cc.apply_replica_mask(frame.cc_mask);
             if frame.revealed_to_viewer {
                 hero.statuses.push(StatusEffect::Revealed {
                     to: frame.team.opponent(),
@@ -121,11 +153,17 @@ impl MatchState {
                     remaining: 1.0,
                 });
             }
-            if frame.slowed {
+            if frame.slowed || frame.cc_mask.slowed {
                 hero.statuses.push(StatusEffect::Slowed {
                     multiplier: 0.45,
                     remaining: 1.0,
                 });
+            }
+            for (kind, remaining) in frame.camp_buffs {
+                if remaining > 0.0 {
+                    hero.statuses
+                        .push(StatusEffect::CampBuff { kind, remaining });
+                }
             }
         };
         apply(&mut self.hero, local);
@@ -203,5 +241,20 @@ impl MatchState {
             wave.max_radius = view.max_radius;
             wave
         }));
+    }
+
+    pub fn replace_neutral_views(
+        &mut self,
+        neutrals: impl IntoIterator<Item = NeutralView>,
+        timers: impl IntoIterator<Item = CampTimerView>,
+    ) {
+        let mut units: Vec<NeutralUnit> = neutrals.into_iter().map(NeutralUnit::replica).collect();
+        units.sort_unstable_by_key(NeutralUnit::id);
+        self.jungle.replica_units = Some(units);
+        self.jungle.replica_timers = Some(timers.into_iter().collect());
+    }
+
+    pub fn set_replica_campaign_barge(&mut self, view: Option<CampaignBargeView>) {
+        self.jungle.replica_campaign_barge = Some(view.map(crate::CampaignBarge::replica));
     }
 }

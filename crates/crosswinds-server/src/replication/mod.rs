@@ -94,6 +94,9 @@ impl Visibility {
             objectives: frames::objective_events(sim),
             heroes: frames::hero_frames(&scope),
             minions: frames::minion_frames(&scope),
+            neutrals: frames::neutral_frames(&scope),
+            camp_timers: frames::camp_timer_frames(&scope),
+            campaign_barge: frames::campaign_barge_frame(&scope),
             towers: frames::tower_frames(&scope),
             cores: frames::core_frames(sim),
             anchor: frames::anchor_frame(sim),
@@ -122,6 +125,10 @@ impl<'a> ViewerScope<'a> {
         self.sim
     }
 
+    pub(super) fn viewer_team(&self) -> Option<Team> {
+        self.viewer_team
+    }
+
     fn is_omniscient(&self) -> bool {
         self.viewer.is_none()
     }
@@ -145,6 +152,11 @@ impl<'a> ViewerScope<'a> {
                     self.sim
                         .hero_instance(id.into())
                         .is_none_or(|hero| !self.sim.hero_hidden_in_bush(team, hero))
+                }),
+                NetEntityId::Neutral(id) => self.viewer_team.is_none_or(|team| {
+                    self.sim
+                        .neutral(id)
+                        .is_none_or(|unit| self.sim.can_scout_point_for_team(team, unit.position))
                 }),
                 _ => true,
             }

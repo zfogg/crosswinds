@@ -197,7 +197,22 @@ pub fn visit_hit_shapes(actor: Combatant, mut visit: impl FnMut(HitShape)) {
                 rotation: Quat::from_euler(glam::EulerRot::XYZ, 0.58, 0.78, 0.0),
             });
         }
+        Combatant::Neutral { kind, .. } => visit_neutral_hit_shapes(kind, &mut visit),
     }
+}
+
+pub(crate) fn visit_neutral_hit_shapes(kind: crate::NeutralKind, visit: &mut dyn FnMut(HitShape)) {
+    let radius = kind.radius();
+    let height = match kind {
+        crate::NeutralKind::GaleWisp => radius * 2.2,
+        crate::NeutralKind::SquallHerald => radius * 2.4,
+        crate::NeutralKind::TempestLeviathan => radius * 2.6,
+        _ => radius * 2.0,
+    };
+    visit(HitShape::Ellipsoid {
+        center: Vec3::Y * (height * 0.22),
+        size: Vec3::new(radius * 2.0, height, radius * 2.0),
+    });
 }
 
 pub(crate) fn visit_minion_hit_shapes(kind: MinionKind, visit: &mut dyn FnMut(HitShape)) {

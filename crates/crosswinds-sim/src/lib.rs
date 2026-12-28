@@ -7,6 +7,7 @@ mod bot;
 mod campaign;
 mod casting;
 mod catalog;
+mod channel;
 mod commands;
 mod events;
 pub mod heroes;
@@ -23,6 +24,8 @@ mod random;
 pub mod script;
 mod seat_map;
 pub mod skills;
+mod stats;
+mod status;
 mod team_roles;
 mod terrain;
 pub mod zones;
@@ -30,13 +33,16 @@ pub mod zones;
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, Allegiance, BasicWindupView,
-    CORE_HEAL_RADIUS, CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId,
-    HeroInstanceId, HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS, Minion, MinionKind,
-    Player, Slowable, StatusEffect, TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
+    BossTelegraph, BossTelegraphKind, CORE_HEAL_RADIUS, CORE_RADIUS, CampLifecycle, CampState,
+    CampTimerStatus, CampTimerView, CampaignBarge, Foe, Friend, HERO_RESPAWN_SECONDS,
+    HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS,
+    Minion, MinionKind, NeutralProfile, NeutralUnit, Player, Slowable, StatusEffect, TOWER_RADIUS,
+    Team, Tower, TowerLine, minion_geometry,
 };
 pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
-pub use commands::MatchCommand;
+pub use channel::{ActiveChannel, ChannelAction, ChannelInterrupt, ChannelKind, InterruptPolicy};
+pub use commands::{MatchCommand, WindupClock};
 pub use events::{
     AbilityRejection, BossPitPhase, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
     WindRibbonTransition,
@@ -73,6 +79,11 @@ pub use seat_map::{SEAT_COUNT, SeatMap};
 pub use skills::{
     ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta, SkillId,
     SkillShape, SkillType,
+};
+pub use stats::{EffectiveStats, StatContributor, StatModifiers};
+pub use status::{
+    CcKind, CcMask, CcOutcome, CcTracker, CleanseFilter, CrowdControllable,
+    DR_MIN_DURATION_SECONDS, DR_MULTIPLIERS, DR_WINDOW_SECONDS,
 };
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{

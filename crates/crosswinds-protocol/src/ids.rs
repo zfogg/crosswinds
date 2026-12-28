@@ -10,6 +10,7 @@ pub struct MatchId(pub u64);
 pub enum NetEntityId {
     Hero(PlayerId),
     Minion(u32),
+    Neutral(u32),
     Tower(u32),
     Core(crate::Team),
     Projectile(u32),
