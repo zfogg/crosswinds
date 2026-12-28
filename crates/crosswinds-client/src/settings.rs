@@ -293,7 +293,9 @@ impl ClientSettings {
         let position = self
             .values
             .window_position
-            .map(|[x, y]| WindowPosition::At(IVec2::new(x, y)))
+            .map(|[x, y]| IVec2::new(x, y))
+            .filter(|pos| valid_observed_position(*pos))
+            .map(WindowPosition::At)
             .unwrap_or(WindowPosition::Centered(MonitorSelection::Primary));
         Window {
             title: "Crosswinds".into(),
@@ -1041,7 +1043,8 @@ pub(crate) fn apply_display_mode(
     let saved_position = settings
         .values
         .window_position
-        .map(|[x, y]| IVec2::new(x, y));
+        .map(|[x, y]| IVec2::new(x, y))
+        .filter(|pos| valid_observed_position(*pos));
     let Ok((window_entity, mut window)) = windows.single_mut() else {
         return;
     };
@@ -1411,6 +1414,8 @@ fn reconcile_window_state(
             return None;
         }
         sync.startup_settle_until = None;
+        sync.pending_size = None;
+        sync.pending_position = None;
     }
 
     let previous_maximized = sync.last_observed_maximized;
@@ -2947,8 +2952,8 @@ mod tests {
         // nudges as the new baseline without overwriting settings.ron.
         let reveal_at = t0 + Duration::from_secs(5);
         sync.reapply_after_reveal = false;
-        sync.pending_size = None;
-        sync.pending_position = None;
+        sync.pending_size = Some((UVec2::new(1440, 900), reveal_at));
+        sync.pending_position = Some((IVec2::new(220, 140), reveal_at));
         sync.startup_settle_until = Some(reveal_at + STARTUP_SETTLE_GRACE);
 
         let gravity_nudge = ObservedWindowState {
@@ -2971,7 +2976,9 @@ mod tests {
         );
         assert_eq!(settings.values().window_position, Some([220, 140]));
 
-        // After STARTUP_SETTLE_GRACE elapses, a genuine user move DOES persist.
+        // After STARTUP_SETTLE_GRACE elapses, pending_size/pending_position clear
+        // immediately so a genuine user drag right after 400ms registers without
+        // waiting for the full 1s PENDING_POSITION_TIMEOUT.
         let settled_at = reveal_at + STARTUP_SETTLE_GRACE + Duration::from_millis(10);
         assert_eq!(
             reconcile_window_state(
@@ -2984,6 +2991,8 @@ mod tests {
             ),
             None
         );
+        assert!(sync.pending_position.is_none());
+        assert!(sync.pending_size.is_none());
         let user_drag = ObservedWindowState {
             outer_position: Some(IVec2::new(500, 300)),
             ..gravity_nudge
@@ -3358,5 +3367,98 @@ mod tests {
             assert!(refreshed_at >= before_post_reveal);
             assert!(sync.startup_settle_until.is_some());
         }
+    }
+
+    #[test]
+    fn sentinel_saved_position_falls_back_to_centered_on_window_creation() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_position = Some([-32000, -32000]);
+        });
+        let window = settings.window();
+        assert_eq!(
+            window.position,
+            WindowPosition::Centered(MonitorSelection::Primary)
+        );
+    }
+
+    #[test]
+    fn pending_unmaximize_restore_suppresses_reconcile_and_completes_geometry_restore() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Windowed;
+            values.window_width = 1440;
+            values.window_height = 900;
+            values.window_position = Some([220, 140]);
+            values.window_maximized = false;
+        });
+        let target_size = UVec2::new(1440, 900);
+        let target_pos = IVec2::new(220, 140);
+        let t0 = Instant::now();
+
+        // While pending_unmaximize_restore is active, reconcile_window_state suppresses
+        // transitional OS events so intermediate maximized coordinates never overwrite settings.
+        let mut sync = DisplaySync {
+            change: DisplayChange::Handled(DisplayMode::Windowed, target_size, false, None),
+            validated_with_monitors: true,
+            pending_unmaximize_restore: Some((target_size, Some(target_pos), t0)),
+            ..default()
+        };
+        let transitional = ObservedWindowState {
+            physical_size: UVec2::new(2560, 1368),
+            outer_position: Some(IVec2::ZERO),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                transitional,
+                true,
+                t0 + Duration::from_millis(50),
+                true,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert_eq!(settings.values().window_width, 1440);
+        assert_eq!(settings.values().window_position, Some([220, 140]));
+
+        // In apply_display_mode, once Winit is no longer maximized (headless returns None),
+        // pending_unmaximize_restore clears and restores both position and size on Window.
+        let mut window = Window {
+            position: WindowPosition::At(IVec2::ZERO),
+            visible: true,
+            ..default()
+        };
+        window.resolution.set_physical_resolution(2560, 1368);
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(sync)
+            .add_systems(Update, apply_display_mode);
+        let win_id = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Monitor {
+                name: None,
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(60_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            },
+            PrimaryMonitor,
+        ));
+
+        app.update();
+
+        let win = app.world().get::<Window>(win_id).unwrap();
+        assert_eq!(win.position, WindowPosition::At(target_pos));
+        assert_eq!(win.physical_size(), target_size);
+        let sync = app.world().resource::<DisplaySync>();
+        assert!(sync.pending_unmaximize_restore.is_none());
+        assert_eq!(sync.last_observed_size, Some(target_size));
+        assert_eq!(sync.last_observed_position, Some(target_pos));
     }
 }
