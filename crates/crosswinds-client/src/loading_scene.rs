@@ -224,16 +224,16 @@ pub(crate) fn hero_loading_pose(
                 }
                 LoadingJointKind::Arm => {
                     if side > 0.0 {
-                        // Anchor arm hefts upward and steadies against the storm wind.
-                        let rot = Quat::from_rotation_y(-0.22 + 0.34 * heft_wave)
-                            * Quat::from_rotation_z(0.16 - 0.22 * heft_wave)
-                            * Quat::from_rotation_x(-0.55 - 0.72 * heft_wave + strain);
+                        // Anchor arm hefts forward & upward and steadies against the storm wind.
+                        let rot = Quat::from_rotation_y(-0.18 + 0.28 * heft_wave)
+                            * Quat::from_rotation_z(0.14 - 0.18 * heft_wave)
+                            * Quat::from_rotation_x(0.55 + 0.62 * heft_wave + strain);
                         (rot, Vec3::ZERO)
                     } else {
-                        // Shield-brace off-arm leans into the wind and counterbalances each heft.
-                        let rot = Quat::from_rotation_y(0.32 + 0.15 * gust - 0.18 * heft_wave)
-                            * Quat::from_rotation_z(-0.34 - 0.12 * heft_wave)
-                            * Quat::from_rotation_x(-0.78 - 0.18 * gust + 0.22 * heft_wave);
+                        // Shield-brace off-arm leans forward into the wind and counterbalances each heft.
+                        let rot = Quat::from_rotation_y(0.28 + 0.15 * gust - 0.18 * heft_wave)
+                            * Quat::from_rotation_z(-0.28 - 0.10 * heft_wave)
+                            * Quat::from_rotation_x(0.72 + 0.18 * gust - 0.20 * heft_wave);
                         (rot, Vec3::ZERO)
                     }
                 }
@@ -259,16 +259,16 @@ pub(crate) fn hero_loading_pose(
                 }
                 LoadingJointKind::Arm => {
                     if side > 0.0 {
-                        // Bow arm extends steady and tracks her target across the squall.
-                        let rot = Quat::from_rotation_y(-0.28 + 0.24 * scan)
+                        // Bow arm extends steadily forward and tracks her target across the squall.
+                        let rot = Quat::from_rotation_y(-0.24 + 0.22 * scan)
                             * Quat::from_rotation_z(0.12)
-                            * Quat::from_rotation_x(-1.32 - 0.08 * draw);
+                            * Quat::from_rotation_x(1.24 + 0.08 * draw);
                         (rot, Vec3::ZERO)
                     } else {
-                        // Draw arm pulls back smoothly to flex the bowstring, then relaxes.
-                        let rot = Quat::from_rotation_y(0.55 + 0.35 * draw)
-                            * Quat::from_rotation_z(-0.28 - 0.22 * draw)
-                            * Quat::from_rotation_x(-1.12 - 0.34 * draw);
+                        // Draw arm pulls smoothly across to flex the bowstring, then relaxes.
+                        let rot = Quat::from_rotation_y(0.45 + 0.32 * draw)
+                            * Quat::from_rotation_z(-0.24 - 0.18 * draw)
+                            * Quat::from_rotation_x(0.96 + 0.28 * draw);
                         (rot, Vec3::ZERO)
                     }
                 }
@@ -299,16 +299,16 @@ pub(crate) fn hero_loading_pose(
                 }
                 LoadingJointKind::Arm => {
                     if side > 0.0 {
-                        // Staff arm held high with a ritual channeling cadence.
-                        let rot = Quat::from_rotation_y(-0.35 + 0.24 * swirl)
-                            * Quat::from_rotation_z(0.30 + 0.12 * pulse)
-                            * Quat::from_rotation_x(-1.42 - 0.22 * pulse);
+                        // Staff arm held high and forward with a ritual channeling cadence.
+                        let rot = Quat::from_rotation_y(-0.30 + 0.22 * swirl)
+                            * Quat::from_rotation_z(0.26 + 0.12 * pulse)
+                            * Quat::from_rotation_x(1.22 + 0.20 * pulse);
                         (rot, Vec3::ZERO)
                     } else {
-                        // Off-hand raised and cupped to conduct the hovering static spark.
-                        let rot = Quat::from_rotation_y(0.42 - 0.18 * swirl)
-                            * Quat::from_rotation_z(-0.26 - 0.14 * pulse)
-                            * Quat::from_rotation_x(-1.26 + 0.16 * pulse);
+                        // Off-hand raised forward and cupped to conduct the hovering static spark.
+                        let rot = Quat::from_rotation_y(0.36 - 0.16 * swirl)
+                            * Quat::from_rotation_z(-0.22 - 0.12 * pulse)
+                            * Quat::from_rotation_x(1.10 - 0.14 * pulse);
                         (rot, Vec3::ZERO)
                     }
                 }
@@ -339,16 +339,16 @@ pub(crate) fn hero_loading_pose(
                 }
                 LoadingJointKind::Arm => {
                     if side < 0.0 {
-                        // Outstretched left hand gently balancing the hovering courier parcel.
-                        let rot = Quat::from_rotation_y(0.26 + 0.14 * sway)
-                            * Quat::from_rotation_z(-0.22)
-                            * Quat::from_rotation_x(-1.18 - 0.16 * hop);
+                        // Outstretched left hand reaching forward to balance the hovering courier parcel.
+                        let rot = Quat::from_rotation_y(0.22 + 0.14 * sway)
+                            * Quat::from_rotation_z(-0.18)
+                            * Quat::from_rotation_x(1.06 + 0.16 * hop);
                         (rot, Vec3::ZERO)
                     } else {
-                        // Right sling arm flourishing playfully as she checks the route.
-                        let rot = Quat::from_rotation_y(-0.34 - 0.26 * sway)
-                            * Quat::from_rotation_z(0.32 + 0.16 * hop)
-                            * Quat::from_rotation_x(-0.76 + 0.26 * sway);
+                        // Right sling arm flourishing playfully forward as she checks the route.
+                        let rot = Quat::from_rotation_y(-0.28 - 0.22 * sway)
+                            * Quat::from_rotation_z(0.26 + 0.14 * hop)
+                            * Quat::from_rotation_x(0.68 - 0.22 * sway);
                         (rot, Vec3::ZERO)
                     }
                 }
@@ -493,6 +493,9 @@ struct HudFillBar;
 struct HudBridgeLink(WarmupStage);
 
 #[derive(Component)]
+struct HudBridgeLinkText(WarmupStage);
+
+#[derive(Component)]
 struct HudHeroName;
 
 #[derive(Component)]
@@ -567,9 +570,10 @@ fn spawn_loading_scene(
         ..default()
     });
     let sea_horizon = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.04, 0.09, 0.14),
-        perceptual_roughness: 0.90,
-        metallic: 0.05,
+        base_color: Color::srgb(0.025, 0.055, 0.095),
+        perceptual_roughness: 0.96,
+        metallic: 0.02,
+        unlit: true,
         ..default()
     });
 
@@ -645,9 +649,9 @@ fn spawn_loading_scene(
     commands.spawn((
         ChildOf(diorama),
         Name::new("Storm sea horizon"),
-        Mesh3d(meshes.add(Cylinder::new(24.0, 0.12).mesh().resolution(32))),
+        Mesh3d(meshes.add(Cylinder::new(28.0, 0.12).mesh().resolution(32))),
         MeshMaterial3d(sea_horizon),
-        Transform::from_xyz(0.0, -2.2, 0.0),
+        Transform::from_xyz(0.0, -3.6, 0.0),
         NotShadowCaster,
     ));
 
@@ -1409,9 +1413,10 @@ fn spawn_loading_hud(commands: &mut Commands, initial_hero: HeroId, preview_enab
                                                 },
                                             ))
                                             .with_child((
+                                                HudBridgeLinkText(stage),
                                                 Text::new(stage.short_tag()),
                                                 style::heading(10.0),
-                                                TextColor(style::INK),
+                                                TextColor(style::MUTED),
                                             ));
                                     }
                                 });
@@ -1719,13 +1724,9 @@ fn update_loading_hud(
     showcase: Res<ShowcaseState>,
     tracker: Res<WarmupTracker>,
     preview: Option<Res<LoadingPreview>>,
-    mut outer_compass: Query<
-        &mut UiTransform,
-        (With<CompassOuterRing>, Without<CompassInnerNeedle>),
-    >,
-    mut inner_needle: Query<
-        &mut UiTransform,
-        (With<CompassInnerNeedle>, Without<CompassOuterRing>),
+    mut compass_parts: Query<
+        (&mut UiTransform, Has<CompassOuterRing>),
+        Or<(With<CompassOuterRing>, With<CompassInnerNeedle>)>,
     >,
     mut title_label: Query<
         (&mut Text, &mut TextColor),
@@ -1736,6 +1737,7 @@ fn update_loading_hud(
             Without<HudStageDetail>,
             Without<HudHeroName>,
             Without<HudHeroCaption>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut percent_label: Query<
@@ -1747,6 +1749,7 @@ fn update_loading_hud(
             Without<HudStageDetail>,
             Without<HudHeroName>,
             Without<HudHeroCaption>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut stage_label: Query<
@@ -1758,6 +1761,7 @@ fn update_loading_hud(
             Without<HudStageDetail>,
             Without<HudHeroName>,
             Without<HudHeroCaption>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut stage_detail: Query<
@@ -1769,6 +1773,7 @@ fn update_loading_hud(
             Without<HudStageLabel>,
             Without<HudHeroName>,
             Without<HudHeroCaption>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut hero_name: Query<
@@ -1780,6 +1785,7 @@ fn update_loading_hud(
             Without<HudStageLabel>,
             Without<HudStageDetail>,
             Without<HudHeroCaption>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut hero_caption: Query<
@@ -1791,6 +1797,7 @@ fn update_loading_hud(
             Without<HudStageLabel>,
             Without<HudStageDetail>,
             Without<HudHeroName>,
+            Without<HudBridgeLinkText>,
         ),
     >,
     mut fill_bar: Query<
@@ -1808,6 +1815,14 @@ fn update_loading_hud(
             Without<HudFillBar>,
             Without<HudHeroAccentBar>,
             Without<HudHeroPip>,
+        ),
+    >,
+    mut bridge_link_texts: Query<
+        (&HudBridgeLinkText, &mut TextColor),
+        (
+            Without<HudTitleLabel>,
+            Without<HudPercentLabel>,
+            Without<HudStageLabel>,
         ),
     >,
     mut hero_accent: Query<
@@ -1835,11 +1850,12 @@ fn update_loading_hud(
     let has_error = tracker.has_error();
     let pct = (progress * 100.0).round().clamp(0.0, 100.0) as u32;
 
-    for mut ui in &mut outer_compass {
-        ui.rotation = Rot2::radians(elapsed * 0.95);
-    }
-    for mut ui in &mut inner_needle {
-        ui.rotation = Rot2::radians(-elapsed * 1.9);
+    for (mut ui, is_outer) in &mut compass_parts {
+        ui.rotation = Rot2::radians(if is_outer {
+            elapsed * 0.95
+        } else {
+            -elapsed * 1.9
+        });
     }
 
     if let Ok((mut text, mut color)) = title_label.single_mut() {
@@ -1921,6 +1937,13 @@ fn update_loading_hud(
                 *border = BorderColor::all(style::LOSS);
             }
         }
+    }
+    for (link_text, mut color) in &mut bridge_link_texts {
+        let status = preview_ref.display_stage_status(&tracker, link_text.0);
+        color.0 = match status {
+            StageStatus::Pending => style::MUTED,
+            StageStatus::Complete | StageStatus::Active | StageStatus::Error => style::INK,
+        };
     }
 
     let active_hero = showcase.active_hero.unwrap_or(HeroId::Brann);

@@ -893,31 +893,34 @@ fn finish_startup_frame(
 fn reveal_startup_window(
     startup: Res<StartupFrame>,
     clock: Option<Res<StartupClock>>,
+    mut revealed: Local<bool>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    if startup.0.finished.load(Ordering::Acquire) {
-        for mut window in &mut windows {
-            if !window.visible {
-                window.visible = true;
-                if let Some(clock) = &clock {
-                    let first_frame_ms = clock.0.elapsed().as_secs_f64() * 1_000.0;
-                    if let Some(hist) = first_frame_histogram() {
-                        hist.record(first_frame_ms, &[]);
-                    }
-                    info!(
-                        name: "loading.first_frame",
-                        { first_frame_ms },
-                        "Loading screen first frame presented"
-                    );
+    if *revealed || !startup.0.finished.load(Ordering::Acquire) {
+        return;
+    }
+    *revealed = true;
+    for mut window in &mut windows {
+        if !window.visible {
+            window.visible = true;
+            if let Some(clock) = &clock {
+                let first_frame_ms = clock.0.elapsed().as_secs_f64() * 1_000.0;
+                if let Some(hist) = first_frame_histogram() {
+                    hist.record(first_frame_ms, &[]);
                 }
-                let span = gotel::process::Span::at(
-                    "window.presented",
-                    SpanKind::Internal,
-                    &Context::current(),
-                    SystemTime::now(),
+                info!(
+                    name: "loading.first_frame",
+                    { first_frame_ms },
+                    "Loading screen first frame presented"
                 );
-                span.finish("ready", None);
             }
+            let span = gotel::process::Span::at(
+                "window.presented",
+                SpanKind::Internal,
+                &Context::current(),
+                SystemTime::now(),
+            );
+            span.finish("ready", None);
         }
     }
 }
@@ -1367,6 +1370,10 @@ fn advance_warmup_stages(
     };
 
     if stage_ready {
+        debug!(
+            stage = tracker.stage.slug(),
+            waiting, ready, "Warmup stage complete"
+        );
         for entity in &probes {
             commands.entity(entity).despawn();
         }
