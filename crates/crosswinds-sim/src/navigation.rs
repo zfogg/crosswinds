@@ -146,11 +146,10 @@ impl Navigator {
         let Some(path) = &mut self.plan else {
             return Vec3::ZERO;
         };
-        while path
-            .points
-            .front()
-            .is_some_and(|point| from.distance_squared(*point) <= tolerance * tolerance)
-        {
+        while path.points.front().is_some_and(|point| {
+            let delta = *point - from;
+            delta.y.abs() <= 1.5 && delta.with_y(0.0).length_squared() <= tolerance * tolerance
+        }) {
             path.points.pop_front();
         }
         path.points
@@ -162,14 +161,49 @@ impl Navigator {
 fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Option<VecDeque<Vec3>> {
     let mut nodes = vec![from, goal];
     let mut neighbors = vec![Vec::new(), Vec::new()];
-    let lane_paths =
-        (0..map.lanes.len()).map(|lane| map.lane_route(lane, Team::Tide).collect::<Vec<_>>());
+    // Use each lane's actual waypoints (not the solid core pedestal center) and connect
+    // each team's spawn to every lane entrance and its core healing perimeter so bots
+    // never route through the solid core collider when deploying to side lanes.
+    let lane_paths = map.lanes.iter().map(|lane| {
+        lane.waypoints
+            .iter()
+            .copied()
+            .map(Vec3::from_array)
+            .collect::<Vec<_>>()
+    });
+    let headland_paths = (map.arena_site().is_none()).then(|| {
+        let mut paths = Vec::new();
+        for team in [Team::Tide, Team::Gale] {
+            let spawn = map.hero_spawn(team).with_y(0.0);
+            let core = map.core_position(team);
+            let outward = (spawn - core).with_y(0.0).normalize_or(Vec3::X);
+            let core_rim =
+                core + outward * (crate::CORE_RADIUS + crate::HERO_CAPSULE_RADIUS + 0.15);
+            paths.push(vec![core_rim, spawn]);
+            for lane in &map.lanes {
+                let entry = match team {
+                    Team::Tide => lane.waypoints.first(),
+                    Team::Gale => lane.waypoints.last(),
+                };
+                if let Some(&point) = entry {
+                    let entry_pt = Vec3::from_array(point);
+                    paths.push(vec![spawn, entry_pt]);
+                    paths.push(vec![core_rim, entry_pt]);
+                }
+            }
+        }
+        paths
+    });
     let junction_paths = map
         .connections
         .iter()
         .map(|path| path.iter().copied().map(Vec3::from_array).collect());
     let shortcut = bridge_open.then(|| map.shortcut_endpoints().to_vec());
-    for path in lane_paths.chain(junction_paths).chain(shortcut) {
+    for path in lane_paths
+        .chain(headland_paths.into_iter().flatten())
+        .chain(junction_paths)
+        .chain(shortcut)
+    {
         let mut previous = None;
         // Leave attachment points along long causeways so a bot can replan midway.
         let steps = path.windows(2).flat_map(|edge| {

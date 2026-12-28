@@ -3,7 +3,7 @@
 mod aim;
 mod anchor;
 pub mod bodies;
-mod bot;
+pub mod bot;
 #[cfg(test)]
 mod campaign;
 mod casting;
@@ -37,6 +37,7 @@ pub use bodies::{
     HeroInstanceId, HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS, Minion, MinionKind,
     Player, Slowable, StatusEffect, TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
 };
+pub use bot::{BotAim, BotContext, CastPlan, HeroTactics, MacroGoal, RoleStrategy};
 pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
 pub use commands::MatchCommand;

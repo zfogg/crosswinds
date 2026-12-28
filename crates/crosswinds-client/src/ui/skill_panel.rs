@@ -1190,6 +1190,7 @@ mod tests {
         assert!(hero_locked.stats.starts_with("Level 0\n"));
 
         // Passing an alternate controlled hero (e.g. enemy seat) reads that hero's live state.
+        game.take_control_from_bot(game.enemy.instance);
         let enemy_hero_id = game.enemy.definition.id;
         let enemy_ability_id = game.enemy.definition.abilities[1].id;
         game.enemy.skill_points = 1;
