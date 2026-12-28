@@ -6,6 +6,7 @@ use std::{
 
 use bevy::{
     app::AppExit,
+    ecs::system::NonSendMarker,
     math::I64Vec2,
     prelude::*,
     window::{
@@ -913,6 +914,28 @@ fn observe_winit_fullscreen(window_entity: Entity) -> Option<bool> {
     })
 }
 
+fn is_wayland_window(window_entity: Entity) -> bool {
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            || std::env::var("WINIT_UNIX_BACKEND")
+                .is_ok_and(|backend| backend.eq_ignore_ascii_case("x11"))
+        {
+            return false;
+        }
+        bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
+            windows
+                .get_window(window_entity)
+                .is_some_and(|winit_window| winit_window.outer_position().is_err())
+        })
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let _ = window_entity;
+        false
+    }
+}
+
 fn apply_winit_outer_position(window_entity: Entity, pos: IVec2) {
     bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
         let Some(winit_window) = windows.get_window(window_entity) else {
@@ -1030,6 +1053,7 @@ fn record_window_settings_change(
 }
 
 pub(crate) fn apply_display_mode(
+    _main_thread: NonSendMarker,
     settings: Res<ClientSettings>,
     monitors: Monitors,
     chrome: Option<Res<WindowChrome>>,
@@ -1312,10 +1336,18 @@ pub(crate) fn apply_display_mode(
                     return;
                 }
                 window.decorations = false;
-                window.mode = WindowMode::Fullscreen(
-                    MonitorSelection::Entity(entity),
-                    VideoModeSelection::Specific(mode),
-                );
+                window.mode = if is_wayland_window(window_entity) {
+                    // Winit ignores `Fullscreen::Exclusive` on Wayland; request
+                    // borderless fullscreen (`xdg_toplevel::set_fullscreen`) on
+                    // the target monitor so `DisplayMode::Fullscreen` actually
+                    // enters full-display mode.
+                    WindowMode::BorderlessFullscreen(MonitorSelection::Entity(entity))
+                } else {
+                    WindowMode::Fullscreen(
+                        MonitorSelection::Entity(entity),
+                        VideoModeSelection::Specific(mode),
+                    )
+                };
                 sync.pending_maximize = None;
                 sync.pending_size = None;
                 sync.pending_position = None;
@@ -1679,6 +1711,7 @@ fn flush_pending_window_geometry(settings: &mut ClientSettings, sync: &mut Displ
 /// `ClientSettings` so the next launch restores the player's windowed geometry,
 /// maximize state, and display mode.
 pub(crate) fn remember_window_state(
+    _main_thread: NonSendMarker,
     mut settings: ResMut<ClientSettings>,
     mut sync: ResMut<DisplaySync>,
     windows: Query<(Entity, &Window), With<PrimaryWindow>>,
@@ -1753,6 +1786,7 @@ pub(crate) fn remember_window_state(
 /// Bound the extracted render surface and OS resize constraints even during
 /// an OS resize, scale change, or monitor hotplug.
 pub(crate) fn enforce_display_limits(
+    _main_thread: NonSendMarker,
     monitors: Monitors,
     settings: Option<Res<ClientSettings>>,
     mut chrome: Option<ResMut<WindowChrome>>,
