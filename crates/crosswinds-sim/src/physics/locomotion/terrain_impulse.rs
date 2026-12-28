@@ -199,11 +199,12 @@ impl MatchState {
             let blockers = self
                 .blockers()
                 .filter_map(|(target, other)| (target != PushTarget::Wall(index)).then_some(other));
-            let end = self.map.move_with_bodies(
+            let end = self.map.move_with_bodies_and_bridges(
                 footprint,
                 step,
                 false,
-                self.anchor.is_open(),
+                self.shortcut_active(),
+                self.secondary_shortcut_active(),
                 GroundedBody::Wall,
                 BodyInteraction::Block,
                 blockers.clone(),

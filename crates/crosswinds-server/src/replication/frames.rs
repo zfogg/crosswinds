@@ -164,7 +164,7 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         slowed: hero.is_slowed(),
         cc_mask,
         speed_multiplier: hero.speed_multiplier(),
-        dashing: sim.is_body_dashing(hero.instance_id()),
+        dashing: sim.is_express_dashing(hero.instance_id()),
         camp_buffs: hero
             .active_camp_buffs()
             .map(|(kind, remaining)| CampBuffFrame { kind, remaining })

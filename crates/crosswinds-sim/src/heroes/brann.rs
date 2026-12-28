@@ -57,6 +57,7 @@ impl Shockwave {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
+        secondary_bridge_open: bool,
         heroes: &mut SeatMap<&mut HeroState>,
         minions: &mut [crate::Minion],
         neutrals: &mut [&mut crate::NeutralUnit],
@@ -112,11 +113,12 @@ impl Shockwave {
                 .chain(fixed.clone());
             let inner_ring =
                 (hero.position - self.origin).with_y(0.0).length() <= self.max_radius * 0.5;
-            hero.position = map.move_with_bodies(
+            hero.position = map.move_with_bodies_and_bridges(
                 CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
                 knockback(hero.position),
                 false,
                 bridge_open,
+                secondary_bridge_open,
                 GroundedBody::Hero,
                 BodyInteraction::Block,
                 blockers,
@@ -341,6 +343,7 @@ mod tests {
         wave.step(
             0.3,
             map,
+            false,
             false,
             &mut heroes,
             &mut game.waves.units,

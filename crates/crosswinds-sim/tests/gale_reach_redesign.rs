@@ -1,9 +1,9 @@
 use std::collections::{HashSet, VecDeque};
 
 use crosswinds_sim::{
-    BossPitPhase, CORE_GROVE, CampBuffKind, HEADLAND_GROVES, HeroId, MATCH_TICK_SECONDS,
+    AbilityId, BossPitPhase, CORE_GROVE, CampBuffKind, HEADLAND_GROVES, HeroId, MATCH_TICK_SECONDS,
     MatchCommand, MatchState, Navigator, NeutralKind, Player, PushableKind, RandomSeed, SimEvent,
-    Team, Terrain, concealment_bushes,
+    Team, Terrain, TerrainBox, concealment_bushes,
 };
 use glam::{Vec3, Vec3Swizzles};
 
@@ -529,4 +529,174 @@ fn dual_storm_bridge_override_opens_both_bridges_for_45s_with_tailwind_haste() {
         active: false,
         duration_s: 0.0
     }));
+}
+
+#[test]
+fn wind_lift_blocks_casts_mid_flight_and_resolves_occupied_landing_pad() {
+    let map = Terrain::gale_reach();
+    let vent = map.wind_lifts[3].clone(); // Stormway -> Tempest Eye Overlook Balcony (+4m)
+    let origin = Vec3::from_array(vent.origin) + Vec3::Y;
+    let landing = Vec3::from_array(vent.landing) + Vec3::Y;
+
+    // 1. Mid-flight casts are rejected and never spawn a concurrent BodyDash.
+    let mut game = MatchState::new_with_seed(HeroId::Pip, RandomSeed::parse("lift-cast").unwrap());
+    let hero = game.hero.instance;
+    let rank_outcomes = game.step_campaign([(
+        hero,
+        MatchCommand::RankUp {
+            ability: AbilityId::PipExpressRoute,
+        },
+    )]);
+    assert!(rank_outcomes[0].2);
+    game.hero.position = origin;
+    game.enemy.position = landing;
+    game.step_campaign([]);
+    assert!(game.is_wind_lifting(hero));
+
+    let cast_outcomes = game.step_campaign([
+        (
+            hero,
+            MatchCommand::Aim {
+                direction: [1.0, 0.0, 0.0],
+            },
+        ),
+        (
+            hero,
+            MatchCommand::Cast {
+                ability: AbilityId::PipExpressRoute,
+            },
+        ),
+    ]);
+    assert!(
+        !cast_outcomes[1].2,
+        "ability cast must be rejected while riding a WindLift"
+    );
+    assert!(!game.is_express_dashing(hero));
+    assert!(game.is_wind_lifting(hero));
+
+    // 2. Landing onto an enemy-occupied pad resolves to an overlap-free balcony position.
+    let ticks = (vent.travel_seconds / DT).ceil() as u32 + 4;
+    for _ in 0..ticks {
+        game.step_campaign([]);
+        if !game.is_wind_lifting(hero) {
+            break;
+        }
+    }
+    assert!(!game.is_wind_lifting(hero));
+    assert!(
+        game.hero.position.distance(game.enemy.position) >= 0.85,
+        "rider overlapped enemy on landing pad: hero={}, enemy={}",
+        game.hero.position,
+        game.enemy.position
+    );
+    assert!(
+        (game.hero.position.y - landing.y).abs() < 0.05,
+        "rider should remain on the +4m balcony deck: {}",
+        game.hero.position
+    );
+    assert!(
+        map.ground_point(game.hero.position, false).is_some(),
+        "resolved WindLift landing must remain on walkable ground"
+    );
+
+    // 3. Landing onto a pad occupied by a Folding Screen / pushable cover resolves clear of cover.
+    let mut screen_game =
+        MatchState::new_with_seed(HeroId::Sable, RandomSeed::parse("lift-screen").unwrap());
+    let screen_idx = screen_game
+        .add_pushable_wall(
+            TerrainBox {
+                center: [vent.landing[0], vent.landing[1] + 1.1, vent.landing[2]],
+                size: [0.28, 2.2, 2.4],
+            },
+            0.32,
+        )
+        .expect("balcony should fit a test screen on the landing pad");
+    let screen_center = Vec3::from_array(screen_game.pushable_walls()[screen_idx].bounds().center);
+    screen_game.hero.position = origin;
+    for _ in 0..=ticks {
+        screen_game.step_campaign([]);
+        if !screen_game.is_wind_lifting(screen_game.hero.instance)
+            && screen_game.hero.position.y > origin.y + 3.0
+        {
+            break;
+        }
+    }
+    assert!(!screen_game.is_wind_lifting(screen_game.hero.instance));
+    assert!(
+        (screen_game.hero.position.x - screen_center.x).abs() > 0.5
+            || (screen_game.hero.position.z - screen_center.z).abs() > 1.3,
+        "rider overlapped cover on landing pad: hero={}, cover={}",
+        screen_game.hero.position,
+        screen_center
+    );
+    assert!(
+        map.ground_point(screen_game.hero.position, false).is_some(),
+        "resolved cover-free landing must remain on walkable ground"
+    );
+}
+
+#[test]
+fn secondary_storm_bridge_supports_casts_and_zones_during_dual_override() {
+    let map = Terrain::gale_reach();
+    let [s_start, s_end] = map
+        .secondary_shortcut_endpoints()
+        .expect("Gale Reach must author secondary_shortcut");
+    let mut game =
+        MatchState::new_with_seed(HeroId::Ione, RandomSeed::parse("sec-bridge-cast").unwrap());
+    let hero = game.hero.instance;
+    let rank_outcomes = game.step_campaign([(
+        hero,
+        MatchCommand::RankUp {
+            ability: AbilityId::IoneGroundSlow,
+        },
+    )]);
+    assert!(rank_outcomes[0].2);
+
+    game.trigger_dual_bridge_override(45.0);
+    let mid = s_start.lerp(s_end, 0.5);
+    game.hero.position = s_start.lerp(s_end, 0.45) + Vec3::Y;
+    game.enemy.position = mid + Vec3::Y;
+
+    let cast_outcomes = game.step_campaign([
+        (
+            hero,
+            MatchCommand::AimAt {
+                point: mid.to_array(),
+            },
+        ),
+        (
+            hero,
+            MatchCommand::Cast {
+                ability: AbilityId::IoneGroundSlow,
+            },
+        ),
+    ]);
+    assert!(
+        cast_outcomes[1].2,
+        "IoneGroundSlow should accept ground placement on the secondary Storm Bridge"
+    );
+
+    let mut saw_zone = false;
+    let mut saw_slow = false;
+    for _ in 0..120 {
+        game.step_campaign([]);
+        if !game.zones().is_empty() {
+            saw_zone = true;
+        }
+        if game
+            .events
+            .contains(&SimEvent::AbilityControl(AbilityId::IoneGroundSlow))
+        {
+            saw_slow = true;
+            break;
+        }
+    }
+    assert!(
+        saw_zone,
+        "expected PlacedZone to land on secondary Storm Bridge"
+    );
+    assert!(
+        saw_slow,
+        "PlacedZone on secondary Storm Bridge should pulse slow onto enemy hero"
+    );
 }

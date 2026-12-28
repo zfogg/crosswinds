@@ -269,7 +269,12 @@ impl Terrain {
         })
     }
 
-    pub(crate) fn wall_floor(&self, footprint: crate::CollisionFootprint) -> Option<f32> {
+    pub(crate) fn wall_floor_with_bridges(
+        &self,
+        footprint: crate::CollisionFootprint,
+        shortcut: bool,
+        secondary_shortcut: bool,
+    ) -> Option<f32> {
         let position = footprint.position;
         if !position.is_finite()
             || (position.xz().abs() + Vec2::splat(footprint.radius))
@@ -278,12 +283,16 @@ impl Terrain {
         {
             return None;
         }
+        let primary = (shortcut && self.anchor.is_some()).then(|| self.shortcut());
+        let secondary = secondary_shortcut
+            .then(|| self.secondary_shortcut())
+            .flatten();
         self.support_at(
             position,
             position.y + footprint.bottom,
             footprint.radius,
-            None,
-            None,
+            primary,
+            secondary,
             false,
         )
     }
@@ -318,10 +327,6 @@ impl Terrain {
             .filter(|height| *height <= point.y + 0.16)
             .max_by(f32::total_cmp)
             .map(|height| point.with_y(height))
-    }
-
-    pub(crate) fn zone_reach(&self, center: Vec3, edge: Vec3, bridge: bool) -> Vec3 {
-        self.zone_reach_with_bridges(center, edge, bridge, false)
     }
 
     pub(crate) fn zone_reach_with_bridges(
@@ -940,17 +945,6 @@ impl Terrain {
         )
     }
 
-    pub(crate) fn slide_walking_body(
-        &self,
-        footprint: crate::CollisionFootprint,
-        step: Vec3,
-        bridge_open: bool,
-        body: GroundedBody,
-        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
-    ) -> Vec3 {
-        self.slide_walking_body_with_bridges(footprint, step, bridge_open, false, body, blockers)
-    }
-
     pub(crate) fn slide_walking_body_with_bridges(
         &self,
         footprint: crate::CollisionFootprint,
@@ -1371,7 +1365,7 @@ mod tests {
             deck([0.7, 0.6, 0.0], [4.0, 0.6, 0.0]),
         ];
         let origin = Vec3::new(-2.0, 0.3, 0.0);
-        let reached = map.zone_reach(origin, Vec3::new(1.0, 0.0, 0.0), false);
+        let reached = map.zone_reach_with_bridges(origin, Vec3::new(1.0, 0.0, 0.0), false, false);
         assert!(reached.x.abs() < 0.002);
         assert!((reached.y - 0.6).abs() < 0.002);
     }

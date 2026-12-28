@@ -199,11 +199,12 @@ impl MatchState {
             // still clamped strictly to rail.origin below.
             let probe_distance = (speed * motion_dt).min(travelled.max(0.01));
             let step = -rail.direction * probe_distance;
-            let motion = self.map.walk_with_push_slide(
+            let motion = self.map.walk_with_push_slide_bridges(
                 footprint,
                 step,
                 GroundedBody::Wall,
-                self.anchor.is_open(),
+                self.shortcut_active(),
+                self.secondary_shortcut_active(),
                 false,
                 colliders,
             );

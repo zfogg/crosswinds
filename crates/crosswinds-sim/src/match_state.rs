@@ -952,11 +952,12 @@ impl MatchState {
                 && ally.position.distance_squared(target) <= 24.0_f32.powi(2)
                 && self
                     .map
-                    .sphere_cast_in_match(
+                    .sphere_cast_with_bridges(
                         ally.position.to_array(),
                         target.to_array(),
                         0.01,
                         self.shortcut_active(),
+                        self.secondary_shortcut_active(),
                     )
                     .is_none()
                 && self
@@ -1064,6 +1065,7 @@ impl MatchState {
 
     pub(crate) fn release_attack(&mut self, id: HeroInstanceId, direction: Vec3) {
         let shortcut_active = self.shortcut_active();
+        let secondary_shortcut_active = self.secondary_shortcut_active();
         let attacker = self.hero_instance(id).expect("active hero");
         let team = attacker.team;
         let origin = attacker.position;
@@ -1232,11 +1234,12 @@ impl MatchState {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((target, position, _)) = target {
-            let terrain_contact = self.map.sphere_cast_in_match(
+            let terrain_contact = self.map.sphere_cast_with_bridges(
                 origin.to_array(),
                 position.to_array(),
                 0.02,
                 shortcut_active,
+                secondary_shortcut_active,
             );
             let wall_contact = self
                 .pushable_walls
@@ -1493,10 +1496,11 @@ impl MatchState {
     /// Return the last reachable ground point from a zone center toward its edge.
     pub fn zone_reach(&self, center: [f32; 3], edge: [f32; 3]) -> [f32; 3] {
         self.map
-            .zone_reach(
+            .zone_reach_with_bridges(
                 Vec3::from_array(center),
                 Vec3::from_array(edge),
                 self.shortcut_active(),
+                self.secondary_shortcut_active(),
             )
             .to_array()
     }
@@ -1506,6 +1510,8 @@ impl MatchState {
     }
 
     pub(crate) fn advance_shockwaves(&mut self, dt: f32) {
+        let bridge_open = self.shortcut_active();
+        let secondary_bridge_open = self.secondary_shortcut_active();
         let mut heroes = hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
         let mut neutrals: Vec<&mut NeutralUnit> = self
             .jungle
@@ -1517,7 +1523,8 @@ impl MatchState {
             wave.step(
                 dt,
                 &self.map,
-                self.anchor.is_open(),
+                bridge_open,
+                secondary_bridge_open,
                 &mut heroes,
                 &mut self.waves.units,
                 &mut neutrals,
@@ -1626,13 +1633,14 @@ impl MatchState {
 
     pub(crate) fn advance_zones(&mut self, dt: f32) {
         let bridge = self.shortcut_active();
+        let secondary_bridge = self.secondary_shortcut_active();
         let terrain = self.map.clone();
         let map = &*terrain;
         let mut zone_static_hits = Vec::new();
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
             if map
-                .ground_point(zone.center, bridge)
+                .ground_point_with_bridges(zone.center, bridge, secondary_bridge)
                 .is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04)
             {
                 return false;
@@ -1652,7 +1660,12 @@ impl MatchState {
                     .filter(|hero| {
                         hero.team != killer.team()
                             && hero.is_alive()
-                            && zone.reaches(map, hero.position - Vec3::Y, bridge)
+                            && zone.reaches_with_bridges(
+                                map,
+                                hero.position - Vec3::Y,
+                                bridge,
+                                secondary_bridge,
+                            )
                     })
                 {
                     if zone.kind == ZoneKind::Storm {
@@ -1694,7 +1707,12 @@ impl MatchState {
                 for unit in self.waves.units.iter_mut().filter(|unit| {
                     unit.team != killer.team()
                         && unit.is_alive()
-                        && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)
+                        && zone.reaches_with_bridges(
+                            map,
+                            unit.position - Vec3::Y * MINION_RADIUS,
+                            bridge,
+                            secondary_bridge,
+                        )
                 }) {
                     if zone.kind == ZoneKind::Storm {
                         unit.receive_ability_hit(
@@ -1727,7 +1745,12 @@ impl MatchState {
                 if zone.kind == ZoneKind::Storm {
                     self.delivery_zones.retain_mut(|banner| {
                         if banner.team != killer.team()
-                            && zone.reaches(map, banner.center, bridge)
+                            && zone.reaches_with_bridges(
+                                map,
+                                banner.center,
+                                bridge,
+                                secondary_bridge,
+                            )
                             && banner.damage(killer.team(), zone.damage)
                             && banner.health <= 0.0
                         {
@@ -1742,7 +1765,12 @@ impl MatchState {
                     && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
                     && body.team != killer.team()
                     && body.is_alive()
-                    && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
+                    && zone.reaches_with_bridges(
+                        map,
+                        body.position - Vec3::Y * BARGE_RADIUS,
+                        bridge,
+                        secondary_bridge,
+                    )
                 {
                     body.receive_ability_hit(
                         killer,

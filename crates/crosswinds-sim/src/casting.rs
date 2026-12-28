@@ -657,18 +657,20 @@ impl MatchState {
         aim: Vec3,
     ) -> Option<(Vec3, bool)> {
         let bridge = self.shortcut_active();
-        let center = self.map.ground_point(aim, bridge)?;
+        let secondary = self.secondary_shortcut_active();
+        let center = self.map.ground_point_with_bridges(aim, bridge, secondary)?;
         let in_range = center.distance_squared(origin) <= 16.5 * 16.5;
         let clear = in_range
             && if ability == AbilityId::IoneArcingOrb {
-                OrbArc::new(origin, center).terrain_clear(&self.map, bridge)
+                OrbArc::new(origin, center).terrain_clear_with_bridges(&self.map, bridge, secondary)
             } else {
                 self.map
-                    .sphere_cast_in_match(
+                    .sphere_cast_with_bridges(
                         origin.to_array(),
                         (center + Vec3::Y * 0.2).to_array(),
                         0.05,
                         bridge,
+                        secondary,
                     )
                     .is_none()
             };
@@ -691,6 +693,7 @@ impl MatchState {
             || !hero.is_alive()
             || hero.ability_action.is_some()
             || hero.pending_attack.is_some()
+            || self.is_wind_lifting(id)
             || (ability == AbilityId::PipExpressRoute && self.is_express_dashing(id));
         self.events.push(SimEvent::AbilityAttempt(ability));
         if busy {

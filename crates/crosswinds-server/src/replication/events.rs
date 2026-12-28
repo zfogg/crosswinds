@@ -90,8 +90,22 @@ fn filter_recorded_event(
                 }
         }
         GameplayEvent::Bridge { .. } | GameplayEvent::DualBridgeOverride { .. } => true,
-        GameplayEvent::WindLiftUsed { origin, .. } => {
-            scope.can_hear_landmark(glam::Vec3::from_array(*origin), 45.0)
+        GameplayEvent::WindLiftUsed { player, origin, .. } => {
+            let audible = scope.can_hear_landmark(glam::Vec3::from_array(*origin), 45.0);
+            if audible
+                && let Some(rider) = *player
+                && !scope.can_see_event_entity(NetEntityId::Hero(rider))
+            {
+                *player = None;
+            }
+            if audible
+                && let Some(rider) = *player
+                && !scope.can_scout_point(glam::Vec3::from_array(*origin))
+                && !scope.is_friendly_hero(rider)
+            {
+                *player = None;
+            }
+            audible
         }
         GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
         GameplayEvent::CrowdControlApplied { target, .. } => scope.can_see_event_entity(*target),
@@ -223,7 +237,7 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             elevation_delta,
         } => Some(GameplayEvent::WindLiftUsed {
             vent_id,
-            player: rider.into(),
+            player: rider.map(Into::into),
             origin: origin.to_array(),
             elevation_delta,
         }),

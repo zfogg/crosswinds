@@ -102,11 +102,12 @@ impl MatchState {
                 }
                 _ => Some(footprint),
             });
-        Some(self.map.move_with_bodies(
+        Some(self.map.move_with_bodies_and_bridges(
             mover,
             step,
             false,
-            self.anchor.is_open(),
+            self.shortcut_active(),
+            self.secondary_shortcut_active(),
             GroundedBody::Hero,
             BodyInteraction::Block,
             blockers,

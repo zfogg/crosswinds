@@ -19,6 +19,17 @@ pub(crate) fn point_within_ground_reach(
     point: Vec3,
     bridge: bool,
 ) -> bool {
+    point_within_ground_reach_with_bridges(map, center, radius, point, bridge, false)
+}
+
+pub(crate) fn point_within_ground_reach_with_bridges(
+    map: &Terrain,
+    center: Vec3,
+    radius: f32,
+    point: Vec3,
+    bridge: bool,
+    secondary_bridge: bool,
+) -> bool {
     if !point.is_finite() {
         return false;
     }
@@ -26,7 +37,7 @@ pub(crate) fn point_within_ground_reach(
     if offset.y.abs() > 3.0 || offset.with_y(0.0).length_squared() > radius * radius {
         return false;
     }
-    let reached = map.zone_reach(center, point, bridge);
+    let reached = map.zone_reach_with_bridges(center, point, bridge, secondary_bridge);
     let difference = reached - point;
     difference.with_y(0.0).length_squared() < 0.015 * 0.015 && difference.y.abs() < 0.20
 }

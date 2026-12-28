@@ -218,6 +218,14 @@ impl<'a> ViewerScope<'a> {
             .is_none_or(|team| self.sim.can_scout_point_for_team(team, point))
     }
 
+    pub(super) fn is_friendly_hero(&self, player: PlayerId) -> bool {
+        self.viewer_team.is_none_or(|team| {
+            self.sim
+                .hero_instance(player.into())
+                .is_some_and(|hero| hero.team == team)
+        })
+    }
+
     pub(super) fn can_hear_landmark(&self, point: glam::Vec3, audible_range: f32) -> bool {
         let Some(team) = self.viewer_team else {
             return true;

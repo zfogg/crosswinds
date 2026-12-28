@@ -92,7 +92,7 @@ impl MatchState {
             });
             self.events.push(crate::SimEvent::WindLiftUsed {
                 vent_id: site.id,
-                rider: owner,
+                rider: Some(owner),
                 origin,
                 elevation_delta: site.landing[1] - site.origin[1],
             });
@@ -104,19 +104,29 @@ impl MatchState {
         mut flight: WindLiftFlight,
         dt: f32,
     ) -> Option<WindLiftFlight> {
-        self.hero_instance(flight.owner)
-            .filter(|hero| hero.is_alive())?;
+        let (kit, facing, combatant) = self
+            .hero_instance(flight.owner)
+            .filter(|hero| hero.is_alive())
+            .map(|hero| (hero.definition.id, hero.facing, hero.combatant()))?;
         flight.elapsed = (flight.elapsed + dt).min(flight.duration);
         let t = (flight.elapsed / flight.duration.max(f32::EPSILON)).clamp(0.0, 1.0);
         let xz = flight.origin.xz().lerp(flight.landing.xz(), t);
         let linear_y = flight.origin.y + (flight.landing.y - flight.origin.y) * t;
         let arc_y = 4.0 * t * (1.0 - t) * flight.apex_boost;
+        let heading = (flight.landing - flight.origin).with_y(0.0).try_normalize();
         let next_pos = if flight.elapsed >= flight.duration {
-            flight.landing
+            let footprint =
+                CollisionFootprint::hero(kit, flight.landing, heading.unwrap_or(facing));
+            self.map
+                .clear_spawn(
+                    footprint,
+                    GroundedBody::Hero,
+                    self.blockers_except(combatant),
+                )
+                .unwrap_or(flight.landing)
         } else {
             Vec3::new(xz.x, linear_y + arc_y, xz.y)
         };
-        let heading = (flight.landing - flight.origin).with_y(0.0).try_normalize();
         if let Some(hero_mut) = self.hero_instance_mut(flight.owner) {
             hero_mut.position = next_pos;
             if let Some(dir) = heading {

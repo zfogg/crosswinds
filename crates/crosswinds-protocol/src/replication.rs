@@ -308,7 +308,7 @@ pub enum GameplayEvent {
     },
     WindLiftUsed {
         vent_id: u8,
-        player: PlayerId,
+        player: Option<PlayerId>,
         origin: [f32; 3],
         elevation_delta: f32,
     },
