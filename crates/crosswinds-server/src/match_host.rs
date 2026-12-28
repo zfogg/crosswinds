@@ -175,7 +175,11 @@ impl LiveRound {
     ) -> Self {
         let picks = |start: usize| {
             std::array::from_fn::<_, TEAM_SIZE, _>(|i| {
-                HeroId::from(roster.seats[start + i].hero.expect("all seats are ready"))
+                HeroId::from(
+                    roster.seats[start + i]
+                        .hero()
+                        .expect("all seats have selected a hero"),
+                )
             })
         };
         let [tide, gale] = [picks(0), picks(TEAM_SIZE)];
@@ -204,7 +208,11 @@ impl LiveRound {
             bridge_effective_tick: 0,
             events: VecDeque::new(),
             spectator_timeline: SpectatorTimeline::new(SPECTATOR_TIMELINE_CAPACITY),
-            spectator_host: crate::spectator_host::SpectatorHost::default(),
+            spectator_host: {
+                let mut host = crate::spectator_host::SpectatorHost::default();
+                host.sync_roster(roster);
+                host
+            },
             last_spectator_fight_tick: None,
             last_spectator_tower_tick: None,
             pending_casts: [None; SEAT_COUNT],

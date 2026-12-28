@@ -256,11 +256,14 @@ fn disconnected_seat_gets_a_bot_only_after_the_grace_period() {
             assert!(room.lobby.connect(PlayerId(i as u8)));
         }
         let now = room.tick;
-        let mut loading = None;
         for i in 0..SEAT_COUNT {
             let id = PlayerId(i as u8);
-            assert!(room.lobby.pick(id, HeroPick::Sable));
-            loading = room.lobby.ready(id, true, now);
+            let hero = HeroPick::ALL[i % crosswinds_protocol::TEAM_SIZE];
+            let _ = room.lobby.lock_hero(id, hero, now).expect("unique lock");
+        }
+        let mut loading = None;
+        for i in 0..SEAT_COUNT {
+            loading = room.lobby.ready(PlayerId(i as u8), true, now);
         }
         let Some(Transition::Load(id)) = loading else {
             panic!("expected a round")
@@ -445,8 +448,10 @@ fn desktop_smoke_peers() {
                         if smoke.reconnect.take().is_some() {
                             reconnected = true;
                         } else {
+                            let hero = HeroPick::ALL
+                                [usize::from(player.0) % crosswinds_protocol::TEAM_SIZE];
                             messages.extend([
-                                ClientRoomMessage::Pick(HeroPick::Sable),
+                                ClientRoomMessage::LockHero(hero),
                                 ClientRoomMessage::Ready(true),
                             ]);
                         }
@@ -454,6 +459,16 @@ fn desktop_smoke_peers() {
                     ServerRoomMessage::Roster(roster) => {
                         if let Some(expected) = &expected_profiles {
                             assert_eq!(&roster.profiles, expected);
+                        }
+                        if matches!(
+                            roster.phase,
+                            RoomPhase::Draft {
+                                stage: crosswinds_protocol::DraftStage::Finalization,
+                                ..
+                            }
+                        ) && smoke.phase != Some(roster.phase)
+                        {
+                            messages.push(ClientRoomMessage::Ready(true));
                         }
                         smoke.phase = Some(roster.phase);
                     }
@@ -772,8 +787,23 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
 
     for number in 1..=2 {
         let mut first_grant = None;
+        for (seat, client) in clients.iter_mut().enumerate() {
+            let hero = HeroPick::ALL[seat % crosswinds_protocol::TEAM_SIZE];
+            send(client, ClientRoomMessage::LockHero(hero));
+        }
+        for _ in 0..60 {
+            cycle(&mut server, &mut clients);
+            if matches!(
+                server.world().resource::<Room>().lobby.roster().phase,
+                RoomPhase::Draft {
+                    stage: crosswinds_protocol::DraftStage::Finalization,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
         for client in &mut clients {
-            send(client, ClientRoomMessage::Pick(HeroPick::Sable));
             send(client, ClientRoomMessage::Ready(true));
         }
         let id = MatchId(number);
@@ -1044,15 +1074,291 @@ fn ten_udp_clients_capture_the_anchor_break_a_core_and_rematch() {
         }
         for _ in 0..60 {
             cycle(&mut server, &mut clients);
-            if server.world().resource::<Room>().lobby.roster().phase == RoomPhase::ReadyUp {
+            if matches!(
+                server.world().resource::<Room>().lobby.roster().phase,
+                RoomPhase::Draft {
+                    stage: crosswinds_protocol::DraftStage::TeamUniquePick,
+                    ..
+                }
+            ) {
                 break;
             }
         }
-        assert_eq!(
+        assert!(matches!(
             server.world().resource::<Room>().lobby.roster().phase,
-            RoomPhase::ReadyUp
+            RoomPhase::Draft {
+                stage: crosswinds_protocol::DraftStage::TeamUniquePick,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn udp_draft_rejects_duplicate_lock_hides_enemies_swaps_and_survives_reconnect() {
+    use crosswinds_protocol::{DraftError, DraftStage, HeroPick, SeatPickState};
+
+    let send = |client: &mut TestClient, message: ClientRoomMessage| {
+        client
+            .app
+            .world_mut()
+            .get_mut::<MessageSender<ClientRoomMessage>>(client.entity)
+            .unwrap()
+            .send::<RoomChannel>(message);
+    };
+
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_address: None,
+        invites: PathBuf::new(),
+        load_timeout: 45,
+        reconnect_grace: 90,
+        snapshot_hz: 20,
+        profile: false,
+        managed_room: None,
+        random_seed: None,
+        room: Default::default(),
+    };
+    let key = fresh_key().unwrap();
+    let (mut server, address) = build_room(&config, key).unwrap();
+    let mut clients: Vec<_> = (0..SEAT_COUNT)
+        .map(|i| {
+            let token = ticket(address, key, PlayerId(i as u8), false).unwrap();
+            TestClient::connect(address, &token)
+        })
+        .collect();
+    let mut grants: Vec<Option<([u8; 32], Vec<u8>)>> = vec![None; SEAT_COUNT];
+    let mut hello = [false; SEAT_COUNT];
+    for _ in 0..180 {
+        for (i, client) in clients.iter_mut().enumerate() {
+            client.app.update();
+            if !hello[i] && client.app.world().get::<Connected>(client.entity).is_some() {
+                send(
+                    client,
+                    ClientRoomMessage::Hello {
+                        compatibility: Compatibility::current(),
+                        reconnect: None,
+                    },
+                );
+                hello[i] = true;
+            }
+            for msg in &client.app.world().resource::<Inbox>().0 {
+                if let ServerRoomMessage::Welcome {
+                    reconnect,
+                    reconnect_ticket,
+                    ..
+                } = msg
+                {
+                    grants[i] = Some((*reconnect, reconnect_ticket.clone()));
+                }
+            }
+        }
+        server.update();
+        if server
+            .world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .seats
+            .iter()
+            .all(|seat| seat.connected)
+            && grants.iter().all(Option::is_some)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(matches!(
+        server.world().resource::<Room>().lobby.roster().phase,
+        RoomPhase::Draft {
+            stage: DraftStage::TeamUniquePick,
+            ..
+        }
+    ));
+
+    // Seat 0 and Seat 1 both hover Sable, then Seat 0 locks Sable first.
+    send(
+        &mut clients[0],
+        ClientRoomMessage::HoverHero(HeroPick::Sable),
+    );
+    send(
+        &mut clients[1],
+        ClientRoomMessage::HoverHero(HeroPick::Sable),
+    );
+    send(
+        &mut clients[0],
+        ClientRoomMessage::LockHero(HeroPick::Sable),
+    );
+    for _ in 0..40 {
+        for client in &mut clients {
+            client.app.update();
+        }
+        server.update();
+        if server.world().resource::<Room>().lobby.roster().seats[0].pick
+            == SeatPickState::Locked(HeroPick::Sable)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    // Seat 1 attempts to lock the same Sable -> rejected over UDP.
+    clients[1].app.world_mut().resource_mut::<Inbox>().0.clear();
+    send(
+        &mut clients[1],
+        ClientRoomMessage::LockHero(HeroPick::Sable),
+    );
+    for _ in 0..40 {
+        for client in &mut clients {
+            client.app.update();
+        }
+        server.update();
+        if clients[1]
+            .app
+            .world()
+            .resource::<Inbox>()
+            .0
+            .iter()
+            .any(|msg| {
+                matches!(
+                    msg,
+                    ServerRoomMessage::DraftRejected(DraftError::DuplicateOnTeam(HeroPick::Sable))
+                )
+            })
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        clients[1]
+            .app
+            .world()
+            .resource::<Inbox>()
+            .0
+            .iter()
+            .any(|msg| {
+                matches!(
+                    msg,
+                    ServerRoomMessage::DraftRejected(DraftError::DuplicateOnTeam(HeroPick::Sable))
+                )
+            })
+    );
+
+    // Enemy client (seat 5, Gale) does NOT see Tide's locked Sable hero identity.
+    let enemy_roster = clients[5]
+        .app
+        .world()
+        .resource::<Inbox>()
+        .0
+        .iter()
+        .rev()
+        .find_map(|msg| match msg {
+            ServerRoomMessage::Roster(roster) => Some(roster.clone()),
+            _ => None,
+        })
+        .expect("enemy received roster");
+    assert_eq!(enemy_roster.seats[0].pick, SeatPickState::Unpicked);
+
+    // Seat 0 disconnects and reconnects during Draft -> locked Sable survives.
+    let (proof, reconnect_ticket) = grants[0].clone().expect("seat 0 grant");
+    clients.remove(0).disconnect(&mut server, PlayerId(0));
+    clients.insert(0, TestClient::connect(address, &reconnect_ticket));
+    assert!(matches!(
+        clients[0].exchange(&mut server, Compatibility::current(), Some(proof)),
+        ServerRoomMessage::Welcome {
+            player: PlayerId(0),
+            ..
+        }
+    ));
+    assert_eq!(
+        server.world().resource::<Room>().lobby.roster().seats[0].pick,
+        SeatPickState::Locked(HeroPick::Sable)
+    );
+
+    // Remaining seats lock unique heroes -> enters Finalization.
+    let tide_picks = [
+        HeroPick::Sable,
+        HeroPick::Brann,
+        HeroPick::Ione,
+        HeroPick::Pip,
+        HeroPick::Kestral,
+    ];
+    for (seat, hero) in tide_picks.iter().enumerate().skip(1) {
+        send(&mut clients[seat], ClientRoomMessage::LockHero(*hero));
+    }
+    for i in 0..crosswinds_protocol::TEAM_SIZE {
+        send(
+            &mut clients[crosswinds_protocol::TEAM_SIZE + i],
+            ClientRoomMessage::LockHero(HeroPick::ALL[i]),
         );
     }
+    for _ in 0..80 {
+        for client in &mut clients {
+            client.app.update();
+        }
+        server.update();
+        if matches!(
+            server.world().resource::<Room>().lobby.roster().phase,
+            RoomPhase::Draft {
+                stage: DraftStage::Finalization,
+                ..
+            }
+        ) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(matches!(
+        server.world().resource::<Room>().lobby.roster().phase,
+        RoomPhase::Draft {
+            stage: DraftStage::Finalization,
+            ..
+        }
+    ));
+
+    // Seat 0 (Sable) and Seat 1 (Brann) swap heroes during Finalization.
+    send(
+        &mut clients[0],
+        ClientRoomMessage::RequestSwap {
+            target: PlayerId(1),
+        },
+    );
+    for _ in 0..40 {
+        for client in &mut clients {
+            client.app.update();
+        }
+        server.update();
+        if !server
+            .world()
+            .resource::<Room>()
+            .lobby
+            .roster()
+            .pending_swaps
+            .is_empty()
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    send(
+        &mut clients[1],
+        ClientRoomMessage::AcceptSwap { from: PlayerId(0) },
+    );
+    for _ in 0..40 {
+        for client in &mut clients {
+            client.app.update();
+        }
+        server.update();
+        if server.world().resource::<Room>().lobby.roster().seats[0].pick
+            == SeatPickState::Locked(HeroPick::Brann)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let seats = server.world().resource::<Room>().lobby.roster().seats;
+    assert_eq!(seats[0].pick, SeatPickState::Locked(HeroPick::Brann));
+    assert_eq!(seats[1].pick, SeatPickState::Locked(HeroPick::Sable));
 }
 
 struct CampaignDriver {
@@ -1269,14 +1575,30 @@ fn server_runs_uploaded_script_while_another_udp_client_controls_their_hero() {
         let now = room.tick;
         // The two UDP clients own seats 0 and 1. Fill the other seats in the
         // lobby so the test can exercise the live transport with two peers.
-        let mut transition = None;
+        let team_heroes = [
+            HeroPick::Sable,
+            HeroPick::Brann,
+            HeroPick::Ione,
+            HeroPick::Pip,
+            HeroPick::Kestral,
+        ];
         for seat in 0..SEAT_COUNT {
             let player = PlayerId(seat as u8);
             if seat >= 2 {
                 assert!(room.lobby.connect(player));
             }
-            assert!(room.lobby.pick(player, HeroPick::Sable));
-            transition = room.lobby.ready(player, true, now).or(transition);
+            let hero = team_heroes[seat % crosswinds_protocol::TEAM_SIZE];
+            let _ = room
+                .lobby
+                .lock_hero(player, hero, now)
+                .expect("unique lock");
+        }
+        let mut transition = None;
+        for seat in 0..SEAT_COUNT {
+            transition = room
+                .lobby
+                .ready(PlayerId(seat as u8), true, now)
+                .or(transition);
         }
         room.apply_transition(transition);
         for seat in 0..SEAT_COUNT {

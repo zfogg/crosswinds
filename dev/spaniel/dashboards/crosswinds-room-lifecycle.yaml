@@ -116,6 +116,7 @@ panels:
       ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND name IN (
+          'room.draft',
           'room.load',
           'room.round',
           'room.reconnect',
@@ -281,3 +282,101 @@ panels:
       w: 12
       h: 1
     position: 6
+  - title: Draft counters
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes
+        FROM telemetry_metrics
+        WHERE
+          session_id = $session_id
+          AND timestamp_ns > (
+          SELECT max(last_seen)
+          FROM (
+            SELECT max(end_ns) AS last_seen
+            FROM telemetry_spans
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+            UNION ALL
+            SELECT max(timestamp_ns) AS last_seen
+            FROM telemetry_metrics
+            WHERE session_id = $session_id
+              AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          ) AS session_bounds
+        ) - 1800000000000
+          AND service_name = 'crosswinds-server'
+          AND name IN (
+            'draft.auto_picks',
+            'draft.lock_rejections',
+            'draft.swaps'
+          )
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT
+        name,
+        coalesce(json_extract_string(attributes, '$."game.mode"'), 'unknown') AS mode,
+        coalesce(
+          json_extract_string(attributes, '$."reason"'),
+          json_extract_string(attributes, '$."source"'),
+          json_extract_string(attributes, '$."outcome"'),
+          'all'
+        ) AS detail,
+        sum(value) AS events
+      FROM points
+      GROUP BY
+        1,
+        2,
+        3
+      ORDER BY
+        1,
+        2,
+        3
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 6
+      h: 1
+    position: 7
+  - title: Draft duration p95
+    display_type: bar
+    query: |
+      SELECT
+        coalesce(json_extract_string(attributes, '$."game.mode"'), 'unknown') || ' · ' ||
+        coalesce(json_extract_string(attributes, '$."outcome"'), 'unknown') AS label,
+        quantile_cont(duration_ns / 1000000000.0, 0.95) AS value
+      FROM telemetry_spans
+      WHERE
+        session_id = $session_id
+        AND start_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name = 'room.draft'
+      GROUP BY
+        1
+      ORDER BY
+        value DESC
+      LIMIT 10
+    settings:
+      unit: s
+    layout:
+      x: 7
+      y: 5
+      w: 6
+      h: 1
+    position: 8

@@ -18,6 +18,91 @@ pub enum HeroPick {
     Kestral,
 }
 
+impl HeroPick {
+    /// Canonical deterministic roster order for draft fallbacks and UI iteration.
+    pub const ALL: [Self; 5] = [
+        Self::Brann,
+        Self::Kestral,
+        Self::Ione,
+        Self::Pip,
+        Self::Sable,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Brann => "Brann",
+            Self::Sable => "Sable",
+            Self::Ione => "Ione",
+            Self::Pip => "Pip",
+            Self::Kestral => "Kestral",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum SeatPickState {
+    #[default]
+    Unpicked,
+    Hovered(HeroPick),
+    Locked(HeroPick),
+}
+
+impl SeatPickState {
+    pub const fn hero(self) -> Option<HeroPick> {
+        match self {
+            Self::Unpicked => None,
+            Self::Hovered(h) | Self::Locked(h) => Some(h),
+        }
+    }
+
+    pub const fn locked_hero(self) -> Option<HeroPick> {
+        match self {
+            Self::Locked(h) => Some(h),
+            Self::Unpicked | Self::Hovered(_) => None,
+        }
+    }
+
+    pub const fn is_locked(self) -> bool {
+        matches!(self, Self::Locked(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DraftStage {
+    /// Simultaneous team-unique lock-in (default for 5–6 hero roster).
+    TeamUniquePick,
+    /// Brief finalization grace period after all seats lock, allowing teammates to swap heroes.
+    Finalization,
+    /// Future extension once Hero #6+ (#39) expands the roster.
+    BanPhase { bans_per_team: u8 },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DraftError {
+    WrongPhase,
+    AlreadyLocked,
+    DuplicateOnTeam(HeroPick),
+    HeroBanned(HeroPick),
+    SeatNotConnected,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum SwapError {
+    WrongPhase,
+    SeatNotConnected,
+    NotLocked,
+    DifferentTeam,
+    SamePlayer,
+    BotSeat,
+    NoPendingOffer,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SwapOffer {
+    pub from: PlayerId,
+    pub target: PlayerId,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum RoomMap {
     GaleReach,
@@ -94,6 +179,11 @@ impl RoomRules {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum RoomPhase {
     ReadyUp,
+    Draft {
+        stage: DraftStage,
+        deadline_tick: ServerTick,
+        bans: [Option<HeroPick>; 4],
+    },
     Loading {
         match_id: MatchId,
     },
@@ -115,10 +205,24 @@ pub struct Seat {
     pub player: PlayerId,
     pub team: Team,
     pub connected: bool,
-    pub hero: Option<HeroPick>,
+    pub pick: SeatPickState,
     pub ready: bool,
     pub loaded: bool,
     pub bot: bool,
+}
+
+impl Seat {
+    pub const fn hero(&self) -> Option<HeroPick> {
+        self.pick.hero()
+    }
+
+    pub const fn locked_hero(&self) -> Option<HeroPick> {
+        self.pick.locked_hero()
+    }
+
+    pub const fn is_locked(&self) -> bool {
+        self.pick.is_locked()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -127,6 +231,8 @@ pub struct RoomRoster {
     pub rules: RoomRules,
     pub seats: [Seat; TEAM_SIZE * 2],
     pub profiles: RoomProfiles,
+    pub server_tick: ServerTick,
+    pub pending_swaps: Vec<SwapOffer>,
 }
 
 pub type RoomProfiles = [Option<RoomProfile>; TEAM_SIZE * 2];
@@ -162,6 +268,14 @@ pub enum ClientRoomMessage {
         token: String,
     },
     Pick(HeroPick),
+    HoverHero(HeroPick),
+    LockHero(HeroPick),
+    RequestSwap {
+        target: PlayerId,
+    },
+    AcceptSwap {
+        from: PlayerId,
+    },
     Ready(bool),
     Loaded(MatchId),
     ReturnToRoom,
@@ -266,6 +380,7 @@ pub enum ServerRoomMessage {
         exit: ScriptExit,
     },
     Roster(RoomRoster),
+    DraftRejected(DraftError),
     Load {
         match_id: MatchId,
         rules: RoomRules,

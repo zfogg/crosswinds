@@ -368,11 +368,43 @@ fn run_match_thread(
                 match msg {
                     ServerRoomMessage::Welcome { player, .. } => {
                         seat.player = Some(player);
-                        outbound.push(ClientRoomMessage::Pick(seat.hero));
-                        outbound.push(ClientRoomMessage::Ready(true));
                     }
                     ServerRoomMessage::Roster(roster) => {
+                        let prev = seat.phase;
                         seat.phase = Some(roster.phase);
+                        match roster.phase {
+                            RoomPhase::ReadyUp if prev != Some(RoomPhase::ReadyUp) => {
+                                outbound.push(ClientRoomMessage::Pick(seat.hero));
+                                outbound.push(ClientRoomMessage::Ready(true));
+                            }
+                            RoomPhase::Draft {
+                                stage: crosswinds_protocol::DraftStage::TeamUniquePick,
+                                ..
+                            } if !matches!(
+                                prev,
+                                Some(RoomPhase::Draft {
+                                    stage: crosswinds_protocol::DraftStage::TeamUniquePick,
+                                    ..
+                                })
+                            ) =>
+                            {
+                                outbound.push(ClientRoomMessage::LockHero(seat.hero));
+                            }
+                            RoomPhase::Draft {
+                                stage: crosswinds_protocol::DraftStage::Finalization,
+                                ..
+                            } if !matches!(
+                                prev,
+                                Some(RoomPhase::Draft {
+                                    stage: crosswinds_protocol::DraftStage::Finalization,
+                                    ..
+                                })
+                            ) =>
+                            {
+                                outbound.push(ClientRoomMessage::Ready(true));
+                            }
+                            _ => {}
+                        }
                         if matches!(roster.phase, RoomPhase::Playing { .. })
                             && play_started.is_none()
                         {

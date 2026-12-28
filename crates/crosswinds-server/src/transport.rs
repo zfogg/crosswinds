@@ -70,6 +70,8 @@ struct Room {
     telemetry: Option<super::metrics::RoomMetrics>,
     trace_parent: Context,
     room_id: Option<String>,
+    draft: Option<Operation>,
+    draft_timed_out: bool,
     load: Option<Operation>,
     play: Option<Operation>,
 }
@@ -349,6 +351,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
         telemetry: super::metrics::RoomMetrics::new(config.managed_room.is_some()),
         trace_parent: Context::new(),
         room_id: None,
+        draft: None,
+        draft_timed_out: false,
         load: None,
         play: None,
         metrics: config
@@ -407,6 +411,8 @@ fn build_room(config: &Config, key: Key) -> io::Result<(App, SocketAddr)> {
 }
 
 fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<Real>>) {
+    let current_tick = room.tick;
+    room.lobby.sync_tick(current_tick);
     let mut changed = false;
     let mut transition = None;
     let mut new_seats = [false; SEAT_COUNT];
@@ -430,7 +436,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     }
                     SpectatorAdmission::AlreadyJoined => {
                         sender.send::<RoomChannel>(ServerRoomMessage::Roster(
-                            room.lobby.roster().clone(),
+                            room.lobby.roster_for_spectator(),
                         ));
                         continue;
                     }
@@ -474,7 +480,9 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     &round.trace_parent,
                 );
                 room.spectators.insert(entity, spec_id);
-                sender.send::<RoomChannel>(ServerRoomMessage::Roster(room.lobby.roster().clone()));
+                sender.send::<RoomChannel>(ServerRoomMessage::Roster(
+                    room.lobby.roster_for_spectator(),
+                ));
                 continue;
             }
             if room.spectators.contains_key(&entity) {
@@ -504,6 +512,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
                     continue;
                 }
+                room.sync_draft_span();
                 if reconnect {
                     room.operation("room.reconnect").finish("accepted", None);
                 }
@@ -531,6 +540,77 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
             let next = match message {
                 ClientRoomMessage::Pick(hero) => {
                     changed |= room.lobby.pick(player, hero);
+                    None
+                }
+                ClientRoomMessage::HoverHero(hero) => {
+                    match room.lobby.hover_hero(player, hero) {
+                        Ok(()) => changed = true,
+                        Err(error) => {
+                            sender.send::<RoomChannel>(ServerRoomMessage::DraftRejected(error));
+                        }
+                    }
+                    None
+                }
+                ClientRoomMessage::LockHero(hero) => {
+                    match room.lobby.lock_hero(player, hero, now) {
+                        Ok(next) => {
+                            changed = true;
+                            next
+                        }
+                        Err(error) => {
+                            let mode = room.lobby.roster().rules.mode;
+                            if let Some(telemetry) = &room.telemetry {
+                                telemetry.draft_lock_rejected(mode, error);
+                            }
+                            let _context = room
+                                .draft
+                                .as_ref()
+                                .map(Operation::context)
+                                .unwrap_or_else(|| room.trace_parent.clone())
+                                .attach();
+                            bevy_log::info!(
+                                name: "room.draft_lock_rejected",
+                                {
+                                    game.mode = super::metrics::draft_mode_label(mode),
+                                    reason = super::metrics::draft_error_reason(error),
+                                },
+                                "Campaign draft lock rejected"
+                            );
+                            sender.send::<RoomChannel>(ServerRoomMessage::DraftRejected(error));
+                            None
+                        }
+                    }
+                }
+                ClientRoomMessage::RequestSwap { target } => {
+                    let mode = room.lobby.roster().rules.mode;
+                    if room.lobby.request_swap(player, target).is_ok() {
+                        changed = true;
+                    } else if let Some(telemetry) = &room.telemetry {
+                        telemetry.draft_swap(mode, false);
+                    }
+                    None
+                }
+                ClientRoomMessage::AcceptSwap { from } => {
+                    let mode = room.lobby.roster().rules.mode;
+                    if room.lobby.accept_swap(player, from).is_ok() {
+                        changed = true;
+                        if let Some(telemetry) = &room.telemetry {
+                            telemetry.draft_swap(mode, true);
+                        }
+                        let _context = room
+                            .draft
+                            .as_ref()
+                            .map(Operation::context)
+                            .unwrap_or_else(|| room.trace_parent.clone())
+                            .attach();
+                        bevy_log::info!(
+                            name: "room.draft_swap_completed",
+                            { game.mode = super::metrics::draft_mode_label(mode) },
+                            "Campaign draft hero swap completed"
+                        );
+                    } else if let Some(telemetry) = &room.telemetry {
+                        telemetry.draft_swap(mode, false);
+                    }
                     None
                 }
                 ClientRoomMessage::Ready(ready) => {
@@ -677,6 +757,10 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
     }
     if changed || transition.is_some() {
+        let roster = room.lobby.roster().clone();
+        if let Some(round) = &mut room.round {
+            round.spectator_host.sync_roster(&roster);
+        }
         broadcast(&room, &mut connections, new_seats, transition);
     }
 }
@@ -754,6 +838,7 @@ fn tick_room(
     }
     transition = room.lobby.tick(now).or(transition);
     room.apply_transition(transition);
+    room.sync_draft_span();
     let mut finished = false;
     if matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         let inputs = std::array::from_fn(|i| room.sessions[i].input.for_tick(now));
@@ -890,6 +975,10 @@ fn tick_room(
         }
     }
     if changed || transition.is_some() {
+        let roster = room.lobby.roster().clone();
+        if let Some(round) = &mut room.round {
+            round.spectator_host.sync_roster(&roster);
+        }
         // Deliver the final baseline before making Results actionable.
         broadcast(&room, &mut connections, [false; SEAT_COUNT], transition);
     }
@@ -977,13 +1066,76 @@ impl Room {
         room_operation(&self.trace_parent, self.room_id.as_deref(), name)
     }
 
+    fn start_draft_span(&mut self) {
+        let mode = super::metrics::draft_mode_label(self.lobby.roster().rules.mode);
+        let draft = self.operation("room.draft");
+        draft.attribute("game.mode", mode);
+        {
+            let _context = draft.context().attach();
+            bevy_log::info!(
+                name: "room.draft_started",
+                { game.mode = mode },
+                "Campaign draft started"
+            );
+        }
+        self.draft_timed_out = false;
+        self.draft = Some(draft);
+    }
+
+    fn sync_draft_span(&mut self) {
+        if matches!(self.lobby.roster().phase, RoomPhase::Draft { .. }) {
+            if self.lobby.draft_clock_active() && self.draft.is_none() {
+                self.start_draft_span();
+            } else if !self.lobby.draft_clock_active()
+                && let Some(draft) = self.draft.take()
+            {
+                draft.finish("abandoned", None);
+            }
+        }
+    }
+
+    fn record_draft_summary(&mut self) {
+        let Some(summary) = self.lobby.take_draft_summary() else {
+            return;
+        };
+        let mode = self.lobby.roster().rules.mode;
+        let mode_label = super::metrics::draft_mode_label(mode);
+        self.draft_timed_out = summary.timed_out;
+        if let Some(telemetry) = &self.telemetry {
+            telemetry.draft_completed(mode, summary);
+        }
+        if let Some(draft) = &self.draft {
+            draft.attribute("draft.auto_picks", i64::from(summary.total_auto_picks()));
+            draft.attribute("draft.timed_out", summary.timed_out);
+            let _context = draft.context().attach();
+            bevy_log::info!(
+                name: "room.draft_completed",
+                {
+                    game.mode = mode_label,
+                    draft.auto_picks = summary.total_auto_picks(),
+                    draft.timed_out = summary.timed_out,
+                },
+                "Campaign draft pick stage completed"
+            );
+        }
+    }
+
     fn simulation_rate(&self) -> f64 {
         self.round.as_ref().map_or(1.0, |round| round.script_rate)
     }
 
     fn apply_transition(&mut self, transition: Option<Transition>) {
+        self.record_draft_summary();
         match transition {
             Some(Transition::Load(id)) => {
+                if let Some(draft) = self.draft.take() {
+                    let outcome = if self.draft_timed_out {
+                        "timeout"
+                    } else {
+                        "completed"
+                    };
+                    draft.finish(outcome, None);
+                }
                 let load = self.operation("room.load");
                 {
                     let _context = load.context().attach();
@@ -1033,6 +1185,9 @@ impl Room {
                 self.play = Some(play);
             }
             Some(Transition::CancelLoad(_) | Transition::Reset) => {
+                if let Some(draft) = self.draft.take() {
+                    draft.finish("cancelled", None);
+                }
                 if let Some(load) = self.load.take() {
                     let _context = load.context().attach();
                     bevy_log::info!(name: "room.load_cancelled", "Campaign room loading cancelled");
@@ -1045,6 +1200,7 @@ impl Room {
                     session.input = SeatInput::default();
                     session.reserved_until = None;
                 }
+                self.sync_draft_span();
             }
             _ => {}
         }
@@ -1084,7 +1240,9 @@ fn broadcast(
         let Ok((_, _, _, _, mut sender, mut baselines, _)) = connections.get_mut(entity) else {
             continue;
         };
-        sender.send::<RoomChannel>(ServerRoomMessage::Roster(room.lobby.roster().clone()));
+        sender.send::<RoomChannel>(ServerRoomMessage::Roster(
+            room.lobby.roster_for(PlayerId(i as u8)),
+        ));
         if (new_seats[i] || matches!(transition, Some(Transition::Load(_))))
             && let Some(snapshot) = room.snapshot(i)
         {
@@ -1097,6 +1255,14 @@ fn broadcast(
                 ),
             });
             baselines.send::<RoomChannel>(Baseline(snapshot));
+        }
+    }
+    if !room.spectators.is_empty() {
+        let spectator_roster = room.lobby.roster_for_spectator();
+        for &entity in room.spectators.keys() {
+            if let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity) {
+                sender.send::<RoomChannel>(ServerRoomMessage::Roster(spectator_roster.clone()));
+            }
         }
     }
 }

@@ -7,6 +7,8 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
 const CUE_COUNT: usize = 33;
+const DRAFT_LOCK: usize = 5;
+const DRAFT_REJECT: usize = 11;
 const BARGE_ARRIVAL: usize = 12;
 const SABLE_RHYTHM: usize = 28;
 
@@ -48,6 +50,33 @@ impl CombatSounds {
             commands.spawn((
                 AudioPlayer::new(self.0[BARGE_ARRIVAL].clone()),
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.65)),
+            ));
+        }
+    }
+
+    pub(crate) fn play_draft_lock(&self, commands: &mut Commands, master: f32) {
+        if master > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[DRAFT_LOCK].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.50)),
+            ));
+        }
+    }
+
+    pub(crate) fn play_draft_reject(&self, commands: &mut Commands, master: f32) {
+        if master > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[DRAFT_REJECT].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.55)),
+            ));
+        }
+    }
+
+    pub(crate) fn play_draft_swap(&self, commands: &mut Commands, master: f32) {
+        if master > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[BARGE_ARRIVAL].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(master * 0.50)),
             ));
         }
     }
