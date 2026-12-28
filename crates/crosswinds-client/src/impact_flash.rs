@@ -7,9 +7,10 @@ use crate::{
     cel_shading::{NoCelShade, Outline},
     menu::LiveMatch,
     minion_visual::MinionModel,
-    movable_terrain::WallModel,
     presentation::Actor,
-    presentation_time, tick, tick_event_time,
+    presentation_time,
+    terrain::WallModel,
+    tick, tick_event_time,
 };
 
 const FLASH_SECONDS: f32 = 0.22;

@@ -244,7 +244,7 @@ fn animate_sea(
         crossing.strength = 0.0;
     }
     let warning = live
-        && matches!(game.0.anchor, AnchorState::Open { remaining } if remaining < crate::storm_bridge::WARNING_SECONDS);
+        && matches!(game.0.anchor, AnchorState::Open { remaining } if remaining < crate::terrain::WARNING_SECONDS);
     let look = Vec4::new(
         f32::from(arena),
         crossing.strength,

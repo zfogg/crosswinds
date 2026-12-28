@@ -1,7 +1,16 @@
 //! Shared locations for Campaign scenery and bush concealment.
 
-use crate::Terrain;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use super::Terrain;
+
+/// Data-driven concealment brush authored in map RON (`Terrain::bushes`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BushSite {
+    pub center: [f32; 3],
+    pub radius: f32,
+}
 
 // Offsets from Tide's core. Gale's headland faces the opposite direction.
 pub const CORE_GROVE: [(f32, f32, f32, bool); 8] = [

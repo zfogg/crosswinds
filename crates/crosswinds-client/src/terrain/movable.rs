@@ -68,9 +68,9 @@ impl Plugin for MovableTerrain {
 
 fn surface_audio(surface: PushSurface) -> &'static [u8] {
     match surface {
-        PushSurface::Stone => include_bytes!("../../../assets/audio/terrain-slide-stone.ogg"),
-        PushSurface::Dirt => include_bytes!("../../../assets/audio/terrain-slide-dirt.ogg"),
-        PushSurface::Wood => include_bytes!("../../../assets/audio/terrain-slide-wood.ogg"),
+        PushSurface::Stone => include_bytes!("../../../../assets/audio/terrain-slide-stone.ogg"),
+        PushSurface::Dirt => include_bytes!("../../../../assets/audio/terrain-slide-dirt.ogg"),
+        PushSurface::Wood => include_bytes!("../../../../assets/audio/terrain-slide-wood.ogg"),
     }
 }
 
@@ -260,7 +260,7 @@ fn spawn_walls(
         ..default()
     };
     let latch_sound = sounds.add(AudioSource {
-        bytes: include_bytes!("../../../assets/audio/gate-latch.ogg")
+        bytes: include_bytes!("../../../../assets/audio/gate-latch.ogg")
             .as_slice()
             .into(),
     });
@@ -655,14 +655,7 @@ fn present(
                     || (screen_changed
                         && matches!(screen_phase, Some(ScreenPhase::Open | ScreenPhase::Folding))))
             {
-                let gain = settings.as_ref().map_or(0.0, |settings| {
-                    let values = settings.values();
-                    if values.effects_muted {
-                        0.0
-                    } else {
-                        settings.master_volume() * values.effects_volume.clamp(0.0, 1.0)
-                    }
-                });
+                let gain = super::effects_gain(settings.as_deref());
                 let distance = target.distance(game.0.hero.position);
                 let volume = gain * 0.65 * (1.0 - distance / 30.0).clamp(0.0, 1.0);
                 if volume > 0.0 {
@@ -699,14 +692,7 @@ fn present(
                 }
             }
             if let Some(mut sink) = sink {
-                let gain = settings.as_ref().map_or(0.0, |settings| {
-                    let values = settings.values();
-                    if values.effects_muted {
-                        0.0
-                    } else {
-                        settings.master_volume() * values.effects_volume.clamp(0.0, 1.0)
-                    }
-                });
+                let gain = super::effects_gain(settings.as_deref());
                 let distance = target.distance(game.0.hero.position);
                 let target_volume = if visible && lit {
                     gain * 0.30 * (1.0 - distance / 30.0).clamp(0.0, 1.0)
@@ -905,7 +891,7 @@ mod tests {
             assert!(sound.decoder().any(|sample| sample != 0.0));
         }
         let latch = AudioSource {
-            bytes: include_bytes!("../../../assets/audio/gate-latch.ogg")
+            bytes: include_bytes!("../../../../assets/audio/gate-latch.ogg")
                 .as_slice()
                 .into(),
         };
