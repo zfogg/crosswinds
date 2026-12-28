@@ -471,6 +471,11 @@ fn describe_command(command: MatchCommand) -> String {
         MatchCommand::BasicAttack => "Basic attack".into(),
         MatchCommand::Cast { ability } => format!("Cast {ability:?}"),
         MatchCommand::RankUp { ability } => format!("Rank up {ability:?}"),
+        MatchCommand::Recall => "Recall".into(),
+        MatchCommand::BuyItem { item } => format!("Buy item {}", item.0),
+        MatchCommand::SellItem { slot } => format!("Sell item slot {slot}"),
+        MatchCommand::SelectRelic { relic } => format!("Select relic {relic:?}"),
+        MatchCommand::UseRelic => "Use relic".into(),
         MatchCommand::Rematch => "Rematch".into(),
     }
 }

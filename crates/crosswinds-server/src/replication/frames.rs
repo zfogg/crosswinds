@@ -127,6 +127,7 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
     });
     let stats = hero.effective_stats();
     let cc_mask = hero.cc_mask();
+    let ally_view = scope.is_ally_or_omniscient(hero);
     let mut frame = HeroFrame {
         player: hero.instance_id().into(),
         pick: hero.definition().id.into(),
@@ -159,6 +160,14 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         dashing: sim.is_express_dashing(hero.instance_id()),
         abilities,
         cast,
+        gold: if ally_view { hero.inventory.gold } else { 0 },
+        items: hero.inventory.items.map(|item| item.map(|id| id.0)),
+        relic: hero
+            .inventory
+            .relic
+            .map(|relic| (relic.id, if ally_view { relic.cooldown } else { 0.0 })),
+        recall_progress: hero.recall_progress(),
+        in_stasis: hero.in_stasis(),
     };
     frame.scrub_concealed();
     frame

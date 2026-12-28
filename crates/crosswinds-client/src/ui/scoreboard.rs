@@ -1,6 +1,8 @@
 use bevy::{prelude::*, text::FontSize};
 use crosswinds_protocol::PlayerId;
-use crosswinds_sim::{CombatBody, Friend, HeroStats, MatchState, Team, TeamRole};
+use crosswinds_sim::{
+    CombatBody, Friend, HeroStats, ItemCatalog, ItemId, MatchState, RelicId, Team, TeamRole,
+};
 
 use crate::{
     Game,
@@ -36,13 +38,14 @@ enum ScoreText {
 
 const TEXT: Color = Color::srgb(0.91, 0.95, 0.95);
 const MUTED: Color = Color::srgb(0.67, 0.79, 0.81);
-const COLUMNS: [(&str, f32); 6] = [
-    ("Role / Player", 25.0),
-    ("Hero", 17.0),
-    ("K / D / A", 15.0),
-    ("Minions", 16.0),
-    ("HP", 13.5),
-    ("MP", 13.5),
+const COLUMNS: [(&str, f32); 7] = [
+    ("Role / Player", 21.0),
+    ("Hero", 15.0),
+    ("K / D / A", 11.0),
+    ("Minions", 10.0),
+    ("Items", 23.0),
+    ("HP", 10.0),
+    ("MP", 10.0),
 ];
 
 fn font(size: f32) -> TextFont {
@@ -74,7 +77,7 @@ fn spawn(mut commands: Commands) {
                     BorderColor::all(Color::srgb(0.22, 0.36, 0.41)),
                     Node {
                         width: Val::Percent(94.0),
-                        max_width: Val::Px(700.0),
+                        max_width: Val::Px(820.0),
                         border: UiRect::all(Val::Px(1.0)),
                         padding: UiRect::all(Val::Px(10.0)),
                         flex_direction: FlexDirection::Column,
@@ -235,27 +238,54 @@ fn team_summary(game: &MatchState, team: Team) -> String {
     format!("{name}   Core {:.0}   Towers {towers}", core.ceil())
 }
 
+fn format_build(
+    items: [Option<ItemId>; crosswinds_sim::MAX_ITEM_SLOTS],
+    relic: Option<RelicId>,
+) -> String {
+    let catalog = ItemCatalog::global();
+    let mut parts: Vec<&str> = items
+        .into_iter()
+        .flatten()
+        .filter_map(|id| catalog.get(id).map(|def| def.short_tag.as_str()))
+        .collect();
+    if let Some(relic) = relic {
+        parts.push(relic.short_tag());
+    }
+    if parts.is_empty() {
+        empty()
+    } else {
+        parts.join(" ")
+    }
+}
+
 pub(crate) fn row(
     game: &MatchState,
     team: Team,
     role: TeamRole,
     server: Option<&Playback>,
-) -> [String; 6] {
+) -> [String; 7] {
     let id = role.hero(team);
     let hero = game.hero_instance(id);
-    let (stats, vitals) = if let Some(server) = server {
-        server.latest_hero(id.into()).map_or((None, None), |frame| {
-            (
-                Some(frame.stats),
-                frame.vitals.map(|vitals| [vitals.health, vitals.mana]),
-            )
-        })
+    let (stats, vitals, build) = if let Some(server) = server {
+        server
+            .latest_hero(id.into())
+            .map_or((None, None, empty()), |frame| {
+                (
+                    Some(frame.stats),
+                    frame.vitals.map(|vitals| [vitals.health, vitals.mana]),
+                    format_build(
+                        frame.items.map(|item| item.map(ItemId)),
+                        frame.relic.map(|(relic, _)| relic),
+                    ),
+                )
+            })
     } else {
-        hero.map_or((None, None), |hero| {
+        hero.map_or((None, None, empty()), |hero| {
             (
                 Some(hero.stats),
                 game.can_scout_hero(game.hero.team, hero)
                     .then_some([hero.health, hero.mana]),
+                format_build(hero.inventory.items, hero.inventory.relic.map(|r| r.id)),
             )
         })
     };
@@ -280,6 +310,7 @@ pub(crate) fn row(
              }| { format!("{kills}/{deaths}/{assists}") },
         ),
         stats.map_or_else(empty, |stats| stats.minion_kills.to_string()),
+        build,
         health,
         mana,
     ]
@@ -354,22 +385,35 @@ mod tests {
         game.enemy.health = 243.0;
         game.enemy.mana = 89.0;
         assert_eq!(
-            &row(&game, Team::Gale, TeamRole::Top, None)[4..],
+            &row(&game, Team::Gale, TeamRole::Top, None)[5..],
             &["-", "-"]
         );
         game.enemy.position = mid;
         assert_eq!(
-            &row(&game, Team::Gale, TeamRole::Top, None)[4..],
+            &row(&game, Team::Gale, TeamRole::Top, None)[5..],
             &["243", "89"]
         );
         game.enemy.position.x += 200.0;
         assert_eq!(
-            &row(&game, Team::Gale, TeamRole::Top, None)[4..],
+            &row(&game, Team::Gale, TeamRole::Top, None)[5..],
             &["-", "-"]
         );
         assert_ne!(
-            &row(&game, Team::Tide, TeamRole::Top, None)[4..],
+            &row(&game, Team::Tide, TeamRole::Top, None)[5..],
             &["-", "-"]
         );
+    }
+
+    #[test]
+    fn scoreboard_displays_equipped_items_and_relic_tags() {
+        let mut game = MatchState::squad_practice(HeroId::Sable);
+        assert_eq!(row(&game, Team::Tide, TeamRole::Top, None)[4], "-");
+        assert!(game.apply_command(crosswinds_sim::MatchCommand::BuyItem { item: ItemId(1) }));
+        assert!(
+            game.apply_command(crosswinds_sim::MatchCommand::SelectRelic {
+                relic: RelicId::PurifyCharm,
+            })
+        );
+        assert_eq!(row(&game, Team::Tide, TeamRole::Top, None)[4], "DBL PUR");
     }
 }

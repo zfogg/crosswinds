@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AbilityId, CAMPAIGN_TEAM_SIZE, ChannelInterrupt, CombatBody, CrowdControllable, HeroInstanceId,
-    MATCH_TICK_SECONDS, MatchOutcome, MatchState, Player, SimEvent, bodies::player::AttackWindup,
+    ItemId, MATCH_TICK_SECONDS, MatchOutcome, MatchState, Player, RelicId, SimEvent,
+    bodies::player::AttackWindup,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +60,11 @@ pub enum MatchCommand {
     BasicAttack,
     Cast { ability: AbilityId },
     RankUp { ability: AbilityId },
+    Recall,
+    BuyItem { item: ItemId },
+    SellItem { slot: u8 },
+    SelectRelic { relic: RelicId },
+    UseRelic,
     Rematch,
 }
 
@@ -234,10 +240,12 @@ impl MatchState {
         let Some(hero) = self.hero_instance(id) else {
             return false;
         };
+        let in_stasis = hero.in_stasis();
         let cc = hero.cc_mask();
         match command {
-            MatchCommand::Move { .. } if cc.blocks_movement() => return false,
-            MatchCommand::BasicAttack if cc.blocks_attacks() => return false,
+            MatchCommand::Move { .. } if in_stasis || cc.blocks_movement() => return false,
+            MatchCommand::BasicAttack if in_stasis || cc.blocks_attacks() => return false,
+            MatchCommand::Recall if in_stasis || cc.blocks_casts() => return false,
             _ => {}
         }
         if let MatchCommand::Move { direction } = command {
@@ -325,6 +333,8 @@ impl MatchState {
                     });
                 }
                 let hero = self.hero_instance_mut(id).expect("active seat");
+                hero.inventory.clear_undo_window();
+                hero.mark_in_combat();
                 hero.attack_serial = hero.attack_serial.wrapping_add(1);
                 let event = SimEvent::AttackStarted {
                     source: hero.combatant(),
@@ -335,6 +345,11 @@ impl MatchState {
             }
             MatchCommand::Cast { ability } => self.cast_for(id, ability),
             MatchCommand::RankUp { ability } => self.rank_up_for(id, ability),
+            MatchCommand::Recall => self.start_recall_for(id),
+            MatchCommand::BuyItem { item } => self.buy_item_for(id, item),
+            MatchCommand::SellItem { slot } => self.sell_item_for(id, slot),
+            MatchCommand::SelectRelic { relic } => self.select_relic_for(id, relic),
+            MatchCommand::UseRelic => self.use_relic_for(id),
             MatchCommand::Rematch => false,
         }
     }

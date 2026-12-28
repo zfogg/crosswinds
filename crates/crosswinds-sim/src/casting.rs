@@ -689,6 +689,7 @@ impl MatchState {
         let cast_blocked = hero.cc_mask().blocks_casts();
         let busy = self.outcome != MatchOutcome::InProgress
             || !hero.is_alive()
+            || hero.in_stasis()
             || hero.ability_action.is_some()
             || hero.pending_attack.is_some()
             || (ability == AbilityId::PipExpressRoute && self.is_express_dashing(id));
@@ -804,7 +805,9 @@ impl MatchState {
             return;
         };
         let ability = action.id;
-        if !hero.is_alive() || (action.queued.is_some() && hero.cc_mask().blocks_casts()) {
+        if !hero.is_alive()
+            || (action.queued.is_some() && (hero.in_stasis() || hero.cc_mask().blocks_casts()))
+        {
             if action.queued.is_some() {
                 self.events.push(SimEvent::AbilityCanceled(ability));
                 self.events.push(SimEvent::CastEnded {
@@ -1037,6 +1040,9 @@ impl MatchState {
         let mana = hero.definition.abilities[cast.index].mana;
         hero.mana -= mana;
         hero.ability_states[cast.index].cooldown = stats.scaled_cooldown(cast.rank.cooldown);
+        hero.inventory.on_ability_cast();
+        hero.inventory.clear_undo_window();
+        hero.mark_in_combat();
         let power = cast.rank.power;
         let ap_scale = stats.ability_power_scale;
         self.events.push(SimEvent::AbilityReleased(ability));

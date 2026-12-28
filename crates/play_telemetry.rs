@@ -1,9 +1,10 @@
 use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
-    KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition, SimEvent, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
+    AbilityId, AbilityRejection, ChannelKind, Combatant, DeliveryZoneTransition,
+    ExpressDashTransition, ItemCatalog, KestralTransition, MatchOutcome, PassiveTriggerKind,
+    ScreenTransition, SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition,
+    WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -60,6 +61,69 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
                     *removed as u64,
                     &[KeyValue::new("cc.filter", filter.telemetry_name())],
                 );
+        }
+        return;
+    }
+    if let SimEvent::ItemPurchased { item, .. } = event {
+        static PURCHASES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(def) = ItemCatalog::global().get(*item)
+            && let Some(meter) = gotel::process::meter("crosswinds")
+        {
+            PURCHASES
+                .get_or_init(|| meter.u64_counter("economy.item_purchases").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("item.slug", def.slug.clone()),
+                        KeyValue::new("item.category", def.category.telemetry_name()),
+                    ],
+                );
+        }
+        return;
+    }
+    if let SimEvent::ItemSold {
+        item, full_undo, ..
+    } = event
+    {
+        static SALES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(def) = ItemCatalog::global().get(*item)
+            && let Some(meter) = gotel::process::meter("crosswinds")
+        {
+            SALES
+                .get_or_init(|| meter.u64_counter("economy.item_sales").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("item.category", def.category.telemetry_name()),
+                        KeyValue::new("sale.kind", if *full_undo { "undo" } else { "sell" }),
+                    ],
+                );
+        }
+        return;
+    }
+    if let SimEvent::RelicActivated { relic, .. } = event {
+        static RELICS: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            RELICS
+                .get_or_init(|| meter.u64_counter("economy.relic_activations").build())
+                .add(1, &[KeyValue::new("relic.id", relic.telemetry_name())]);
+        }
+        return;
+    }
+    if let Some(recall_outcome) = match event {
+        SimEvent::RecallStarted { .. } => Some("started"),
+        SimEvent::RecallCompleted { .. } => Some("completed"),
+        SimEvent::ChannelInterrupted {
+            kind: ChannelKind::Recall,
+            ..
+        } => Some("interrupted"),
+        _ => None,
+    } {
+        static RECALLS: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            RECALLS
+                .get_or_init(|| meter.u64_counter("economy.recalls").build())
+                .add(1, &[KeyValue::new("outcome", recall_outcome)]);
         }
         return;
     }

@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AbilityId, AttackResolution, CcKind, ChannelInterrupt, ChannelKind, CleanseFilter, Combatant,
     ContestedPushTransition, Damage, Death, DeliveryTransition, DeliveryZoneTransition,
-    ExpressDashTransition, HeroInstanceId, KestralTransition, PassiveTriggerKind, ProjectileImpact,
-    ScreenTransition, Team, TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    ExpressDashTransition, HeroInstanceId, ItemId, KestralTransition, PassiveTriggerKind,
+    ProjectileImpact, RelicId, ScreenTransition, Team, TerrainImpulseSource,
+    TerrainImpulseTransition, TerrainSurface,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub enum SimEvent {
     },
     AssistCredited {
         killer: HeroInstanceId,
+        victim: HeroInstanceId,
         assistant: HeroInstanceId,
     },
     Death(Death),
@@ -162,6 +164,38 @@ pub enum SimEvent {
         hero: HeroInstanceId,
         kind: ChannelKind,
         reason: ChannelInterrupt,
+    },
+    GoldAwarded {
+        hero: HeroInstanceId,
+        amount: u32,
+    },
+    ItemPurchased {
+        hero: HeroInstanceId,
+        item: ItemId,
+        slot: u8,
+        gold_spent: u32,
+    },
+    ItemSold {
+        hero: HeroInstanceId,
+        item: ItemId,
+        slot: u8,
+        gold_refunded: u32,
+        full_undo: bool,
+    },
+    RelicSelected {
+        hero: HeroInstanceId,
+        relic: RelicId,
+    },
+    RelicActivated {
+        hero: HeroInstanceId,
+        relic: RelicId,
+        position: Vec3,
+    },
+    RecallStarted {
+        hero: HeroInstanceId,
+    },
+    RecallCompleted {
+        hero: HeroInstanceId,
     },
 }
 

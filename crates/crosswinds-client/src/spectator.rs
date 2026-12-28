@@ -931,6 +931,11 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
                     dashing: sim.is_express_dashing(hero.instance_id()),
                     abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
                     cast: None,
+                    gold: hero.inventory.gold,
+                    items: hero.inventory.items.map(|item| item.map(|id| id.0)),
+                    relic: hero.inventory.relic.map(|relic| (relic.id, relic.cooldown)),
+                    recall_progress: hero.recall_progress(),
+                    in_stasis: hero.in_stasis(),
                 }
             })
             .collect(),

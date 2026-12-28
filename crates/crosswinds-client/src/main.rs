@@ -284,6 +284,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         ultimate_visual::UltimateVisuals,
         status_visual::StatusVisuals,
         scoreboard::Scoreboard,
+        ui::shop::ItemShop,
         team_hud::TeamHud,
         practice::Practice,
     ))

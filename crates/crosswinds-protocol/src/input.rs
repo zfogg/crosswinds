@@ -23,6 +23,11 @@ pub enum Aim {
 pub enum Action {
     Cast(AbilitySlot),
     RankUp(AbilitySlot),
+    Recall,
+    BuyItem(u16),
+    SellItem(u8),
+    SelectRelic(crosswinds_sim::RelicId),
+    UseRelic,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
