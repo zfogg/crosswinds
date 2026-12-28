@@ -116,6 +116,7 @@ panels:
       ) - 1800000000000
         AND service_name = 'crosswinds-server'
         AND name IN (
+          'room.draft',
           'room.load',
           'room.round',
           'room.reconnect',
@@ -281,3 +282,56 @@ panels:
       w: 12
       h: 1
     position: 6
+  - title: Draft telemetry summary
+    display_type: table
+    query: |
+      SELECT
+        name,
+        coalesce(json_extract_string(attributes, '$."game.mode"'), 'unknown') AS mode,
+        coalesce(
+          json_extract_string(attributes, '$."reason"'),
+          json_extract_string(attributes, '$."source"'),
+          json_extract_string(attributes, '$."outcome"'),
+          'all'
+        ) AS detail,
+        count(*) AS samples,
+        sum(value) AS total
+      FROM telemetry_metrics
+      WHERE
+        session_id = $session_id
+        AND timestamp_ns > (
+        SELECT max(last_seen)
+        FROM (
+          SELECT max(end_ns) AS last_seen
+          FROM telemetry_spans
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+          UNION ALL
+          SELECT max(timestamp_ns) AS last_seen
+          FROM telemetry_metrics
+          WHERE session_id = $session_id
+            AND service_name IN ('crosswinds-client', 'crosswinds-matchmaker', 'crosswinds-server')
+        ) AS session_bounds
+      ) - 1800000000000
+        AND service_name = 'crosswinds-server'
+        AND name IN (
+          'draft.duration',
+          'draft.auto_picks',
+          'draft.lock_rejections',
+          'draft.swaps'
+        )
+      GROUP BY
+        1,
+        2,
+        3
+      ORDER BY
+        1,
+        2,
+        3
+    settings: {}
+    layout:
+      x: 1
+      y: 5
+      w: 12
+      h: 1
+    position: 7

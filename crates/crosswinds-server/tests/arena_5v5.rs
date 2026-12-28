@@ -233,16 +233,58 @@ fn enter_match(server: &Server, mode: RoomMode) -> Vec<Peer> {
 
 fn enter_match_with_rules(server: &Server, rules: RoomRules) -> Vec<Peer> {
     let mut peers: Vec<_> = (0..10).map(|index| server.connect(index)).collect();
+    let expected_lobby_phase = |phase: Option<RoomPhase>| match rules.mode {
+        RoomMode::Arena => phase == Some(RoomPhase::ReadyUp),
+        RoomMode::Campaign | RoomMode::Coop => matches!(
+            phase,
+            Some(RoomPhase::Draft {
+                stage: crosswinds_protocol::DraftStage::TeamUniquePick,
+                ..
+            })
+        ),
+    };
     until(Duration::from_secs(12), || {
         peers.iter_mut().for_each(Peer::cycle);
         peers
             .iter()
-            .all(|peer| peer.seat.is_some() && peer.phase() == Some(RoomPhase::ReadyUp))
+            .all(|peer| peer.seat.is_some() && expected_lobby_phase(peer.phase()))
     });
     for (index, peer) in peers.iter_mut().enumerate() {
         assert_eq!(peer.seat, Some(PlayerId(index as u8)));
-        peer.send(ClientRoomMessage::Pick(HeroPick::Sable));
-        peer.send(ClientRoomMessage::Ready(true));
+        match rules.mode {
+            RoomMode::Arena => {
+                peer.send(ClientRoomMessage::Pick(HeroPick::Sable));
+                peer.send(ClientRoomMessage::Ready(true));
+            }
+            RoomMode::Campaign | RoomMode::Coop => {
+                let picks = [
+                    HeroPick::Sable,
+                    HeroPick::Brann,
+                    HeroPick::Ione,
+                    HeroPick::Pip,
+                    HeroPick::Kestral,
+                ];
+                let hero = picks[index % crosswinds_protocol::TEAM_SIZE];
+                peer.send(ClientRoomMessage::LockHero(hero));
+            }
+        }
+    }
+    if rules.mode != RoomMode::Arena {
+        until(Duration::from_secs(10), || {
+            peers.iter_mut().for_each(Peer::cycle);
+            peers.iter().all(|peer| {
+                matches!(
+                    peer.phase(),
+                    Some(RoomPhase::Draft {
+                        stage: crosswinds_protocol::DraftStage::Finalization,
+                        ..
+                    })
+                )
+            })
+        });
+        for peer in &mut peers {
+            peer.send(ClientRoomMessage::Ready(true));
+        }
     }
     until(Duration::from_secs(15), || {
         peers.iter_mut().for_each(Peer::cycle);

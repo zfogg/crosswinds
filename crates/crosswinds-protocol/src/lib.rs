@@ -25,9 +25,10 @@ pub use replication::{
     ProjectileFrame, ShockwaveFrame, Snapshot, TowerFrame, ZoneFrame,
 };
 pub use room::{
-    ClientRoomMessage, HeroPick, PingKind, ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomMap, RoomMode,
-    RoomPhase, RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat,
-    ServerRoomMessage, TEAM_SIZE, Team, TeamPing,
+    ClientRoomMessage, DraftError, DraftStage, HeroPick, PingKind, ROOM_CANCEL_FILE,
+    ROOM_PROFILES_FILE, RoomMap, RoomMode, RoomPhase, RoomProfile, RoomProfiles, RoomRoster,
+    RoomRules, ScriptExit, Seat, SeatPickState, ServerRoomMessage, SwapError, SwapOffer, TEAM_SIZE,
+    Team, TeamPing,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{

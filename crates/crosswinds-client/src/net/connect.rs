@@ -7,8 +7,8 @@ use std::{
 
 use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
-    Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
-    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team, TeamPing,
+    Baseline, ClientRoomMessage, Compatibility, DraftError, MatchId, PlayerId, RoomChannel,
+    RoomPhase, RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team, TeamPing,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -52,6 +52,13 @@ fn game_for_baseline(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DraftAudioCue {
+    Locked,
+    Rejected,
+    Swapped,
+}
+
 #[derive(Resource)]
 pub(crate) struct Online {
     pub(crate) invite: Option<PathBuf>,
@@ -60,6 +67,8 @@ pub(crate) struct Online {
     managed_invite: Option<Vec<u8>>,
     pub(crate) player: Option<PlayerId>,
     pub(crate) roster: Option<RoomRoster>,
+    pub(crate) roster_received_at: Duration,
+    pub(crate) draft_cue: Option<DraftAudioCue>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
     pub(crate) team_pings: Vec<(PlayerId, TeamPing)>,
@@ -105,6 +114,8 @@ impl Online {
             managed_invite: None,
             player: None,
             roster: None,
+            roster_received_at: Duration::ZERO,
+            draft_cue: None,
             round: None,
             outgoing: Vec::new(),
             team_pings: Vec::new(),
@@ -223,6 +234,8 @@ impl Online {
         self.invite = None;
         self.round = None;
         self.roster = None;
+        self.roster_received_at = Duration::ZERO;
+        self.draft_cue = None;
         self.player = None;
         self.rejoin = None;
         self.joining_ticket = None;
@@ -262,11 +275,31 @@ impl Online {
 
     fn update_roster(&mut self, roster: RoomRoster, screen: Screen) -> bool {
         let mut return_to_room = false;
-        if roster.phase == RoomPhase::ReadyUp {
+        let prev_local_locked = self
+            .roster
+            .as_ref()
+            .zip(self.player)
+            .and_then(|(prev, player)| prev.seats.get(usize::from(player.0)))
+            .and_then(|seat| seat.locked_hero());
+        let next_local_locked = self
+            .player
+            .and_then(|player| roster.seats.get(usize::from(player.0)))
+            .and_then(|seat| seat.locked_hero());
+        if matches!(roster.phase, RoomPhase::Draft { .. }) {
+            match (prev_local_locked, next_local_locked) {
+                (None, Some(_)) => self.draft_cue = Some(DraftAudioCue::Locked),
+                (Some(prev), Some(next)) if prev != next => {
+                    self.draft_cue = Some(DraftAudioCue::Swapped);
+                }
+                _ => {}
+            }
+        }
+        let in_lobby = matches!(roster.phase, RoomPhase::ReadyUp | RoomPhase::Draft { .. });
+        if in_lobby {
             let was_loading = self.loading.take().is_some();
             if let Some(load) = self.load_span.take() {
                 let _context = load.context().attach();
-                info!(name: "client.load_cancelled", "Server returned to ready-up before loading completed");
+                info!(name: "client.load_cancelled", "Server returned to lobby before loading completed");
                 load.finish("abandoned", None);
             }
             self.baseline_span = None;
@@ -274,7 +307,11 @@ impl Online {
             self.acked_load = None;
             return_to_room = had_round || screen == Screen::OnlineLoading;
             if was_loading || return_to_room {
-                self.status = "Ready up for Campaign.".into();
+                self.status = if matches!(roster.phase, RoomPhase::Draft { .. }) {
+                    "Lock in your hero for Campaign draft.".into()
+                } else {
+                    "Ready up for Campaign.".into()
+                };
             }
         }
         self.roster = Some(roster);
@@ -291,7 +328,7 @@ impl Online {
                     | RoomPhase::Scheduled { match_id, .. }
                     | RoomPhase::Playing { match_id }
                     | RoomPhase::Results { match_id, .. } => match_id == id,
-                    RoomPhase::ReadyUp => false,
+                    RoomPhase::ReadyUp | RoomPhase::Draft { .. } => false,
                 })
     }
 }
@@ -667,9 +704,27 @@ pub(super) fn exchange(
                 online.status = format!("Preparing {}…", rules.map.name());
             }
             ServerRoomMessage::Roster(roster) => {
+                online.roster_received_at = time.elapsed();
                 if online.update_roster(roster, *screen.get()) {
                     next.set(Screen::OnlineRoom);
                 }
+            }
+            ServerRoomMessage::DraftRejected(error) => {
+                online.draft_cue = Some(DraftAudioCue::Rejected);
+                online.status = match error {
+                    DraftError::DuplicateOnTeam(hero) => {
+                        format!(
+                            "{} is already locked by a teammate — choose another hero.",
+                            hero.name()
+                        )
+                    }
+                    DraftError::HeroBanned(hero) => {
+                        format!("{} is banned for this match.", hero.name())
+                    }
+                    DraftError::AlreadyLocked => "Your hero is already locked in.".into(),
+                    DraftError::WrongPhase => "Hero locking is not active right now.".into(),
+                    DraftError::SeatNotConnected => "Seat is not connected.".into(),
+                };
             }
             ServerRoomMessage::Ping {
                 match_id,
@@ -877,11 +932,13 @@ mod tests {
                 player: PlayerId(i as u8),
                 team: Team::Tide,
                 connected: true,
-                hero: None,
+                pick: crosswinds_protocol::SeatPickState::Unpicked,
                 ready: false,
                 loaded: false,
                 bot: false,
             }),
+            server_tick: 0,
+            pending_swaps: Vec::new(),
         };
         online.update_roster(
             roster(RoomPhase::Playing { match_id: round }),
@@ -954,11 +1011,13 @@ mod tests {
                 player: PlayerId(i as u8),
                 team: Team::Tide,
                 connected: true,
-                hero: None,
+                pick: crosswinds_protocol::SeatPickState::Unpicked,
                 ready: false,
                 loaded: false,
                 bot: false,
             }),
+            server_tick: 0,
+            pending_swaps: Vec::new(),
         };
         let id = MatchId(1);
         online.update_roster(

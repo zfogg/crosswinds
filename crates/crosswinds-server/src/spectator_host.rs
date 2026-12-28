@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use crosswinds_protocol::{
-    InputFrame, ServerTick, Snapshot,
+    HeroPick, InputFrame, RoomRoster, ServerTick, Snapshot, TEAM_SIZE,
     social::SpectatePolicy,
     spectator::{ConnectionRole, SpectatorEvent, SpectatorTimeline},
 };
@@ -34,6 +34,7 @@ pub struct SpectatorHost {
     next_id: u64,
     sessions: HashMap<SpectatorId, SpectatorSession>,
     snapshots: VecDeque<Snapshot>,
+    roster: Option<RoomRoster>,
     capacity: usize,
 }
 
@@ -49,7 +50,26 @@ impl SpectatorHost {
             next_id: 1,
             sessions: HashMap::new(),
             snapshots: VecDeque::with_capacity(capacity.min(256)),
+            roster: None,
             capacity: capacity.max(1),
+        }
+    }
+
+    /// Synchronizes spectator roster metadata with the authoritative lobby roster.
+    pub fn sync_roster(&mut self, roster: &RoomRoster) {
+        self.roster = Some(roster.clone());
+    }
+
+    /// Returns the latest synchronized room roster metadata for spectators.
+    pub fn roster(&self) -> Option<&RoomRoster> {
+        self.roster.as_ref()
+    }
+
+    /// Returns locked heroes per seat for spectator HUD/metadata parity.
+    pub fn locked_heroes(&self) -> [Option<HeroPick>; TEAM_SIZE * 2] {
+        match &self.roster {
+            Some(roster) => std::array::from_fn(|i| roster.seats[i].locked_hero()),
+            None => [None; TEAM_SIZE * 2],
         }
     }
 
@@ -325,5 +345,29 @@ mod tests {
         assert_eq!(host.events_for(delayed, &timeline, 8).len(), 1);
         assert_eq!(host.events_for(delayed, &timeline, 8)[0].key.tick, 2);
         assert!(host.events_for(disabled, &timeline, 8).is_empty());
+    }
+
+    #[test]
+    fn spectator_roster_metadata_tracks_locked_heroes() {
+        let mut lobby = crate::lobby::Lobby::new(60);
+        assert!(lobby.connect(crosswinds_protocol::PlayerId(0)));
+        assert!(lobby.connect(crosswinds_protocol::PlayerId(1)));
+        assert!(
+            lobby
+                .hover_hero(crosswinds_protocol::PlayerId(0), HeroPick::Brann)
+                .is_ok()
+        );
+        assert!(
+            lobby
+                .lock_hero(crosswinds_protocol::PlayerId(1), HeroPick::Kestral, 1)
+                .is_ok()
+        );
+
+        let mut host = SpectatorHost::new(8);
+        host.sync_roster(lobby.roster());
+        let locked = host.locked_heroes();
+        assert_eq!(locked[0], None);
+        assert_eq!(locked[1], Some(HeroPick::Kestral));
+        assert_eq!(host.roster(), Some(lobby.roster()));
     }
 }

@@ -45,7 +45,11 @@ impl CampaignMetrics {
     }
 }
 
-use crate::input_validation::InputRejection;
+use crate::{
+    input_validation::InputRejection,
+    lobby::{DraftError, DraftSummary},
+};
+use crosswinds_protocol::RoomMode;
 use gotel::{
     metrics::{Samples, WindowGauge, elapsed_millis},
     opentelemetry::{
@@ -61,6 +65,10 @@ pub(crate) struct RoomMetrics {
     scheduler: Histogram<f64>,
     rejected: Counter<u64>,
     missed: Counter<u64>,
+    draft_duration: Histogram<f64>,
+    draft_auto_picks: Counter<u64>,
+    draft_lock_rejections: Counter<u64>,
+    draft_swaps: Counter<u64>,
     tick_p95: WindowGauge,
     overrun_ratio: WindowGauge,
     wire_bytes: WindowGauge,
@@ -98,6 +106,14 @@ impl RoomMetrics {
                 .build(),
             rejected: meter.u64_counter("server.input.rejected").build(),
             missed: meter.u64_counter("server.tick.overruns").build(),
+            draft_duration: meter
+                .f64_histogram("draft.duration")
+                .with_unit("s")
+                .with_boundaries(vec![5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0])
+                .build(),
+            draft_auto_picks: meter.u64_counter("draft.auto_picks").build(),
+            draft_lock_rejections: meter.u64_counter("draft.lock_rejections").build(),
+            draft_swaps: meter.u64_counter("draft.swaps").build(),
             tick_p95: WindowGauge::new(&meter, "server.tick.p95", "ms"),
             overrun_ratio: WindowGauge::new(&meter, "server.tick.overrun_ratio", "1"),
             wire_bytes: WindowGauge::new(&meter, "server.link.tx_bytes.p95", "By"),
@@ -209,5 +225,78 @@ impl RoomMetrics {
             InputRejection::InvalidVector => "invalid_vector",
         };
         self.rejected.add(1, &[KeyValue::new("reason", reason)]);
+    }
+
+    pub fn draft_completed(&self, mode: RoomMode, summary: DraftSummary) {
+        let mode_label = draft_mode_label(mode);
+        let outcome = if summary.timed_out {
+            "timeout"
+        } else {
+            "completed"
+        };
+        let seconds = summary.duration_ticks as f64 / f64::from(MATCH_TICK_HZ);
+        self.draft_duration.record(
+            seconds,
+            &[
+                KeyValue::new("game.mode", mode_label),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+        if summary.hover_auto_picks > 0 {
+            self.draft_auto_picks.add(
+                u64::from(summary.hover_auto_picks),
+                &[
+                    KeyValue::new("game.mode", mode_label),
+                    KeyValue::new("source", "hover"),
+                ],
+            );
+        }
+        if summary.fallback_auto_picks > 0 {
+            self.draft_auto_picks.add(
+                u64::from(summary.fallback_auto_picks),
+                &[
+                    KeyValue::new("game.mode", mode_label),
+                    KeyValue::new("source", "fallback"),
+                ],
+            );
+        }
+    }
+
+    pub fn draft_lock_rejected(&self, mode: RoomMode, error: DraftError) {
+        self.draft_lock_rejections.add(
+            1,
+            &[
+                KeyValue::new("game.mode", draft_mode_label(mode)),
+                KeyValue::new("reason", draft_error_reason(error)),
+            ],
+        );
+    }
+
+    pub fn draft_swap(&self, mode: RoomMode, accepted: bool) {
+        self.draft_swaps.add(
+            1,
+            &[
+                KeyValue::new("game.mode", draft_mode_label(mode)),
+                KeyValue::new("outcome", if accepted { "accepted" } else { "rejected" }),
+            ],
+        );
+    }
+}
+
+pub(crate) const fn draft_mode_label(mode: RoomMode) -> &'static str {
+    match mode {
+        RoomMode::Campaign => "campaign",
+        RoomMode::Arena => "arena",
+        RoomMode::Coop => "coop",
+    }
+}
+
+pub(crate) const fn draft_error_reason(error: DraftError) -> &'static str {
+    match error {
+        DraftError::WrongPhase => "wrong_phase",
+        DraftError::AlreadyLocked => "already_locked",
+        DraftError::DuplicateOnTeam(_) => "duplicate_on_team",
+        DraftError::HeroBanned(_) => "hero_banned",
+        DraftError::SeatNotConnected => "seat_not_connected",
     }
 }

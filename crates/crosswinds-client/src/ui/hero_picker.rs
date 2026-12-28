@@ -17,6 +17,14 @@ use crate::{
 #[require(Hovered)]
 pub(crate) struct ScrollPanel;
 
+/// Optional status pill rendered in the top-left corner of a hero card (e.g. `TAKEN · Top`,
+/// `YOUR LOCK`, `BANNED` during online draft). Hidden by default.
+#[derive(Clone, Copy, Component)]
+pub(crate) struct HeroCardBadge(pub(crate) HeroId);
+
+#[derive(Clone, Copy, Component)]
+pub(crate) struct HeroCardBadgeText(pub(crate) HeroId);
+
 pub(crate) fn scroll_panels(
     mut wheel: MessageReader<MouseWheel>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -183,6 +191,30 @@ pub(crate) fn card(
                     },
                 ));
             }
+            illustration
+                .spawn((
+                    HeroCardBadge(hero.id),
+                    BackgroundColor(style::PANEL),
+                    Node {
+                        display: Display::None,
+                        position_type: PositionType::Absolute,
+                        top: Val::Px(6.0),
+                        left: Val::Px(8.0),
+                        padding: UiRect::axes(Val::Px(7.0), Val::Px(2.0)),
+                        border_radius: BorderRadius::all(Val::Px(6.0)),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|badge| {
+                    badge.spawn((
+                        HeroCardBadgeText(hero.id),
+                        Text::default(),
+                        style::heading(11.0),
+                        TextColor(style::CREAM),
+                        Pickable::IGNORE,
+                    ));
+                });
         });
         card.spawn(Node {
             padding: UiRect::all(Val::Px(14.0)),

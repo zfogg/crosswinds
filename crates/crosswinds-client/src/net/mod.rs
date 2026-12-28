@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use crosswinds_protocol::CampaignProtocol;
 use lightyear::prelude::client::ClientPlugins;
 
-pub(crate) use connect::{Online, script_viewport};
+pub(crate) use connect::{DraftAudioCue, Online, script_viewport};
 pub(crate) use playback::Playback;
 
 pub(crate) struct OnlinePlay {
