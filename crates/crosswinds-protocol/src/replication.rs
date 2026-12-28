@@ -84,6 +84,12 @@ pub struct HeroFrame {
     pub dashing: bool,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
+    /// Live gold for allies and spectators; `0` for enemies so live unspent gold stays hidden.
+    pub gold: u32,
+    pub items: [Option<u16>; crosswinds_sim::MAX_ITEM_SLOTS],
+    pub relic: Option<(crosswinds_sim::RelicId, f32)>,
+    pub recall_progress: Option<f32>,
+    pub in_stasis: bool,
 }
 
 impl HeroFrame {
@@ -106,6 +112,8 @@ impl HeroFrame {
         self.dashing = false;
         self.abilities = [AbilityFrame::default(); 4];
         self.cast = None;
+        self.recall_progress = None;
+        self.in_stasis = false;
     }
 }
 
@@ -293,5 +301,13 @@ pub enum GameplayEvent {
         teams: [Team; 2],
         kind: crosswinds_sim::CcKind,
         duration: f32,
+    },
+    RecallCompleted {
+        player: PlayerId,
+    },
+    RelicActivated {
+        player: PlayerId,
+        relic: crosswinds_sim::RelicId,
+        position: [f32; 3],
     },
 }

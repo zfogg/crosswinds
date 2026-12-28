@@ -10,6 +10,7 @@ mod casting;
 mod catalog;
 mod channel;
 mod commands;
+pub mod economy;
 mod events;
 mod foliage;
 pub mod heroes;
@@ -44,6 +45,18 @@ pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
 pub use channel::{ActiveChannel, ChannelAction, ChannelInterrupt, ChannelKind, InterruptPolicy};
 pub use commands::{MatchCommand, WindupClock};
+pub use economy::{
+    AEGIS_STASIS_DURATION_SECONDS, ANTI_HEAL_DURATION_SECONDS, ANTI_HEAL_REDUCTION,
+    BREEZE_STRIDE_MOVE_BONUS, BREEZE_STRIDE_OOC_SECONDS, BountySource, GoldBounty,
+    HEAVY_CLEATS_PUSH_BONUS, Inventory, ItemCatalog, ItemCategory, ItemDefinition, ItemId,
+    ItemPassiveId, MAX_ITEM_SLOTS, PASSIVE_GOLD_PER_SECOND_ARENA, PASSIVE_GOLD_PER_SECOND_CAMPAIGN,
+    PURIFY_IMMUNITY_SECONDS, RECALL_DURATION_SECONDS, RecallChannel, RelicBehavior, RelicContext,
+    RelicExecution, RelicId, RelicState, SELL_REFUND_PERCENT, SHOP_ACCESS_RADIUS,
+    SPELLBLADE_BONUS_DAMAGE, SPELLBLADE_COOLDOWN_SECONDS, SPELLBLADE_WINDOW_SECONDS,
+    STARTING_GOLD_ARENA, STARTING_GOLD_CAMPAIGN, STORM_BLINK_COMBAT_LOCKOUT_SECONDS,
+    STORM_BLINK_RANGE, STORM_LANTERN_RADIUS, STORM_LANTERN_REVEAL_SECONDS,
+    recommended_items_for_hero, shutdown_bonus_gold,
+};
 pub use events::{
     AbilityRejection, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
     WindRibbonTransition,

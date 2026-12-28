@@ -311,6 +311,7 @@ impl MatchState {
             for hero in state.heroes_mut() {
                 hero.level = site.starting_level;
                 hero.skill_points = site.starting_skill_points;
+                hero.inventory = crate::Inventory::with_starting_gold(crate::STARTING_GOLD_ARENA);
             }
         }
         state
@@ -534,7 +535,11 @@ impl MatchState {
         let terrain = self.map.clone();
         let arena_site = self.arena.as_ref().and(terrain.arena_site());
         for hero in self.heroes_mut() {
-            hero.tick_vitals(dt, hero.healing_center(&terrain));
+            let home = hero.healing_center(&terrain);
+            hero.tick_vitals(dt, home);
+            if hero.is_alive() && !hero.in_base_shop_zone(&terrain) {
+                hero.inventory.clear_undo_window();
+            }
         }
         self.advance_hero_channels(dt);
         if self.map.anchor_site().is_some() {
@@ -605,7 +610,14 @@ impl MatchState {
         if let Some(site) = arena_site {
             self.award_passive_xp(site.passive_xp_per_second * dt);
         }
-        self.record_hero_stats();
+        let passive_gold_rate = if self.arena.is_some() {
+            crate::PASSIVE_GOLD_PER_SECOND_ARENA
+        } else {
+            crate::PASSIVE_GOLD_PER_SECOND_CAMPAIGN
+        };
+        self.award_passive_gold(passive_gold_rate * dt);
+        let victim_streaks = self.record_hero_stats();
+        self.award_defeat_gold(&victim_streaks);
         self.resolve_wave_retaliation(0);
         let mut gate_scores = Vec::new();
         self.waves.units.retain(|unit| {
@@ -706,13 +718,57 @@ impl MatchState {
         }
     }
 
-    pub(crate) fn record_hero_stats(&mut self) {
+    pub(crate) fn record_hero_stats(&mut self) -> Vec<(HeroInstanceId, u32)> {
+        let mut victim_streaks = Vec::new();
         for index in 0..self.events.len() {
             match self.events[index] {
-                SimEvent::Damage(damage) => self.remember_assist_damage(damage),
-                SimEvent::Death(death) => self.record_defeat(death),
+                SimEvent::Damage(damage) => {
+                    self.remember_assist_damage(damage);
+                    self.apply_item_on_hit_passives(damage);
+                }
+                SimEvent::Death(death) => {
+                    if let Some(streak) = self.record_defeat(death) {
+                        victim_streaks.push(streak);
+                    }
+                }
                 _ => {}
             }
+        }
+        victim_streaks
+    }
+
+    fn apply_item_on_hit_passives(&mut self, damage: Damage) {
+        let (
+            Combatant::Hero {
+                id: attacker,
+                team: attacker_team,
+                ..
+            },
+            Combatant::Hero {
+                id: victim,
+                team: victim_team,
+                ..
+            },
+        ) = (damage.source, damage.target)
+        else {
+            return;
+        };
+        if attacker_team == victim_team || damage.amount <= 0.0 {
+            return;
+        }
+        let applies_anti_heal = self.hero_instance(attacker).is_some_and(|hero| {
+            hero.inventory
+                .has_passive(crate::ItemPassiveId::AntiHealOnHit)
+        });
+        if applies_anti_heal && let Some(target) = self.hero_instance_mut(victim) {
+            target.add_stat_mod(
+                "item:anti_heal",
+                crate::StatModifiers {
+                    healing_received_mult: crate::ANTI_HEAL_REDUCTION,
+                    ..Default::default()
+                },
+                crate::ANTI_HEAL_DURATION_SECONDS,
+            );
         }
     }
 
@@ -740,10 +796,14 @@ impl MatchState {
         }
     }
 
-    pub(crate) fn record_defeat(&mut self, death: Death) {
+    pub(crate) fn record_defeat(&mut self, death: Death) -> Option<(HeroInstanceId, u32)> {
         const ASSIST_WINDOW_SECONDS: f32 = 10.0;
+        let mut victim_streak = None;
         let recent_attackers = match death.victim {
             Combatant::Hero { id, .. } => self.hero_instance_mut(id).map(|hero| {
+                let prior_streak = hero.kill_streak;
+                hero.kill_streak = 0;
+                victim_streak = Some((id, prior_streak));
                 hero.stats.deaths += 1;
                 std::mem::take(&mut hero.recent_attackers)
             }),
@@ -753,16 +813,19 @@ impl MatchState {
             id: killer, team, ..
         } = death.killer
         else {
-            return;
+            return victim_streak;
         };
         if team == death.victim.team() {
-            return;
+            return victim_streak;
         }
         let Some(hero) = self.hero_instance_mut(killer) else {
-            return;
+            return victim_streak;
         };
         match death.victim {
-            Combatant::Hero { .. } => hero.stats.kills += 1,
+            Combatant::Hero { .. } => {
+                hero.stats.kills += 1;
+                hero.kill_streak = hero.kill_streak.saturating_add(1);
+            }
             Combatant::Minion { .. } => hero.stats.minion_kills += 1,
             _ => {}
         }
@@ -790,6 +853,7 @@ impl MatchState {
             self.combat_relationships
                 .record_takedown(killer, victim, &participants[..count]);
         }
+        victim_streak
     }
 
     pub fn can_scout_hero(&self, team: Team, subject: &(impl Player + ?Sized)) -> bool {
@@ -976,6 +1040,153 @@ impl MatchState {
             .is_some_and(|hero| hero.start_channel(channel))
     }
 
+    /// Start a Base Recall channel (`RecallChannel`) for `id`.
+    pub(crate) fn start_recall_for(&mut self, id: HeroInstanceId) -> bool {
+        if self.is_express_dashing(id) {
+            return false;
+        }
+        let Some(hero) = self.hero_instance_mut(id) else {
+            return false;
+        };
+        if !hero.is_alive()
+            || hero.in_stasis()
+            || hero.cover_ride.is_some()
+            || hero.pending_attack.is_some()
+            || hero.ability_action.is_some()
+        {
+            return false;
+        }
+        let channel = crate::RecallChannel::new().into_active_channel();
+        if !hero.start_channel(channel) {
+            return false;
+        }
+        self.events.push(SimEvent::RecallStarted { hero: id });
+        true
+    }
+
+    /// Authoritative item purchase validated against shop access and component discounts.
+    pub(crate) fn buy_item_for(&mut self, id: HeroInstanceId, item: crate::ItemId) -> bool {
+        let terrain = self.map.clone();
+        let Some(hero) = self.hero_instance_mut(id) else {
+            return false;
+        };
+        if !hero.can_access_shop(&terrain) {
+            return false;
+        }
+        let before_max_hp = hero.effective_stats().max_health;
+        let before_max_mp = hero.effective_stats().max_mana;
+        let Some(outcome) = hero.inventory.try_buy(item) else {
+            return false;
+        };
+        let after = hero.effective_stats();
+        if hero.is_alive() {
+            let hp_delta = (after.max_health - before_max_hp).max(0.0);
+            let mp_delta = (after.max_mana - before_max_mp).max(0.0);
+            hero.health = (hero.health + hp_delta).min(after.max_health);
+            hero.mana = (hero.mana + mp_delta).min(after.max_mana);
+        }
+        self.events.push(SimEvent::ItemPurchased {
+            hero: id,
+            item: outcome.item,
+            slot: outcome.slot as u8,
+            gold_spent: outcome.gold_spent,
+        });
+        true
+    }
+
+    /// Authoritative item sale validated against shop access (100% undo in base, 70% after).
+    pub(crate) fn sell_item_for(&mut self, id: HeroInstanceId, slot: u8) -> bool {
+        let terrain = self.map.clone();
+        let Some(hero) = self.hero_instance_mut(id) else {
+            return false;
+        };
+        if !hero.can_access_shop(&terrain) {
+            return false;
+        }
+        let Some(outcome) = hero.inventory.try_sell(usize::from(slot)) else {
+            return false;
+        };
+        let after = hero.effective_stats();
+        hero.health = hero.health.min(after.max_health);
+        hero.mana = hero.mana.min(after.max_mana);
+        self.events.push(SimEvent::ItemSold {
+            hero: id,
+            item: outcome.item,
+            slot: outcome.slot as u8,
+            gold_refunded: outcome.gold_refunded,
+            full_undo: outcome.full_undo,
+        });
+        true
+    }
+
+    /// Authoritative Active Relic selection (available while in base or dead).
+    pub(crate) fn select_relic_for(&mut self, id: HeroInstanceId, relic: crate::RelicId) -> bool {
+        let terrain = self.map.clone();
+        let Some(hero) = self.hero_instance_mut(id) else {
+            return false;
+        };
+        if !hero.can_access_shop(&terrain) {
+            return false;
+        }
+        if let Some(existing) = hero.inventory.relic
+            && (existing.id == relic || existing.cooldown > 0.0)
+        {
+            return false;
+        }
+        hero.inventory.relic = Some(crate::RelicState::new(relic));
+        self.events
+            .push(SimEvent::RelicSelected { hero: id, relic });
+        true
+    }
+
+    /// Authoritative Active Relic activation via static [`crate::RelicBehavior`] dispatch.
+    pub(crate) fn use_relic_for(&mut self, id: HeroInstanceId) -> bool {
+        let (relic_id, can_activate, position) = {
+            let Some(hero) = self.hero_instance(id) else {
+                return false;
+            };
+            let Some(state) = hero.inventory.relic else {
+                return false;
+            };
+            if !state.is_ready() {
+                return false;
+            }
+            let ctx = crate::RelicContext { hero, state: self };
+            (
+                state.id,
+                state.id.behavior().can_activate(&ctx),
+                hero.position,
+            )
+        };
+        if !can_activate {
+            return false;
+        }
+        let behavior = relic_id.behavior();
+        let activated = {
+            let mut exec = crate::RelicExecution {
+                hero_id: id,
+                state: self,
+            };
+            behavior.activate(&mut exec)
+        };
+        if !activated {
+            return false;
+        }
+        if let Some(hero) = self.hero_instance_mut(id) {
+            hero.inventory.clear_undo_window();
+            let stats = hero.effective_stats();
+            if let Some(relic) = &mut hero.inventory.relic {
+                relic.cooldown = stats.scaled_cooldown(behavior.cooldown());
+            }
+        }
+        self.events.push(SimEvent::RelicActivated {
+            hero: id,
+            relic: relic_id,
+            position,
+        });
+        true
+    }
+
     fn advance_hero_channels(&mut self, dt: f32) {
         let mut completed = Vec::new();
         for hero in self.heroes_mut() {
@@ -992,14 +1203,30 @@ impl MatchState {
                 completed.push((hero.instance, kind));
             }
         }
-        for (hero, kind) in completed {
-            self.events.push(SimEvent::ChannelCompleted { hero, kind });
+        let terrain = self.map.clone();
+        for (hero_id, kind) in completed {
+            if kind == crate::ChannelKind::Recall
+                && let Some(hero) = self.hero_instance_mut(hero_id)
+                && hero.is_alive()
+            {
+                let home = hero.healing_center(&terrain);
+                hero.position = home;
+                hero.previous_position = home;
+                hero.pending_attack = None;
+                hero.ability_action = None;
+                self.events
+                    .push(SimEvent::RecallCompleted { hero: hero_id });
+            }
+            self.events.push(SimEvent::ChannelCompleted {
+                hero: hero_id,
+                kind,
+            });
         }
     }
 
     pub(crate) fn advance_basic_attack(&mut self, id: HeroInstanceId, dt: f32) {
         let actor = self.hero_instance_mut(id).expect("active hero");
-        if !actor.is_alive() || actor.cc_mask().blocks_attacks() {
+        if !actor.is_alive() || actor.in_stasis() || actor.cc_mask().blocks_attacks() {
             if actor.pending_attack.take().is_some() {
                 let source = actor.combatant();
                 self.events.push(SimEvent::AttackCanceled { source });
@@ -1018,16 +1245,25 @@ impl MatchState {
 
     pub(crate) fn release_attack(&mut self, id: HeroInstanceId, direction: Vec3) {
         let shortcut_active = self.shortcut_active();
+        let spellblade_bonus = self
+            .hero_instance_mut(id)
+            .expect("active hero")
+            .inventory
+            .consume_spellblade_bonus();
         let attacker = self.hero_instance(id).expect("active hero");
         let team = attacker.team;
         let origin = attacker.position;
         let killer = attacker.combatant();
         let range = attacker.definition.attack_range;
-        let damage = attacker.effective_stats().attack_damage;
+        let damage = attacker.effective_stats().attack_damage + spellblade_bonus;
         let is_pip = attacker.definition.id == HeroId::Pip;
         let attacker_id_kind = attacker.definition.id;
         let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
-        let bolt = (!is_melee).then(|| Bolt::basic(attacker, direction));
+        let bolt = (!is_melee).then(|| {
+            let mut bolt = Bolt::basic(attacker, direction);
+            bolt.damage += spellblade_bonus;
+            bolt
+        });
         self.events.push(SimEvent::AttackReleased {
             source: killer,
             position: origin,

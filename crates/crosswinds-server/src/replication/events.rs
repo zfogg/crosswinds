@@ -92,6 +92,10 @@ fn filter_recorded_event(
         GameplayEvent::Bridge { .. } => true,
         GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
         GameplayEvent::CrowdControlApplied { target, .. } => scope.can_see_event_entity(*target),
+        GameplayEvent::RecallCompleted { player }
+        | GameplayEvent::RelicActivated { player, .. } => {
+            scope.can_see_event_entity(NetEntityId::Hero(*player))
+        }
     };
     keep.then_some(event)
 }
@@ -213,6 +217,18 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             teams: [source.team().into(), target.team().into()],
             kind,
             duration,
+        }),
+        SimEvent::RecallCompleted { hero } => Some(GameplayEvent::RecallCompleted {
+            player: hero.into(),
+        }),
+        SimEvent::RelicActivated {
+            hero,
+            relic,
+            position,
+        } => Some(GameplayEvent::RelicActivated {
+            player: hero.into(),
+            relic,
+            position: position.to_array(),
         }),
         _ => None,
     }

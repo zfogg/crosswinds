@@ -310,6 +310,24 @@ impl Playback {
                         self.queued_actions.push_back((Action::RankUp(slot), None));
                     }
                 }
+                MatchCommand::Recall => {
+                    self.queued_actions.push_back((Action::Recall, None));
+                }
+                MatchCommand::BuyItem { item } => {
+                    self.queued_actions
+                        .push_back((Action::BuyItem(item.0), None));
+                }
+                MatchCommand::SellItem { slot } => {
+                    self.queued_actions
+                        .push_back((Action::SellItem(slot), None));
+                }
+                MatchCommand::SelectRelic { relic } => {
+                    self.queued_actions
+                        .push_back((Action::SelectRelic(relic), None));
+                }
+                MatchCommand::UseRelic => {
+                    self.queued_actions.push_back((Action::UseRelic, Some(aim)));
+                }
                 _ => {}
             }
         }
@@ -742,6 +760,13 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
             cooldown: a.cooldown,
         }),
         cast,
+        gold: frame.gold,
+        items: frame.items.map(|item| item.map(crosswinds_sim::ItemId)),
+        relic: frame
+            .relic
+            .map(|(id, cooldown)| crosswinds_sim::RelicState { id, cooldown }),
+        recall_progress: frame.recall_progress,
+        in_stasis: frame.in_stasis,
     }
 }
 
@@ -922,6 +947,18 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             target: actor(target, teams[1])?,
             kind,
             duration,
+        }),
+        GameplayEvent::RecallCompleted { player } => Some(SimEvent::RecallCompleted {
+            hero: player.into(),
+        }),
+        GameplayEvent::RelicActivated {
+            player,
+            relic,
+            position,
+        } => Some(SimEvent::RelicActivated {
+            hero: player.into(),
+            relic,
+            position: position.into(),
         }),
         GameplayEvent::AbilityStarted { player, slot }
         | GameplayEvent::AbilityReleased { player, slot } => {
@@ -1550,6 +1587,11 @@ pub(in crate::net) mod tests {
                 cooldown: 0.0,
             }; 4],
             cast: None,
+            gold: crosswinds_sim::STARTING_GOLD_CAMPAIGN,
+            items: [None; crosswinds_sim::MAX_ITEM_SLOTS],
+            relic: None,
+            recall_progress: None,
+            in_stasis: false,
         };
         Snapshot {
             objectives: Vec::new(),

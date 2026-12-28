@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
-    ActiveChannel, BodyPushable, CAMPAIGN_TEAM_SIZE, CcKind, CcMask, CcOutcome, CcTracker,
-    ChannelAction, ChannelInterrupt, ChannelKind, CleanseFilter, CollisionFootprint, CombatBody,
-    Combatant, CrowdControllable, EffectiveStats, HERO_CAPSULE_RADIUS, HeroSilhouette,
-    HorizontalCollider, Hurtbox, SimEvent, StatContributor, StatModifiers, Terrain,
+    ActiveChannel, BREEZE_STRIDE_MOVE_BONUS, BREEZE_STRIDE_OOC_SECONDS, BodyPushable, BountySource,
+    CAMPAIGN_TEAM_SIZE, CcKind, CcMask, CcOutcome, CcTracker, ChannelAction, ChannelInterrupt,
+    ChannelKind, CleanseFilter, CollisionFootprint, CombatBody, Combatant, CrowdControllable,
+    EffectiveStats, HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, Inventory,
+    ItemPassiveId, SHOP_ACCESS_RADIUS, STARTING_GOLD_CAMPAIGN, STORM_BLINK_COMBAT_LOCKOUT_SECONDS,
+    SimEvent, StatContributor, StatModifiers, Terrain,
     casting::{AbilityAction, CastView},
     modes::arena::cover::CoverRide,
 };
@@ -282,6 +284,8 @@ pub struct HeroState {
     pub health: f32,
     pub mana: f32,
     pub stats: HeroStats,
+    pub inventory: Inventory,
+    pub kill_streak: u32,
     pub(crate) recent_attackers: [Option<f32>; CAMPAIGN_TEAM_SIZE * 2],
     pub level: u32,
     pub xp: f32,
@@ -292,6 +296,10 @@ pub struct HeroState {
     pub statuses: Vec<StatusEffect>,
     pub(crate) cc: CcTracker,
     pub(crate) active_channel: Option<ActiveChannel>,
+    pub(crate) stasis_remaining: f32,
+    pub(crate) recent_damage_cooldown: f32,
+    pub(crate) combat_cooldown: f32,
+    pub(crate) replica_recall_progress: Option<f32>,
     pub(crate) replica_max_health: Option<f32>,
     pub(crate) replica_max_mana: Option<f32>,
     pub(crate) respawn_at: Option<f32>,
@@ -721,6 +729,8 @@ impl HeroState {
             health: definition.health,
             mana: definition.mana,
             stats: HeroStats::default(),
+            inventory: Inventory::with_starting_gold(STARTING_GOLD_CAMPAIGN),
+            kill_streak: 0,
             recent_attackers: [None; CAMPAIGN_TEAM_SIZE * 2],
             ability_states: initial_ability_states(&definition),
             definition,
@@ -737,6 +747,10 @@ impl HeroState {
             statuses: Vec::new(),
             cc: CcTracker::default(),
             active_channel: None,
+            stasis_remaining: 0.0,
+            recent_damage_cooldown: 0.0,
+            combat_cooldown: 0.0,
+            replica_recall_progress: None,
             replica_max_health: None,
             replica_max_mana: None,
             respawn_at: None,
@@ -786,8 +800,13 @@ impl CombatBody for HeroState {
     }
 
     fn take_damage(&mut self, damage: f32) -> f32 {
+        if self.in_stasis() {
+            return 0.0;
+        }
         let mut damage = self.effective_stats().mitigate_damage(damage);
         if damage > 0.0 {
+            self.recent_damage_cooldown = STORM_BLINK_COMBAT_LOCKOUT_SECONDS;
+            self.combat_cooldown = BREEZE_STRIDE_OOC_SECONDS;
             let _ = self.interrupt_channel(ChannelInterrupt::Damaged);
         }
         let previous = self.health;
@@ -806,6 +825,7 @@ impl CombatBody for HeroState {
             self.passive.on_death();
             self.cc.clear();
             self.active_channel = None;
+            self.stasis_remaining = 0.0;
         }
         previous - self.health
     }
@@ -842,6 +862,10 @@ impl HeroState {
     pub fn effective_stats_with(&self, extra: &[&dyn StatContributor]) -> EffectiveStats {
         let mut modifiers = StatModifiers::default();
         self.passive.contribute_stats(&mut modifiers);
+        self.inventory.contribute_stats(&mut modifiers);
+        if self.combat_cooldown <= 0.0 && self.inventory.has_passive(ItemPassiveId::BreezeStride) {
+            modifiers.move_speed_mult += BREEZE_STRIDE_MOVE_BONUS;
+        }
         for status in &self.statuses {
             status.contribute_stats(&mut modifiers);
         }
@@ -968,6 +992,50 @@ impl HeroState {
         outcome
     }
 
+    pub fn in_stasis(&self) -> bool {
+        self.stasis_remaining > 0.0
+    }
+
+    pub fn enter_stasis(&mut self, duration: f32) {
+        if duration.is_finite() && duration > 0.0 {
+            self.stasis_remaining = self.stasis_remaining.max(duration);
+        }
+    }
+
+    pub fn damaged_recently(&self) -> bool {
+        self.recent_damage_cooldown > 0.0
+    }
+
+    pub fn mark_in_combat(&mut self) {
+        self.combat_cooldown = BREEZE_STRIDE_OOC_SECONDS;
+    }
+
+    /// Returns active Recall channel progress in `[0.0, 1.0]` when recalling (authoritative or replica).
+    pub fn recall_progress(&self) -> Option<f32> {
+        if let Some(channel) = self
+            .active_channel
+            .filter(|ch| ch.kind() == ChannelKind::Recall)
+        {
+            return Some(channel.progress());
+        }
+        self.replica_recall_progress
+    }
+
+    /// True when the hero is inside their base core healing zone or spawn dock.
+    pub fn in_base_shop_zone(&self, terrain: &Terrain) -> bool {
+        let radius_sq = SHOP_ACCESS_RADIUS * SHOP_ACCESS_RADIUS;
+        let heal_center = self.healing_center(terrain);
+        let team_spawn = terrain.hero_spawn(self.team);
+        self.position.distance_squared(heal_center) <= radius_sq
+            || self.position.distance_squared(self.spawn) <= radius_sq
+            || self.position.distance_squared(team_spawn) <= radius_sq
+    }
+
+    /// True when this hero is permitted to buy, sell, or select a relic.
+    pub fn can_access_shop(&self, terrain: &Terrain) -> bool {
+        !self.is_alive() || self.in_base_shop_zone(terrain)
+    }
+
     pub(crate) fn face(&mut self, direction: Vec3) {
         if self.is_alive()
             && let Some(heading) = direction.with_y(0.0).try_normalize()
@@ -993,6 +1061,7 @@ impl HeroState {
             return false;
         };
         self.respawn_at = None;
+        self.kill_streak = 0;
         self.statuses.clear();
         self.cc.clear();
         self.active_channel = None;
@@ -1161,6 +1230,10 @@ impl HeroState {
         for state in &mut self.ability_states {
             state.cooldown = (state.cooldown - dt).max(0.0);
         }
+        self.inventory.tick(dt);
+        self.stasis_remaining = (self.stasis_remaining - dt).max(0.0);
+        self.recent_damage_cooldown = (self.recent_damage_cooldown - dt).max(0.0);
+        self.combat_cooldown = (self.combat_cooldown - dt).max(0.0);
         self.cc.tick(dt);
         self.statuses.retain_mut(|status| match status {
             StatusEffect::Slowed { remaining, .. }
@@ -1199,11 +1272,7 @@ impl HeroState {
                     && death.position.distance_squared(self.position) <= XP_RADIUS * XP_RADIUS)
                     .then_some(death.victim)
             })
-            .map(|victim| match victim {
-                Combatant::Hero { .. } => 75.0,
-                Combatant::Minion { .. } => 24.0,
-                Combatant::Tower { .. } | Combatant::Barge { .. } => 0.0,
-            })
+            .map(|victim| victim.xp_bounty())
             .sum()
     }
 

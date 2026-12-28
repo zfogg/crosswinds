@@ -23,6 +23,7 @@ impl Compatibility {
                 include_str!("../../../assets/maps/the_bellring.ron"),
                 include_str!("../../../assets/maps/bellring_push_event.ron"),
                 include_str!("../../../assets/heroes/roster.ron"),
+                include_str!("../../../assets/items.ron"),
             ])
         });
         Self {

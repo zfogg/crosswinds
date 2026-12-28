@@ -101,6 +101,8 @@ fn sim_event_visibility(
         SimEvent::CrowdControlApplied { target, .. } => {
             (combatant_visible_to(sim, team, target), true)
         }
+        SimEvent::RecallCompleted { hero } => (hero_visible_to(sim, team, hero), true),
+        SimEvent::RelicActivated { hero, .. } => (hero_visible_to(sim, team, hero), true),
         SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
         SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
         SimEvent::PassiveTriggered {
@@ -374,20 +376,38 @@ impl LiveRound {
             let facing = [input.facing[0], 0.0, input.facing[1]];
             commands.extend([(id, aim), (id, MatchCommand::Face { direction: facing })]);
             if let Some(action) = input.action {
-                let slot = match action {
-                    Action::Cast(slot) | Action::RankUp(slot) => slot,
-                };
-                if let Some(ability) = hero
-                    .definition()
-                    .abilities
-                    .get(slot.index())
-                    .map(|ability| ability.id)
-                {
-                    let command = match action {
-                        Action::Cast(_) => MatchCommand::Cast { ability },
-                        Action::RankUp(_) => MatchCommand::RankUp { ability },
-                    };
-                    commands.push((id, command));
+                match action {
+                    Action::Cast(slot) | Action::RankUp(slot) => {
+                        if let Some(ability) = hero
+                            .definition()
+                            .abilities
+                            .get(slot.index())
+                            .map(|ability| ability.id)
+                        {
+                            let command = match action {
+                                Action::Cast(_) => MatchCommand::Cast { ability },
+                                Action::RankUp(_) => MatchCommand::RankUp { ability },
+                                _ => unreachable!(),
+                            };
+                            commands.push((id, command));
+                        }
+                    }
+                    Action::Recall => commands.push((id, MatchCommand::Recall)),
+                    Action::BuyItem(item) => {
+                        commands.push((
+                            id,
+                            MatchCommand::BuyItem {
+                                item: crosswinds_sim::ItemId(item),
+                            },
+                        ));
+                    }
+                    Action::SellItem(slot) => {
+                        commands.push((id, MatchCommand::SellItem { slot }));
+                    }
+                    Action::SelectRelic(relic) => {
+                        commands.push((id, MatchCommand::SelectRelic { relic }));
+                    }
+                    Action::UseRelic => commands.push((id, MatchCommand::UseRelic)),
                 }
             }
             if input.attack_held {

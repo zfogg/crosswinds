@@ -11,9 +11,12 @@ pub(crate) enum Control {
     Attack,
     Ability(usize),
     Rank(usize),
+    Recall,
+    Shop,
+    Relic,
 }
 
-pub(crate) const ALL: [Control; 13] = [
+pub(crate) const ALL: [Control; 16] = [
     Control::Forward,
     Control::Back,
     Control::Left,
@@ -27,6 +30,9 @@ pub(crate) const ALL: [Control; 13] = [
     Control::Rank(1),
     Control::Rank(2),
     Control::Rank(3),
+    Control::Recall,
+    Control::Shop,
+    Control::Relic,
 ];
 
 impl Control {
@@ -39,6 +45,9 @@ impl Control {
             Self::Attack => "Basic attack".into(),
             Self::Ability(slot) => format!("Ability {}", slot + 1),
             Self::Rank(slot) => format!("Rank ability {}", slot + 1),
+            Self::Recall => "Base recall".into(),
+            Self::Shop => "Item shop".into(),
+            Self::Relic => "Active relic".into(),
         }
     }
 
@@ -51,6 +60,9 @@ impl Control {
             Self::Attack => &values.basic_attack,
             Self::Ability(slot) => &values.ability_keys[slot],
             Self::Rank(slot) => &values.rank_keys[slot],
+            Self::Recall => &values.recall_key,
+            Self::Shop => &values.shop_key,
+            Self::Relic => &values.relic_key,
         }
     }
 
@@ -63,6 +75,9 @@ impl Control {
             Self::Attack => &mut values.basic_attack,
             Self::Ability(slot) => &mut values.ability_keys[slot],
             Self::Rank(slot) => &mut values.rank_keys[slot],
+            Self::Recall => &mut values.recall_key,
+            Self::Shop => &mut values.shop_key,
+            Self::Relic => &mut values.relic_key,
         }
     }
 }

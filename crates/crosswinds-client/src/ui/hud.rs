@@ -1,8 +1,8 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
 use crosswinds_sim::{
-    AnchorState, CcMask, CrowdControllable, EffectiveStats, HeroId, MatchCommand, Player,
-    TargetKind, TowerLine,
+    AnchorState, CcMask, CrowdControllable, EffectiveStats, HeroId, ItemCatalog, MAX_ITEM_SLOTS,
+    MatchCommand, Player, TargetKind, TowerLine,
 };
 
 use crate::{
@@ -41,20 +41,28 @@ impl Plugin for CombatHud {
 #[derive(Component)]
 enum Readout {
     CcBanner,
+    RecallLabel,
     Summary,
     Vitals,
     Ability(usize),
     RankBinding(usize),
+    Gold,
+    ItemSlot(usize),
+    Relic,
 }
 
 #[derive(Component)]
 struct CcBannerContainer;
+
+#[derive(Component)]
+struct RecallContainer;
 
 #[derive(Component, Clone, Copy)]
 enum Meter {
     Health,
     Mana,
     Experience,
+    Recall,
 }
 
 #[derive(Component)]
@@ -127,6 +135,44 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
                         font(13.0),
                         TextColor(Color::srgb(1.0, 0.96, 0.84)),
                     ));
+                });
+            panel
+                .spawn((
+                    RecallContainer,
+                    BackgroundColor(Color::srgba(0.08, 0.24, 0.34, 0.94)),
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                        row_gap: Val::Px(2.0),
+                        ..default()
+                    },
+                ))
+                .with_children(|recall| {
+                    recall.spawn((
+                        Readout::RecallLabel,
+                        Text::default(),
+                        font(12.0),
+                        TextColor(Color::srgb(0.84, 0.96, 1.0)),
+                    ));
+                    recall
+                        .spawn((
+                            BackgroundColor(PANEL),
+                            Node {
+                                height: Val::Px(4.0),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|strip| {
+                            strip.spawn((
+                                Meter::Recall,
+                                BackgroundColor(Color::srgb(0.32, 0.88, 1.0)),
+                                Node {
+                                    width: Val::Percent(0.0),
+                                    ..default()
+                                },
+                            ));
+                        });
                 });
             panel.spawn((
                 Readout::Summary,
@@ -204,6 +250,66 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
                     });
                 },
             );
+            panel
+                .spawn(Node {
+                    column_gap: Val::Px(5.0),
+                    align_items: AlignItems::Center,
+                    padding: UiRect::top(Val::Px(3.0)),
+                    ..default()
+                })
+                .with_children(|bar| {
+                    bar.spawn((
+                        BackgroundColor(CARD),
+                        Node {
+                            padding: UiRect::axes(Val::Px(7.0), Val::Px(3.0)),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|gold| {
+                        gold.spawn((
+                            Readout::Gold,
+                            Text::default(),
+                            font(12.0),
+                            TextColor(Color::srgb(0.98, 0.82, 0.36)),
+                        ));
+                    });
+                    for slot in 0..MAX_ITEM_SLOTS {
+                        bar.spawn((
+                            BackgroundColor(CARD),
+                            Node {
+                                min_width: Val::Px(38.0),
+                                justify_content: JustifyContent::Center,
+                                padding: UiRect::axes(Val::Px(5.0), Val::Px(3.0)),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|box_node| {
+                            box_node.spawn((
+                                Readout::ItemSlot(slot),
+                                Text::default(),
+                                font(11.0),
+                                TextColor(TEXT),
+                            ));
+                        });
+                    }
+                    bar.spawn((
+                        BackgroundColor(Color::srgb(0.11, 0.21, 0.27)),
+                        Node {
+                            flex_grow: 1.0,
+                            justify_content: JustifyContent::Center,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|relic| {
+                        relic.spawn((
+                            Readout::Relic,
+                            Text::default(),
+                            font(11.0),
+                            TextColor(Color::srgb(0.84, 0.96, 1.0)),
+                        ));
+                    });
+                });
         });
     commands
         .spawn((
@@ -347,8 +453,16 @@ fn refresh(
     spectator: Option<Res<crate::spectator::SpectatorState>>,
     mut root: Query<&mut Visibility, With<CombatHudRoot>>,
     mut cc_banner: Query<(&mut Node, &mut BackgroundColor), With<CcBannerContainer>>,
+    mut recall_bar: Query<
+        &mut Node,
+        (
+            With<RecallContainer>,
+            Without<CcBannerContainer>,
+            Without<Meter>,
+        ),
+    >,
     mut labels: Query<(&Readout, &mut Text)>,
-    mut meters: Query<(&Meter, &mut Node), Without<CcBannerContainer>>,
+    mut meters: Query<(&Meter, &mut Node), (Without<CcBannerContainer>, Without<RecallContainer>)>,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     if spectator.is_some_and(|s| s.active) {
@@ -386,6 +500,19 @@ fn refresh(
             banner_bg.0 = color;
         }
     }
+    let recall_progress = (hero.health > 0.0)
+        .then(|| hero.recall_progress())
+        .flatten();
+    if let Ok(mut recall_node) = recall_bar.single_mut() {
+        let display = if recall_progress.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if recall_node.display != display {
+            recall_node.display = display;
+        }
+    }
     let threshold = hero.xp_goal();
     for (meter, mut node) in &mut meters {
         let ratio = match meter {
@@ -398,15 +525,21 @@ fn refresh(
                 }
             }
             Meter::Experience => hero.xp / threshold,
+            Meter::Recall => recall_progress.unwrap_or(0.0),
         };
         let width = Val::Percent(ratio.clamp(0.0, 1.0) * 100.0);
         if node.width != width {
             node.width = width;
         }
     }
+    let catalog = ItemCatalog::global();
     for (readout, mut text) in &mut labels {
         let updated = match *readout {
             Readout::CcBanner => cc_text.clone().unwrap_or_default(),
+            Readout::RecallLabel => recall_progress.map_or_else(String::new, |p| {
+                let remaining = ((1.0 - p) * crosswinds_sim::RECALL_DURATION_SECONDS).max(0.0);
+                format!("RECALLING TO BASE  {remaining:.1}s")
+            }),
             Readout::Summary if game.arena_tickets().is_some() => format!("LV {}", hero.level),
             Readout::Summary => {
                 let anchor = match game.anchor {
@@ -503,6 +636,31 @@ fn refresh(
                     "+ Rank  {}",
                     settings.bindings().get(Control::Rank(slot)).label()
                 )
+            }
+            Readout::Gold => {
+                let shop_key = settings.bindings().get(Control::Shop).label();
+                format!("{}g [{shop_key}]", hero.inventory.gold)
+            }
+            Readout::ItemSlot(slot) => hero
+                .inventory
+                .items
+                .get(slot)
+                .and_then(|item| *item)
+                .and_then(|id| catalog.get(id))
+                .map_or_else(|| "·".into(), |def| def.short_tag.clone()),
+            Readout::Relic => {
+                let relic_key = settings.bindings().get(Control::Relic).label();
+                match hero.inventory.relic {
+                    Some(relic) if relic.cooldown > 0.0 => {
+                        format!(
+                            "[{relic_key}] {} {:.0}s",
+                            relic.id.short_tag(),
+                            relic.cooldown.ceil()
+                        )
+                    }
+                    Some(relic) => format!("[{relic_key}] {}", relic.id.short_tag()),
+                    None => format!("[{relic_key}] Relic"),
+                }
             }
         };
         if **text != updated {

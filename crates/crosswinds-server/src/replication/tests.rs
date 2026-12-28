@@ -2106,3 +2106,85 @@ fn hero_frame_replicates_cc_mask_and_effective_max_vitals_and_scrubs_when_concea
         "CC event on concealed hero must not leak to opposing team"
     );
 }
+
+#[test]
+fn hero_frame_replicates_economy_hides_enemy_gold_and_scrubs_concealed_recall() {
+    use crosswinds_protocol::{Action, Aim, InputFrame};
+    use crosswinds_sim::{ItemId, RelicId};
+
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new(MatchId(82), lobby.roster(), None);
+    let tide_viewer = PlayerId(0);
+    let enemy_id = round.sim.enemy.instance;
+    let enemy_seat = usize::from(enemy_id.0);
+
+    // Enemy buys Deckhand's Blade (id 1, 450g from 500g starting gold) and selects AegisBell via online Actions.
+    let make_action = |seq, tick, action| InputFrame {
+        match_id: MatchId(82),
+        sequence: seq,
+        tick,
+        movement: [0.0, 0.0],
+        facing: [0.0, 1.0],
+        aim: Aim::Direction([0.0, 0.0, 1.0]),
+        attack_held: false,
+        action: Some(action),
+    };
+    let mut inputs = [None; SEAT_COUNT];
+    inputs[enemy_seat] = Some(make_action(1, 1, Action::BuyItem(1)));
+    round.step(1, inputs);
+    inputs[enemy_seat] = Some(make_action(2, 2, Action::SelectRelic(RelicId::AegisBell)));
+    round.step(2, inputs);
+    inputs[enemy_seat] = Some(make_action(3, 3, Action::Recall));
+    round.step(3, inputs);
+
+    assert_eq!(round.sim.enemy.inventory.items[0], Some(ItemId(1)));
+    assert_eq!(
+        round.sim.enemy.inventory.relic.map(|r| r.id),
+        Some(RelicId::AegisBell)
+    );
+    assert!(round.sim.enemy.recall_progress().is_some());
+
+    // Position enemy visibly near viewer.
+    round.sim.enemy.position = round.sim.hero.position + glam::Vec3::Z * 4.0;
+    let visible = Visibility::default().snapshot(&round, tide_viewer, 4, None);
+    let enemy_frame = visible
+        .heroes
+        .iter()
+        .find(|hero| hero.player == PlayerId(enemy_id.0))
+        .expect("enemy frame");
+    assert_eq!(enemy_frame.gold, 0, "enemy live gold must stay hidden");
+    assert_eq!(enemy_frame.items[0], Some(1), "scoreboard items show");
+    assert_eq!(enemy_frame.relic, Some((RelicId::AegisBell, 0.0)));
+    assert!(enemy_frame.recall_progress.is_some());
+
+    // Spectator sees omniscient enemy gold.
+    let spec = Visibility::default().spectator_snapshot(&round, 4);
+    let spec_enemy = spec
+        .heroes
+        .iter()
+        .find(|hero| hero.player == PlayerId(enemy_id.0))
+        .expect("spectator enemy frame");
+    assert!(spec_enemy.gold > 0, "spectator sees live enemy gold");
+
+    // Move enemy into unscouted bush -> recall_progress scrubbed, items retained for scoreboard.
+    let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+        .next()
+        .expect("campaign bush");
+    round.sim.enemy.position = bush.center + glam::Vec3::Y;
+    round.sim.hero.position = bush.center + glam::Vec3::new(30.0, 1.0, 0.0);
+    let concealed = Visibility::default().snapshot(&round, tide_viewer, 5, None);
+    let scrubbed = concealed
+        .heroes
+        .iter()
+        .find(|hero| hero.player == PlayerId(enemy_id.0))
+        .expect("concealed enemy frame");
+    assert!(scrubbed.hidden_in_bush);
+    assert_eq!(scrubbed.recall_progress, None);
+    assert!(!scrubbed.in_stasis);
+    assert_eq!(scrubbed.items[0], Some(1));
+}

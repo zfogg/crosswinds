@@ -5,7 +5,8 @@ pub use glam::Vec3 as Position;
 
 use crate::{
     AbilityState, AnchorState, CastView, CcMask, Combatant, HeroId, HeroInstanceId, HeroState,
-    MatchState, Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
+    ItemId, MAX_ITEM_SLOTS, MatchState, Minion, PlacedZone, ProjectileFrame, RelicState, Shockwave,
+    StatusEffect, Team, ZoneKind,
 };
 
 pub struct HeroView {
@@ -34,6 +35,11 @@ pub struct HeroView {
     pub dashing: bool,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
+    pub gold: u32,
+    pub items: [Option<ItemId>; MAX_ITEM_SLOTS],
+    pub relic: Option<RelicState>,
+    pub recall_progress: Option<f32>,
+    pub in_stasis: bool,
 }
 
 pub struct MinionView {
@@ -113,6 +119,10 @@ impl MatchState {
                 *state = view;
             }
             hero.replica_cast = frame.cast;
+            hero.inventory
+                .apply_replica(frame.gold, frame.items, frame.relic);
+            hero.replica_recall_progress = frame.recall_progress;
+            hero.stasis_remaining = if frame.in_stasis { 1.0 } else { 0.0 };
             hero.statuses.clear();
             hero.cc.apply_replica_mask(frame.cc_mask);
             if frame.revealed_to_viewer {

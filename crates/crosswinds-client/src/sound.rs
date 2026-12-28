@@ -213,6 +213,25 @@ pub(crate) fn play(
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
+            SimEvent::RecallStarted { hero } if *hero == game.0.hero.instance => (10, 0.44),
+            SimEvent::RecallCompleted { hero } if *hero == game.0.hero.instance => (12, 0.56),
+            SimEvent::ChannelInterrupted {
+                hero,
+                kind: crosswinds_sim::ChannelKind::Recall,
+                ..
+            } if *hero == game.0.hero.instance => (11, 0.38),
+            SimEvent::ItemPurchased { hero, .. } | SimEvent::ItemSold { hero, .. }
+                if *hero == game.0.hero.instance =>
+            {
+                (5, 0.42)
+            }
+            SimEvent::RelicActivated { hero, position, .. } => (
+                12,
+                0.55 * ability_distance_gain(
+                    *hero == game.0.hero.instance,
+                    position.distance(game.0.hero.position),
+                ),
+            ),
             SimEvent::Death(death) => match death.victim {
                 Combatant::Hero { .. } => (7, 0.70),
                 Combatant::Minion { .. } => {

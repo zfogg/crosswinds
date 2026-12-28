@@ -47,8 +47,15 @@ pub(crate) fn sample_input(
         input.selected_cast = None;
         input.placement = None;
         input.pending.retain(|command| {
-            look.cursor_mode == hud_input::CursorMode::CombatHud
-                && matches!(command, MatchCommand::RankUp { .. })
+            (look.cursor_mode == hud_input::CursorMode::CombatHud
+                && matches!(command, MatchCommand::RankUp { .. }))
+                || (look.cursor_mode == hud_input::CursorMode::Menu
+                    && matches!(
+                        command,
+                        MatchCommand::BuyItem { .. }
+                            | MatchCommand::SellItem { .. }
+                            | MatchCommand::SelectRelic { .. }
+                    ))
         });
         return;
     }
@@ -132,6 +139,16 @@ pub(crate) fn sample_input(
                 ability: ability.id,
             });
         }
+    }
+    if bindings.get(Control::Recall).just_pressed(keys) {
+        input.pending.push(MatchCommand::Recall);
+    }
+    let digit5_relic = keys.just_pressed(KeyCode::Digit5)
+        && !crate::bindings::ALL
+            .into_iter()
+            .any(|control| bindings.get(control).label() == "5");
+    if bindings.get(Control::Relic).just_pressed(keys) || digit5_relic {
+        input.pending.push(MatchCommand::UseRelic);
     }
     let mouse_attack = mouse.just_pressed(MouseButton::Left) && !confirmed_cast && !cancel;
     let keyboard_attack = bindings.get(Control::Attack).just_pressed(keys);

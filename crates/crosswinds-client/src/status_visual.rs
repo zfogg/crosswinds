@@ -156,7 +156,9 @@ fn draw_status_effects(
             continue;
         }
         let cc = hero.cc_mask();
-        if !cc.has_any_cc() && !cc.cc_immune {
+        let recall = hero.recall_progress();
+        let in_stasis = hero.in_stasis();
+        if !cc.has_any_cc() && !cc.cc_immune && recall.is_none() && !in_stasis {
             continue;
         }
         let before = match index {
@@ -179,6 +181,12 @@ fn draw_status_effects(
         }
         if cc.cc_immune {
             immunity_ring(&mut gizmos, center, 0.72, phase);
+        }
+        if let Some(progress) = recall {
+            recall_rings(&mut gizmos, center - Vec3::Y * 0.92, progress, phase);
+        }
+        if in_stasis {
+            stasis_bell(&mut gizmos, center, phase);
         }
     }
     for unit in game.0.minions().iter() {
@@ -289,4 +297,43 @@ fn immunity_ring(gizmos: &mut Gizmos, center: Vec3, radius: f32, phase: f32) {
         }),
         color,
     );
+}
+
+fn recall_rings(gizmos: &mut Gizmos, base: Vec3, progress: f32, phase: f32) {
+    let outer = Color::srgb(0.32, 0.88, 1.0);
+    let inner = Color::srgb(1.0, 0.85, 0.35);
+    let base_radius = 1.05;
+    gizmos.linestrip(
+        (0..=24).map(|step| {
+            let angle = phase * 0.8 + step as f32 / 24.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            base + Vec3::new(cos * base_radius, 0.06, sin * base_radius)
+        }),
+        outer,
+    );
+    let arc_steps = ((progress.clamp(0.0, 1.0) * 24.0).round() as usize).max(1);
+    let lift = 0.12 + progress.clamp(0.0, 1.0) * 1.6;
+    let rising_radius = base_radius * (1.0 - 0.35 * progress.clamp(0.0, 1.0));
+    gizmos.linestrip(
+        (0..=arc_steps).map(|step| {
+            let angle = -phase * 1.4 + step as f32 / 24.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            base + Vec3::new(cos * rising_radius, lift, sin * rising_radius)
+        }),
+        inner,
+    );
+}
+
+fn stasis_bell(gizmos: &mut Gizmos, center: Vec3, phase: f32) {
+    let gold = Color::srgb(1.0, 0.86, 0.28);
+    for (y_offset, radius) in [(-0.75, 0.92), (0.0, 0.86), (0.75, 0.62)] {
+        gizmos.linestrip(
+            (0..=20).map(|step| {
+                let angle = phase + step as f32 / 20.0 * std::f32::consts::TAU;
+                let (sin, cos) = angle.sin_cos();
+                center + Vec3::new(cos * radius, y_offset, sin * radius)
+            }),
+            gold,
+        );
+    }
 }

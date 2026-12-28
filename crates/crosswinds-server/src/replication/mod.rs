@@ -171,6 +171,11 @@ impl<'a> ViewerScope<'a> {
                 .is_some_and(|team| self.sim.can_scout_hero(team, hero))
     }
 
+    /// True when the viewer is an omniscient spectator or on `hero`'s team (can see live gold/relic CD).
+    pub(super) fn is_ally_or_omniscient(&self, hero: &HeroState) -> bool {
+        self.is_omniscient() || self.viewer_team.is_some_and(|team| hero.is_friend_of(team))
+    }
+
     pub(super) fn can_scout_wall(&self, wall: &PushableWall) -> bool {
         self.is_omniscient()
             || wall.folding_screen().is_none()
