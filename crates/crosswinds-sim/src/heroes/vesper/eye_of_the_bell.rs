@@ -144,7 +144,7 @@ impl MatchState {
     }
 
     pub fn can_scout_sanctuary_zone(&self, team: Team, zone: &SanctuaryZone) -> bool {
-        self.can_scout_point(team, zone.center + Vec3::Y, None)
+        self.can_scout_ground_area(team, zone)
     }
 
     /// Validate the entire snapshot before replacing any visible sanctuary zone state.
@@ -187,13 +187,17 @@ impl MatchState {
         center: Vec3,
         power: f32,
     ) -> bool {
-        let Some((team, killer, ap_scale)) = self.hero_instance(owner).map(|hero| {
-            (
-                hero.team,
-                hero.combatant(),
-                hero.effective_stats().ability_power_scale,
-            )
-        }) else {
+        let Some((team, killer, ap_scale)) = self
+            .hero_instance(owner)
+            .filter(|hero| hero.is_alive())
+            .map(|hero| {
+                (
+                    hero.team,
+                    hero.combatant(),
+                    hero.effective_stats().ability_power_scale,
+                )
+            })
+        else {
             return false;
         };
         if !center.is_finite() {

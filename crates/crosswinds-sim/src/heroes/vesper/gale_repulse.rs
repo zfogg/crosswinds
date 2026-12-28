@@ -75,13 +75,15 @@ impl MatchState {
         for (target_id, dir, knockback) in enemy_targets {
             let displaced = self
                 .hero_instance(target_id)
+                .filter(|target| !target.cc.is_cc_immune())
                 .map(|target| {
                     self.hero_motion(target, dir * knockback, false, BodyInteraction::Block)
-                })
-                .unwrap_or(origin);
+                });
             let mut events = std::mem::take(&mut self.events);
             if let Some(target) = self.hero_instance_mut(target_id) {
-                target.position = displaced;
+                if let Some(displaced) = displaced {
+                    target.position = displaced;
+                }
                 target.receive_ability_hit(
                     killer,
                     damage,

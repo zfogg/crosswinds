@@ -97,7 +97,9 @@ impl MatchState {
             if ally.team != team || !ally.is_alive() {
                 continue;
             }
-            if (ally.position - origin).with_y(0.0).length_squared() <= radius_sq {
+            if (ally.position.y - origin.y).abs() <= 3.0
+                && (ally.position - origin).with_y(0.0).length_squared() <= radius_sq
+            {
                 ally.add_stat_mod(RESONANT_CHIME_MOD_TAG, aura_mods, RESONANT_CHIME_DURATION);
                 if crescendo {
                     ally.heal(RESONANT_CHIME_HEAL);

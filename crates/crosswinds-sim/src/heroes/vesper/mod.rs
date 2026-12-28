@@ -217,4 +217,62 @@ mod tests {
             "Steadfast Brann ({brann_pushed}m) must be pushed far less than Sable ({sable_pushed}m)"
         );
     }
+
+    #[test]
+    fn gale_repulse_respects_cc_immunity_for_knockback() {
+        use crate::CrowdControllable;
+
+        let (mut game, vesper_id, ally_id, enemy_id) = vesper_team_match();
+        let origin = game.hero_instance(vesper_id).unwrap().position;
+        game.hero_instance_mut(ally_id).unwrap().position = origin + Vec3::new(0.0, 0.0, 10.0);
+        let enemy_start = origin + Vec3::new(-2.5, 0.0, 0.0);
+        let enemy = game.hero_instance_mut(enemy_id).unwrap();
+        enemy.position = enemy_start;
+        enemy.grant_cc_immunity(5.0);
+        let health_before = enemy.health;
+
+        release(&mut game, AbilityId::VesperGaleRepulse);
+
+        let enemy_after = game.hero_instance(enemy_id).unwrap();
+        assert_eq!(
+            enemy_after.position, enemy_start,
+            "CC-immune enemy must not be displaced by Gale Repulse"
+        );
+        assert!(
+            enemy_after.health < health_before,
+            "CC-immune enemy should still take Gale Repulse damage"
+        );
+    }
+
+    #[test]
+    fn resonant_chime_respects_vertical_deck_guard() {
+        let (mut game, vesper_id, ally_id, _) = vesper_team_match();
+        let origin = game.hero_instance(vesper_id).unwrap().position;
+        let ally = game.hero_instance_mut(ally_id).unwrap();
+        ally.position = origin + Vec3::new(2.0, 4.0, 0.0);
+        ally.health = 250.0;
+
+        game.on_vesper_ability_cast(vesper_id);
+        game.on_vesper_ability_cast(vesper_id);
+        game.on_vesper_ability_cast(vesper_id);
+
+        let ally_after = game.hero_instance(ally_id).unwrap();
+        assert_eq!(
+            ally_after.health, 250.0,
+            "ally > 3.0m vertically away must not receive Resonant Chime crescendo heal"
+        );
+        assert!(
+            (Player::speed_multiplier(ally_after) - 1.0).abs() < 1e-4,
+            "ally > 3.0m vertically away must not receive Resonant Chime speed aura"
+        );
+    }
+
+    #[test]
+    fn plant_sanctuary_zone_rejects_dead_owner() {
+        let (mut game, vesper_id, _, _) = vesper_team_match();
+        let origin = game.hero_instance(vesper_id).unwrap().position;
+        game.hero_instance_mut(vesper_id).unwrap().health = 0.0;
+        assert!(!game.plant_sanctuary_zone(vesper_id, origin, 1.0));
+        assert!(game.sanctuary_zones().is_empty());
+    }
 }
