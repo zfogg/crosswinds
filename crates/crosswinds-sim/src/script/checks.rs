@@ -469,6 +469,7 @@ impl Observed {
         let id = match body.combatant() {
             Combatant::Hero { id, .. } => u32::from(id.0),
             Combatant::Minion { id, .. }
+            | Combatant::Neutral { id, .. }
             | Combatant::Tower { id, .. }
             | Combatant::Barge { id, .. } => id,
         };

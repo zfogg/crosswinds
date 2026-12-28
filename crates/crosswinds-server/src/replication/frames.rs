@@ -1,9 +1,9 @@
 //! Snapshot frame builders for heroes, minions, towers, cores, arena, anchor, props, and effects.
 
 use crosswinds_protocol::{
-    AbilityFrame, AnchorFrame, ArenaFrame, CastFrame, CoreFrame, HeroFrame, HeroVitals,
-    MinionFrame, NetEntityId, ProjectileFrame, ShockwaveFrame, TowerFrame, ZoneFrame,
-    sim::ability_slot,
+    AbilityFrame, AnchorFrame, ArenaFrame, CampBuffFrame, CampTimerFrame, CastFrame, CoreFrame,
+    HeroFrame, HeroVitals, MinionFrame, NetEntityId, NeutralFrame, ProjectileFrame, ShockwaveFrame,
+    TowerFrame, ZoneFrame, sim::ability_slot,
 };
 use crosswinds_sim::{
     CombatBody, Combatant, CrowdControllable, DeliveryZoneFrame, DynamicPushableFrame, Friend,
@@ -165,6 +165,10 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         cc_mask,
         speed_multiplier: hero.speed_multiplier(),
         dashing: sim.is_body_dashing(hero.instance_id()),
+        camp_buffs: hero
+            .active_camp_buffs()
+            .map(|(kind, remaining)| CampBuffFrame { kind, remaining })
+            .collect(),
         abilities,
         cast,
     };
@@ -187,6 +191,48 @@ pub(super) fn minion_frames(scope: &ViewerScope<'_>) -> Vec<MinionFrame> {
             health: unit.health,
             attack_pose: unit.attack_pose(0.0),
             slowed: unit.is_slowed(),
+        })
+        .collect()
+}
+
+pub(super) fn neutral_frames(scope: &ViewerScope<'_>) -> Vec<NeutralFrame> {
+    scope
+        .sim()
+        .neutrals()
+        .into_iter()
+        .filter(|unit| {
+            scope.can_see_entity(NetEntityId::Neutral(unit.id()))
+                && scope.can_scout_point(unit.position)
+        })
+        .map(|unit| NeutralFrame {
+            id: unit.id(),
+            camp: unit.camp,
+            kind: unit.kind,
+            position: unit.position.to_array(),
+            facing: unit.facing.to_array(),
+            health: unit.health,
+            max_health: unit.max_health,
+            attack_pose: unit.attack_pose(0.0),
+            leashing: unit.leashing,
+            cc_mask: unit.cc_mask(),
+            boss_telegraph: unit
+                .telegraph
+                .map(|t| (t.origin.to_array(), t.radius, t.kind as u8)),
+        })
+        .collect()
+}
+
+pub(super) fn camp_timer_frames(scope: &ViewerScope<'_>) -> Vec<CampTimerFrame> {
+    scope
+        .sim()
+        .camp_timers_for_team(scope.viewer_team())
+        .into_iter()
+        .map(|view| CampTimerFrame {
+            camp: view.camp,
+            kind: view.kind,
+            position: view.position.to_array(),
+            status: view.status,
+            buff: view.buff,
         })
         .collect()
 }

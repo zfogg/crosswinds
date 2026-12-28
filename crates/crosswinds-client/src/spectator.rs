@@ -929,12 +929,21 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
                     cc_mask: crosswinds_sim::CrowdControllable::cc_mask(hero),
                     speed_multiplier: hero.speed_multiplier(),
                     dashing: sim.is_express_dashing(hero.instance_id()),
+                    camp_buffs: hero
+                        .active_camp_buffs()
+                        .map(|(kind, remaining)| crosswinds_protocol::CampBuffFrame {
+                            kind,
+                            remaining,
+                        })
+                        .collect(),
                     abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
                     cast: None,
                 }
             })
             .collect(),
         minions: Vec::new(),
+        neutrals: Vec::new(),
+        camp_timers: Vec::new(),
         towers: sim
             .towers()
             .iter()
@@ -1130,6 +1139,8 @@ mod tests {
             last_input: None,
             heroes: Vec::new(),
             minions: Vec::new(),
+            neutrals: Vec::new(),
+            camp_timers: Vec::new(),
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),

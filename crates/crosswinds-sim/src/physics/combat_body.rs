@@ -3,8 +3,8 @@ use glam::Vec3;
 use super::hit_geometry::{body_contact_details, body_contact_radius, visit_hit_shapes};
 
 use crate::{
-    AbilityId, Allegiance, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent,
-    Team,
+    AbilityId, Allegiance, CampId, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider,
+    NeutralKind, SimEvent, Team,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,11 @@ pub enum Combatant {
     Barge {
         team: Team,
         id: u32,
+    },
+    Neutral {
+        id: u32,
+        camp: CampId,
+        kind: NeutralKind,
     },
 }
 
@@ -53,17 +58,22 @@ impl AttackResolution {
 }
 
 impl Combatant {
-    pub fn team(self) -> Team {
+    pub fn allegiance(self) -> Allegiance {
         match self {
             Self::Hero { team, .. }
             | Self::Minion { team, .. }
             | Self::Tower { team, .. }
-            | Self::Barge { team, .. } => team,
+            | Self::Barge { team, .. } => Allegiance::Team(team),
+            Self::Neutral { .. } => Allegiance::Neutral,
         }
     }
 
-    pub fn allegiance(self) -> Allegiance {
-        Allegiance::Team(self.team())
+    pub fn team_opt(self) -> Option<Team> {
+        self.allegiance().team()
+    }
+
+    pub fn team(self) -> Team {
+        self.team_opt().expect("neutral combatant has no team")
     }
 }
 
@@ -98,6 +108,14 @@ impl Hurtbox {
             position,
             radius,
             allegiance: Allegiance::Team(team),
+        }
+    }
+
+    pub const fn neutral(position: Vec3, radius: f32) -> Self {
+        Self {
+            position,
+            radius,
+            allegiance: Allegiance::Neutral,
         }
     }
 }

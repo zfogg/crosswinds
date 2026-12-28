@@ -1150,6 +1150,7 @@ impl MatchState {
                 bolt.effect = BoltEffect::Pierce {
                     hit_heroes: Vec::new(),
                     hit_minions: Vec::new(),
+                    hit_neutrals: Vec::new(),
                 };
                 self.bolts.push(bolt);
             }

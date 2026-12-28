@@ -119,7 +119,7 @@ impl RoundStats {
                 }
                 let target = match hit.target {
                     Combatant::Hero { .. } => 0,
-                    Combatant::Minion { .. } => 1,
+                    Combatant::Minion { .. } | Combatant::Neutral { .. } => 1,
                     Combatant::Tower { .. } => 2,
                     Combatant::Barge { .. } => 3,
                 };
@@ -139,7 +139,10 @@ impl RoundStats {
                     combat.duels[a][b] += damage;
                 }
             }
-            SimEvent::Death(death) if death.killer.team() != death.victim.team() => {
+            SimEvent::Death(death)
+                if death.killer.team_opt().is_none()
+                    || death.killer.team_opt() != death.victim.team_opt() =>
+            {
                 if let Combatant::Hero { id: killer, .. } = death.killer {
                     match death.victim {
                         Combatant::Hero { id: victim, .. } => {
@@ -152,7 +155,9 @@ impl RoundStats {
                             }
                             combat.last_killer[victim] = Some(killer);
                         }
-                        Combatant::Minion { .. } => combat.last_hits += 1,
+                        Combatant::Minion { .. } | Combatant::Neutral { .. } => {
+                            combat.last_hits += 1
+                        }
                         _ => {}
                     }
                 } else if let Combatant::Hero { id, .. } = death.victim {

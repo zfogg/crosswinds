@@ -15,6 +15,10 @@ pub struct Snapshot {
     pub last_input: Option<u32>,
     pub heroes: Vec<HeroFrame>,
     pub minions: Vec<MinionFrame>,
+    #[serde(default)]
+    pub neutrals: Vec<NeutralFrame>,
+    #[serde(default)]
+    pub camp_timers: Vec<CampTimerFrame>,
     pub towers: Vec<TowerFrame>,
     pub pushable_walls: Vec<[f32; 3]>,
     pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
@@ -86,8 +90,16 @@ pub struct HeroFrame {
     pub cc_mask: crosswinds_sim::CcMask,
     pub speed_multiplier: f32,
     pub dashing: bool,
+    #[serde(default)]
+    pub camp_buffs: Vec<CampBuffFrame>,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CampBuffFrame {
+    pub kind: crosswinds_sim::CampBuffKind,
+    pub remaining: f32,
 }
 
 impl HeroFrame {
@@ -108,6 +120,7 @@ impl HeroFrame {
         self.cc_mask = crosswinds_sim::CcMask::default();
         self.speed_multiplier = 1.0;
         self.dashing = false;
+        self.camp_buffs.clear();
         self.abilities = [AbilityFrame::default(); 4];
         self.cast = None;
     }
@@ -132,6 +145,30 @@ pub struct MinionFrame {
     pub health: f32,
     pub attack_pose: f32,
     pub slowed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct NeutralFrame {
+    pub id: u32,
+    pub camp: crosswinds_sim::CampId,
+    pub kind: crosswinds_sim::NeutralKind,
+    pub position: [f32; 3],
+    pub facing: [f32; 3],
+    pub health: f32,
+    pub max_health: f32,
+    pub attack_pose: f32,
+    pub leashing: bool,
+    pub cc_mask: crosswinds_sim::CcMask,
+    pub boss_telegraph: Option<([f32; 3], f32, u8)>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CampTimerFrame {
+    pub camp: crosswinds_sim::CampId,
+    pub kind: crosswinds_sim::NeutralKind,
+    pub position: [f32; 3],
+    pub status: crosswinds_sim::CampTimerStatus,
+    pub buff: Option<crosswinds_sim::CampBuffKind>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -194,13 +231,13 @@ pub struct MatchEvent {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ImpactFeedbackRecipient {
-    Body { id: NetEntityId, team: Team },
+    Body { id: NetEntityId, team: Option<Team> },
     Movable(u32),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ImpactMarkRecipient {
-    Body { id: NetEntityId, team: Team },
+    Body { id: NetEntityId, team: Option<Team> },
     Movable(u32),
     StaticTerrain(u64),
     ArenaCover(u32),
@@ -212,7 +249,7 @@ pub enum ImpactMarkRecipient {
 pub enum GameplayEvent {
     ImpactMark {
         source: NetEntityId,
-        source_team: Team,
+        source_team: Option<Team>,
         target: ImpactMarkRecipient,
         point: [f32; 3],
         normal: [f32; 3],
@@ -234,19 +271,19 @@ pub enum GameplayEvent {
     },
     Attack {
         source: NetEntityId,
-        team: Team,
+        team: Option<Team>,
         position: [f32; 3],
     },
     Death {
         source: NetEntityId,
         victim: NetEntityId,
-        teams: [Team; 2],
+        teams: [Option<Team>; 2],
         position: [f32; 3],
     },
     Damage {
         source: NetEntityId,
         target: NetEntityId,
-        teams: [Team; 2],
+        teams: [Option<Team>; 2],
         position: [f32; 3],
         amount: f32,
         tick_fraction: f32,
@@ -303,8 +340,21 @@ pub enum GameplayEvent {
     CrowdControlApplied {
         source: NetEntityId,
         target: NetEntityId,
-        teams: [Team; 2],
+        teams: [Option<Team>; 2],
         kind: crosswinds_sim::CcKind,
         duration: f32,
+    },
+    CampCleared {
+        camp: crosswinds_sim::CampId,
+        kind: crosswinds_sim::NeutralKind,
+        killer_team: Team,
+        stolen: bool,
+        position: [f32; 3],
+    },
+    CampBuffGranted {
+        player: PlayerId,
+        kind: crosswinds_sim::CampBuffKind,
+        duration_s: f32,
+        transferred: bool,
     },
 }

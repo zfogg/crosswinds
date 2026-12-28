@@ -20,6 +20,7 @@ pub struct Shockwave {
     caster: Combatant,
     hit_heroes: Vec<HeroInstanceId>,
     hit_minions: Vec<u32>,
+    hit_neutrals: Vec<u32>,
     hit_barge: Option<u32>,
     hit_banners: Vec<HeroInstanceId>,
 }
@@ -36,6 +37,7 @@ impl Shockwave {
             caster,
             hit_heroes: Vec::new(),
             hit_minions: Vec::new(),
+            hit_neutrals: Vec::new(),
             hit_barge: None,
             hit_banners: Vec::new(),
         }
@@ -57,6 +59,7 @@ impl Shockwave {
         bridge_open: bool,
         heroes: &mut SeatMap<&mut HeroState>,
         minions: &mut [crate::Minion],
+        neutrals: &mut [&mut crate::NeutralUnit],
         towers: &[Tower],
         walls: &[crate::PushableWall],
         barge: Option<&mut Barge>,
@@ -192,6 +195,53 @@ impl Shockwave {
                 ));
             }
         }
+        for unit in neutrals.iter_mut() {
+            if unit.is_alive() && !self.hit_neutrals.contains(&unit.id) && can_reach(unit.hurtbox())
+            {
+                let inner_ring =
+                    (unit.position - self.origin).with_y(0.0).length() <= self.max_radius * 0.5;
+                if !unit.kind.profile().hard_cc_immune {
+                    let blockers = heroes
+                        .values()
+                        .filter_map(|hero| hero.collision_footprint())
+                        .chain(fixed.clone());
+                    unit.position = map.move_with_bodies(
+                        CollisionFootprint::neutral(unit.position, unit.radius()),
+                        knockback(unit.position),
+                        false,
+                        false,
+                        GroundedBody::Minion,
+                        BodyInteraction::Block,
+                        blockers,
+                    );
+                }
+                unit.receive_ability_hit(
+                    self.caster,
+                    90.0 * self.power * self.damage_scale,
+                    crate::AbilityId::BrannShockwave,
+                    events,
+                );
+                if inner_ring
+                    && unit.is_alive()
+                    && let CcOutcome::Applied {
+                        effective_duration, ..
+                    } = unit.apply_cc(CcKind::Stun, 0.6)
+                {
+                    events.push(SimEvent::CrowdControlApplied {
+                        source: self.caster,
+                        target: unit.combatant(),
+                        kind: CcKind::Stun,
+                        duration: effective_duration,
+                    });
+                }
+                self.hit_neutrals.push(unit.id);
+                events.push(AttackResolution::event(
+                    self.caster,
+                    AttackOutcome::Hit,
+                    unit.position,
+                ));
+            }
+        }
         banners.retain_mut(|banner| {
             let position = banner.banner_center();
             if !self.hit_banners.contains(&banner.owner)
@@ -294,6 +344,7 @@ mod tests {
             false,
             &mut heroes,
             &mut game.waves.units,
+            &mut [],
             &[],
             &[],
             None,

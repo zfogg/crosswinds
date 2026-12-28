@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BridgeContact, CAMPAIGN_TEAM_SIZE, CombatBody, Combatant, MatchOutcome, MatchState, SimEvent,
-    Team,
+    BridgeContact, CAMPAIGN_TEAM_SIZE, CampId, CombatBody, Combatant, MatchOutcome, MatchState,
+    NeutralKind, SimEvent, Team,
 };
 
 const MAX_EVENTS: usize = 48;
@@ -30,6 +30,12 @@ pub enum ObjectiveKind {
     },
     BridgeClosed {
         opening: u16,
+    },
+    CampClaimed {
+        camp: CampId,
+        kind: NeutralKind,
+        team: Team,
+        stolen: bool,
     },
     CoreFell(Team),
 }
@@ -109,6 +115,23 @@ impl MatchState {
                             (self.anchor.is_open() && log.opening > 0).then_some(log.opening);
                         log.push(seconds, ObjectiveKind::TowerFell { id, team, opening });
                     }
+                }
+                SimEvent::CampCleared {
+                    camp,
+                    kind,
+                    killer_team,
+                    stolen,
+                    ..
+                } if kind.is_boss() => {
+                    log.push(
+                        seconds,
+                        ObjectiveKind::CampClaimed {
+                            camp,
+                            kind,
+                            team: killer_team,
+                            stolen,
+                        },
+                    );
                 }
                 _ => {}
             }

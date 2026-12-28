@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod foe;
 pub mod friend;
 pub mod minions;
+pub mod neutral;
 pub mod player;
 mod relationships;
 pub mod towers;
@@ -13,6 +14,10 @@ pub use foe::Foe;
 pub use friend::Friend;
 pub use minions::geometry as minion_geometry;
 pub use minions::{CORE_RADIUS, MINION_RADIUS, Minion, MinionKind};
+pub use neutral::{
+    BossTelegraph, BossTelegraphKind, CampLifecycle, CampState, CampTimerStatus, CampTimerView,
+    CampaignBarge, NeutralProfile, NeutralUnit,
+};
 pub use player::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, BasicWindupView, CORE_HEAL_RADIUS,
     HERO_RESPAWN_SECONDS, HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats,

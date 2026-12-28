@@ -288,6 +288,7 @@ macro_rules! grounded_body {
 grounded_body!(
     HeroState,
     Minion,
+    crate::NeutralUnit,
     Tower,
     PushableWall,
     crate::modes::arena::Barge,

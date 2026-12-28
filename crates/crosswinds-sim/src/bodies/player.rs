@@ -117,18 +117,22 @@ pub enum StatusEffect {
         modifiers: StatModifiers,
         remaining: f32,
     },
+    CampBuff {
+        kind: crate::CampBuffKind,
+        remaining: f32,
+    },
 }
 
 impl StatContributor for StatusEffect {
     fn contribute_stats(&self, out: &mut StatModifiers) {
-        if let Self::StatMod {
-            modifiers,
-            remaining,
-            ..
-        } = self
-            && *remaining > 0.0
-        {
-            out.accumulate(modifiers);
+        match self {
+            Self::StatMod {
+                modifiers,
+                remaining,
+                ..
+            } if *remaining > 0.0 => out.accumulate(modifiers),
+            Self::CampBuff { kind, remaining } if *remaining > 0.0 => kind.contribute_stats(out),
+            _ => {}
         }
     }
 }
@@ -891,6 +895,48 @@ impl HeroState {
         }
     }
 
+    /// Grant or refresh a timed jungle camp buff ([`crate::CampBuffKind`]) on this hero.
+    pub fn grant_camp_buff(&mut self, kind: crate::CampBuffKind, duration: f32) {
+        if !duration.is_finite() || duration <= 0.0 {
+            return;
+        }
+        if let Some(StatusEffect::CampBuff { remaining, .. }) = self
+            .statuses
+            .iter_mut()
+            .find(|status| matches!(status, StatusEffect::CampBuff { kind: k, .. } if *k == kind))
+        {
+            *remaining = remaining.max(duration);
+        } else {
+            self.statuses.push(StatusEffect::CampBuff {
+                kind,
+                remaining: duration,
+            });
+        }
+    }
+
+    /// Returns whether this hero currently carries the given [`crate::CampBuffKind`].
+    pub fn has_camp_buff(&self, kind: crate::CampBuffKind) -> bool {
+        self.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::CampBuff {
+                    kind: k,
+                    remaining,
+                } if *k == kind && *remaining > 0.0
+            )
+        })
+    }
+
+    /// Active jungle camp buffs and their remaining durations in seconds.
+    pub fn active_camp_buffs(&self) -> impl Iterator<Item = (crate::CampBuffKind, f32)> + '_ {
+        self.statuses.iter().filter_map(|status| match *status {
+            StatusEffect::CampBuff { kind, remaining } if remaining > 0.0 => {
+                Some((kind, remaining))
+            }
+            _ => None,
+        })
+    }
+
     /// Heal this hero for `raw_amount`, scaled by `effective_stats().healing_received_scale`
     /// and capped at `effective_stats().max_health`. Returns the actual HP restored.
     pub fn heal(&mut self, raw_amount: f32) -> f32 {
@@ -1167,7 +1213,8 @@ impl HeroState {
             | StatusEffect::Haste { remaining, .. }
             | StatusEffect::Shield { remaining, .. }
             | StatusEffect::Revealed { remaining, .. }
-            | StatusEffect::StatMod { remaining, .. } => {
+            | StatusEffect::StatMod { remaining, .. }
+            | StatusEffect::CampBuff { remaining, .. } => {
                 *remaining -= dt;
                 *remaining > 0.0
             }
@@ -1195,13 +1242,23 @@ impl HeroState {
                 let SimEvent::Death(death) = event else {
                     return None;
                 };
-                (death.victim.is_foe_of(self.team())
-                    && death.position.distance_squared(self.position) <= XP_RADIUS * XP_RADIUS)
-                    .then_some(death.victim)
+                if !death.victim.is_foe_of(self.team())
+                    || death.position.distance_squared(self.position) > XP_RADIUS * XP_RADIUS
+                {
+                    return None;
+                }
+                // Neutral kills grant XP only to the killing team's nearby heroes.
+                if matches!(death.victim, Combatant::Neutral { .. })
+                    && death.killer.team_opt() != Some(self.team())
+                {
+                    return None;
+                }
+                Some(death.victim)
             })
             .map(|victim| match victim {
                 Combatant::Hero { .. } => 75.0,
                 Combatant::Minion { .. } => 24.0,
+                Combatant::Neutral { kind, .. } => kind.xp_reward(),
                 Combatant::Tower { .. } | Combatant::Barge { .. } => 0.0,
             })
             .sum()

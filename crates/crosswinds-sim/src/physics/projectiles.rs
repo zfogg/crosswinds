@@ -74,6 +74,7 @@ pub(crate) enum BoltEffect {
     Pierce {
         hit_heroes: Vec<HeroInstanceId>,
         hit_minions: Vec<u32>,
+        hit_neutrals: Vec<u32>,
     },
     Snare {
         slow_duration: f32,
@@ -89,6 +90,10 @@ impl BoltEffect {
 
     pub fn can_hit_minion(&self, id: u32) -> bool {
         !matches!(self, Self::Pierce { hit_minions, .. } if hit_minions.contains(&id))
+    }
+
+    pub fn can_hit_neutral(&self, id: u32) -> bool {
+        !matches!(self, Self::Pierce { hit_neutrals, .. } if hit_neutrals.contains(&id))
     }
 }
 

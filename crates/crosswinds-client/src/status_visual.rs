@@ -156,7 +156,8 @@ fn draw_status_effects(
             continue;
         }
         let cc = hero.cc_mask();
-        if !cc.has_any_cc() && !cc.cc_immune {
+        let has_buffs = hero.active_camp_buffs().next().is_some();
+        if !cc.has_any_cc() && !cc.cc_immune && !has_buffs {
             continue;
         }
         let before = match index {
@@ -179,6 +180,24 @@ fn draw_status_effects(
         }
         if cc.cc_immune {
             immunity_ring(&mut gizmos, center, 0.72, phase);
+        }
+        for (slot, (buff, _)) in hero.active_camp_buffs().enumerate() {
+            let color = match buff {
+                crosswinds_sim::CampBuffKind::GaleCrest => Color::srgb(0.28, 0.88, 0.98),
+                crosswinds_sim::CampBuffKind::ReefMight => Color::srgb(0.98, 0.38, 0.24),
+                crosswinds_sim::CampBuffKind::Slipstream => Color::srgb(0.32, 0.94, 0.74),
+                crosswinds_sim::CampBuffKind::TempestBanner => Color::srgb(0.84, 0.52, 1.0),
+            };
+            let radius = 0.78 + slot as f32 * 0.14;
+            let y = center.y - 0.82 + slot as f32 * 0.08;
+            gizmos.linestrip(
+                (0..=18).map(|step| {
+                    let angle = phase * 0.8 + step as f32 / 18.0 * std::f32::consts::TAU;
+                    let (sin, cos) = angle.sin_cos();
+                    Vec3::new(center.x + cos * radius, y, center.z + sin * radius)
+                }),
+                color,
+            );
         }
     }
     for unit in game.0.minions().iter() {

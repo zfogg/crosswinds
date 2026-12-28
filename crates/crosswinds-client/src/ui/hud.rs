@@ -453,6 +453,15 @@ fn refresh(
                     if cc.slowed {
                         vitals.push_str("   Slowed");
                     }
+                    for (buff, remaining) in hero.active_camp_buffs() {
+                        use std::fmt::Write;
+                        let _ = write!(
+                            vitals,
+                            "   [{} {:.0}s]",
+                            buff.display_name(),
+                            remaining.ceil()
+                        );
+                    }
                 }
                 vitals
             }
@@ -638,6 +647,7 @@ fn target_health(
                 )
             }),
         TargetKind::Minion => ("Gale minion", None),
+        TargetKind::Neutral(kind) => (kind.display_name(), None),
         TargetKind::Tower(TowerLine::Outer) => ("Outer tower", None),
         TargetKind::Tower(TowerLine::Middle) => ("Middle tower", None),
         TargetKind::Tower(TowerLine::Inner) => ("Inner tower", None),

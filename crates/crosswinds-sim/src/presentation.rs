@@ -4,8 +4,9 @@ use glam::Vec3;
 pub use glam::Vec3 as Position;
 
 use crate::{
-    AbilityState, AnchorState, CastView, CcMask, Combatant, HeroId, HeroInstanceId, HeroState,
-    MatchState, Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
+    AbilityState, AnchorState, CampBuffKind, CampId, CampTimerView, CastView, CcMask, Combatant,
+    HeroId, HeroInstanceId, HeroState, MatchState, Minion, NeutralKind, NeutralUnit, PlacedZone,
+    ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
 };
 
 pub struct HeroView {
@@ -32,8 +33,24 @@ pub struct HeroView {
     pub revealed_to_viewer: bool,
     pub hidden_in_bush: bool,
     pub dashing: bool,
+    pub camp_buffs: Vec<(CampBuffKind, f32)>,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
+}
+
+pub struct NeutralView {
+    pub id: u32,
+    pub camp: CampId,
+    pub kind: NeutralKind,
+    pub position: Vec3,
+    pub previous: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub max_health: f32,
+    pub attack_pose: f32,
+    pub leashing: bool,
+    pub cc_mask: CcMask,
+    pub boss_telegraph: Option<(Vec3, f32, u8)>,
 }
 
 pub struct MinionView {
@@ -133,6 +150,12 @@ impl MatchState {
                     remaining: 1.0,
                 });
             }
+            for (kind, remaining) in frame.camp_buffs {
+                if remaining > 0.0 {
+                    hero.statuses
+                        .push(StatusEffect::CampBuff { kind, remaining });
+                }
+            }
         };
         apply(&mut self.hero, local);
         let mut remotes = remotes.into_iter();
@@ -209,5 +232,16 @@ impl MatchState {
             wave.max_radius = view.max_radius;
             wave
         }));
+    }
+
+    pub fn replace_neutral_views(
+        &mut self,
+        neutrals: impl IntoIterator<Item = NeutralView>,
+        timers: impl IntoIterator<Item = CampTimerView>,
+    ) {
+        let mut units: Vec<NeutralUnit> = neutrals.into_iter().map(NeutralUnit::replica).collect();
+        units.sort_unstable_by_key(NeutralUnit::id);
+        self.jungle.replica_units = Some(units);
+        self.jungle.replica_timers = Some(timers.into_iter().collect());
     }
 }

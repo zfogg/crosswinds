@@ -476,6 +476,25 @@ impl MatchState {
                 unit.receive_ability_hit(killer, damage, AbilityId::KestralCrossCut, &mut events);
             }
         }
+        for camp in &mut self.jungle.camps {
+            for unit in &mut camp.units {
+                if Damageable::can_be_damaged_by(unit, team)
+                    && (unit.position - origin).with_y(0.0).length() <= CROSS_CUT_RANGE
+                    && (unit.position - origin)
+                        .with_y(0.0)
+                        .normalize_or_zero()
+                        .dot(dir)
+                        >= 0.10
+                {
+                    unit.receive_ability_hit(
+                        killer,
+                        damage,
+                        AbilityId::KestralCrossCut,
+                        &mut events,
+                    );
+                }
+            }
+        }
         self.events = events;
 
         // Wall-Spark check: probe the slash arc against terrain or movable cover.

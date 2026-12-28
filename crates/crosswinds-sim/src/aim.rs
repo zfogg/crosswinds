@@ -1,11 +1,12 @@
 use glam::Vec3;
 
-use crate::{HeroInstanceId, TowerLine};
+use crate::{HeroInstanceId, NeutralKind, TowerLine};
 
 #[derive(Clone, Copy, Debug)]
 pub enum TargetKind {
     Hero(HeroInstanceId),
     Minion,
+    Neutral(NeutralKind),
     Tower(TowerLine),
     Barge,
     Core { protected: bool },

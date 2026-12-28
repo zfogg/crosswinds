@@ -37,6 +37,103 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         }
         return;
     }
+    if let SimEvent::CampCleared {
+        camp,
+        kind,
+        killer_team,
+        stolen,
+        ..
+    } = event
+    {
+        static CLEARS: OnceLock<Counter<u64>> = OnceLock::new();
+        static STEALS: OnceLock<Counter<u64>> = OnceLock::new();
+        let kind_label = kind.telemetry_name();
+        let team_label = team_name(*killer_team);
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CLEARS
+                .get_or_init(|| meter.u64_counter("jungle.camp_cleared").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("camp.kind", kind_label),
+                        KeyValue::new("game.team", team_label),
+                        KeyValue::new("jungle.stolen", *stolen),
+                    ],
+                );
+            if *stolen {
+                STEALS
+                    .get_or_init(|| meter.u64_counter("jungle.camp_steals").build())
+                    .add(
+                        1,
+                        &[
+                            KeyValue::new("camp.kind", kind_label),
+                            KeyValue::new("game.team", team_label),
+                        ],
+                    );
+            }
+        }
+        let operation = span("jungle.camp_cleared", &parent());
+        operation.attribute("camp.id", i64::from(camp.0));
+        operation.attribute("camp.kind", kind_label);
+        operation.attribute("game.team", team_label);
+        operation.attribute("jungle.stolen", *stolen);
+        operation.attribute("game.time_seconds", f64::from(time));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "jungle.camp_cleared",
+            camp_kind = kind_label,
+            team = team_label,
+            stolen = *stolen,
+            "jungle.camp_cleared"
+        );
+        operation.finish(if *stolen { "stolen" } else { "cleared" }, None);
+        return;
+    }
+    if let SimEvent::CampBuffGranted {
+        team,
+        kind,
+        transferred,
+        ..
+    } = event
+    {
+        static BUFFS: OnceLock<Counter<u64>> = OnceLock::new();
+        let buff_label = kind.telemetry_name();
+        let team_label = team_name(*team);
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            BUFFS
+                .get_or_init(|| meter.u64_counter("jungle.buff_granted").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("buff.kind", buff_label),
+                        KeyValue::new("game.team", team_label),
+                        KeyValue::new("buff.transferred", *transferred),
+                    ],
+                );
+        }
+        let operation = span("jungle.buff_granted", &parent());
+        operation.attribute("buff.kind", buff_label);
+        operation.attribute("game.team", team_label);
+        operation.attribute("buff.transferred", *transferred);
+        operation.attribute("game.time_seconds", f64::from(time));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "jungle.buff_granted",
+            buff_kind = buff_label,
+            team = team_label,
+            transferred = *transferred,
+            "jungle.buff_granted"
+        );
+        operation.finish(
+            if *transferred {
+                "transferred"
+            } else {
+                "granted"
+            },
+            None,
+        );
+        return;
+    }
     if let SimEvent::CrowdControlApplied { kind, .. } = event {
         static APPLIED: OnceLock<Counter<u64>> = OnceLock::new();
         if let Some(meter) = gotel::process::meter("crosswinds") {

@@ -40,6 +40,7 @@ mod loading;
 mod minion_visual;
 mod movable_terrain;
 mod net;
+mod neutral_visual;
 mod ocean_fft;
 mod party_voice;
 mod party_voice_audio;
@@ -276,7 +277,11 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         debug_view::DebugViews,
         minion_visual::MinionVisuals,
     ))
-    .add_plugins((impact_flash::ImpactFlashes, impact_marks::ImpactMarks))
+    .add_plugins((
+        impact_flash::ImpactFlashes,
+        impact_marks::ImpactMarks,
+        neutral_visual::NeutralVisuals,
+    ))
     .add_plugins((
         renderer::PersistentPipelineCache,
         art_textures::ArtTextures,

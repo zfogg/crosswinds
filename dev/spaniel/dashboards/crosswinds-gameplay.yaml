@@ -470,3 +470,30 @@ panels:
       w: 12
       h: 1
     position: 22
+  - title: Jungle camp clears, steals, and buff transfers
+    display_type: table
+    query: |
+      SELECT
+        name,
+        coalesce(
+          json_extract_string(attributes, '$."camp.kind"'),
+          json_extract_string(attributes, '$."buff.kind"')
+        ) AS kind,
+        json_extract_string(attributes, '$."game.team"') AS team,
+        coalesce(
+          json_extract_string(attributes, '$."jungle.stolen"'),
+          json_extract_string(attributes, '$."buff.transferred"')
+        ) AS special,
+        count(*) AS events
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND name IN ('jungle.camp_cleared', 'jungle.buff_granted')
+      GROUP BY 1, 2, 3, 4
+      ORDER BY name, events DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 13
+      w: 12
+      h: 1
+    position: 23

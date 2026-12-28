@@ -429,6 +429,19 @@ impl CollisionFootprint {
         }
     }
 
+    pub fn neutral(position: Vec3, radius: f32) -> Self {
+        Self {
+            position,
+            radius,
+            bottom: -radius,
+            top: radius * 1.4,
+            axis: Vec3::ZERO,
+            lobe_radius: radius,
+            wall_half: None,
+            phaseable: true,
+        }
+    }
+
     pub(crate) fn terrain_probe(position: Vec3) -> Self {
         Self {
             radius: HERO_CAPSULE_RADIUS,
@@ -3146,6 +3159,13 @@ impl MatchState {
                     unit,
                 )
             }))
+            .chain(self.jungle.units().into_iter().filter_map(|unit| {
+                WalkCollider::pushable(
+                    PushTarget::Combatant(unit.combatant()),
+                    GroundedBody::Minion,
+                    unit,
+                )
+            }))
             .chain(
                 self.towers
                     .iter()
@@ -3268,6 +3288,11 @@ impl MatchState {
                     .find(|unit| unit.id() == id)
                     .expect("pushed minion")
                     .position = end;
+            }
+            PushTarget::Combatant(Combatant::Neutral { id, .. }) => {
+                if let Some(unit) = self.jungle.unit_mut(id) {
+                    unit.position = end;
+                }
             }
             PushTarget::Combatant(Combatant::Tower { .. } | Combatant::Barge { .. }) => {
                 unreachable!("non-pushable body")

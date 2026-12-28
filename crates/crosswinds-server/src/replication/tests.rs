@@ -189,7 +189,7 @@ fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
                 ordinal: 1,
                 effect: GameplayEvent::ImpactMark {
                     source: NetEntityId::Hero(PlayerId(5)),
-                    source_team: crosswinds_protocol::Team::Gale,
+                    source_team: Some(crosswinds_protocol::Team::Gale),
                     target: ImpactMarkRecipient::StaticTerrain(42),
                     point: actual,
                     normal: [0.0, 1.0, 0.0],
@@ -201,10 +201,10 @@ fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
                 ordinal: 2,
                 effect: GameplayEvent::ImpactMark {
                     source: NetEntityId::Hero(PlayerId(0)),
-                    source_team: crosswinds_protocol::Team::Tide,
+                    source_team: Some(crosswinds_protocol::Team::Tide),
                     target: ImpactMarkRecipient::Body {
                         id: NetEntityId::Hero(PlayerId(5)),
-                        team: crosswinds_protocol::Team::Gale,
+                        team: Some(crosswinds_protocol::Team::Gale),
                     },
                     point: actual,
                     normal: [0.0, 1.0, 0.0],
@@ -217,7 +217,7 @@ fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
                 effect: GameplayEvent::ImpactFeedback {
                     target: ImpactFeedbackRecipient::Body {
                         id: NetEntityId::Hero(PlayerId(5)),
-                        team: crosswinds_protocol::Team::Gale,
+                        team: Some(crosswinds_protocol::Team::Gale),
                     },
                     friendly: false,
                     tick_fraction: 0.5,
@@ -501,7 +501,7 @@ fn snapshots_scope_hero_state_and_cast_responses_before_sending() {
                 ordinal: 0,
                 effect: GameplayEvent::Attack {
                     source: NetEntityId::Hero(enemy),
-                    team: crosswinds_protocol::Team::Gale,
+                    team: Some(crosswinds_protocol::Team::Gale),
                     position: [5.0, 1.0, 2.0],
                 },
             },
@@ -2161,8 +2161,8 @@ fn hero_frame_replicates_cc_mask_and_effective_max_vitals_and_scrubs_when_concea
                 source: NetEntityId::Hero(PlayerId(0)),
                 target: NetEntityId::Hero(PlayerId(enemy_id.0)),
                 teams: [
-                    crosswinds_protocol::Team::Tide,
-                    crosswinds_protocol::Team::Gale,
+                    Some(crosswinds_protocol::Team::Tide),
+                    Some(crosswinds_protocol::Team::Gale),
                 ],
                 kind: CcKind::Stun,
                 duration: 1.0,
@@ -2175,5 +2175,182 @@ fn hero_frame_replicates_cc_mask_and_effective_max_vitals_and_scrubs_when_concea
             .iter()
             .any(|ev| matches!(ev.effect, GameplayEvent::CrowdControlApplied { .. })),
         "CC event on concealed hero must not leak to opposing team"
+    );
+}
+
+#[test]
+fn jungle_camps_replicate_with_scouting_timers_and_scrub_concealed_buffs() {
+    use crosswinds_sim::{CampBuffKind, CampId, CampTimerStatus, CombatBody, NeutralKind};
+
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new_with_seed(
+        MatchId(36),
+        lobby.roster(),
+        None,
+        crosswinds_sim::RandomSeed::parse("jungle-36-repl").unwrap(),
+    );
+
+    // Spawn Tide Gale Wisp Choir (CampId(1)) and keep all heroes at spawn.
+    assert!(round.sim.force_spawn_camp(CampId(1)));
+    let camp_pos = glam::Vec3::from_array(
+        round
+            .sim
+            .terrain()
+            .camps
+            .iter()
+            .find(|c| c.id == CampId(1))
+            .unwrap()
+            .position,
+    );
+
+    // Far viewers do NOT receive live NeutralFrames for unscouted camps, while spectators DO.
+    let far_tide = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+    assert!(
+        far_tide.neutrals.is_empty(),
+        "unscouted neutral units must not leak to far players"
+    );
+    let spec = Visibility::default().spectator_snapshot(&round, 1);
+    assert_eq!(
+        spec.neutrals.iter().filter(|n| n.camp == CampId(1)).count(),
+        3,
+        "spectator should see all 3 Gale Wisps"
+    );
+
+    // Move Tide hero next to CampId(1) -> Tide now sees the live wisps.
+    round.sim.hero.position = camp_pos + glam::Vec3::new(4.0, 1.0, 0.0);
+    let near_tide = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
+    assert_eq!(
+        near_tide
+            .neutrals
+            .iter()
+            .filter(|n| n.camp == CampId(1))
+            .count(),
+        3
+    );
+
+    // Clear CampId(1) by Tide hero (kill all 3 wisps via step_campaign basic attacks).
+    let tide_id = round.sim.hero.instance;
+    let unit_ids: Vec<u32> = round
+        .sim
+        .neutrals()
+        .iter()
+        .filter(|u| u.camp == CampId(1))
+        .map(|u| u.id)
+        .collect();
+    for id in unit_ids {
+        for _ in 0..500 {
+            let Some(unit_pos) = round
+                .sim
+                .neutral(id)
+                .filter(|u| u.is_alive())
+                .map(|u| u.position)
+            else {
+                break;
+            };
+            round.sim.hero.position = unit_pos + glam::Vec3::new(3.0, 0.2, 0.0);
+            round.sim.hero.facing = glam::Vec3::NEG_X;
+            round.sim.hero.health = round.sim.hero.effective_stats().max_health;
+            round.sim.step_campaign([
+                (
+                    tide_id,
+                    crosswinds_sim::MatchCommand::AimAt {
+                        point: unit_pos.to_array(),
+                    },
+                ),
+                (tide_id, crosswinds_sim::MatchCommand::BasicAttack),
+            ]);
+        }
+    }
+    round.sim.step([]);
+    assert!(
+        round
+            .sim
+            .neutrals()
+            .into_iter()
+            .all(|u| u.camp != CampId(1)),
+        "CampId(1) should be completely cleared"
+    );
+
+    // Tide hero received GaleCrest buff and Tide's minimap timer flips to Respawning;
+    // unscouted Gale viewer still sees CampId(1) as Alive until Gale scouts the empty pit!
+    let tide_after = Visibility::default().snapshot(&round, PlayerId(0), 3, None);
+    let tide_hero_frame = tide_after
+        .heroes
+        .iter()
+        .find(|h| h.player == PlayerId(0))
+        .unwrap();
+    assert!(
+        tide_hero_frame
+            .camp_buffs
+            .iter()
+            .any(|b| b.kind == CampBuffKind::GaleCrest),
+        "Tide killer should replicate GaleCrest buff"
+    );
+    let tide_timer = tide_after
+        .camp_timers
+        .iter()
+        .find(|t| t.camp == CampId(1))
+        .unwrap();
+    assert!(matches!(
+        tide_timer.status,
+        CampTimerStatus::Respawning { .. }
+    ));
+
+    let gale_before_scout = Visibility::default().snapshot(&round, PlayerId(5), 3, None);
+    let gale_timer_before = gale_before_scout
+        .camp_timers
+        .iter()
+        .find(|t| t.camp == CampId(1))
+        .unwrap();
+    assert_eq!(gale_timer_before.status, CampTimerStatus::Alive);
+
+    // Now Gale walks into scouting range of the empty pit -> Gale's timer flips to Respawning.
+    round.sim.enemy.position = camp_pos + glam::Vec3::new(4.0, 1.0, 0.0);
+    round.sim.step([]);
+    let gale_after_scout = Visibility::default().snapshot(&round, PlayerId(5), 4, None);
+    let gale_timer_after = gale_after_scout
+        .camp_timers
+        .iter()
+        .find(|t| t.camp == CampId(1))
+        .unwrap();
+    assert!(matches!(
+        gale_timer_after.status,
+        CampTimerStatus::Respawning { .. }
+    ));
+
+    // Conceal Tide hero in an unscouted bush -> camp_buffs must be scrubbed for enemy viewer!
+    let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+        .next()
+        .expect("campaign bush");
+    round.sim.hero.position = bush.center + glam::Vec3::Y;
+    round.sim.enemy.position = bush.center + glam::Vec3::new(35.0, 1.0, 0.0);
+    let concealed = Visibility::default().snapshot(&round, PlayerId(5), 5, None);
+    let scrubbed = concealed
+        .heroes
+        .iter()
+        .find(|h| h.player == PlayerId(0))
+        .unwrap();
+    assert!(scrubbed.hidden_in_bush);
+    assert!(
+        scrubbed.camp_buffs.is_empty(),
+        "camp_buffs must be scrubbed when concealed in bush"
+    );
+    // Ensure NeutralKind::GaleWisp event conversion never panics.
+    assert!(
+        crate::replication::event(crosswinds_sim::SimEvent::Death(crosswinds_sim::Death {
+            killer: round.sim.hero.combatant(),
+            victim: crosswinds_sim::Combatant::Neutral {
+                id: 99,
+                camp: CampId(1),
+                kind: NeutralKind::GaleWisp,
+            },
+            position: camp_pos,
+        }))
+        .is_some()
     );
 }

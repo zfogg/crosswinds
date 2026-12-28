@@ -109,6 +109,9 @@ fn reset_for_new_match(mut log: ResMut<DeathLog>, game: Res<Game>) {
 }
 
 fn name(combatant: Combatant) -> String {
+    if let Combatant::Neutral { kind, .. } = combatant {
+        return kind.display_name().to_owned();
+    }
     let team = match combatant.team() {
         Team::Tide => "Tide",
         Team::Gale => "Gale",
@@ -130,6 +133,7 @@ fn name(combatant: Combatant) -> String {
         Combatant::Minion { id, .. } => format!("{team} minion {}", id + 1),
         Combatant::Tower { .. } => format!("{team} tower"),
         Combatant::Barge { .. } => format!("{team} barge"),
+        Combatant::Neutral { kind, .. } => kind.display_name().to_owned(),
     }
 }
 

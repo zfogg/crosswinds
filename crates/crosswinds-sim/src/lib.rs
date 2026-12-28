@@ -36,9 +36,11 @@ pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, Allegiance, BasicWindupView,
-    CORE_HEAL_RADIUS, CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId,
-    HeroInstanceId, HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS, Minion, MinionKind,
-    Player, Slowable, StatusEffect, TOWER_RADIUS, Team, Tower, TowerLine, minion_geometry,
+    BossTelegraph, BossTelegraphKind, CORE_HEAL_RADIUS, CORE_RADIUS, CampLifecycle, CampState,
+    CampTimerStatus, CampTimerView, CampaignBarge, Foe, Friend, HERO_RESPAWN_SECONDS,
+    HeroDefinition, HeroId, HeroInstanceId, HeroState, HeroStats, MAX_HERO_LEVEL, MINION_RADIUS,
+    Minion, MinionKind, NeutralProfile, NeutralUnit, Player, Slowable, StatusEffect, TOWER_RADIUS,
+    Team, Tower, TowerLine, minion_geometry,
 };
 pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};

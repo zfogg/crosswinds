@@ -1423,6 +1423,18 @@ fn apply_wave_attacks(
     let mut damage = WaveDamage::default();
     attacks.sort_by(|a, b| a.2.total_cmp(&b.2));
     for (source, target, tick_fraction, multiplier) in attacks.drain(..) {
+        let banner_mult = if let Combatant::Minion { team, id } = source
+            && let Ok(src_idx) = units.binary_search_by_key(&id, |unit| unit.id)
+        {
+            crate::bodies::neutral::tempest_banner_minion_multiplier(
+                team,
+                units[src_idx].position,
+                heroes.values().map(|h| &**h),
+            )
+        } else {
+            1.0
+        };
+        let multiplier = multiplier * banner_mult;
         match target {
             WaveTarget::Minion(id) => {
                 if let Ok(index) = units.binary_search_by_key(&id, |unit| unit.id) {

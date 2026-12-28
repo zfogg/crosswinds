@@ -63,6 +63,7 @@ impl From<sim::Combatant> for NetEntityId {
         match combatant {
             sim::Combatant::Hero { id, .. } => Self::Hero(id.into()),
             sim::Combatant::Minion { id, .. } => Self::Minion(id),
+            sim::Combatant::Neutral { id, .. } => Self::Neutral(id),
             sim::Combatant::Tower { id, .. } => Self::Tower(id),
             sim::Combatant::Barge { id, .. } => Self::Barge(id),
         }

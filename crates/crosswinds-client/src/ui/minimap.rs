@@ -11,7 +11,7 @@ use bevy::{
     ui::UiGlobalTransform,
 };
 use crosswinds_protocol::{PingKind, PlayerId, TeamPing};
-use crosswinds_sim::{AnchorState, Team, Terrain, modes::arena::BargeStatus};
+use crosswinds_sim::{AnchorState, CombatBody, Team, Terrain, modes::arena::BargeStatus};
 
 mod raster;
 use raster::{Raster, downsample};
@@ -608,8 +608,55 @@ fn refresh(
                 },
             );
         }
-        if let Some(boss) = map.camps.iter().find(|camp| camp.evolution.is_some()) {
-            canvas.dot(projection.point(boss.position), 3.0, [132, 218, 235, 255]);
+        for timer in game.0.camp_timers() {
+            let point = projection.point(timer.position.to_array());
+            let is_boss = timer.kind.is_boss();
+            let base_radius = if is_boss {
+                4.2
+            } else if timer.buff.is_some() {
+                3.0
+            } else {
+                2.2
+            };
+            let color = match timer.status {
+                crosswinds_sim::CampTimerStatus::Alive => {
+                    if is_boss {
+                        [188, 128, 255, 255]
+                    } else if let Some(buff) = timer.buff {
+                        match buff {
+                            crosswinds_sim::CampBuffKind::GaleCrest => [92, 226, 245, 255],
+                            crosswinds_sim::CampBuffKind::ReefMight => [246, 118, 86, 255],
+                            crosswinds_sim::CampBuffKind::Slipstream => [98, 236, 188, 255],
+                            crosswinds_sim::CampBuffKind::TempestBanner => [206, 138, 255, 255],
+                        }
+                    } else {
+                        [216, 184, 112, 255]
+                    }
+                }
+                crosswinds_sim::CampTimerStatus::Waiting { remaining }
+                | crosswinds_sim::CampTimerStatus::Respawning { remaining }
+                    if remaining <= 15.0 =>
+                {
+                    [248, 198, 72, 255]
+                }
+                crosswinds_sim::CampTimerStatus::Waiting { .. }
+                | crosswinds_sim::CampTimerStatus::Respawning { .. } => [78, 92, 102, 255],
+            };
+            canvas.dot(point, base_radius, color);
+            if !matches!(timer.status, crosswinds_sim::CampTimerStatus::Alive) {
+                canvas.dot(point, (base_radius - 1.2).max(0.8), [22, 26, 34, 255]);
+            }
+        }
+        if let Some(barge) = game.0.campaign_barge() {
+            let color = match barge.body.combatant().team_opt() {
+                Some(team) => team_ink(team),
+                None => [240, 220, 140, 255],
+            };
+            canvas.dot(
+                projection.point(barge.body.hurtbox().position.to_array()),
+                3.6,
+                color,
+            );
         }
     }
     for team in [Team::Tide, Team::Gale] {

@@ -223,6 +223,8 @@ mod tests {
             last_input: None,
             heroes: Vec::new(),
             minions: Vec::new(),
+            neutrals: Vec::new(),
+            camp_timers: Vec::new(),
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),
