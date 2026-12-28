@@ -37,6 +37,32 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         }
         return;
     }
+    if let SimEvent::CrowdControlApplied { kind, .. } = event {
+        static APPLIED: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            APPLIED
+                .get_or_init(|| meter.u64_counter("combat.cc_applied").build())
+                .add(1, &[KeyValue::new("cc.kind", kind.telemetry_name())]);
+        }
+        return;
+    }
+    if let SimEvent::CrowdControlCleansed {
+        filter, removed, ..
+    } = event
+    {
+        static CLEANSED: OnceLock<Counter<u64>> = OnceLock::new();
+        if *removed > 0
+            && let Some(meter) = gotel::process::meter("crosswinds")
+        {
+            CLEANSED
+                .get_or_init(|| meter.u64_counter("combat.cc_cleansed").build())
+                .add(
+                    *removed as u64,
+                    &[KeyValue::new("cc.filter", filter.telemetry_name())],
+                );
+        }
+        return;
+    }
     if let SimEvent::ImpactFeedback { friendly, .. } = event {
         static FEEDBACK: OnceLock<Counter<u64>> = OnceLock::new();
         if let Some(meter) = gotel::process::meter("crosswinds") {
@@ -341,6 +367,7 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             Some(match reason {
                 AbilityRejection::Cooldown => "ability.cooldown",
                 AbilityRejection::Mana => "ability.mana",
+                AbilityRejection::CrowdControlled => "ability.crowd_controlled",
             }),
         )),
         _ => None,

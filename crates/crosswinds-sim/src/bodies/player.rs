@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
-    BodyPushable, CAMPAIGN_TEAM_SIZE, CollisionFootprint, CombatBody, Combatant,
-    HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, SimEvent, Terrain,
+    ActiveChannel, BodyPushable, CAMPAIGN_TEAM_SIZE, CcKind, CcMask, CcOutcome, CcTracker,
+    ChannelAction, ChannelInterrupt, ChannelKind, CleanseFilter, CollisionFootprint, CombatBody,
+    Combatant, CrowdControllable, EffectiveStats, HERO_CAPSULE_RADIUS, HeroSilhouette,
+    HorizontalCollider, Hurtbox, SimEvent, StatContributor, StatModifiers, Terrain,
     casting::{AbilityAction, CastView},
     modes::arena::cover::CoverRide,
 };
@@ -94,10 +96,41 @@ impl AbilityId {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StatusEffect {
-    Slowed { multiplier: f32, remaining: f32 },
-    Haste { multiplier: f32, remaining: f32 },
-    Shield { amount: f32, remaining: f32 },
-    Revealed { to: Team, remaining: f32 },
+    Slowed {
+        multiplier: f32,
+        remaining: f32,
+    },
+    Haste {
+        multiplier: f32,
+        remaining: f32,
+    },
+    Shield {
+        amount: f32,
+        remaining: f32,
+    },
+    Revealed {
+        to: Team,
+        remaining: f32,
+    },
+    StatMod {
+        tag: &'static str,
+        modifiers: StatModifiers,
+        remaining: f32,
+    },
+}
+
+impl StatContributor for StatusEffect {
+    fn contribute_stats(&self, out: &mut StatModifiers) {
+        if let Self::StatMod {
+            modifiers,
+            remaining,
+            ..
+        } = self
+            && *remaining > 0.0
+        {
+            out.accumulate(modifiers);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -230,6 +263,13 @@ impl HeroPassiveState {
     }
 }
 
+impl StatContributor for HeroPassiveState {
+    fn contribute_stats(&self, _out: &mut StatModifiers) {
+        // Current 5-hero passives are proc-driven; Hero #6+ passives can contribute
+        // live stat deltas here without altering HeroState::effective_stats().
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HeroState {
     pub instance: HeroInstanceId,
@@ -250,6 +290,10 @@ pub struct HeroState {
     pub attack_serial: u32,
     pub(crate) ability_states: Vec<AbilityState>,
     pub statuses: Vec<StatusEffect>,
+    pub(crate) cc: CcTracker,
+    pub(crate) active_channel: Option<ActiveChannel>,
+    pub(crate) replica_max_health: Option<f32>,
+    pub(crate) replica_max_mana: Option<f32>,
     pub(crate) respawn_at: Option<f32>,
     pub(crate) aim_direction: Vec3,
     pub(crate) aim_position: Option<Vec3>,
@@ -273,9 +317,10 @@ pub struct BasicWindupView {
 }
 
 /// Read-only player state shared by simulation, client, and server.
-pub trait Player: CombatBody + Friend + Slowable {
+pub trait Player: CombatBody + Friend + CrowdControllable {
     fn instance_id(&self) -> HeroInstanceId;
     fn definition(&self) -> &HeroDefinition;
+    fn effective_stats(&self) -> EffectiveStats;
     fn position(&self) -> Vec3;
     fn previous_position(&self) -> Vec3;
     fn aim_direction(&self) -> Vec3;
@@ -357,7 +402,7 @@ pub trait Player: CombatBody + Friend + Slowable {
                 _ => None,
             })
             .fold(1.0, f32::max);
-        self.slow_multiplier() * haste
+        self.effective_stats().move_speed_scale * self.slow_multiplier() * haste
     }
 
     fn abilities(&self) -> Zip<slice::Iter<'_, AbilityDefinition>, slice::Iter<'_, AbilityState>> {
@@ -379,6 +424,10 @@ impl Player for HeroState {
 
     fn definition(&self) -> &HeroDefinition {
         &self.definition
+    }
+
+    fn effective_stats(&self) -> EffectiveStats {
+        HeroState::effective_stats(self)
     }
 
     fn position(&self) -> Vec3 {
@@ -548,7 +597,7 @@ impl HeroState {
             | crate::SkillType::SkillSecondary
             | crate::SkillType::SkillTertiary
             | crate::SkillType::SkillUlt => {
-                if !self.is_alive() {
+                if !self.is_alive() || self.cc_mask().blocks_casts() {
                     return false;
                 }
                 let Some(slot) = skill_type.ability_slot_index() else {
@@ -686,6 +735,10 @@ impl HeroState {
             attack_cooldown: 0.0,
             attack_serial: 0,
             statuses: Vec::new(),
+            cc: CcTracker::default(),
+            active_channel: None,
+            replica_max_health: None,
+            replica_max_mana: None,
             respawn_at: None,
             aim_direction: map.spawn_heading(team),
             aim_position: None,
@@ -732,7 +785,11 @@ impl CombatBody for HeroState {
         self.health > 0.0
     }
 
-    fn take_damage(&mut self, mut damage: f32) -> f32 {
+    fn take_damage(&mut self, damage: f32) -> f32 {
+        let mut damage = self.effective_stats().mitigate_damage(damage);
+        if damage > 0.0 {
+            let _ = self.interrupt_channel(ChannelInterrupt::Damaged);
+        }
         let previous = self.health;
         for status in &mut self.statuses {
             if let StatusEffect::Shield { amount, .. } = status {
@@ -747,12 +804,170 @@ impl CombatBody for HeroState {
         self.health = (self.health - damage).max(0.0);
         if previous > 0.0 && self.health <= 0.0 {
             self.passive.on_death();
+            self.cc.clear();
+            self.active_channel = None;
         }
         previous - self.health
+    }
+
+    fn take_damage_with_events(&mut self, amount: f32, events: &mut Vec<SimEvent>) -> f32 {
+        let had_channel = self.active_channel.map(|channel| channel.kind());
+        let dealt = self.take_damage(amount);
+        if let Some(kind) = had_channel
+            && self.active_channel.is_none()
+        {
+            let reason = if self.is_alive() {
+                ChannelInterrupt::Damaged
+            } else {
+                ChannelInterrupt::Death
+            };
+            events.push(SimEvent::ChannelInterrupted {
+                hero: self.instance,
+                kind,
+                reason,
+            });
+        }
+        dealt
     }
 }
 
 impl HeroState {
+    /// Fold all active [`StatContributor`] sources (passives, status modifiers, and future
+    /// inventory/buffs/zones) into resolved live combat statistics.
+    pub fn effective_stats(&self) -> EffectiveStats {
+        self.effective_stats_with(&[])
+    }
+
+    /// Resolve live combat statistics while folding additional external [`StatContributor`]s.
+    pub fn effective_stats_with(&self, extra: &[&dyn StatContributor]) -> EffectiveStats {
+        let mut modifiers = StatModifiers::default();
+        self.passive.contribute_stats(&mut modifiers);
+        for status in &self.statuses {
+            status.contribute_stats(&mut modifiers);
+        }
+        for contributor in extra {
+            contributor.contribute_stats(&mut modifiers);
+        }
+        let base_push_transfer =
+            if self.definition.id == HeroId::Brann && self.shield_amount() > 0.0 {
+                0.12
+            } else {
+                0.32
+            };
+        let mut resolved = EffectiveStats::from_base(
+            &self.definition,
+            MANA_PER_SECOND,
+            base_push_transfer,
+            modifiers,
+        );
+        if let Some(max_health) = self.replica_max_health {
+            resolved.max_health = max_health.max(1.0);
+        }
+        if let Some(max_mana) = self.replica_max_mana {
+            resolved.max_mana = max_mana.max(0.0);
+        }
+        resolved
+    }
+
+    /// Add or refresh a tagged [`StatusEffect::StatMod`] on this hero.
+    pub fn add_stat_mod(&mut self, tag: &'static str, modifiers: StatModifiers, duration: f32) {
+        if duration <= 0.0 {
+            return;
+        }
+        if let Some(existing) = self.statuses.iter_mut().find(|status| {
+            matches!(status, StatusEffect::StatMod { tag: existing_tag, .. } if *existing_tag == tag)
+        }) {
+            *existing = StatusEffect::StatMod {
+                tag,
+                modifiers,
+                remaining: duration,
+            };
+        } else {
+            self.statuses.push(StatusEffect::StatMod {
+                tag,
+                modifiers,
+                remaining: duration,
+            });
+        }
+    }
+
+    /// Heal this hero for `raw_amount`, scaled by `effective_stats().healing_received_scale`
+    /// and capped at `effective_stats().max_health`. Returns the actual HP restored.
+    pub fn heal(&mut self, raw_amount: f32) -> f32 {
+        if !self.is_alive() || raw_amount <= 0.0 {
+            return 0.0;
+        }
+        let stats = self.effective_stats();
+        let before = self.health;
+        self.health = (self.health + stats.scaled_heal(raw_amount)).min(stats.max_health);
+        (self.health - before).max(0.0)
+    }
+
+    /// Begin an interruptible [`ActiveChannel`] on this hero if alive and not cast-blocked.
+    pub fn start_channel(&mut self, channel: ActiveChannel) -> bool {
+        if !self.is_alive() || self.cc_mask().blocks_casts() || self.active_channel.is_some() {
+            return false;
+        }
+        self.active_channel = Some(channel);
+        true
+    }
+
+    pub fn active_channel(&self) -> Option<&ActiveChannel> {
+        self.active_channel.as_ref()
+    }
+
+    /// Check `trigger` against the active channel's [`crate::InterruptPolicy`].
+    /// Returns `Some(kind)` if a channel was interrupted and cleared.
+    pub fn interrupt_channel(&mut self, trigger: ChannelInterrupt) -> Option<ChannelKind> {
+        let should = self
+            .active_channel
+            .as_ref()
+            .is_some_and(|channel| channel.should_interrupt(trigger));
+        if should {
+            self.active_channel.take().map(|channel| channel.kind())
+        } else {
+            None
+        }
+    }
+
+    pub fn cc_dr_stacks(&self) -> u8 {
+        self.cc.dr_stacks()
+    }
+
+    /// Apply crowd control to this hero and record any resulting [`SimEvent::ChannelInterrupted`]
+    /// and [`SimEvent::CrowdControlApplied`] events consistently across all combat paths.
+    pub(crate) fn apply_cc_with_events(
+        &mut self,
+        source: Combatant,
+        kind: CcKind,
+        base_duration: f32,
+        events: &mut Vec<SimEvent>,
+    ) -> CcOutcome {
+        let had_channel = self.active_channel.map(|channel| channel.kind());
+        let outcome = self.apply_cc(kind, base_duration);
+        if let Some(channel_kind) = had_channel
+            && self.active_channel.is_none()
+        {
+            events.push(SimEvent::ChannelInterrupted {
+                hero: self.instance,
+                kind: channel_kind,
+                reason: ChannelInterrupt::HardCc(kind),
+            });
+        }
+        if let CcOutcome::Applied {
+            effective_duration, ..
+        } = outcome
+        {
+            events.push(SimEvent::CrowdControlApplied {
+                source,
+                target: self.combatant(),
+                kind,
+                duration: effective_duration,
+            });
+        }
+        outcome
+    }
+
     pub(crate) fn face(&mut self, direction: Vec3) {
         if self.is_alive()
             && let Some(heading) = direction.with_y(0.0).try_normalize()
@@ -778,11 +993,14 @@ impl HeroState {
             return false;
         };
         self.respawn_at = None;
-        self.health = self.definition.health;
-        self.mana = self.definition.mana;
+        self.statuses.clear();
+        self.cc.clear();
+        self.active_channel = None;
+        let stats = self.effective_stats();
+        self.health = stats.max_health;
+        self.mana = stats.max_mana;
         self.position = spawn;
         self.previous_position = spawn;
-        self.statuses.clear();
         true
     }
 
@@ -806,17 +1024,19 @@ fn initial_ability_states(hero: &HeroDefinition) -> Vec<AbilityState> {
 
 impl BodyPushable for HeroState {
     fn push_transfer(&self) -> f32 {
-        if self.definition.id == HeroId::Brann && self.shield_amount() > 0.0 {
-            0.12
-        } else {
-            0.32
-        }
+        self.effective_stats().push_transfer
     }
 }
 
 impl Slowable for HeroState {
     fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
-        if duration <= 0.0 || multiplier >= 1.0 {
+        if !self.is_alive()
+            || !duration.is_finite()
+            || duration <= 0.0
+            || !multiplier.is_finite()
+            || multiplier >= 1.0
+            || self.cc.is_cc_immune()
+        {
             return false;
         }
         let multiplier = multiplier.clamp(0.05, 1.0);
@@ -864,6 +1084,58 @@ impl Slowable for HeroState {
     }
 }
 
+impl CrowdControllable for HeroState {
+    fn cc_mask(&self) -> CcMask {
+        self.cc.mask(self.is_slowed())
+    }
+
+    fn apply_cc(&mut self, kind: CcKind, base_duration: f32) -> CcOutcome {
+        if !self.is_alive() || !base_duration.is_finite() || base_duration <= 0.0 {
+            return CcOutcome::IgnoredWeaker;
+        }
+        if self.cc.is_cc_immune() {
+            return CcOutcome::BlockedByImmunity;
+        }
+        match kind {
+            CcKind::Slow { multiplier } => {
+                if self.apply_slow(multiplier, base_duration) {
+                    CcOutcome::Applied {
+                        effective_duration: base_duration,
+                        dr_stacks: 0,
+                    }
+                } else {
+                    CcOutcome::IgnoredWeaker
+                }
+            }
+            CcKind::Root | CcKind::Silence | CcKind::Stun => {
+                let outcome = self.cc.apply_hard_cc(kind, base_duration);
+                if matches!(outcome, CcOutcome::Applied { .. }) {
+                    let _ = self.interrupt_channel(ChannelInterrupt::HardCc(kind));
+                }
+                outcome
+            }
+        }
+    }
+
+    fn grant_cc_immunity(&mut self, duration: f32) {
+        self.cc.grant_cc_immunity(duration);
+    }
+
+    fn cleanse(&mut self, filter: CleanseFilter) -> usize {
+        let mut removed = 0;
+        if matches!(filter, CleanseFilter::SlowsOnly | CleanseFilter::AllCc) {
+            let before = self.statuses.len();
+            self.statuses
+                .retain(|status| !matches!(status, StatusEffect::Slowed { .. }));
+            removed += before - self.statuses.len();
+        }
+        if matches!(filter, CleanseFilter::HardCcOnly | CleanseFilter::AllCc) {
+            removed += self.cc.cleanse_hard_cc();
+        }
+        removed
+    }
+}
+
 impl HorizontalCollider for HeroState {
     fn collision_footprint(&self) -> Option<CollisionFootprint> {
         self.is_alive()
@@ -889,11 +1161,13 @@ impl HeroState {
         for state in &mut self.ability_states {
             state.cooldown = (state.cooldown - dt).max(0.0);
         }
+        self.cc.tick(dt);
         self.statuses.retain_mut(|status| match status {
             StatusEffect::Slowed { remaining, .. }
             | StatusEffect::Haste { remaining, .. }
             | StatusEffect::Shield { remaining, .. }
-            | StatusEffect::Revealed { remaining, .. } => {
+            | StatusEffect::Revealed { remaining, .. }
+            | StatusEffect::StatMod { remaining, .. } => {
                 *remaining -= dt;
                 *remaining > 0.0
             }
@@ -901,9 +1175,11 @@ impl HeroState {
         if !self.is_alive() {
             return;
         }
-        self.mana = (self.mana + MANA_PER_SECOND * dt).min(self.definition.mana);
+        let stats = self.effective_stats();
+        self.health = self.health.min(stats.max_health);
+        self.mana = (self.mana + stats.mana_regen * dt).min(stats.max_mana);
         if self.position.distance_squared(home) < CORE_HEAL_RADIUS * CORE_HEAL_RADIUS {
-            self.health = (self.health + CORE_HEAL_PER_SECOND * dt).min(self.definition.health);
+            self.health = (self.health + CORE_HEAL_PER_SECOND * dt).min(stats.max_health);
         }
     }
 }

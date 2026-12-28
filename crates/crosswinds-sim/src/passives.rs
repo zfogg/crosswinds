@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState, SeatMap, SimEvent,
-    Slowable, StatusEffect,
+    AbilityId, CcKind, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState, SeatMap,
+    SimEvent, StatusEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -162,7 +162,12 @@ impl MatchState {
                 let mut events = std::mem::take(&mut self.events);
                 let target_pos = if let Some(target) = self.hero_instance_mut(target_id) {
                     target.receive_hit(killer, 20.0, &mut events);
-                    target.apply_slow(0.65, 1.0);
+                    target.apply_cc_with_events(
+                        killer,
+                        CcKind::Slow { multiplier: 0.65 },
+                        1.0,
+                        &mut events,
+                    );
                     target.position
                 } else {
                     origin
@@ -328,7 +333,8 @@ impl MatchState {
         self.events = events;
 
         if let Some(ione_mut) = self.hero_instance_mut(ione_id) {
-            ione_mut.mana = (ione_mut.mana + 15.0).min(ione_mut.definition.mana);
+            let max_mana = ione_mut.effective_stats().max_mana;
+            ione_mut.mana = (ione_mut.mana + 15.0).min(max_mana);
         }
         self.events.push(SimEvent::PassiveTriggered {
             owner: ione_id,

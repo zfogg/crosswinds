@@ -4,8 +4,8 @@ use glam::Vec3;
 pub use glam::Vec3 as Position;
 
 use crate::{
-    AbilityState, AnchorState, CastView, Combatant, HeroId, HeroInstanceId, HeroState, MatchState,
-    Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
+    AbilityState, AnchorState, CastView, CcMask, Combatant, HeroId, HeroInstanceId, HeroState,
+    MatchState, Minion, PlacedZone, ProjectileFrame, Shockwave, StatusEffect, Team, ZoneKind,
 };
 
 pub struct HeroView {
@@ -15,9 +15,12 @@ pub struct HeroView {
     pub position: Vec3,
     pub facing: Vec3,
     pub health: f32,
+    pub max_health: f32,
     pub mana: f32,
+    pub max_mana: f32,
     pub shield: f32,
     pub slowed: bool,
+    pub cc_mask: CcMask,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
@@ -93,7 +96,9 @@ impl MatchState {
             hero.hidden_from_viewer = frame.hidden_in_bush;
             hero.set_replica_express_dashing(frame.dashing);
             hero.health = frame.health;
+            hero.replica_max_health = (frame.max_health > 0.0).then_some(frame.max_health);
             hero.mana = frame.mana;
+            hero.replica_max_mana = (frame.max_mana > 0.0).then_some(frame.max_mana);
             hero.level = frame.level;
             hero.xp = frame.xp;
             hero.skill_points = frame.skill_points;
@@ -109,6 +114,7 @@ impl MatchState {
             }
             hero.replica_cast = frame.cast;
             hero.statuses.clear();
+            hero.cc.apply_replica_mask(frame.cc_mask);
             if frame.revealed_to_viewer {
                 hero.statuses.push(StatusEffect::Revealed {
                     to: frame.team.opponent(),
@@ -121,7 +127,7 @@ impl MatchState {
                     remaining: 1.0,
                 });
             }
-            if frame.slowed {
+            if frame.slowed || frame.cc_mask.slowed {
                 hero.statuses.push(StatusEffect::Slowed {
                     multiplier: 0.45,
                     remaining: 1.0,

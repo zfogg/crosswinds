@@ -98,6 +98,9 @@ fn sim_event_visibility(
         }
         SimEvent::AttackStarted { source, .. } => (combatant_visible_to(sim, team, source), true),
         SimEvent::Damage(damage) => (combatant_visible_to(sim, team, damage.target), true),
+        SimEvent::CrowdControlApplied { target, .. } => {
+            (combatant_visible_to(sim, team, target), true)
+        }
         SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
         SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
         SimEvent::PassiveTriggered {

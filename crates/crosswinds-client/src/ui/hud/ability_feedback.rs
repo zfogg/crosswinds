@@ -1,6 +1,7 @@
 use bevy::{color::Mix, prelude::*};
 use crosswinds_sim::{
-    AbilityId, AbilityState, Combatant, HeroInstanceId, MatchState, Player, ZoneKind,
+    AbilityId, AbilityState, CombatBody, Combatant, CrowdControllable, HeroInstanceId, MatchState,
+    Player, ZoneKind,
 };
 use gotel::{
     opentelemetry::{KeyValue, metrics::Histogram},
@@ -16,6 +17,8 @@ const ACTIVE_FILL: Color = Color::srgb(0.115, 0.31, 0.285);
 const ACTIVE_EDGE: Color = Color::srgb(0.36, 0.81, 0.69);
 const PULSE_FILL: Color = Color::srgb(0.31, 0.26, 0.115);
 const PULSE_EDGE: Color = Color::srgb(0.99, 0.72, 0.34);
+const MUTED_FILL: Color = Color::srgb(0.055, 0.068, 0.082);
+const MUTED_EDGE: Color = Color::srgb(0.68, 0.28, 0.42);
 const FEEDBACK_SPAN: &str = "hud.skill.feedback";
 
 pub(super) trait SustainedSkill {
@@ -233,6 +236,7 @@ pub(super) fn animate(
     let hero = seats
         .as_ref()
         .map_or(&game.hero, |seats| seats.controlled(game));
+    let cc = hero.cc_mask();
     let now = time.elapsed_secs_f64();
     let rewound = game.time < *last_game_time;
     *last_game_time = game.time;
@@ -244,13 +248,18 @@ pub(super) fn animate(
                 feedback.skill = skill;
                 feedback.cooldown = state.cooldown;
             }
-            feedback.sample(
+            let (base_color, base_edge) = feedback.sample(
                 state,
                 definition.id.active_in(game, hero),
                 now,
                 time.delta_secs(),
                 &metrics,
-            )
+            );
+            if hero.is_alive() && cc.blocks_casts() && state.rank > 0 {
+                (MUTED_FILL, MUTED_EDGE)
+            } else {
+                (base_color, base_edge)
+            }
         } else {
             feedback.reset(now, &metrics);
             (CARD, Color::NONE)

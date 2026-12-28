@@ -6,9 +6,9 @@ use crosswinds_protocol::{
     sim::ability_slot,
 };
 use crosswinds_sim::{
-    CombatBody, Combatant, DeliveryZoneFrame, DynamicPushableFrame, Friend, HeroState,
-    MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType, Slowable,
-    Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
+    CombatBody, Combatant, CrowdControllable, DeliveryZoneFrame, DynamicPushableFrame, Friend,
+    HeroState, MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType,
+    Slowable, Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
 };
 
 use super::ViewerScope;
@@ -125,6 +125,8 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
                 .map(|ground| (ground.center.to_array(), ground.radius)),
         })
     });
+    let stats = hero.effective_stats();
+    let cc_mask = hero.cc_mask();
     let mut frame = HeroFrame {
         player: hero.instance_id().into(),
         pick: hero.definition().id.into(),
@@ -138,7 +140,9 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         hidden_in_bush,
         vitals: scope.can_scout_hero(hero).then(|| HeroVitals {
             health: hero.health(),
+            max_health: stats.max_health,
             mana: hero.current_mana(),
+            max_mana: stats.max_mana,
             shield: hero.shield_amount(),
         }),
         stats: hero.stats(),
@@ -150,6 +154,7 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         attack_serial: hero.attack_serial,
         respawn_seconds: hero.respawn_time_remaining(sim.time),
         slowed: hero.is_slowed(),
+        cc_mask,
         speed_multiplier: hero.speed_multiplier(),
         dashing: sim.is_express_dashing(hero.instance_id()),
         abilities,

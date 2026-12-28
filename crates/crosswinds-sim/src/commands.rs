@@ -2,12 +2,12 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome,
-    MatchState, Player, SimEvent, bodies::player::AttackWindup,
+    AbilityId, CAMPAIGN_TEAM_SIZE, ChannelInterrupt, CombatBody, CrowdControllable, HeroInstanceId,
+    MATCH_TICK_SECONDS, MatchOutcome, MatchState, Player, SimEvent, bodies::player::AttackWindup,
 };
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct WindupClock {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindupClock {
     pub duration: f32,
     pub remaining: f32,
 }
@@ -223,7 +223,9 @@ impl MatchState {
         if let MatchCommand::Move { direction } = command
             && self.is_express_dashing(id)
         {
-            return self.hero_instance(id).is_some_and(|hero| hero.is_alive())
+            return self
+                .hero_instance(id)
+                .is_some_and(|hero| hero.is_alive() && !hero.cc_mask().blocks_movement())
                 && Vec3::from_array(direction)
                     .with_y(0.0)
                     .try_normalize()
@@ -232,6 +234,12 @@ impl MatchState {
         let Some(hero) = self.hero_instance(id) else {
             return false;
         };
+        let cc = hero.cc_mask();
+        match command {
+            MatchCommand::Move { .. } if cc.blocks_movement() => return false,
+            MatchCommand::BasicAttack if cc.blocks_attacks() => return false,
+            _ => {}
+        }
         if let MatchCommand::Move { direction } = command {
             let offset = Vec3::from_array(direction);
             if !offset.is_finite() {
@@ -251,6 +259,17 @@ impl MatchState {
             } else {
                 heading * limit
             };
+            let interrupted = self
+                .hero_instance_mut(id)
+                .expect("active seat")
+                .interrupt_channel(ChannelInterrupt::Moved);
+            if let Some(kind) = interrupted {
+                self.events.push(SimEvent::ChannelInterrupted {
+                    hero: id,
+                    kind,
+                    reason: ChannelInterrupt::Moved,
+                });
+            }
             self.hero_instance_mut(id)
                 .expect("active seat")
                 .movement_intent = heading;
@@ -298,6 +317,14 @@ impl MatchState {
                 if !AttackWindup::begin(hero) {
                     return false;
                 }
+                if let Some(kind) = hero.interrupt_channel(ChannelInterrupt::AttackOrCast) {
+                    self.events.push(SimEvent::ChannelInterrupted {
+                        hero: id,
+                        kind,
+                        reason: ChannelInterrupt::AttackOrCast,
+                    });
+                }
+                let hero = self.hero_instance_mut(id).expect("active seat");
                 hero.attack_serial = hero.attack_serial.wrapping_add(1);
                 let event = SimEvent::AttackStarted {
                     source: hero.combatant(),
