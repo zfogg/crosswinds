@@ -5,6 +5,7 @@ pub(crate) mod campaign_queue;
 pub(crate) mod debrief;
 #[cfg(debug_assertions)]
 pub(crate) mod debug_menu;
+pub(crate) mod dropdown;
 pub(crate) mod hero_picker;
 pub(crate) mod hud;
 pub(crate) mod hud_input;

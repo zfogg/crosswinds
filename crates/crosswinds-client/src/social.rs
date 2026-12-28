@@ -439,6 +439,8 @@ fn update(
 fn input(
     mut social: ResMut<Social>,
     context: Option<Res<PlayerContext>>,
+    settings: Option<Res<crate::settings::ClientSettings>>,
+    cli_devices: Option<Res<crate::devices::CliDeviceOverrides>>,
     mut keys: MessageReader<KeyboardInput>,
     mut labels: Query<&mut Text, (With<HandleLabel>, Without<ChatLabel>)>,
     mut chat_labels: Query<&mut Text, (With<ChatLabel>, Without<HandleLabel>)>,
@@ -507,7 +509,17 @@ fn input(
         }
         Some(Control::ToggleVoice) => {
             if let Some(token) = identity.as_deref().and_then(Identity::token) {
-                social.voice.toggle(token);
+                let speakers = settings
+                    .as_deref()
+                    .and_then(|s| s.values().speakers.clone());
+                let microphone = settings
+                    .as_deref()
+                    .and_then(|s| s.values().microphone.clone());
+                let speakers_cli = cli_devices.as_deref().and_then(|c| c.speakers.clone());
+                let microphone_cli = cli_devices.as_deref().and_then(|c| c.microphone.clone());
+                social
+                    .voice
+                    .toggle(token, speakers, speakers_cli, microphone, microphone_cli);
                 social.redraw = true;
             }
         }
