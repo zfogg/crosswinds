@@ -1,15 +1,20 @@
-//! Per-hero gameplay mechanics, deployables, and transition types.
+//! Per-hero gameplay mechanics, kits, passives, skills, deployables, and transition types.
 
 pub mod brann;
+pub mod ione;
 pub mod kestral;
 pub mod pip;
+pub mod sable;
 
-pub use brann::Shockwave;
+pub use brann::{BrannKit, Shockwave};
+pub use ione::IoneKit;
 pub use kestral::{
-    KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring, TempestMooringFrame,
+    KestralKit, KestralTransition, MOORING_CAPSTAN_RADIUS, MOORING_RADIUS, TempestMooring,
+    TempestMooringFrame,
 };
 pub use pip::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryTransition, DeliveryZone, DeliveryZoneFrame,
-    DeliveryZoneTransition, FoldingScreen, ScreenPhase, ScreenRecall, ScreenTransition, WindRibbon,
-    WindRibbonFrame,
+    DeliveryZoneTransition, FoldingScreen, PipKit, ScreenPhase, ScreenRecall, ScreenTransition,
+    WindRibbon, WindRibbonFrame,
 };
+pub use sable::SableKit;

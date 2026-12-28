@@ -1,13 +1,26 @@
+//! Brann's ultimate skill: Shockwave.
+
 use glam::Vec3;
 
+use super::clear;
 use crate::{
-    AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant, Foe,
-    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SEAT_COUNT,
-    SeatMap, SimEvent, Terrain, Tower,
+    AbilityId, AbilityMeta, AbilityReach, AttackOutcome, AttackResolution, CollisionFootprint,
+    CombatBody, Combatant, Foe, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, MatchState,
+    SEAT_COUNT, SeatMap, SimEvent, SkillShape, Terrain, Tower,
     modes::arena::Barge,
-    physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
+    physics::{collision::GroundedBody, locomotion::BodyInteraction},
 };
-use parry3d::shape::Ball;
+
+pub const META: AbilityMeta = AbilityMeta {
+    id: AbilityId::BrannShockwave,
+    telemetry_name: "brann_shockwave",
+    metric_name: "brann_shockwave",
+    metric_index: 3,
+    uses_ground_target: false,
+    reach: AbilityReach::fixed(SkillShape::RingArea, "7.25 m"),
+    tooltip: "Drive the anchor into stone, unleashing a 7.25m seismic ring that batters every foe in reach.",
+    sound_cue: 3,
+};
 
 #[derive(Debug)]
 pub struct Shockwave {
@@ -113,7 +126,7 @@ impl Shockwave {
             hero.receive_ability_hit(
                 self.caster,
                 90.0 * self.power,
-                crate::AbilityId::BrannShockwave,
+                AbilityId::BrannShockwave,
                 events,
             );
             self.hit_heroes.push(hero.instance);
@@ -150,7 +163,7 @@ impl Shockwave {
                 unit.receive_ability_hit(
                     self.caster,
                     90.0 * self.power,
-                    crate::AbilityId::BrannShockwave,
+                    AbilityId::BrannShockwave,
                     events,
                 );
                 self.hit_minions.push(unit.id);
@@ -194,7 +207,7 @@ impl Shockwave {
             body.receive_ability_hit(
                 self.caster,
                 90.0 * self.power,
-                crate::AbilityId::BrannShockwave,
+                AbilityId::BrannShockwave,
                 events,
             );
             self.hit_barge = Some(body.id);
@@ -207,33 +220,11 @@ impl Shockwave {
     }
 }
 
-pub(crate) fn clear(map: &Terrain, from: Vec3, to: Vec3) -> bool {
-    map.sphere_cast(from.to_array(), to.to_array(), 0.04)
-        .is_none()
-}
-
-pub(crate) fn charge_hits(map: &Terrain, from: Vec3, to: Vec3, target: Hurtbox) -> bool {
-    let delta = to - from;
-    if (target.position.y - from.y).abs() > 1.2 {
-        return false;
+impl MatchState {
+    pub(crate) fn cast_brann_shockwave(&mut self, origin: Vec3, power: f32, killer: Combatant) {
+        self.shockwaves.push(Shockwave::new(origin, power, killer));
+        self.events.push(SimEvent::ShockwaveReleased);
     }
-    let contact = cast_fraction(
-        from,
-        delta.with_y(0.0),
-        &Ball::new(HERO_CAPSULE_RADIUS),
-        target.position.with_y(from.y),
-        &Ball::new(target.radius),
-    );
-    contact.is_some_and(|phase| clear(map, from + delta * phase, target.position))
-}
-
-pub(crate) fn sweep_hits(map: &Terrain, from: Vec3, aim: Vec3, target: Hurtbox) -> bool {
-    let offset = target.position - from;
-    let ground = offset.with_y(0.0);
-    offset.y.abs() <= 1.5
-        && ground.length() <= 3.4 + target.radius
-        && aim.dot(ground.normalize_or_zero()) >= std::f32::consts::FRAC_1_SQRT_2
-        && clear(map, from, target.position)
 }
 
 #[cfg(test)]

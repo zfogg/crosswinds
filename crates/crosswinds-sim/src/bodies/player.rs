@@ -149,11 +149,11 @@ pub struct HeroStats {
 
 #[derive(Clone, Debug)]
 pub(crate) enum HeroPassiveState {
-    Brann(crate::passives::BrannPassiveState),
-    Sable(crate::passives::SablePassiveState),
-    Ione(crate::passives::IonePassiveState),
+    Brann(crate::heroes::brann::BrannPassiveState),
+    Sable(crate::heroes::sable::SablePassiveState),
+    Ione(crate::heroes::ione::IonePassiveState),
     Pip {
-        streak: crate::heroes::pip::parcel::DeliveryStreak,
+        streak: crate::heroes::pip::priority_parcel::DeliveryStreak,
     },
     Kestral(crate::heroes::kestral::KestralState),
 }
@@ -593,7 +593,7 @@ impl HeroState {
 
     pub(crate) fn pip_streak_mut(
         &mut self,
-    ) -> Option<&mut crate::heroes::pip::parcel::DeliveryStreak> {
+    ) -> Option<&mut crate::heroes::pip::priority_parcel::DeliveryStreak> {
         match &mut self.passive {
             HeroPassiveState::Pip { streak, .. } => Some(streak),
             _ => None,
@@ -616,35 +616,39 @@ impl HeroState {
         }
     }
 
-    pub(crate) fn brann_state(&self) -> Option<&crate::passives::BrannPassiveState> {
+    pub(crate) fn brann_state(&self) -> Option<&crate::heroes::brann::BrannPassiveState> {
         match &self.passive {
             HeroPassiveState::Brann(state) => Some(state),
             _ => None,
         }
     }
 
-    pub(crate) fn brann_state_mut(&mut self) -> Option<&mut crate::passives::BrannPassiveState> {
+    pub(crate) fn brann_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::heroes::brann::BrannPassiveState> {
         match &mut self.passive {
             HeroPassiveState::Brann(state) => Some(state),
             _ => None,
         }
     }
 
-    pub(crate) fn sable_state_mut(&mut self) -> Option<&mut crate::passives::SablePassiveState> {
+    pub(crate) fn sable_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::heroes::sable::SablePassiveState> {
         match &mut self.passive {
             HeroPassiveState::Sable(state) => Some(state),
             _ => None,
         }
     }
 
-    pub(crate) fn ione_state(&self) -> Option<&crate::passives::IonePassiveState> {
+    pub(crate) fn ione_state(&self) -> Option<&crate::heroes::ione::IonePassiveState> {
         match &self.passive {
             HeroPassiveState::Ione(state) => Some(state),
             _ => None,
         }
     }
 
-    pub(crate) fn ione_state_mut(&mut self) -> Option<&mut crate::passives::IonePassiveState> {
+    pub(crate) fn ione_state_mut(&mut self) -> Option<&mut crate::heroes::ione::IonePassiveState> {
         match &mut self.passive {
             HeroPassiveState::Ione(state) => Some(state),
             _ => None,

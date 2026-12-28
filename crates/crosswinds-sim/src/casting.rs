@@ -4,9 +4,7 @@ use crate::commands::ActionWindup;
 
 use crate::{
     AbilityId, AbilityRank, AbilityRejection, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
-    PlacedZone, PlacementPreview, Player, Shockwave, SimEvent, StatusEffect, ZoneKind,
-    heroes::brann,
-    physics::projectiles::{Bolt, BoltEffect, OrbArc},
+    PlacementPreview, Player, SimEvent, ZoneKind, physics::projectiles::OrbArc,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -1036,20 +1034,10 @@ impl MatchState {
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::PipParcelPost => {
-                let direction = Bolt::direction_to(origin, action.point, direction);
-                let mut bolt =
-                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage = 65.0 * power;
-                bolt.ability = Some(ability);
-                bolt.speed = 26.0;
-                bolt.effect = BoltEffect::Parcel(power);
-                self.bolts.push(bolt);
+                self.cast_pip_parcel_post(id, origin, action.point, direction, power);
             }
             AbilityId::PipGrandOpening => {
-                let hero = self.hero_instance_mut(id).expect("active caster");
-                if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
-                    hero.ability_states[index].cooldown = 0.0;
-                }
+                self.on_pip_grand_opening_released(id);
             }
             AbilityId::KestralBelayLine => {
                 self.cast_belay_line(id, planar(), power);
@@ -1062,113 +1050,54 @@ impl MatchState {
                 self.events.push(SimEvent::Dash);
             }
             AbilityId::KestralTempestMooring => {}
-            AbilityId::BrannShoulderCharge | AbilityId::SableSidestep => {
-                let forward = planar();
-                let direction = if ability == AbilityId::SableSidestep {
-                    forward.cross(Vec3::Y)
-                } else {
-                    forward
-                };
-                let terrain = self.map.clone();
-                let map = &*terrain;
-                let start = origin;
-                let interaction = if ability == AbilityId::SableSidestep {
-                    crate::physics::locomotion::BodyInteraction::PassThrough
-                } else {
-                    crate::physics::locomotion::BodyInteraction::Block
-                };
-                let end = self.hero_motion(
-                    self.hero_instance(id).expect("active caster"),
-                    direction * 3.0 * power,
-                    false,
-                    interaction,
-                );
-                self.hero_instance_mut(id).expect("active caster").position = end;
-                if ability == AbilityId::BrannShoulderCharge {
-                    self.strike_hostile_units(killer, ability, 45.0 * power, |target| {
-                        brann::charge_hits(map, start, end + direction * 0.02, target)
-                    });
-                }
-                self.events.push(SimEvent::Dash);
-                self.events.push(SimEvent::AbilityDash {
-                    ability,
-                    distance: start.distance(end),
-                });
+            AbilityId::BrannShoulderCharge => {
+                self.cast_brann_shoulder_charge(id, killer, origin, planar(), power);
+            }
+            AbilityId::BrannGuardStance => {
+                self.cast_brann_guard_stance(id, power);
             }
             AbilityId::BrannAnchorSweep => {
-                let terrain = self.map.clone();
-                let map = &*terrain;
-                let aim = planar();
-                self.strike_hostile_units(killer, ability, 76.0 * power, |target| {
-                    brann::sweep_hits(map, origin, aim, target)
-                });
+                self.cast_brann_anchor_sweep(killer, origin, planar(), power);
             }
             AbilityId::BrannShockwave => {
-                self.shockwaves.push(Shockwave::new(origin, power, killer));
-                self.events.push(SimEvent::ShockwaveReleased);
-            }
-            AbilityId::BrannGuardStance | AbilityId::IoneShield => {
-                let hero = self.hero_instance_mut(id).expect("active caster");
-                let amount = hero.definition.health * 0.18 * power;
-                hero.statuses.push(StatusEffect::Shield {
-                    amount,
-                    remaining: 2.5,
-                });
-                self.events.push(SimEvent::ShieldApplied);
-                self.events
-                    .push(SimEvent::AbilityShield { ability, amount });
+                self.cast_brann_shockwave(origin, power, killer);
             }
             AbilityId::SablePiercingShot => {
-                let direction = Bolt::direction_to(origin, action.point, direction);
-                let mut bolt =
-                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage *= 1.65 * power;
-                bolt.ability = Some(ability);
-                bolt.speed = 38.0;
-                bolt.effect = BoltEffect::Pierce {
-                    hit_heroes: Vec::new(),
-                    hit_minions: Vec::new(),
-                };
-                self.bolts.push(bolt);
+                self.cast_sable_piercing_shot(id, origin, action.point, direction, power);
+            }
+            AbilityId::SableSidestep => {
+                self.cast_sable_sidestep(id, origin, planar(), power);
             }
             AbilityId::SableSnaringLine => {
-                let direction = Bolt::direction_to(origin, action.point, direction);
-                let mut bolt =
-                    Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage *= 0.7 * power;
-                bolt.ability = Some(ability);
-                bolt.effect = BoltEffect::Snare(2.0 * power);
-                self.bolts.push(bolt);
+                self.cast_sable_snaring_line(id, origin, action.point, direction, power);
             }
             AbilityId::SableVolley => {
-                let direction = Bolt::direction_to(origin, action.point, direction);
-                for angle in [-0.24_f32, -0.12, 0.0, 0.12, 0.24] {
-                    let direction = glam::Quat::from_rotation_y(angle) * direction;
-                    let mut bolt =
-                        Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                    bolt.damage *= 0.85 * power;
-                    bolt.ability = Some(ability);
-                    self.bolts.push(bolt);
-                }
+                self.cast_sable_volley(id, origin, action.point, direction, power);
             }
             AbilityId::IoneArcingOrb => {
-                let center = ground_center.expect("validated ground target");
-                let arc = OrbArc::new(origin, center);
-                let mut bolt =
-                    Bolt::arcing_orb(self.hero_instance(id).expect("active caster"), arc, power);
-                bolt.ability = Some(ability);
-                self.bolts.push(bolt);
+                self.cast_ione_arcing_orb(
+                    id,
+                    origin,
+                    ground_center.expect("validated ground target"),
+                    power,
+                );
             }
-            AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
-                let center = ground_center.expect("validated ground target");
-                let kind = if ability == AbilityId::IoneStormZone {
-                    ZoneKind::Storm
-                } else {
-                    ZoneKind::GroundSlow
-                };
-                self.zones
-                    .push(PlacedZone::new(kind, center, power, killer));
-                self.events.push(SimEvent::ZoneCreated);
+            AbilityId::IoneGroundSlow => {
+                self.cast_ione_ground_slow(
+                    ground_center.expect("validated ground target"),
+                    power,
+                    killer,
+                );
+            }
+            AbilityId::IoneShield => {
+                self.cast_ione_shield(id, power);
+            }
+            AbilityId::IoneStormZone => {
+                self.cast_ione_storm_zone(
+                    ground_center.expect("validated ground target"),
+                    power,
+                    killer,
+                );
             }
         }
         if matches!(
