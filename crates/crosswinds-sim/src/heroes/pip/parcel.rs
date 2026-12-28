@@ -275,6 +275,8 @@ mod tests {
             (health - game.enemy.health - game.hero.definition.attack_damage * 1.5).abs() < 0.01
         );
         assert!(game.enemy.statuses.iter().any(|status| matches!(status, StatusEffect::Revealed { to: Team::Tide, remaining } if *remaining > 0.0)));
+        // Move hero and towers out of vision range so only the Priority Parcel reveal grants sight.
+        game.towers.clear();
         game.hero.position = Vec3::new(-20.0, 1.0, -9.0);
         assert!(game.can_scout_hero(Team::Tide, &game.enemy));
         game.enemy.tick_vitals(2.1, Vec3::splat(1000.0));

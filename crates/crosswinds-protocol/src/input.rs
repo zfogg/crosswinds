@@ -23,6 +23,7 @@ pub enum Aim {
 pub enum Action {
     Cast(AbilitySlot),
     RankUp(AbilitySlot),
+    PlaceWard(crosswinds_sim::WardKind),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

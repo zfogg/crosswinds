@@ -62,7 +62,7 @@ fn sync(
                     crosswinds_sim::SkillId::PipPriorityParcel,
                     crosswinds_sim::SkillType::SkillPassive,
                 )
-                && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+                && !game.0.hero_unseen_by(game.0.hero.team, hero)
                 && game.0.can_scout_hero(game.0.hero.team, *hero)
         }) else {
             commands.entity(entity).despawn();

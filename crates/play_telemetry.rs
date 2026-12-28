@@ -29,6 +29,7 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             crosswinds_sim::ImpactMarkTarget::Terrain(_) => "terrain",
             crosswinds_sim::ImpactMarkTarget::Core(_) => "core",
             crosswinds_sim::ImpactMarkTarget::Banner(_) => "banner",
+            crosswinds_sim::ImpactMarkTarget::Ward(_) => "ward",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             MARKS
@@ -107,6 +108,37 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         let _guard = operation.context().attach();
         bevy_log::info!(name: "game.bush_visibility", state, "game.bush_visibility");
         operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::WardPlaced { kind, .. }
+    | SimEvent::WardDestroyed { kind, .. }
+    | SimEvent::WardExpired { kind, .. } = event
+    {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let action = match event {
+            SimEvent::WardPlaced { .. } => "placed",
+            SimEvent::WardDestroyed { .. } => "destroyed",
+            SimEvent::WardExpired { .. } => "expired",
+            _ => unreachable!(),
+        };
+        let ward_kind = kind.telemetry_name();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.wards").build())
+                .add(
+                    1,
+                    &[
+                        KeyValue::new("action", action),
+                        KeyValue::new("ward.kind", ward_kind),
+                    ],
+                );
+        }
+        let operation = span("game.ward", &parent());
+        operation.attribute("action", action);
+        operation.attribute("ward.kind", ward_kind);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.ward", action, ward_kind, "game.ward");
+        operation.finish(action, None);
         return;
     }
     if let SimEvent::MinionMovableMode { enabled } = event {

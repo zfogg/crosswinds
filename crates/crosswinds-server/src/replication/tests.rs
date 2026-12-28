@@ -233,7 +233,7 @@ fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
         .iter()
         .find(|hero| hero.player == PlayerId(5))
         .unwrap();
-    assert!(enemy.hidden_in_bush);
+    assert!(enemy.unseen);
     assert_eq!(enemy.position, [0.0; 3]);
     assert_eq!(enemy.vitals, None);
     assert!(
@@ -261,7 +261,7 @@ fn bush_concealment_scrubs_enemy_position_until_a_reveal() {
         .iter()
         .find(|hero| hero.player == PlayerId(5))
         .unwrap();
-    assert!(!enemy.hidden_in_bush);
+    assert!(!enemy.unseen);
     assert_eq!(enemy.position, actual);
     assert!(enemy.vitals.is_some());
     assert_eq!(snapshot.events.len(), 4);
@@ -1764,7 +1764,7 @@ fn concealed_hero_frame_scrubs_all_live_state_to_neutral_defaults() {
         .iter()
         .find(|h| h.player == PlayerId(5))
         .expect("concealed enemy remains in scoreboard roster");
-    assert!(frame.hidden_in_bush);
+    assert!(frame.unseen);
     assert_eq!(frame.position, [0.0; 3]);
     assert_eq!(frame.facing, [0.0, 0.0, -1.0]);
     assert!(!frame.priority_parcel_ready);
@@ -2020,5 +2020,177 @@ fn passive_event_visibility_is_captured_at_event_tick_including_position() {
             .iter()
             .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
         "passive event at an unscouted bush position must stay hidden even when caster is visible"
+    );
+}
+
+#[test]
+fn fog_of_war_scrubs_unseen_enemies_projectiles_and_wards_with_zero_coordinate_leaks() {
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new(MatchId(91), lobby.roster(), None);
+    let gale_core = round
+        .sim
+        .terrain()
+        .core_position(crosswinds_sim::Team::Gale);
+    let enemy_pos = gale_core + glam::Vec3::new(0.0, 1.0, 4.0);
+    round.sim.enemy.position = enemy_pos;
+    round.sim.enemy.facing = glam::Vec3::X;
+    round.sim.enemy.attack_cooldown = 0.5;
+    round.sim.enemy.attack_serial = 9;
+
+    // Enemy places a Sight Ward at their own base (far outside Tide vision).
+    assert!(round.sim.place_ward_for(
+        round.sim.enemy.instance,
+        crosswinds_sim::WardKind::Sight,
+        Some(gale_core + glam::Vec3::new(2.0, 0.0, 4.0)),
+    ));
+
+    // Enemy fires a basic attack projectile inside Fog of War.
+    let mut inputs = [None; SEAT_COUNT];
+    inputs[5] = Some(crosswinds_protocol::InputFrame {
+        match_id: MatchId(91),
+        tick: 1,
+        sequence: 1,
+        movement: [0.0; 2],
+        facing: [1.0, 0.0],
+        aim: crosswinds_protocol::Aim::Direction([1.0, 0.0, 0.0]),
+        attack_held: true,
+        action: None,
+    });
+    for tick in 1..=20 {
+        round.step(
+            tick,
+            if tick == 1 {
+                inputs
+            } else {
+                [None; SEAT_COUNT]
+            },
+        );
+    }
+
+    let tide_snap = Visibility::default().snapshot(&round, PlayerId(0), 20, None);
+    let enemy_frame = tide_snap
+        .heroes
+        .iter()
+        .find(|h| h.player == PlayerId(5))
+        .expect("enemy hero stays in scoreboard roster");
+    assert!(
+        enemy_frame.unseen,
+        "enemy in Fog of War must be marked unseen"
+    );
+    assert_eq!(
+        enemy_frame.position, [0.0; 3],
+        "no coordinate leak over the wire"
+    );
+    assert_eq!(enemy_frame.vitals, None);
+    assert_eq!(enemy_frame.ward_charges, 0);
+    assert_eq!(enemy_frame.ward_recharge, 0.0);
+    assert!(
+        tide_snap.wards.is_empty(),
+        "enemy wards outside vision must never replicate"
+    );
+    assert!(
+        tide_snap
+            .projectiles
+            .iter()
+            .all(|p| p.team == crosswinds_protocol::Team::Tide),
+        "enemy projectiles in Fog of War must never replicate"
+    );
+
+    // Spectator snapshot stays omniscient and sees both enemy hero and enemy ward.
+    let spec_snap = Visibility::default().spectator_snapshot(&round, 20);
+    let spec_enemy = spec_snap
+        .heroes
+        .iter()
+        .find(|h| h.player == PlayerId(5))
+        .unwrap();
+    assert!(!spec_enemy.unseen);
+    assert_ne!(spec_enemy.position, [0.0; 3]);
+    assert_eq!(spec_snap.wards.len(), 1);
+}
+
+#[test]
+fn storm_ward_replicates_through_fog_fades_and_reveals_to_enemy_sentry_ward() {
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new(MatchId(92), lobby.roster(), None);
+    let anchor = glam::Vec3::from_array(round.sim.terrain().anchor().position);
+    let spot = round
+        .sim
+        .terrain()
+        .ground_point(anchor, false)
+        .expect("anchor ground");
+    // Place Tide hero near the anchor and place a Sight Ward via Action::PlaceWard.
+    round.sim.hero.position = spot + glam::Vec3::new(-4.0, 1.0, 0.0);
+    round.sim.enemy.position = spot + glam::Vec3::new(4.0, 1.0, 0.0);
+    let mut inputs = [None; SEAT_COUNT];
+    inputs[0] = Some(crosswinds_protocol::InputFrame {
+        match_id: MatchId(92),
+        tick: 1,
+        sequence: 1,
+        movement: [0.0; 2],
+        facing: [1.0, 0.0],
+        aim: crosswinds_protocol::Aim::GroundPoint(spot.to_array()),
+        attack_held: false,
+        action: Some(crosswinds_protocol::Action::PlaceWard(
+            crosswinds_sim::WardKind::Sight,
+        )),
+    });
+    round.step(1, inputs);
+    assert_eq!(round.sim.wards().len(), 1);
+
+    // Immediately after placement (before 1.5s fade), enemy hero sees the Sight Ward.
+    let gale_before_fade = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+    assert_eq!(gale_before_fade.wards.len(), 1);
+    assert!(!gale_before_fade.wards[0].stealthed);
+
+    // Move Tide hero away; the Sight Ward still grants Tide vision of the enemy hero at the anchor!
+    round.sim.hero.position = round
+        .sim
+        .terrain()
+        .core_position(crosswinds_sim::Team::Tide)
+        + glam::Vec3::Y;
+    for tick in 2..=110 {
+        round.step(tick, [None; SEAT_COUNT]);
+    }
+    let tide_snap = Visibility::default().snapshot(&round, PlayerId(0), 110, None);
+    assert_eq!(tide_snap.wards.len(), 1);
+    assert!(tide_snap.wards[0].stealthed);
+    let enemy_seen_by_ward = tide_snap
+        .heroes
+        .iter()
+        .find(|h| h.player == PlayerId(5))
+        .unwrap();
+    assert!(
+        !enemy_seen_by_ward.unseen,
+        "allied Sight Ward must grant Fog of War vision of nearby enemies"
+    );
+
+    // Enemy hero without true sight no longer sees the stealthed Sight Ward.
+    let gale_after_fade = Visibility::default().snapshot(&round, PlayerId(5), 110, None);
+    assert!(
+        gale_after_fade.wards.is_empty(),
+        "stealthed Sight Ward must not replicate to enemy without true sight"
+    );
+
+    // Enemy places a Sentry Ward -> true sight reveals the stealthed Tide Sight Ward!
+    assert!(round.sim.place_ward_for(
+        round.sim.enemy.instance,
+        crosswinds_sim::WardKind::Sentry,
+        Some(spot + glam::Vec3::new(2.0, 0.0, 0.0)),
+    ));
+    let gale_with_sentry = Visibility::default().snapshot(&round, PlayerId(5), 111, None);
+    assert_eq!(
+        gale_with_sentry.wards.len(),
+        2,
+        "enemy Sentry Ward must reveal the stealthed Sight Ward over the wire"
     );
 }

@@ -151,7 +151,7 @@ impl RoomRoster {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum ClientRoomMessage {
     Hello {
         compatibility: Compatibility,
@@ -171,9 +171,14 @@ pub enum ClientRoomMessage {
         scripts: Vec<(i8, String)>,
         viewport: [u16; 2],
     },
-    Ping {
+    TacticalPing {
         match_id: MatchId,
-        ping: TeamPing,
+        kind: PingKind,
+        world_pos: [f32; 3],
+    },
+    VgsCallout {
+        match_id: MatchId,
+        callout: VgsCallout,
     },
     PauseScript {
         match_id: MatchId,
@@ -181,65 +186,151 @@ pub enum ClientRoomMessage {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum PingKind {
-    Contest,
-    Cross,
+    /// Generic attention ping.
+    Alert,
+    /// "?" missing laner warning.
+    EnemyMissing,
+    /// Rotating / ganking toward target.
+    OnMyWay,
+    /// Help defend or push.
+    AssistMe,
+    /// Danger / fall back.
     Retreat,
-    Attention,
+    /// Contextual ping on Storm Anchor, Barge, Tower, or neutral objective.
+    ContestObjective,
 }
 
-/// An optional ground position in whole world meters (X, Z).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct TeamPing {
-    pub kind: PingKind,
-    pub position: Option<[i16; 2]>,
-}
+impl PingKind {
+    pub const ALL: [Self; 6] = [
+        Self::Alert,
+        Self::EnemyMissing,
+        Self::OnMyWay,
+        Self::AssistMe,
+        Self::Retreat,
+        Self::ContestObjective,
+    ];
 
-impl TeamPing {
-    pub fn valid_for(self, bounds: [f32; 2]) -> bool {
-        match self.position {
-            Some(position) => position
-                .into_iter()
-                .zip(bounds)
-                .all(|(coordinate, span)| f32::from(coordinate).abs() <= span * 0.5),
-            None => self.kind != PingKind::Attention,
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Alert => "Alert!",
+            Self::EnemyMissing => "Enemy Missing!",
+            Self::OnMyWay => "On My Way!",
+            Self::AssistMe => "Assist Me!",
+            Self::Retreat => "Retreat!",
+            Self::ContestObjective => "Contest Objective!",
         }
+    }
+
+    pub const fn telemetry_name(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::EnemyMissing => "enemy_missing",
+            Self::OnMyWay => "on_my_way",
+            Self::AssistMe => "assist_me",
+            Self::Retreat => "retreat",
+            Self::ContestObjective => "contest_objective",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum VgsCallout {
+    EnemyMissingHigh,
+    EnemyMissingMid,
+    EnemyMissingLow,
+    AttackAnchor,
+    DefendLane,
+    GroupUp,
+    BeRightBack,
+    NicePlay,
+}
+
+impl VgsCallout {
+    pub const ALL: [Self; 8] = [
+        Self::EnemyMissingHigh,
+        Self::EnemyMissingMid,
+        Self::EnemyMissingLow,
+        Self::AttackAnchor,
+        Self::DefendLane,
+        Self::GroupUp,
+        Self::BeRightBack,
+        Self::NicePlay,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EnemyMissingHigh => "Enemy Missing High!",
+            Self::EnemyMissingMid => "Enemy Missing Mid!",
+            Self::EnemyMissingLow => "Enemy Missing Low!",
+            Self::AttackAnchor => "Attack the Storm Anchor!",
+            Self::DefendLane => "Defend the Lane!",
+            Self::GroupUp => "Group Up!",
+            Self::BeRightBack => "Be Right Back",
+            Self::NicePlay => "Nice Play!",
+        }
+    }
+
+    pub const fn chord(self) -> &'static str {
+        match self {
+            Self::EnemyMissingHigh => "V-1",
+            Self::EnemyMissingMid => "V-2",
+            Self::EnemyMissingLow => "V-3",
+            Self::AttackAnchor => "V-A",
+            Self::DefendLane => "V-D",
+            Self::GroupUp => "V-G",
+            Self::BeRightBack => "V-B",
+            Self::NicePlay => "V-N",
+        }
+    }
+
+    pub const fn telemetry_name(self) -> &'static str {
+        match self {
+            Self::EnemyMissingHigh => "enemy_missing_high",
+            Self::EnemyMissingMid => "enemy_missing_mid",
+            Self::EnemyMissingLow => "enemy_missing_low",
+            Self::AttackAnchor => "attack_anchor",
+            Self::DefendLane => "defend_lane",
+            Self::GroupUp => "group_up",
+            Self::BeRightBack => "be_right_back",
+            Self::NicePlay => "nice_play",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TacticalPing {
+    pub sender: PlayerId,
+    pub team: Team,
+    pub kind: PingKind,
+    pub world_pos: [f32; 3],
+    pub tick: ServerTick,
+}
+
+impl TacticalPing {
+    pub fn position_valid_for(world_pos: [f32; 3], bounds: [f32; 2]) -> bool {
+        world_pos.into_iter().all(f32::is_finite)
+            && world_pos[0].abs() <= bounds[0] * 0.5
+            && world_pos[2].abs() <= bounds[1] * 0.5
+            && world_pos[1].abs() <= 200.0
     }
 }
 
 #[cfg(test)]
 #[test]
-fn location_pings_require_in_bounds_coordinates() {
+fn tactical_pings_require_finite_in_bounds_coordinates() {
     let bounds = [635.0, 576.0];
-    assert!(
-        TeamPing {
-            kind: PingKind::Attention,
-            position: Some([-317, 288])
-        }
-        .valid_for(bounds)
-    );
-    assert!(
-        !TeamPing {
-            kind: PingKind::Retreat,
-            position: Some([318, 0])
-        }
-        .valid_for(bounds)
-    );
-    assert!(
-        !TeamPing {
-            kind: PingKind::Attention,
-            position: None
-        }
-        .valid_for(bounds)
-    );
-    assert!(
-        TeamPing {
-            kind: PingKind::Contest,
-            position: None
-        }
-        .valid_for(bounds)
-    );
+    assert!(TacticalPing::position_valid_for(
+        [-317.0, 0.0, 288.0],
+        bounds
+    ));
+    assert!(!TacticalPing::position_valid_for([318.0, 0.0, 0.0], bounds));
+    assert!(!TacticalPing::position_valid_for(
+        [f32::NAN, 0.0, 0.0],
+        bounds
+    ));
+    assert!(!TacticalPing::position_valid_for([0.0, 250.0, 0.0], bounds));
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -251,7 +342,7 @@ pub enum ScriptExit {
 }
 
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum ServerRoomMessage {
     Welcome {
         player: PlayerId,
@@ -271,10 +362,16 @@ pub enum ServerRoomMessage {
         rules: RoomRules,
         seed: u64,
     },
-    Ping {
+    TacticalPing {
         match_id: MatchId,
-        player: PlayerId,
-        ping: TeamPing,
+        ping: TacticalPing,
+    },
+    VgsCallout {
+        match_id: MatchId,
+        sender: PlayerId,
+        team: Team,
+        callout: VgsCallout,
+        tick: ServerTick,
     },
     ScriptStatus {
         match_id: MatchId,

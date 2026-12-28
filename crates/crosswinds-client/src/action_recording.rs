@@ -471,6 +471,13 @@ fn describe_command(command: MatchCommand) -> String {
         MatchCommand::BasicAttack => "Basic attack".into(),
         MatchCommand::Cast { ability } => format!("Cast {ability:?}"),
         MatchCommand::RankUp { ability } => format!("Rank up {ability:?}"),
+        MatchCommand::PlaceWard { kind, target } => match target {
+            Some(point) => format!(
+                "Place {kind:?} ward ({:.3}, {:.3}, {:.3})",
+                point[0], point[1], point[2]
+            ),
+            None => format!("Place {kind:?} ward"),
+        },
         MatchCommand::Rematch => "Rematch".into(),
     }
 }

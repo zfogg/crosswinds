@@ -270,6 +270,7 @@ fn spawn(
             ImpactMarkTarget::Terrain(TerrainSurface::Static(_)) => None,
             ImpactMarkTarget::Core(_) => closest(&cores, mark, &game),
             ImpactMarkTarget::Banner(_) => closest(&banners, mark, &game),
+            ImpactMarkTarget::Ward(_) => None,
         };
         if parent.is_none()
             && !matches!(

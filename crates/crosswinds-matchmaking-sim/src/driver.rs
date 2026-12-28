@@ -358,7 +358,7 @@ fn nearest_visible_enemy_hero(
     frame
         .heroes
         .iter()
-        .filter(|h| h.team == enemy_team && h.alive && !h.hidden_in_bush)
+        .filter(|h| h.team == enemy_team && h.alive && !h.unseen)
         .map(|h| Vec3::from_array(h.position) + Vec3::Y)
         .filter(|p| p.distance_squared(position) <= max_sq)
         .min_by(|a, b| {

@@ -7,8 +7,9 @@ mod tests;
 
 use crosswinds_protocol::{NetEntityId, PlayerId, ServerTick, Snapshot};
 use crosswinds_sim::{
-    DeliveryZone, Friend, HeroState, MatchState, Player, PushableWall, StatusEffect, Team,
-    TempestMooring, WindRibbon,
+    DeliveryZone, Friend, HeroState, MatchState, Minion, PlacedZone, Player, ProjectileFrame,
+    PushableWall, Shockwave, SightQuery, StatusEffect, StormWard, Team, TempestMooring, Tower,
+    WindRibbon,
 };
 
 use crate::match_host::LiveRound;
@@ -17,8 +18,9 @@ pub(crate) use events::event;
 
 /// Controls which entities, world props, and events are replicated to each viewer.
 ///
-/// Snapshot construction resolves a [`ViewerScope`] per recipient so future `TeamVision` (#43)
-/// fog-of-war integration can plug into one visibility boundary.
+/// Snapshot construction resolves a [`ViewerScope`] per recipient wired directly to
+/// [`MatchState::can_team_see`] so unseen enemy heroes, minions, wards, dynamic cover,
+/// and projectiles/effects never leak coordinates over the wire.
 pub(crate) struct Visibility {
     visible: fn(PlayerId, NetEntityId) -> bool,
 }
@@ -72,7 +74,8 @@ impl Visibility {
         let dynamic_pushables = frames::dynamic_pushables(sim, &walls);
         let delivery_zones = frames::delivery_zones(&scope);
         let tempest_moorings = frames::tempest_moorings(&scope);
-        let events = events::filter_events(&round.events, &scope, &walls, &delivery_zones);
+        let wards = frames::wards(&scope);
+        let events = events::filter_events(&round.events, &scope, &walls, &delivery_zones, &wards);
 
         Snapshot {
             match_id: round.id,
@@ -86,6 +89,7 @@ impl Visibility {
             wind_ribbons: frames::wind_ribbons(&scope),
             delivery_zones,
             tempest_moorings,
+            wards,
             pushable_latched: frames::pushable_wall_latched(&walls),
             pushable_cooldowns: frames::pushable_wall_cooldowns(&walls),
             arena: frames::arena_frame(sim),
@@ -104,10 +108,8 @@ impl Visibility {
     }
 }
 
-/// Per-snapshot viewer context encapsulating team sight, bush concealment, and entity visibility.
-///
-/// Centralizing all sight and scouting predicates here keeps frame builders and event filters
-/// decoupled from raw simulation sight queries so `TeamVision` (#43) can be wired in one place.
+/// Per-snapshot viewer context encapsulating team Fog of War sight, bush concealment,
+/// true sight, and entity visibility.
 pub(super) struct ViewerScope<'a> {
     sim: &'a MatchState,
     viewer: Option<PlayerId>,
@@ -120,7 +122,11 @@ impl<'a> ViewerScope<'a> {
         self.sim
     }
 
-    fn is_omniscient(&self) -> bool {
+    pub(super) fn viewer_team(&self) -> Option<Team> {
+        self.viewer_team
+    }
+
+    pub(super) fn is_omniscient(&self) -> bool {
         self.viewer.is_none()
     }
 
@@ -142,15 +148,31 @@ impl<'a> ViewerScope<'a> {
                 NetEntityId::Hero(id) => self.viewer_team.is_none_or(|team| {
                     self.sim
                         .hero_instance(id.into())
-                        .is_none_or(|hero| !self.sim.hero_hidden_in_bush(team, hero))
+                        .is_none_or(|hero| !self.sim.hero_unseen_by(team, hero))
                 }),
+                NetEntityId::Minion(id) => self
+                    .sim
+                    .minions()
+                    .iter()
+                    .find(|unit| unit.id() == id)
+                    .is_none_or(|unit| self.can_see_minion(unit)),
+                NetEntityId::Ward(id) => self
+                    .sim
+                    .wards()
+                    .iter()
+                    .find(|ward| ward.id == id)
+                    .is_none_or(|ward| self.can_see_ward(ward)),
                 _ => true,
             }
     }
 
-    pub(super) fn is_hero_hidden_in_bush(&self, hero: &HeroState) -> bool {
+    pub(super) fn is_hero_unseen(&self, hero: &HeroState) -> bool {
         self.viewer_team
-            .is_some_and(|team| self.sim.hero_hidden_in_bush(team, hero))
+            .is_some_and(|team| self.sim.hero_unseen_by(team, hero))
+    }
+
+    pub(super) fn can_see_hero_trinket(&self, hero: &HeroState) -> bool {
+        self.is_omniscient() || self.viewer_team == Some(hero.team())
     }
 
     pub(super) fn is_hero_revealed(&self, hero: &HeroState) -> bool {
@@ -168,7 +190,70 @@ impl<'a> ViewerScope<'a> {
         self.is_omniscient()
             || self
                 .viewer_team
-                .is_some_and(|team| self.sim.can_scout_hero(team, hero))
+                .is_some_and(|team| self.sim.can_team_see_hero(team, hero))
+    }
+
+    pub(super) fn can_see_minion(&self, unit: &Minion) -> bool {
+        self.can_see_entity(NetEntityId::Minion(unit.id()))
+            && (self.is_omniscient()
+                || self.viewer_team.is_some_and(|team| {
+                    unit.team == team
+                        || self.sim.can_team_see(
+                            team,
+                            unit.position + glam::Vec3::Y * 0.5,
+                            SightQuery::standard(),
+                        )
+                }))
+    }
+
+    pub(super) fn can_see_tower_telegraph(&self, tower: &Tower) -> bool {
+        self.is_omniscient()
+            || self.viewer_team.is_some_and(|team| {
+                tower.team == team
+                    || self
+                        .sim
+                        .can_team_see(team, tower.muzzle(), SightQuery::point())
+            })
+    }
+
+    pub(super) fn can_see_ward(&self, ward: &StormWard) -> bool {
+        self.can_see_entity(NetEntityId::Ward(ward.id))
+            && (self.is_omniscient()
+                || self
+                    .viewer_team
+                    .is_some_and(|team| self.sim.can_team_see_ward(team, ward)))
+    }
+
+    pub(super) fn can_see_projectile(&self, frame: &ProjectileFrame) -> bool {
+        self.can_see_entity(NetEntityId::Projectile(frame.id))
+            && (self.is_omniscient()
+                || self.viewer_team.is_some_and(|team| {
+                    frame.team == team
+                        || self.sim.can_team_see(
+                            team,
+                            glam::Vec3::from_array(frame.position),
+                            SightQuery::standard(),
+                        )
+                }))
+    }
+
+    pub(super) fn can_see_zone(&self, zone: &PlacedZone) -> bool {
+        self.can_see_entity(NetEntityId::Zone(zone.id))
+            && (self.is_omniscient()
+                || self.viewer_team.is_some_and(|team| {
+                    zone.owner.team() == team || self.sim.can_scout_ground_area(team, zone)
+                }))
+    }
+
+    pub(super) fn can_see_shockwave(&self, wave: &Shockwave) -> bool {
+        self.can_see_entity(NetEntityId::Shockwave(wave.id))
+            && (self.is_omniscient()
+                || self.viewer_team.is_some_and(|team| {
+                    wave.owner().team() == team
+                        || self
+                            .sim
+                            .can_team_see(team, wave.origin, SightQuery::point())
+                }))
     }
 
     pub(super) fn can_scout_wall(&self, wall: &PushableWall) -> bool {

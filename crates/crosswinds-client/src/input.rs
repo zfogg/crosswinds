@@ -157,6 +157,18 @@ pub(crate) fn sample_input(
     for ability in casts.into_iter().flatten() {
         input.pending.push(MatchCommand::Cast { ability });
     }
+    if keys.just_pressed(KeyCode::KeyT) && !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
+    {
+        let kind = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            crosswinds_sim::WardKind::Sentry
+        } else {
+            crosswinds_sim::WardKind::Sight
+        };
+        input.pending.push(MatchCommand::PlaceWard {
+            kind,
+            target: Some(target.point.to_array()),
+        });
+    }
     if keyboard_attack || mouse_attack {
         input.pending.push(MatchCommand::BasicAttack);
     }
@@ -351,6 +363,8 @@ mod input_tests {
         let mut game = MatchState::new(HeroId::Sable);
         let near_wall = Vec3::new(-12.0, 1.0, 2.35);
         game.hero.position = near_wall.to_array().into();
+        // Place enemy within team vision so the test verifies camera-pull-in only hides the player.
+        game.enemy.position = (near_wall + Vec3::X * 4.0).to_array().into();
         let pivot = near_wall + Vec3::Y * shoulder::CAMERA_FOCUS_HEIGHT;
         let mut app = App::new();
         app.insert_resource(State::new(Screen::Playing))

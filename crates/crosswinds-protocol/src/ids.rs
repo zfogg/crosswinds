@@ -16,6 +16,7 @@ pub enum NetEntityId {
     Zone(u32),
     Shockwave(u32),
     Barge(u32),
+    Ward(u32),
 }
 
 pub type ServerTick = u64;

@@ -41,12 +41,83 @@ use crate::{
 };
 
 #[derive(Default)]
+struct PingRateLimiter {
+    recent: [Option<Duration>; PING_BURST_LIMIT],
+    cursor: usize,
+}
+
+const PING_BURST_LIMIT: usize = 4;
+const PING_BURST_WINDOW: Duration = Duration::from_secs(8);
+
+impl PingRateLimiter {
+    fn allow(&mut self, now: Duration) -> bool {
+        let active = self
+            .recent
+            .iter()
+            .filter(|stamp| stamp.is_some_and(|at| now.saturating_sub(at) < PING_BURST_WINDOW))
+            .count();
+        if active >= PING_BURST_LIMIT {
+            return false;
+        }
+        self.recent[self.cursor] = Some(now);
+        self.cursor = (self.cursor + 1) % PING_BURST_LIMIT;
+        true
+    }
+}
+
+fn record_tactical_ping_metric(kind: crosswinds_protocol::PingKind, delivered: bool) {
+    use gotel::opentelemetry::{KeyValue, metrics::Counter};
+    static PINGS: std::sync::OnceLock<Counter<u64>> = std::sync::OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        PINGS
+            .get_or_init(|| meter.u64_counter("game.tactical_pings").build())
+            .add(
+                1,
+                &[
+                    KeyValue::new("ping.kind", kind.telemetry_name()),
+                    KeyValue::new(
+                        "outcome",
+                        if delivered {
+                            "delivered"
+                        } else {
+                            "rate_limited"
+                        },
+                    ),
+                ],
+            );
+    }
+}
+
+fn record_vgs_callout_metric(callout: crosswinds_protocol::VgsCallout, delivered: bool) {
+    use gotel::opentelemetry::{KeyValue, metrics::Counter};
+    static CALLOUTS: std::sync::OnceLock<Counter<u64>> = std::sync::OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        CALLOUTS
+            .get_or_init(|| meter.u64_counter("game.vgs_callouts").build())
+            .add(
+                1,
+                &[
+                    KeyValue::new("callout.kind", callout.telemetry_name()),
+                    KeyValue::new(
+                        "outcome",
+                        if delivered {
+                            "delivered"
+                        } else {
+                            "rate_limited"
+                        },
+                    ),
+                ],
+            );
+    }
+}
+
+#[derive(Default)]
 struct Session {
     connection: Option<Entity>,
     reconnect: Reconnect,
     reserved_until: Option<Duration>,
     input: SeatInput,
-    last_ping: Option<Duration>,
+    ping_limiter: PingRateLimiter,
 }
 
 #[derive(Resource)]
@@ -410,7 +481,8 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
     let mut changed = false;
     let mut transition = None;
     let mut new_seats = [false; SEAT_COUNT];
-    let mut team_pings = Vec::new();
+    let mut tactical_pings = Vec::new();
+    let mut vgs_callouts = Vec::new();
     for (entity, remote, mut messages, mut inputs, mut sender, _, _) in &mut connections {
         let PeerId::Netcode(peer_id) = remote.0 else {
             continue;
@@ -602,19 +674,62 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     });
                     None
                 }
-                ClientRoomMessage::Ping { match_id, ping } => {
-                    let roster = room.lobby.roster();
-                    let terrain = match roster.rules.mode {
+                ClientRoomMessage::TacticalPing {
+                    match_id,
+                    kind,
+                    world_pos,
+                } => {
+                    let (playing_match, mode, team) = {
+                        let roster = room.lobby.roster();
+                        (
+                            matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id),
+                            roster.rules.mode,
+                            roster.seats[slot].team,
+                        )
+                    };
+                    let terrain = match mode {
                         RoomMode::Campaign | RoomMode::Coop => {
                             crosswinds_sim::Terrain::gale_reach()
                         }
                         RoomMode::Arena => crosswinds_sim::Terrain::the_bellring(),
                     };
-                    if matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id)
-                        && ping.valid_for(terrain.bounds)
-                        && ping_permitted(&mut room.sessions[slot].last_ping, time.elapsed())
+                    if playing_match
+                        && crosswinds_protocol::TacticalPing::position_valid_for(
+                            world_pos,
+                            terrain.bounds,
+                        )
                     {
-                        team_pings.push((player, match_id, ping));
+                        if room.sessions[slot].ping_limiter.allow(time.elapsed()) {
+                            let ping = crosswinds_protocol::TacticalPing {
+                                sender: player,
+                                team,
+                                kind,
+                                world_pos,
+                                tick: room.tick,
+                            };
+                            record_tactical_ping_metric(kind, true);
+                            tactical_pings.push((match_id, ping));
+                        } else {
+                            record_tactical_ping_metric(kind, false);
+                        }
+                    }
+                    None
+                }
+                ClientRoomMessage::VgsCallout { match_id, callout } => {
+                    let (playing_match, team) = {
+                        let roster = room.lobby.roster();
+                        (
+                            matches!(roster.phase, RoomPhase::Playing { match_id: id } if id == match_id),
+                            roster.seats[slot].team,
+                        )
+                    };
+                    if playing_match {
+                        if room.sessions[slot].ping_limiter.allow(time.elapsed()) {
+                            record_vgs_callout_metric(callout, true);
+                            vgs_callouts.push((match_id, player, team, callout, room.tick));
+                        } else {
+                            record_vgs_callout_metric(callout, false);
+                        }
                     }
                     None
                 }
@@ -651,12 +766,12 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
         }
     }
     room.apply_transition(transition);
-    for (player, match_id, ping) in team_pings {
+    for (match_id, ping) in tactical_pings {
         if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
         {
             continue;
         }
-        let team = usize::from(player.0) / crosswinds_protocol::TEAM_SIZE;
+        let team = usize::from(ping.sender.0) / crosswinds_protocol::TEAM_SIZE;
         for session in room
             .sessions
             .as_chunks::<{ crosswinds_protocol::TEAM_SIZE }>()
@@ -668,10 +783,49 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
             if let Some(entity) = session.connection
                 && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
             {
-                sender.send::<RoomChannel>(ServerRoomMessage::Ping {
+                sender.send::<RoomChannel>(ServerRoomMessage::TacticalPing { match_id, ping });
+            }
+        }
+        for &spec_entity in room.spectators.keys() {
+            if let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(spec_entity) {
+                sender.send::<RoomChannel>(ServerRoomMessage::TacticalPing { match_id, ping });
+            }
+        }
+    }
+    for (match_id, sender_player, team, callout, tick) in vgs_callouts {
+        if !matches!(room.lobby.roster().phase, RoomPhase::Playing { match_id: id } if id == match_id)
+        {
+            continue;
+        }
+        let team_idx = usize::from(sender_player.0) / crosswinds_protocol::TEAM_SIZE;
+        for session in room
+            .sessions
+            .as_chunks::<{ crosswinds_protocol::TEAM_SIZE }>()
+            .0
+            .get(team_idx)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(entity) = session.connection
+                && let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(entity)
+            {
+                sender.send::<RoomChannel>(ServerRoomMessage::VgsCallout {
                     match_id,
-                    player,
-                    ping,
+                    sender: sender_player,
+                    team,
+                    callout,
+                    tick,
+                });
+            }
+        }
+        for &spec_entity in room.spectators.keys() {
+            if let Ok((_, _, _, _, mut sender, _, _)) = connections.get_mut(spec_entity) {
+                sender.send::<RoomChannel>(ServerRoomMessage::VgsCallout {
+                    match_id,
+                    sender: sender_player,
+                    team,
+                    callout,
+                    tick,
                 });
             }
         }
@@ -681,20 +835,19 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
     }
 }
 
-fn ping_permitted(last: &mut Option<Duration>, now: Duration) -> bool {
-    if last.is_some_and(|last| now.saturating_sub(last) < Duration::from_millis(950)) {
-        return false;
-    }
-    *last = Some(now);
-    true
-}
-
 #[test]
-fn team_ping_rate_limit_uses_wall_time() {
-    let mut last = None;
-    assert!(ping_permitted(&mut last, Duration::ZERO));
-    assert!(!ping_permitted(&mut last, Duration::from_millis(949)));
-    assert!(ping_permitted(&mut last, Duration::from_millis(950)));
+fn team_ping_rate_limit_enforces_burst_of_four_per_eight_seconds() {
+    let mut limiter = PingRateLimiter::default();
+    assert!(limiter.allow(Duration::ZERO));
+    assert!(limiter.allow(Duration::from_secs(1)));
+    assert!(limiter.allow(Duration::from_secs(2)));
+    assert!(limiter.allow(Duration::from_secs(3)));
+    // 5th ping within 8s is rate-limited.
+    assert!(!limiter.allow(Duration::from_secs(4)));
+    assert!(!limiter.allow(Duration::from_millis(7999)));
+    // Once the first ping ages out at 8s, a new ping is allowed.
+    assert!(limiter.allow(Duration::from_secs(8)));
+    assert!(!limiter.allow(Duration::from_millis(8500)));
 }
 
 fn configure_rate(room: Res<Room>, mut time: ResMut<Time<Virtual>>) {

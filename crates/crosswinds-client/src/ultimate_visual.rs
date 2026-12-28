@@ -90,7 +90,7 @@ fn present_sigils(
             *visibility = Visibility::Hidden;
             continue;
         };
-        if game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+        if game.0.hero_unseen_by(game.0.hero.team, hero) {
             *visibility = Visibility::Hidden;
             continue;
         }

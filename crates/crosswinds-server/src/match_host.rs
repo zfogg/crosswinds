@@ -48,7 +48,7 @@ fn hero_visible_to(
     id: crosswinds_sim::HeroInstanceId,
 ) -> bool {
     sim.hero_instance(id)
-        .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero))
+        .is_none_or(|hero| !sim.hero_unseen_by(team, hero))
 }
 
 fn combatant_visible_to(
@@ -58,6 +58,23 @@ fn combatant_visible_to(
 ) -> bool {
     match combatant {
         crosswinds_sim::Combatant::Hero { id, .. } => hero_visible_to(sim, team, id),
+        crosswinds_sim::Combatant::Minion {
+            id,
+            team: unit_team,
+        } => {
+            unit_team == team
+                || sim
+                    .minions()
+                    .iter()
+                    .find(|unit| unit.id() == id)
+                    .is_none_or(|unit| {
+                        sim.can_team_see(
+                            team,
+                            unit.position + glam::Vec3::Y * 0.5,
+                            crosswinds_sim::SightQuery::standard(),
+                        )
+                    })
+        }
         _ => true,
     }
 }
@@ -78,6 +95,11 @@ fn mark_target_visible_to(
             .find(|wall| wall.id() == id)
             .is_none_or(|wall| sim.can_scout_screen(team, wall)),
         crosswinds_sim::ImpactMarkTarget::Banner(_) => sim.can_scout_point_for_team(team, point),
+        crosswinds_sim::ImpactMarkTarget::Ward(id) => sim
+            .wards()
+            .iter()
+            .find(|ward| ward.id == id)
+            .is_none_or(|ward| sim.can_team_see_ward(team, ward)),
         crosswinds_sim::ImpactMarkTarget::Terrain(_)
         | crosswinds_sim::ImpactMarkTarget::Core(_) => true,
     }
@@ -107,6 +129,44 @@ fn sim_event_visibility(
                 hero_visible_to(sim, team, owner) && sim.can_scout_point_for_team(team, position);
             (visible, true)
         }
+        SimEvent::MinionStrike { id, position, .. } => {
+            let visible = sim
+                .minions()
+                .iter()
+                .find(|unit| unit.id() == id)
+                .map_or_else(
+                    || sim.can_scout_point_for_team(team, position),
+                    |unit| {
+                        unit.team == team
+                            || sim.can_team_see(
+                                team,
+                                unit.position + glam::Vec3::Y * 0.5,
+                                crosswinds_sim::SightQuery::standard(),
+                            )
+                    },
+                );
+            (visible, true)
+        }
+        SimEvent::WardPlaced {
+            team: ward_team,
+            position,
+            ..
+        } => (
+            ward_team == team
+                || sim.can_team_see(
+                    team,
+                    position + glam::Vec3::Y * 0.55,
+                    crosswinds_sim::SightQuery::standard(),
+                ),
+            true,
+        ),
+        SimEvent::WardDestroyed { id, .. } => (
+            sim.wards()
+                .iter()
+                .find(|ward| ward.id == id)
+                .is_none_or(|ward| sim.can_team_see_ward(team, ward)),
+            true,
+        ),
         SimEvent::ImpactFeedback { target, .. } => {
             let visible = match target {
                 crosswinds_sim::ImpactFeedbackTarget::Body(combatant) => {
@@ -371,20 +431,29 @@ impl LiveRound {
             let facing = [input.facing[0], 0.0, input.facing[1]];
             commands.extend([(id, aim), (id, MatchCommand::Face { direction: facing })]);
             if let Some(action) = input.action {
-                let slot = match action {
-                    Action::Cast(slot) | Action::RankUp(slot) => slot,
-                };
-                if let Some(ability) = hero
-                    .definition()
-                    .abilities
-                    .get(slot.index())
-                    .map(|ability| ability.id)
-                {
-                    let command = match action {
-                        Action::Cast(_) => MatchCommand::Cast { ability },
-                        Action::RankUp(_) => MatchCommand::RankUp { ability },
-                    };
-                    commands.push((id, command));
+                match action {
+                    Action::Cast(slot) | Action::RankUp(slot) => {
+                        if let Some(ability) = hero
+                            .definition()
+                            .abilities
+                            .get(slot.index())
+                            .map(|ability| ability.id)
+                        {
+                            let command = match action {
+                                Action::Cast(_) => MatchCommand::Cast { ability },
+                                Action::RankUp(_) => MatchCommand::RankUp { ability },
+                                Action::PlaceWard(_) => unreachable!(),
+                            };
+                            commands.push((id, command));
+                        }
+                    }
+                    Action::PlaceWard(kind) => {
+                        let target = match input.aim {
+                            Aim::GroundPoint(point) => Some(point),
+                            Aim::Direction(_) => None,
+                        };
+                        commands.push((id, MatchCommand::PlaceWard { kind, target }));
+                    }
                 }
             }
             if input.attack_held {

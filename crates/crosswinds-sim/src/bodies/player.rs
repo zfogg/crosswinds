@@ -7,6 +7,7 @@ use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
     BodyPushable, CAMPAIGN_TEAM_SIZE, CollisionFootprint, CombatBody, Combatant,
     HERO_CAPSULE_RADIUS, HeroSilhouette, HorizontalCollider, Hurtbox, SimEvent, Terrain,
+    WardTrinket,
     casting::{AbilityAction, CastView},
     modes::arena::cover::CoverRide,
 };
@@ -262,6 +263,8 @@ pub struct HeroState {
     pub(crate) passive: HeroPassiveState,
     pub(crate) movable_pressure: Option<crate::physics::MovablePressure>,
     pub(crate) movement_intent: Vec3,
+    /// Rechargeable Storm Ward trinket charges.
+    pub ward_trinket: WardTrinket,
     /// Set only on a client replica when the server conceals this hero.
     pub hidden_from_viewer: bool,
 }
@@ -698,6 +701,7 @@ impl HeroState {
             passive: HeroPassiveState::for_hero(id),
             movable_pressure: None,
             movement_intent: Vec3::ZERO,
+            ward_trinket: WardTrinket::default(),
             hidden_from_viewer: false,
         }
     }
@@ -886,6 +890,7 @@ impl HeroState {
 
     pub(crate) fn tick_vitals(&mut self, dt: f32, home: Vec3) {
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.0);
+        self.ward_trinket.tick(dt);
         for state in &mut self.ability_states {
             state.cooldown = (state.cooldown - dt).max(0.0);
         }

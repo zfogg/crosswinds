@@ -119,6 +119,27 @@ fn record_rejected_tempest_mooring_snapshot() {
     operation.finish("rejected", None);
 }
 
+fn record_rejected_ward_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| meter.u64_counter("game.ward_snapshot_rejections").build())
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.ward_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.ward_snapshot_rejected", reason = "invalid_snapshot", "game.ward_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -310,6 +331,10 @@ impl Playback {
                         self.queued_actions.push_back((Action::RankUp(slot), None));
                     }
                 }
+                MatchCommand::PlaceWard { kind, target } => {
+                    self.queued_actions
+                        .push_back((Action::PlaceWard(kind), target.map(Aim::GroundPoint)));
+                }
                 _ => {}
             }
         }
@@ -365,6 +390,9 @@ impl Playback {
             }
             if !game.set_replica_tempest_moorings(&newest.tempest_moorings) {
                 record_rejected_tempest_mooring_snapshot();
+            }
+            if !game.set_replica_wards(&newest.wards) {
+                record_rejected_ward_snapshot();
             }
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
@@ -435,7 +463,7 @@ impl Playback {
             let blockers = newest
                 .heroes
                 .iter()
-                .filter(|frame| frame.player != self.player && frame.alive && !frame.hidden_in_bush)
+                .filter(|frame| frame.player != self.player && frame.alive && !frame.unseen)
                 .map(|frame| {
                     CollisionFootprint::hero(
                         frame.pick.into(),
@@ -512,8 +540,8 @@ impl Playback {
                 if let Some(next) = after.heroes.iter().find(|hero| hero.player == frame.player)
                     && frame.alive
                     && next.alive
-                    && !frame.hidden_in_bush
-                    && !next.hidden_in_bush
+                    && !frame.unseen
+                    && !next.unseen
                     && (Vec3::from_array(frame.position) - Vec3::from_array(next.position))
                         .length_squared()
                         < 9.0
@@ -731,8 +759,10 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         attack_serial: frame.attack_serial,
         priority_parcel_ready: frame.priority_parcel_ready,
         revealed_to_viewer: frame.revealed_to_viewer,
-        hidden_in_bush: frame.hidden_in_bush,
+        unseen: frame.unseen,
         dashing: frame.dashing,
+        ward_charges: frame.ward_charges,
+        ward_recharge: frame.ward_recharge,
         abilities: frame.abilities.map(|a| AbilityState {
             rank: usize::from(a.rank),
             cooldown: a.cooldown,
@@ -807,6 +837,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                     crosswinds_sim::ImpactMarkTarget::Core(team.into())
                 }
                 ImpactMarkRecipient::Banner(id) => crosswinds_sim::ImpactMarkTarget::Banner(id),
+                ImpactMarkRecipient::Ward(id) => crosswinds_sim::ImpactMarkTarget::Ward(id),
             },
             point: point.into(),
             normal: normal.into(),
@@ -941,6 +972,19 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             landed,
             tick_fraction,
         }),
+        GameplayEvent::WardPlaced {
+            id,
+            team,
+            kind,
+            position,
+        } => Some(SimEvent::WardPlaced {
+            id,
+            owner: crosswinds_sim::HeroInstanceId(0),
+            team: team.into(),
+            kind,
+            position: position.into(),
+        }),
+        GameplayEvent::WardDestroyed { id, kind } => Some(SimEvent::WardDestroyed { id, kind }),
         _ => None,
     }
 }
@@ -1133,14 +1177,14 @@ pub(in crate::net) mod tests {
         let mut snapshot = world(120);
         let last_known = game.enemy.position;
         snapshot.heroes[1].position = [0.0; 3];
-        snapshot.heroes[1].hidden_in_bush = true;
+        snapshot.heroes[1].unseen = true;
         game.replace_hero_views(
             hero_view(&snapshot.heroes[0]),
             [hero_view(&snapshot.heroes[1])],
         );
         assert!(game.enemy.hidden_from_viewer);
         assert_eq!(game.enemy.position, last_known);
-        snapshot.heroes[1].hidden_in_bush = false;
+        snapshot.heroes[1].unseen = false;
         snapshot.heroes[1].position = [3.0, 1.0, 4.0];
         game.replace_hero_views(
             hero_view(&snapshot.heroes[0]),
@@ -1509,7 +1553,7 @@ pub(in crate::net) mod tests {
             alive: true,
             priority_parcel_ready: false,
             revealed_to_viewer: false,
-            hidden_in_bush: false,
+            unseen: false,
             vitals: Some(HeroVitals {
                 health: 480.0,
                 mana: 340.0,
@@ -1526,6 +1570,8 @@ pub(in crate::net) mod tests {
             slowed: false,
             speed_multiplier: 1.0,
             dashing: false,
+            ward_charges: 2,
+            ward_recharge: 0.0,
             abilities: [AbilityFrame {
                 rank: 1,
                 cooldown: 0.0,
@@ -1552,6 +1598,7 @@ pub(in crate::net) mod tests {
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            wards: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {

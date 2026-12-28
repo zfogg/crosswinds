@@ -8,7 +8,7 @@ use std::{
 use bevy::{prelude::*, window::PrimaryWindow};
 use crosswinds_protocol::{
     Baseline, ClientRoomMessage, Compatibility, MatchId, PlayerId, RoomChannel, RoomPhase,
-    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, Team, TeamPing,
+    RoomRoster, ScriptExit, ServerRoomMessage, Snapshot, TacticalPing, Team, VgsCallout,
 };
 use lightyear::{
     netcode::ConnectToken,
@@ -62,7 +62,8 @@ pub(crate) struct Online {
     pub(crate) roster: Option<RoomRoster>,
     pub(crate) round: Option<Playback>,
     pub(crate) outgoing: Vec<ClientRoomMessage>,
-    pub(crate) team_pings: Vec<(PlayerId, TeamPing)>,
+    pub(crate) tactical_pings: Vec<TacticalPing>,
+    pub(crate) vgs_callouts: Vec<(PlayerId, Team, VgsCallout, crosswinds_protocol::ServerTick)>,
     pub(crate) pending_script: Option<Vec<(i8, String)>>,
     pub(crate) console_script: Option<String>,
     pub(crate) console_script_paused: bool,
@@ -107,7 +108,8 @@ impl Online {
             roster: None,
             round: None,
             outgoing: Vec::new(),
-            team_pings: Vec::new(),
+            tactical_pings: Vec::new(),
+            vgs_callouts: Vec::new(),
             pending_script: None,
             console_script: None,
             console_script_paused: false,
@@ -229,7 +231,8 @@ impl Online {
         self.loading = None;
         self.acked_load = None;
         self.outgoing.clear();
-        self.team_pings.clear();
+        self.tactical_pings.clear();
+        self.vgs_callouts.clear();
         self.pending_script = None;
         self.next_attempt = None;
         self.status.clear();
@@ -671,17 +674,28 @@ pub(super) fn exchange(
                     next.set(Screen::OnlineRoom);
                 }
             }
-            ServerRoomMessage::Ping {
+            ServerRoomMessage::TacticalPing { match_id, ping } => {
+                if online
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.id == match_id)
+                {
+                    online.tactical_pings.push(ping);
+                }
+            }
+            ServerRoomMessage::VgsCallout {
                 match_id,
-                player,
-                ping,
+                sender,
+                team,
+                callout,
+                tick,
             } => {
                 if online
                     .round
                     .as_ref()
                     .is_some_and(|round| round.id == match_id)
                 {
-                    online.team_pings.push((player, ping));
+                    online.vgs_callouts.push((sender, team, callout, tick));
                 }
             }
         }

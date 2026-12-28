@@ -1,21 +1,47 @@
-use bevy::{prelude::*, text::FontSize};
+use std::collections::BTreeSet;
+
+use bevy::{prelude::*, text::FontSize, ui::UiGlobalTransform};
 use crosswinds_protocol::PlayerId;
 use crosswinds_sim::{CombatBody, Friend, HeroStats, MatchState, Team, TeamRole};
 
 use crate::{
     Game,
-    hud_input::CursorMode,
-    menu::Screen,
+    hud_input::{self, CursorMode, HudPointer},
+    menu::{LiveMatch, Screen},
     net::{Online, Playback},
     shoulder::ShoulderLook,
     view_transition::PanelMotion,
 };
 
+/// Players whose tactical pings and VGS callouts are muted for the local client.
+#[derive(Default, Resource)]
+pub(crate) struct MutedPlayers(pub(crate) BTreeSet<PlayerId>);
+
+impl MutedPlayers {
+    pub(crate) fn is_muted(&self, player: PlayerId) -> bool {
+        self.0.contains(&player)
+    }
+
+    pub(crate) fn toggle(&mut self, player: PlayerId) -> bool {
+        if self.0.remove(&player) {
+            false
+        } else {
+            self.0.insert(player);
+            true
+        }
+    }
+}
+
 pub(crate) struct Scoreboard;
 
 impl Plugin for Scoreboard {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn).add_systems(Update, refresh);
+        app.init_resource::<MutedPlayers>()
+            .add_systems(Startup, spawn)
+            .add_systems(OnExit(LiveMatch), |mut muted: ResMut<MutedPlayers>| {
+                muted.0.clear();
+            })
+            .add_systems(Update, (handle_mute_clicks, refresh).chain());
     }
 }
 
@@ -180,11 +206,38 @@ fn cell_width(width: f32) -> Node {
     }
 }
 
+fn handle_mute_clicks(
+    screen: Res<State<Screen>>,
+    look: Res<ShoulderLook>,
+    pointer: HudPointer,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    mut muted: ResMut<MutedPlayers>,
+    cells: Query<(&ComputedNode, &UiGlobalTransform, &ScoreboardAction)>,
+) {
+    if *screen.get() != Screen::Playing
+        || look.cursor_mode != CursorMode::Scoreboard
+        || !mouse.is_some_and(|m| m.just_pressed(MouseButton::Left))
+    {
+        return;
+    }
+    let Some(pos) = pointer.position() else {
+        return;
+    };
+    for (node, transform, action) in &cells {
+        if hud_input::hit(pos, node, transform).is_some_and(hud_input::inside) {
+            let ScoreboardAction::ToggleMute(player) = *action;
+            muted.toggle(player);
+            break;
+        }
+    }
+}
+
 fn refresh(
     screen: Res<State<Screen>>,
     look: Res<ShoulderLook>,
     game: Res<Game>,
     online: Option<Res<Online>>,
+    muted: Option<Res<MutedPlayers>>,
     board: Single<(&mut Visibility, &mut PanelMotion), With<Board>>,
     mut text: Query<(&ScoreText, &mut Text, Option<&ScoreboardAction>)>,
 ) {
@@ -210,11 +263,14 @@ fn refresh(
                 [usize::from(role.number() - 1)][column]
                 .clone(),
         };
-        if let Some(ScoreboardAction::ToggleMute(player)) = action
-            && let Some(profile) = roster.and_then(|roster| roster.profile(*player))
-        {
+        if let Some(ScoreboardAction::ToggleMute(player)) = action {
             use std::fmt::Write;
-            let _ = write!(value, "\n{}", profile.handle());
+            if let Some(profile) = roster.and_then(|roster| roster.profile(*player)) {
+                let _ = write!(value, "\n{}", profile.handle());
+            }
+            if muted.as_ref().is_some_and(|m| m.is_muted(*player)) {
+                let _ = write!(value, " [Muted]");
+            }
         }
         if text.0 != value {
             text.0 = value;
