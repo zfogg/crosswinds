@@ -134,6 +134,7 @@ fn spawn(mut commands: Commands, assets: Option<Res<AssetServer>>, game: Option<
             HeroId::Ione => "ione",
             HeroId::Pip => "pip",
             HeroId::Kestral => "kestral",
+            HeroId::Vesper => "vesper",
         };
         Some(assets.load(format!("embedded://heroes/{slug}-portrait.png")))
     };

@@ -26,11 +26,90 @@ NAMES = [
     "kestral-crosscut",
     "kestral-vault",
     "kestral-mooring",
+    "vesper-bolt",
+    "vesper-squall",
+    "vesper-repulse",
+    "vesper-bell",
+    "vesper-chime",
 ]
 
 
 def synthesize(index: int) -> bytes:
     randomizer = random.Random(2032 + index)
+    if index >= 16:
+        vesper_cue = index - 16
+        duration = (0.44, 0.56, 0.48, 0.92, 0.36)[vesper_cue]
+        base = (520.0, 290.0, 220.0, 196.0, 660.0)[vesper_cue]
+        dry = []
+        phase = 0.0
+        filtered_noise = 0.0
+        delay = int(RATE * (0.068 + vesper_cue * 0.008))
+        for sample in range(int(RATE * duration)):
+            t = sample / RATE
+            u = t / duration
+            attack = min(t / 0.008, 1.0)
+            noise = randomizer.random() * 2.0 - 1.0
+            filtered_noise += 0.07 * (noise - filtered_noise)
+            sweep = (
+                1.0 + (0.08 if vesper_cue in (0, 4) else (-0.18 if vesper_cue == 1 else 0.14)) * u
+            )
+            phase += 2.0 * math.pi * base * sweep / RATE
+            # Cast-bronze sea-bell inharmonic partials (1.0, 2.0, 2.4, 3.0, 4.2) + coastal air.
+            if vesper_cue == 0:
+                # Tolling Bolt: crisp brass bell strike with bright rising chime tail.
+                body = math.sin(phase) * math.exp(-t * 6.5) * 0.62
+                ring = (
+                    math.sin(phase * 2.0) * 0.34
+                    + math.sin(phase * 2.42) * 0.24
+                    + math.sin(phase * 3.98) * 0.14
+                ) * math.exp(-t * 9.0)
+                texture = (noise - filtered_noise) * math.exp(-t * 14.0) * 0.22
+            elif vesper_cue == 1:
+                # Dampening Squall: muted bronze hum dropping into hushed wind mist.
+                body = math.sin(phase) * math.exp(-t * 4.8) * 0.58
+                ring = (math.sin(phase * 1.49) * 0.28 + math.sin(phase * 2.38) * 0.16) * math.exp(
+                    -t * 7.5
+                )
+                texture = filtered_noise * math.sin(math.pi * u) * 0.62
+            elif vesper_cue == 2:
+                # Gale Repulse: resonant bell shockwave + sweeping outward gale gust.
+                body = (
+                    math.sin(phase * 0.85) * math.exp(-t * 5.2) * 0.72
+                    + math.sin(phase * 1.98) * math.exp(-t * 8.5) * 0.28
+                )
+                ring = math.sin(phase * 2.95) * math.exp(-t * 11.0) * 0.22
+                texture = (noise - filtered_noise * 0.4) * math.exp(-t * 5.0) * 0.58
+            elif vesper_cue == 3:
+                # Eye of the Bell: deep harbor bell toll with shimmering harmonic halo.
+                body = (
+                    math.sin(phase) * math.exp(-t * 2.6) * 0.72
+                    + math.sin(phase * 0.5) * math.exp(-t * 2.1) * 0.38
+                )
+                ring = (
+                    math.sin(phase * 2.0) * 0.30
+                    + math.sin(phase * 2.41) * 0.24
+                    + math.sin(phase * 3.01) * 0.18
+                    + math.sin(phase * 4.18) * 0.12
+                ) * math.exp(-t * 4.0)
+                texture = filtered_noise * math.exp(-t * 8.0) * 0.28
+            else:
+                # Resonant Chime passive: delicate shimmering triad chime.
+                body = (
+                    math.sin(phase) * 0.50
+                    + math.sin(phase * 1.25) * 0.32
+                    + math.sin(phase * 1.50) * 0.24
+                ) * math.exp(-t * 7.5)
+                ring = math.sin(phase * 3.0) * math.exp(-t * 11.0) * 0.20
+                texture = 0.0
+            value = attack * (body + ring + texture) * (1.0 - u) ** 1.2
+            if sample >= delay:
+                value += dry[sample - delay] * 0.22
+            dry.append(value)
+        peak = max(max(map(abs, dry)), 0.001)
+        gain = min(0.7, 0.82 / peak)
+        return b"".join(
+            struct.pack("<h", int(max(-1.0, min(1.0, sample * gain)) * 32767)) for sample in dry
+        )
     hero, ability = divmod(index, 4)
     duration = (0.42, 0.38, 0.51, 0.78)[ability]
     base = (92.0, 315.0, 410.0, 245.0)[hero] * (1.0 + ability * 0.16)
@@ -104,12 +183,17 @@ def synthesize(index: int) -> bytes:
 
 
 def main() -> None:
+    import sys
+
+    prefix = sys.argv[1] if len(sys.argv) > 1 else ""
     encoder = shutil.which("ffmpeg")
     if not encoder:
         raise SystemExit("ffmpeg is required to encode the ability cues")
     destination = ROOT / "assets" / "audio"
     with tempfile.TemporaryDirectory() as temp:
         for index, name in enumerate(NAMES):
+            if prefix and not name.startswith(prefix):
+                continue
             wav = Path(temp) / (name + ".wav")
             with wave.open(str(wav), "wb") as output:
                 output.setnchannels(1)

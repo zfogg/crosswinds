@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) struct HeroArt;
 
-const MODELS: [(HeroId, &str, &[u8]); 5] = [
+const MODELS: [(HeroId, &str, &[u8]); 6] = [
     (
         HeroId::Brann,
         "heroes/brann.glb",
@@ -41,6 +41,11 @@ const MODELS: [(HeroId, &str, &[u8]); 5] = [
         HeroId::Kestral,
         "heroes/kestral.glb",
         include_bytes!("../../../assets/heroes/kestral.glb"),
+    ),
+    (
+        HeroId::Vesper,
+        "heroes/vesper.glb",
+        include_bytes!("../../../assets/heroes/vesper.glb"),
     ),
 ];
 
@@ -436,6 +441,18 @@ pub(crate) fn animate_joints(
                             AbilityId::KestralTempestMooring => {
                                 (-1.05, 0.50 * joint.side, -0.35 * joint.side)
                             }
+                            AbilityId::VesperTollingBolt => {
+                                (1.35, 0.35 * joint.side, -0.25 * joint.side)
+                            }
+                            AbilityId::VesperDampeningSquall => {
+                                (1.55, -0.30 * joint.side, 0.50 * joint.side)
+                            }
+                            AbilityId::VesperGaleRepulse => {
+                                (1.20, 0.90 * joint.side, 0.65 * joint.side)
+                            }
+                            AbilityId::VesperEyeOfTheBell => {
+                                (2.05, 0.45 * joint.side, -0.50 * joint.side)
+                            }
                         };
                         let pose = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);
                         let emphasis = if matches!(
@@ -444,6 +461,7 @@ pub(crate) fn animate_joints(
                                 | AbilityId::SableVolley
                                 | AbilityId::IoneStormZone
                                 | AbilityId::KestralTempestMooring
+                                | AbilityId::VesperEyeOfTheBell
                         ) {
                             1.28
                         } else {
@@ -534,6 +552,10 @@ pub(crate) fn cast_body_pose(ability: AbilityId, pose: f32, windup: bool) -> Qua
         AbilityId::KestralCrossCut => (0.18, 0.68, 0.24),
         AbilityId::KestralLeewardVault => (0.42, -0.16, -0.26),
         AbilityId::KestralTempestMooring => (-0.36, 0.34, -0.14),
+        AbilityId::VesperTollingBolt => (-0.14, 0.28, -0.10),
+        AbilityId::VesperDampeningSquall => (0.20, -0.24, 0.16),
+        AbilityId::VesperGaleRepulse => (-0.18, 0.42, 0.22),
+        AbilityId::VesperEyeOfTheBell => (-0.38, 0.26, -0.14),
     };
     Quat::from_rotation_y(twist * ease - twist * release * 0.45)
         * Quat::from_rotation_z(roll * ease - roll * release * 0.35)

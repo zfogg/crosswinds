@@ -7,8 +7,9 @@ use crosswinds_protocol::{
 };
 use crosswinds_sim::{
     CombatBody, Combatant, CrowdControllable, DeliveryZoneFrame, DynamicPushableFrame, Friend,
-    HeroState, MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType,
-    Slowable, Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
+    HeroState, MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SanctuaryZone,
+    SanctuaryZoneFrame, SkillId, SkillType, Slowable, Team, TempestMooring, TempestMooringFrame,
+    WindRibbonFrame,
 };
 
 use super::ViewerScope;
@@ -70,6 +71,16 @@ pub(super) fn tempest_moorings(scope: &ViewerScope<'_>) -> Vec<TempestMooringFra
         .iter()
         .filter(|zone| scope.can_scout_tempest_mooring(zone))
         .map(TempestMooring::frame)
+        .collect()
+}
+
+pub(super) fn sanctuary_zones(scope: &ViewerScope<'_>) -> Vec<SanctuaryZoneFrame> {
+    scope
+        .sim()
+        .sanctuary_zones()
+        .iter()
+        .filter(|zone| scope.can_scout_sanctuary_zone(zone))
+        .map(SanctuaryZone::frame)
         .collect()
 }
 
@@ -243,7 +254,7 @@ pub(super) fn zone_frames(scope: &ViewerScope<'_>) -> Vec<ZoneFrame> {
                     center: zone.center.to_array(),
                     radius: zone.radius,
                     remaining: zone.remaining,
-                    storm: zone.kind == ZoneKind::Storm,
+                    kind: zone.kind,
                 })
         })
         .collect()

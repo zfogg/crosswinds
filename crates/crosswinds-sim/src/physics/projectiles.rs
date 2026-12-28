@@ -80,6 +80,10 @@ pub(crate) enum BoltEffect {
         root_duration: Option<f32>,
     },
     Parcel(f32),
+    TollingBolt {
+        heal: f32,
+        root_duration: f32,
+    },
 }
 
 impl BoltEffect {
@@ -98,6 +102,7 @@ pub enum ProjectileKind {
     Parcel,
     PriorityParcel,
     ParcelPost,
+    TollingBolt,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -133,6 +138,8 @@ impl Bolt {
             ProjectileKind::PriorityParcel
         } else if matches!(self.effect, BoltEffect::Parcel(_)) {
             ProjectileKind::ParcelPost
+        } else if matches!(self.effect, BoltEffect::TollingBolt { .. }) {
+            ProjectileKind::TollingBolt
         } else if self.delivery.is_some() {
             ProjectileKind::Parcel
         } else {

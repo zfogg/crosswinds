@@ -197,6 +197,8 @@ impl MatchState {
             owner: frame.owner,
             until_pulse: 0.0,
             damage: 0.0,
+            silenced_heroes: Vec::new(),
+            silenced_minions: Vec::new(),
         }));
     }
 

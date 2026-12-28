@@ -338,6 +338,10 @@ impl Plugin for InterfaceStyle {
                     include_bytes!("../../../../assets/heroes/kestral-portrait.png").as_slice(),
                 ),
                 (
+                    "heroes/vesper-portrait.png",
+                    include_bytes!("../../../../assets/heroes/vesper-portrait.png").as_slice(),
+                ),
+                (
                     "ui/passives/brann-passive.png",
                     include_bytes!("../../../../assets/ui/passives/brann-passive.png").as_slice(),
                 ),
@@ -356,6 +360,10 @@ impl Plugin for InterfaceStyle {
                 (
                     "ui/passives/kestral-passive.png",
                     include_bytes!("../../../../assets/ui/passives/kestral-passive.png").as_slice(),
+                ),
+                (
+                    "ui/passives/vesper-passive.png",
+                    include_bytes!("../../../../assets/ui/passives/vesper-passive.png").as_slice(),
                 ),
             ] {
                 registry.insert_asset(PathBuf::new(), Path::new(path), bytes);

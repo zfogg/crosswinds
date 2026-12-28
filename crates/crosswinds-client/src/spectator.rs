@@ -949,6 +949,7 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
         wind_ribbons: Vec::new(),
         delivery_zones: Vec::new(),
         tempest_moorings: Vec::new(),
+        sanctuary_zones: Vec::new(),
         pushable_latched: Vec::new(),
         pushable_cooldowns: Vec::new(),
         cores: [
@@ -1134,6 +1135,7 @@ mod tests {
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            sanctuary_zones: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [

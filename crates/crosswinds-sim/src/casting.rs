@@ -618,6 +618,8 @@ impl MatchState {
         match ability {
             AbilityId::IoneGroundSlow => ZoneKind::GroundSlow.radius(power),
             AbilityId::IoneStormZone => ZoneKind::Storm.radius(power),
+            AbilityId::VesperDampeningSquall => ZoneKind::DampeningSquall.radius(power),
+            AbilityId::VesperEyeOfTheBell => crate::SANCTUARY_RADIUS,
             _ => 0.42,
         }
     }
@@ -1014,6 +1016,17 @@ impl MatchState {
                 }
                 Some(placement.center)
             }
+            AbilityId::VesperEyeOfTheBell => {
+                let Some(placement) = action.ground else {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                };
+                if !self.plant_sanctuary_zone(id, placement.center, cast.rank.power) {
+                    self.cancel_release(id, ability, true);
+                    return false;
+                }
+                Some(placement.center)
+            }
             AbilityId::PipExpressRoute => {
                 if !self.start_express_dash(id, action.dash_direction.unwrap_or_else(planar)) {
                     self.cancel_release(id, ability, false);
@@ -1021,7 +1034,10 @@ impl MatchState {
                 }
                 None
             }
-            AbilityId::IoneArcingOrb | AbilityId::IoneGroundSlow | AbilityId::IoneStormZone => {
+            AbilityId::IoneArcingOrb
+            | AbilityId::IoneGroundSlow
+            | AbilityId::IoneStormZone
+            | AbilityId::VesperDampeningSquall => {
                 let Some(placement) = action.ground else {
                     self.cancel_release(id, ability, true);
                     return false;
@@ -1197,6 +1213,19 @@ impl MatchState {
                 self.zones.push(zone);
                 self.events.push(SimEvent::ZoneCreated);
             }
+            AbilityId::VesperTollingBolt => {
+                self.cast_tolling_bolt(id, origin, action.point, direction, power, ap_scale);
+            }
+            AbilityId::VesperDampeningSquall => {
+                let center = ground_center.expect("validated ground target");
+                let zone = PlacedZone::new(ZoneKind::DampeningSquall, center, power, killer);
+                self.zones.push(zone);
+                self.events.push(SimEvent::ZoneCreated);
+            }
+            AbilityId::VesperGaleRepulse => {
+                self.cast_gale_repulse(id, power, ap_scale);
+            }
+            AbilityId::VesperEyeOfTheBell => {}
         }
         if matches!(
             ability,
@@ -1206,6 +1235,15 @@ impl MatchState {
                 | AbilityId::SableVolley
         ) {
             self.arm_sable_twin_shot(id);
+        }
+        if matches!(
+            ability,
+            AbilityId::VesperTollingBolt
+                | AbilityId::VesperDampeningSquall
+                | AbilityId::VesperGaleRepulse
+                | AbilityId::VesperEyeOfTheBell
+        ) {
+            self.on_vesper_ability_cast(id);
         }
         true
     }

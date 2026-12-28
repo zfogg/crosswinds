@@ -425,3 +425,30 @@ panels:
       w: 12
       h: 1
     position: 20
+  - title: Hero passive triggers and Vesper transitions
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes, service_name
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND name IN ('game.passive_triggers', 'game.vesper_transitions', 'game.kestral_transitions')
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT service_name, name,
+             coalesce(json_extract_string(attributes, '$."passive.kind"'),
+                      json_extract_string(attributes, '$.state')) AS detail,
+             sum(value) AS events
+      FROM points
+      GROUP BY 1, 2, 3
+      ORDER BY service_name, name, detail
+    settings: {}
+    layout:
+      x: 1
+      y: 12
+      w: 12
+      h: 1
+    position: 21

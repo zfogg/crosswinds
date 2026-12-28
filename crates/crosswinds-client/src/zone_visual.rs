@@ -60,6 +60,7 @@ impl Material for ZoneMaterial {
 struct ZoneMaterials {
     slow: Handle<ZoneMaterial>,
     storm: Handle<ZoneMaterial>,
+    dampening: Handle<ZoneMaterial>,
 }
 
 #[derive(Component, PartialEq)]
@@ -85,6 +86,7 @@ fn create_materials(mut commands: Commands, mut materials: ResMut<Assets<ZoneMat
     commands.insert_resource(ZoneMaterials {
         slow: materials.add(ZoneMaterial { storm: 0.0 }),
         storm: materials.add(ZoneMaterial { storm: 1.0 }),
+        dampening: materials.add(ZoneMaterial { storm: 2.0 }),
     });
 }
 
@@ -111,6 +113,7 @@ fn sync_surfaces(
         let material = match surface.kind {
             ZoneKind::GroundSlow => &materials.slow,
             ZoneKind::Storm => &materials.storm,
+            ZoneKind::DampeningSquall => &materials.dampening,
         };
         let mesh = surface_mesh(game, &surface);
         let location = Transform::from_translation(Vec3::from_array(surface.center));

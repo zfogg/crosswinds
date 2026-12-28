@@ -187,6 +187,7 @@ pub(crate) fn present_glows(
             HeroId::Ione => 2,
             HeroId::Pip => 1,
             HeroId::Kestral => 1,
+            HeroId::Vesper => 2,
         };
         if material.0 != materials.0[tint] {
             material.0 = materials.0[tint].clone();
@@ -710,6 +711,7 @@ fn draw_charge(
         HeroId::Ione => [0.77, 0.55, 1.0],
         HeroId::Pip => [0.35, 1.0, 0.78],
         HeroId::Kestral => [0.18, 0.92, 0.84],
+        HeroId::Vesper => [0.95, 0.78, 0.34],
     };
     let color = Color::srgba(red, green, blue, 0.42 + 0.58 * cast.pose);
     let ease = cast.pose * cast.pose * (3.0 - 2.0 * cast.pose);

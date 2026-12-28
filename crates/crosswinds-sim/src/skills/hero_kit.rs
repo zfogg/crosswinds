@@ -48,6 +48,7 @@ pub enum SkillId {
     IoneStaticCharge,
     PipPriorityParcel,
     KestralAmbushLash,
+    VesperResonantChime,
     BrannShoulderCharge,
     BrannGuardStance,
     BrannAnchorSweep,
@@ -68,15 +69,20 @@ pub enum SkillId {
     KestralCrossCut,
     KestralLeewardVault,
     KestralTempestMooring,
+    VesperTollingBolt,
+    VesperDampeningSquall,
+    VesperGaleRepulse,
+    VesperEyeOfTheBell,
 }
 
 impl SkillId {
-    pub const ALL: [SkillId; 25] = [
+    pub const ALL: [SkillId; 30] = [
         Self::BrannDeadweightMomentum,
         Self::SableRiggingRhythm,
         Self::IoneStaticCharge,
         Self::PipPriorityParcel,
         Self::KestralAmbushLash,
+        Self::VesperResonantChime,
         Self::BrannShoulderCharge,
         Self::BrannGuardStance,
         Self::BrannAnchorSweep,
@@ -97,6 +103,10 @@ impl SkillId {
         Self::KestralCrossCut,
         Self::KestralLeewardVault,
         Self::KestralTempestMooring,
+        Self::VesperTollingBolt,
+        Self::VesperDampeningSquall,
+        Self::VesperGaleRepulse,
+        Self::VesperEyeOfTheBell,
     ];
 
     pub fn skill_type(self) -> SkillType {
@@ -105,27 +115,32 @@ impl SkillId {
             | Self::SableRiggingRhythm
             | Self::IoneStaticCharge
             | Self::PipPriorityParcel
-            | Self::KestralAmbushLash => SkillType::SkillPassive,
+            | Self::KestralAmbushLash
+            | Self::VesperResonantChime => SkillType::SkillPassive,
             Self::BrannShoulderCharge
             | Self::SablePiercingShot
             | Self::IoneArcingOrb
             | Self::PipFoldaway
-            | Self::KestralBelayLine => SkillType::SkillPrimary,
+            | Self::KestralBelayLine
+            | Self::VesperTollingBolt => SkillType::SkillPrimary,
             Self::BrannGuardStance
             | Self::SableSidestep
             | Self::IoneGroundSlow
             | Self::PipExpressRoute
-            | Self::KestralCrossCut => SkillType::SkillSecondary,
+            | Self::KestralCrossCut
+            | Self::VesperDampeningSquall => SkillType::SkillSecondary,
             Self::BrannAnchorSweep
             | Self::SableSnaringLine
             | Self::IoneShield
             | Self::PipParcelPost
-            | Self::KestralLeewardVault => SkillType::SkillTertiary,
+            | Self::KestralLeewardVault
+            | Self::VesperGaleRepulse => SkillType::SkillTertiary,
             Self::BrannShockwave
             | Self::SableVolley
             | Self::IoneStormZone
             | Self::PipGrandOpening
-            | Self::KestralTempestMooring => SkillType::SkillUlt,
+            | Self::KestralTempestMooring
+            | Self::VesperEyeOfTheBell => SkillType::SkillUlt,
         }
     }
 
@@ -156,6 +171,11 @@ impl SkillId {
             | Self::KestralCrossCut
             | Self::KestralLeewardVault
             | Self::KestralTempestMooring => HeroId::Kestral,
+            Self::VesperResonantChime
+            | Self::VesperTollingBolt
+            | Self::VesperDampeningSquall
+            | Self::VesperGaleRepulse
+            | Self::VesperEyeOfTheBell => HeroId::Vesper,
         }
     }
 
@@ -165,7 +185,8 @@ impl SkillId {
             | Self::SableRiggingRhythm
             | Self::IoneStaticCharge
             | Self::PipPriorityParcel
-            | Self::KestralAmbushLash => None,
+            | Self::KestralAmbushLash
+            | Self::VesperResonantChime => None,
             Self::BrannShoulderCharge => Some(AbilityId::BrannShoulderCharge),
             Self::BrannGuardStance => Some(AbilityId::BrannGuardStance),
             Self::BrannAnchorSweep => Some(AbilityId::BrannAnchorSweep),
@@ -186,6 +207,10 @@ impl SkillId {
             Self::KestralCrossCut => Some(AbilityId::KestralCrossCut),
             Self::KestralLeewardVault => Some(AbilityId::KestralLeewardVault),
             Self::KestralTempestMooring => Some(AbilityId::KestralTempestMooring),
+            Self::VesperTollingBolt => Some(AbilityId::VesperTollingBolt),
+            Self::VesperDampeningSquall => Some(AbilityId::VesperDampeningSquall),
+            Self::VesperGaleRepulse => Some(AbilityId::VesperGaleRepulse),
+            Self::VesperEyeOfTheBell => Some(AbilityId::VesperEyeOfTheBell),
         }
     }
 }
@@ -213,6 +238,10 @@ impl From<AbilityId> for SkillId {
             AbilityId::KestralCrossCut => Self::KestralCrossCut,
             AbilityId::KestralLeewardVault => Self::KestralLeewardVault,
             AbilityId::KestralTempestMooring => Self::KestralTempestMooring,
+            AbilityId::VesperTollingBolt => Self::VesperTollingBolt,
+            AbilityId::VesperDampeningSquall => Self::VesperDampeningSquall,
+            AbilityId::VesperGaleRepulse => Self::VesperGaleRepulse,
+            AbilityId::VesperEyeOfTheBell => Self::VesperEyeOfTheBell,
         }
     }
 }
@@ -407,6 +436,7 @@ static SABLE_KIT: SableKit = SableKit;
 static IONE_KIT: IoneKit = IoneKit;
 static PIP_KIT: PipKit = PipKit;
 static KESTRAL_KIT: KestralKit = KestralKit;
+static VESPER_KIT: crate::heroes::vesper::VesperKit = crate::heroes::vesper::VesperKit;
 
 impl HeroId {
     pub fn kit(self) -> &'static dyn HeroKit {
@@ -416,6 +446,7 @@ impl HeroId {
             Self::Ione => &IONE_KIT,
             Self::Pip => &PIP_KIT,
             Self::Kestral => &KESTRAL_KIT,
+            Self::Vesper => &VESPER_KIT,
         }
     }
 
@@ -436,7 +467,7 @@ pub struct AbilityMeta {
     pub sound_cue: usize,
 }
 
-pub const ABILITY_META: [AbilityMeta; 20] = [
+pub const ABILITY_META: [AbilityMeta; 24] = [
     AbilityMeta {
         id: AbilityId::BrannShoulderCharge,
         telemetry_name: "brann_charge",
@@ -637,6 +668,10 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
         tooltip: "Plant a capstan ring within 16.5m; foes crossing its taut mooring lines snap them for burst damage.",
         sound_cue: 19,
     },
+    crate::heroes::vesper::TOLLING_BOLT_META,
+    crate::heroes::vesper::DAMPENING_SQUALL_META,
+    crate::heroes::vesper::GALE_REPULSE_META,
+    crate::heroes::vesper::EYE_OF_THE_BELL_META,
 ];
 
 const _: () = {

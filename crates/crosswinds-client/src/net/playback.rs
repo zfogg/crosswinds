@@ -9,7 +9,7 @@ use crosswinds_protocol::{
 use crosswinds_sim::{
     AbilityState, AttackOutcome, CastView, CollisionFootprint, Combatant, Damage, Death, HeroId,
     MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
-    ProjectileImpact, SimEvent, ZoneKind,
+    ProjectileImpact, SimEvent,
     modes::arena::BargeStatus,
     presentation::{HeroView, MinionView, ShockwaveView, TowerView, ZoneView},
 };
@@ -116,6 +116,31 @@ fn record_rejected_tempest_mooring_snapshot() {
     operation.attribute("reason", "invalid_snapshot");
     let _guard = operation.context().attach();
     warn!(name: "game.tempest_mooring_snapshot_rejected", reason = "invalid_snapshot", "game.tempest_mooring_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
+fn record_rejected_sanctuary_zone_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.sanctuary_zone_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.sanctuary_zone_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.sanctuary_zone_snapshot_rejected", reason = "invalid_snapshot", "game.sanctuary_zone_snapshot_rejected");
     operation.finish("rejected", None);
 }
 
@@ -366,6 +391,9 @@ impl Playback {
             }
             if !game.set_replica_tempest_moorings(&newest.tempest_moorings) {
                 record_rejected_tempest_mooring_snapshot();
+            }
+            if !game.set_replica_sanctuary_zones(&newest.sanctuary_zones) {
+                record_rejected_sanctuary_zone_snapshot();
             }
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
@@ -624,11 +652,7 @@ impl Playback {
                     center: zone.center.into(),
                     radius: zone.radius,
                     remaining: zone.remaining,
-                    kind: if zone.storm {
-                        ZoneKind::Storm
-                    } else {
-                        ZoneKind::GroundSlow
-                    },
+                    kind: zone.kind,
                 })
             }),
         );
@@ -1571,6 +1595,7 @@ pub(in crate::net) mod tests {
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            sanctuary_zones: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
@@ -1861,5 +1886,76 @@ pub(in crate::net) mod tests {
         playback.push(gone, 0.300);
         playback.present(&mut game, 0.367);
         assert!(game.tempest_moorings().is_empty());
+    }
+
+    #[test]
+    fn playback_replicates_vesper_sanctuary_zones_and_dampening_squall() {
+        let baseline = world(200);
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Vesper);
+
+        let mut active = baseline.clone();
+        active.tick = 206;
+        active
+            .sanctuary_zones
+            .push(crosswinds_sim::SanctuaryZoneFrame {
+                owner: 0,
+                team: crosswinds_sim::Team::Tide,
+                center: [3.0, 0.0, -2.0],
+                radius: crosswinds_sim::SANCTUARY_RADIUS,
+                health: 240.0,
+                max_health: 240.0,
+                remaining: 6.0,
+            });
+        active.zones.push(crosswinds_protocol::ZoneFrame {
+            id: 77,
+            owner: PlayerId(0),
+            center: [-2.0, 0.0, 4.0],
+            radius: crosswinds_sim::DAMPENING_SQUALL_RADIUS,
+            remaining: 3.5,
+            kind: crosswinds_sim::ZoneKind::DampeningSquall,
+        });
+        active.events.push(MatchEvent {
+            tick: 203,
+            ordinal: 0,
+            effect: GameplayEvent::PassiveTriggered {
+                player: PlayerId(0),
+                kind: crosswinds_sim::PassiveTriggerKind::VesperResonantChime,
+                position: [3.0, 1.0, -2.0],
+            },
+        });
+        playback.push(active.clone(), 0.100);
+        playback.present(&mut game, 0.167);
+        assert_eq!(game.sanctuary_zones().len(), 1);
+        assert_eq!(game.sanctuary_zones()[0].health, 240.0);
+        assert!(game.events.iter().any(|ev| matches!(
+            ev,
+            SimEvent::PassiveTriggered {
+                kind: crosswinds_sim::PassiveTriggerKind::VesperResonantChime,
+                ..
+            }
+        )));
+
+        // Advance past display delay so interpolated `before` frame reflects DampeningSquall zone.
+        let mut active_next = active.clone();
+        active_next.tick = 212;
+        active_next.events.clear();
+        playback.push(active_next, 0.200);
+        playback.present(&mut game, 0.267);
+        assert_eq!(game.zones().len(), 1);
+        assert_eq!(
+            game.zones()[0].kind,
+            crosswinds_sim::ZoneKind::DampeningSquall
+        );
+
+        let mut gone = baseline;
+        gone.tick = 218;
+        playback.push(gone.clone(), 0.300);
+        let mut gone_next = gone;
+        gone_next.tick = 224;
+        playback.push(gone_next, 0.400);
+        playback.present(&mut game, 0.467);
+        assert!(game.sanctuary_zones().is_empty());
+        assert!(game.zones().is_empty());
     }
 }

@@ -370,6 +370,7 @@ impl Bot {
                     AbilityId::BrannAnchorSweep
                         | AbilityId::SablePiercingShot
                         | AbilityId::IoneArcingOrb
+                        | AbilityId::VesperTollingBolt
                 ) && state.rank > 0
                     && state.cooldown <= 0.0
                     && bot.mana >= ability.mana

@@ -25,15 +25,17 @@ pub enum HeroId {
     Ione,
     Pip,
     Kestral,
+    Vesper,
 }
 
 impl HeroId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Brann,
         Self::Sable,
         Self::Ione,
         Self::Pip,
         Self::Kestral,
+        Self::Vesper,
     ];
 }
 
@@ -63,10 +65,14 @@ pub enum AbilityId {
     KestralCrossCut,
     KestralLeewardVault,
     KestralTempestMooring,
+    VesperTollingBolt,
+    VesperDampeningSquall,
+    VesperGaleRepulse,
+    VesperEyeOfTheBell,
 }
 
 impl AbilityId {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::BrannShoulderCharge,
         Self::BrannGuardStance,
         Self::BrannAnchorSweep,
@@ -87,6 +93,10 @@ impl AbilityId {
         Self::KestralCrossCut,
         Self::KestralLeewardVault,
         Self::KestralTempestMooring,
+        Self::VesperTollingBolt,
+        Self::VesperDampeningSquall,
+        Self::VesperGaleRepulse,
+        Self::VesperEyeOfTheBell,
     ];
 
     pub fn uses_ground_target(self) -> bool {
@@ -189,6 +199,7 @@ pub(crate) enum HeroPassiveState {
         streak: crate::heroes::pip::parcel::DeliveryStreak,
     },
     Kestral(crate::heroes::kestral::KestralState),
+    Vesper(crate::heroes::vesper::VesperState),
 }
 
 impl HeroPassiveState {
@@ -201,6 +212,7 @@ impl HeroPassiveState {
                 streak: Default::default(),
             },
             HeroId::Kestral => Self::Kestral(Default::default()),
+            HeroId::Vesper => Self::Vesper(Default::default()),
         }
     }
 
@@ -214,6 +226,7 @@ impl HeroPassiveState {
                 }
             }
             Self::Ione(state) => state.tick_decay(now),
+            Self::Vesper(state) => state.tick_decay(now),
             Self::Pip { .. } | Self::Kestral(_) => {}
         }
     }
@@ -222,6 +235,9 @@ impl HeroPassiveState {
         match self {
             Self::Pip { streak } => {
                 streak.reset();
+            }
+            Self::Vesper(state) => {
+                *state = Default::default();
             }
             Self::Brann(_) | Self::Sable(_) | Self::Ione(_) | Self::Kestral(_) => {}
         }
@@ -241,6 +257,7 @@ impl HeroPassiveState {
                 .any(|counter| counter.stacks() >= counter.max_stacks()),
             Self::Pip { streak } => streak.ready(),
             Self::Kestral(state) => state.ambush_lash_ready,
+            Self::Vesper(state) => state.is_ready(),
         }
     }
 
@@ -259,14 +276,16 @@ impl HeroPassiveState {
             }),
             Self::Pip { streak } => streak.ready(),
             Self::Kestral(state) => state.ambush_lash_ready,
+            Self::Vesper(state) => state.is_ready_at(now),
         }
     }
 }
 
 impl StatContributor for HeroPassiveState {
-    fn contribute_stats(&self, _out: &mut StatModifiers) {
-        // Current 5-hero passives are proc-driven; Hero #6+ passives can contribute
-        // live stat deltas here without altering HeroState::effective_stats().
+    fn contribute_stats(&self, out: &mut StatModifiers) {
+        if let Self::Vesper(state) = self {
+            state.contribute_stats(out);
+        }
     }
 }
 
@@ -696,6 +715,20 @@ impl HeroState {
     pub(crate) fn ione_state_mut(&mut self) -> Option<&mut crate::passives::IonePassiveState> {
         match &mut self.passive {
             HeroPassiveState::Ione(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn vesper_state(&self) -> Option<&crate::heroes::vesper::VesperState> {
+        match &self.passive {
+            HeroPassiveState::Vesper(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn vesper_state_mut(&mut self) -> Option<&mut crate::heroes::vesper::VesperState> {
+        match &mut self.passive {
+            HeroPassiveState::Vesper(state) => Some(state),
             _ => None,
         }
     }

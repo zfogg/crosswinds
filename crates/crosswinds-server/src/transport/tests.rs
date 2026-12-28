@@ -158,7 +158,7 @@ fn udp_admission_verifies_content_and_rotates_the_reconnect_credential() {
 }
 
 #[test]
-fn udp_handshake_rejects_old_protocol_version_35_against_current_36() {
+fn udp_handshake_rejects_old_protocol_version_36_against_current_37() {
     let config = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         public_address: None,
@@ -178,9 +178,9 @@ fn udp_handshake_rejects_old_protocol_version_35_against_current_36() {
     let mut client = TestClient::connect(address, &invite);
 
     let current = Compatibility::current();
-    assert_eq!(current.version, 36);
+    assert_eq!(current.version, 37);
     let old = Compatibility {
-        version: 35,
+        version: 36,
         ..current
     };
     assert_eq!(

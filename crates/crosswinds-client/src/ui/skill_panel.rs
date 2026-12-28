@@ -608,6 +608,7 @@ pub(crate) fn hero_accent(hero: HeroId) -> Color {
         HeroId::Ione => Color::srgb(0.56, 0.72, 0.98),
         HeroId::Pip => Color::srgb(0.96, 0.60, 0.32),
         HeroId::Kestral => Color::srgb(0.32, 0.82, 0.72),
+        HeroId::Vesper => Color::srgb(0.94, 0.78, 0.36),
     }
 }
 
@@ -1011,6 +1012,14 @@ fn passive_status_line(game: &MatchState, hero: &HeroState) -> String {
                 "Bush, drop, or vault primes Ambush Lash".to_owned()
             }
         }
+        HeroId::Vesper => {
+            let stacks = game.vesper_chime_stacks(hero.instance);
+            if hero.skill_is_ready(SkillId::VesperResonantChime, SkillType::SkillPassive) {
+                format!("Resonant Chime ({stacks}/3) · Crescendo READY")
+            } else {
+                format!("Resonant Chime ({stacks}/3) · casts chime & heal")
+            }
+        }
     }
 }
 
@@ -1037,7 +1046,8 @@ fn animate_passive_cards(
                 PassiveTriggerKind::BrannAnchorSlam
                 | PassiveTriggerKind::SableTwinRigArmed
                 | PassiveTriggerKind::SableTailwind
-                | PassiveTriggerKind::IoneArcFlash,
+                | PassiveTriggerKind::IoneArcFlash
+                | PassiveTriggerKind::VesperResonantChime,
             ..
         } => *who == hero.instance,
         SimEvent::PriorityParcel {
@@ -1088,6 +1098,14 @@ fn animate_passive_cards(
                 "Lash!".into()
             } else {
                 "Ambush".into()
+            }
+        }
+        HeroId::Vesper => {
+            let stacks = game.0.vesper_chime_stacks(hero.instance);
+            if hero.skill_is_ready(SkillId::VesperResonantChime, SkillType::SkillPassive) {
+                "Chime!".into()
+            } else {
+                format!("{stacks}/3")
             }
         }
     };

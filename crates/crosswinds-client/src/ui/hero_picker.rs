@@ -129,6 +129,11 @@ pub(crate) fn card(
             style::MINT,
             "Skirmisher • Rig-Dancer",
         ),
+        HeroId::Vesper => (
+            "heroes/vesper-portrait.png",
+            style::PEACH,
+            "Support • Bell-Warden",
+        ),
     };
     let (name, title) = hero.name.split_once(", ").unwrap_or((&hero.name, ""));
     row.spawn((
