@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome,
-    MatchState, Player, SimEvent, bodies::player::AttackWindup,
+    MatchState, Player, SimEvent, WardKind, bodies::player::AttackWindup,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -52,13 +52,29 @@ pub(super) const PLAYER_SPEED: f32 = 7.2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 pub enum MatchCommand {
-    Move { direction: [f32; 3] },
-    Face { direction: [f32; 3] },
-    Aim { direction: [f32; 3] },
-    AimAt { point: [f32; 3] },
+    Move {
+        direction: [f32; 3],
+    },
+    Face {
+        direction: [f32; 3],
+    },
+    Aim {
+        direction: [f32; 3],
+    },
+    AimAt {
+        point: [f32; 3],
+    },
     BasicAttack,
-    Cast { ability: AbilityId },
-    RankUp { ability: AbilityId },
+    Cast {
+        ability: AbilityId,
+    },
+    RankUp {
+        ability: AbilityId,
+    },
+    PlaceWard {
+        kind: WardKind,
+        target: Option<[f32; 3]>,
+    },
     Rematch,
 }
 
@@ -308,6 +324,9 @@ impl MatchState {
             }
             MatchCommand::Cast { ability } => self.cast_for(id, ability),
             MatchCommand::RankUp { ability } => self.rank_up_for(id, ability),
+            MatchCommand::PlaceWard { kind, target } => {
+                self.place_ward_for(id, kind, target.map(Vec3::from_array))
+            }
             MatchCommand::Rematch => false,
         }
     }

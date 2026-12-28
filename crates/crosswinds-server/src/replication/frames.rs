@@ -8,7 +8,7 @@ use crosswinds_protocol::{
 use crosswinds_sim::{
     CombatBody, Combatant, DeliveryZoneFrame, DynamicPushableFrame, Friend, HeroState,
     MatchOutcome, MatchState, ObjectiveEvent, Player, PushableWall, SkillId, SkillType, Slowable,
-    Team, TempestMooring, TempestMooringFrame, WindRibbonFrame, ZoneKind,
+    StormWard, Team, TempestMooring, TempestMooringFrame, WardFrame, WindRibbonFrame, ZoneKind,
 };
 
 use super::ViewerScope;
@@ -73,6 +73,16 @@ pub(super) fn tempest_moorings(scope: &ViewerScope<'_>) -> Vec<TempestMooringFra
         .collect()
 }
 
+pub(super) fn wards(scope: &ViewerScope<'_>) -> Vec<WardFrame> {
+    scope
+        .sim()
+        .wards()
+        .iter()
+        .filter(|ward| scope.can_see_ward(ward))
+        .map(StormWard::frame)
+        .collect()
+}
+
 pub(super) fn arena_frame(sim: &MatchState) -> Option<ArenaFrame> {
     sim.arena_tickets().map(|tickets| ArenaFrame {
         cover_seed: sim.arena_cover_seed().expect("Arena has a cover schedule"),
@@ -106,7 +116,8 @@ pub(super) fn hero_frames(scope: &ViewerScope<'_>) -> Vec<HeroFrame> {
 
 fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
     let sim = scope.sim();
-    let hidden_in_bush = scope.is_hero_hidden_in_bush(hero);
+    let unseen = scope.is_hero_unseen(hero);
+    let can_see_trinket = scope.can_see_hero_trinket(hero);
     let mut abilities = [AbilityFrame::default(); 4];
     for ((_, state), output) in hero.abilities().zip(&mut abilities) {
         *output = AbilityFrame {
@@ -135,7 +146,7 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         priority_parcel_ready: hero
             .skill_is_ready(SkillId::PipPriorityParcel, SkillType::SkillPassive),
         revealed_to_viewer: scope.is_hero_revealed(hero),
-        hidden_in_bush,
+        unseen,
         vitals: scope.can_scout_hero(hero).then(|| HeroVitals {
             health: hero.health(),
             mana: hero.current_mana(),
@@ -152,10 +163,20 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         slowed: hero.is_slowed(),
         speed_multiplier: hero.speed_multiplier(),
         dashing: sim.is_express_dashing(hero.instance_id()),
+        ward_charges: if can_see_trinket {
+            hero.ward_trinket.charges
+        } else {
+            0
+        },
+        ward_recharge: if can_see_trinket {
+            hero.ward_trinket.recharge_remaining
+        } else {
+            0.0
+        },
         abilities,
         cast,
     };
-    frame.scrub_concealed();
+    frame.scrub_unseen();
     frame
 }
 
@@ -164,7 +185,7 @@ pub(super) fn minion_frames(scope: &ViewerScope<'_>) -> Vec<MinionFrame> {
         .sim()
         .minions()
         .iter()
-        .filter(|unit| scope.can_see_entity(NetEntityId::Minion(unit.id())))
+        .filter(|unit| scope.can_see_minion(unit))
         .map(|unit| MinionFrame {
             kind: unit.kind,
             id: unit.id(),
@@ -187,9 +208,14 @@ pub(super) fn tower_frames(scope: &ViewerScope<'_>) -> Vec<TowerFrame> {
         .map(|tower| TowerFrame {
             id: tower.id,
             health: tower.health,
-            telegraph: tower
-                .attack_telegraph()
-                .map(|(target, pose)| (target.to_array(), pose)),
+            telegraph: scope
+                .can_see_tower_telegraph(tower)
+                .then(|| {
+                    tower
+                        .attack_telegraph()
+                        .map(|(target, pose)| (target.to_array(), pose))
+                })
+                .flatten(),
         })
         .collect()
 }
@@ -210,7 +236,7 @@ pub(super) fn projectile_frames(scope: &ViewerScope<'_>) -> Vec<ProjectileFrame>
     scope
         .sim()
         .projectile_frames()
-        .filter(|frame| scope.can_see_entity(NetEntityId::Projectile(frame.id)))
+        .filter(|frame| scope.can_see_projectile(frame))
         .map(|frame| ProjectileFrame {
             id: frame.id,
             team: frame.team.into(),
@@ -230,16 +256,14 @@ pub(super) fn zone_frames(scope: &ViewerScope<'_>) -> Vec<ZoneFrame> {
             let Combatant::Hero { id, .. } = zone.owner else {
                 return None;
             };
-            scope
-                .can_see_entity(NetEntityId::Zone(zone.id))
-                .then_some(ZoneFrame {
-                    id: zone.id,
-                    owner: id.into(),
-                    center: zone.center.to_array(),
-                    radius: zone.radius,
-                    remaining: zone.remaining,
-                    storm: zone.kind == ZoneKind::Storm,
-                })
+            scope.can_see_zone(zone).then_some(ZoneFrame {
+                id: zone.id,
+                owner: id.into(),
+                center: zone.center.to_array(),
+                radius: zone.radius,
+                remaining: zone.remaining,
+                storm: zone.kind == ZoneKind::Storm,
+            })
         })
         .collect()
 }
@@ -253,15 +277,13 @@ pub(super) fn shockwave_frames(scope: &ViewerScope<'_>) -> Vec<ShockwaveFrame> {
             let Combatant::Hero { id, .. } = wave.owner() else {
                 return None;
             };
-            scope
-                .can_see_entity(NetEntityId::Shockwave(wave.id))
-                .then_some(ShockwaveFrame {
-                    id: wave.id,
-                    owner: id.into(),
-                    origin: wave.origin.to_array(),
-                    radius: wave.radius,
-                    max_radius: wave.max_radius,
-                })
+            scope.can_see_shockwave(wave).then_some(ShockwaveFrame {
+                id: wave.id,
+                owner: id.into(),
+                origin: wave.origin.to_array(),
+                radius: wave.radius,
+                max_radius: wave.max_radius,
+            })
         })
         .collect()
 }

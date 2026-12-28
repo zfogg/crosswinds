@@ -10,8 +10,8 @@ use bevy::{
     text::FontSize,
     ui::UiGlobalTransform,
 };
-use crosswinds_protocol::{PingKind, PlayerId, TeamPing};
-use crosswinds_sim::{AnchorState, Team, Terrain, modes::arena::BargeStatus};
+use crosswinds_protocol::{PingKind, PlayerId, TacticalPing};
+use crosswinds_sim::{AnchorState, SightQuery, Team, Terrain, WardKind, modes::arena::BargeStatus};
 
 mod raster;
 use raster::{Raster, downsample};
@@ -26,7 +26,7 @@ use crate::{
     sample_input,
     script::{self, ScriptDevice, ScriptSeats},
     settings::ClientSettings,
-    team_hud::{TeamSignals, map_ping_kind},
+    team_hud::{TeamSignals, contextual_ping_kind, map_ping_kind},
     ui_style as style,
 };
 
@@ -375,18 +375,16 @@ fn interact(
         if !mouse.just_pressed(MouseButton::Left) {
             return;
         }
-        let ping = TeamPing {
-            position: Some(world.round().to_array().map(|axis| axis as i16)),
-            kind: match map_ping_kind(keys) {
-                PingKind::Cross if map.arena_site().is_some() => PingKind::Attention,
-                kind => kind,
-            },
-        };
-        if ping.valid_for(map.bounds) {
-            signals.send(
+        let world_pos = [world.x, 0.0, world.y];
+        if TacticalPing::position_valid_for(world_pos, map.bounds) {
+            let kind = map_ping_kind(keys)
+                .unwrap_or_else(|| contextual_ping_kind(&game.0, Vec3::from_array(world_pos)));
+            signals.send_ping(
                 &mut online,
                 PlayerId(hero.instance.0),
-                ping,
+                hero.team.into(),
+                kind,
+                world_pos,
                 time.elapsed_secs_f64(),
             );
         }
@@ -459,11 +457,9 @@ fn refresh(
         AnchorState::Cooling { remaining } => format!("Anchor returns in {:.0}s", remaining.ceil()),
     }));
     hint.set_if_neq(Text::new(if spectator.as_ref().is_some_and(|s| s.active) {
-        "Click to pan camera\nScroll to zoom · Middle drag to pan"
-    } else if arena.is_some() {
-        "Alt + click to ping · Z / V\nScroll to zoom · Middle drag to pan"
+        "Click to pan camera · F to toggle Fog\nScroll to zoom · Middle drag to pan"
     } else {
-        "Alt + click to ping · Z / X / V\nScroll to zoom · Middle drag to pan"
+        "Alt + click to ping · G wheel · V callouts · T ward\nScroll to zoom · Middle drag to pan"
     }));
     let (transform, lens) = *camera;
     let cone = if game.0.hero.health > 0.0
@@ -517,6 +513,25 @@ fn refresh(
     };
     pixels.copy_from_slice(&map_image.sampled);
     let mut canvas = Raster::new(pixels, size);
+    let active_spec = spectator.as_deref().filter(|s| s.active);
+    let fog_team = match active_spec {
+        Some(spec) => spec.fog_team(),
+        None => Some(game.0.hero.team),
+    };
+    if let Some(team) = fog_team {
+        let emitters: Vec<(Vec2, f32)> = game
+            .0
+            .team_vision_sources(team)
+            .into_iter()
+            .map(|emitter| {
+                (
+                    projection.point(emitter.origin.to_array()),
+                    emitter.radius * projection.scale,
+                )
+            })
+            .collect();
+        canvas.fog_of_war(&emitters, 0.50);
+    }
     if let Some(tops) = map.cover_heights() {
         for (cover, top) in map.cover().iter().zip(tops) {
             if top > 0.20 {
@@ -525,7 +540,9 @@ fn refresh(
         }
     }
     for wall in game.0.pushable_walls() {
-        if wall.folding_screen().is_some() && !game.0.can_scout_screen(game.0.hero.team, wall) {
+        if wall.folding_screen().is_some()
+            && !fog_team.is_none_or(|team| game.0.can_scout_screen(team, wall))
+        {
             continue;
         }
         let bounds = wall.bounds();
@@ -588,13 +605,37 @@ fn refresh(
             muted(team_ink(tower.team), 0.65),
         );
     }
-    let active_spec = spectator.as_deref().filter(|s| s.active);
-    for unit in game
-        .0
-        .minions()
-        .iter()
-        .filter(|unit| active_spec.is_none_or(|spec| spec.visible_to_fog(unit.team)))
-    {
+    for ward in game.0.wards() {
+        let visible = fog_team.is_none_or(|team| game.0.can_team_see_ward(team, ward));
+        if !visible {
+            continue;
+        }
+        let pos = projection.point(ward.center.to_array());
+        let color = match (ward.kind, fog_team.is_some_and(|team| ward.team != team)) {
+            (WardKind::Sight, false) => [72, 232, 245, 255],
+            (WardKind::Sight, true) => [246, 98, 86, 255],
+            (WardKind::Sentry, false) => [198, 128, 255, 255],
+            (WardKind::Sentry, true) => [255, 108, 168, 255],
+        };
+        canvas.circle_outline(
+            pos,
+            (ward.radius * projection.scale).max(4.0),
+            0.55,
+            muted(color, 0.45),
+        );
+        canvas.dot(pos, 2.2, [12, 19, 26, 255]);
+        canvas.dot(pos, 1.5, color);
+    }
+    for unit in game.0.minions().iter().filter(|unit| {
+        fog_team.is_none_or(|team| {
+            unit.team == team
+                || game.0.can_team_see(
+                    team,
+                    unit.position + crosswinds_sim::presentation::Position::Y * 0.5,
+                    SightQuery::standard(),
+                )
+        })
+    }) {
         canvas.dot(
             projection.point(unit.position.to_array()),
             1.0,
@@ -621,18 +662,21 @@ fn refresh(
     }
     for hero in game.0.heroes().filter(|hero| {
         hero.health > 0.0
-            && if let Some(spec) = active_spec {
-                spec.visible_to_fog(hero.team)
+            && if let Some(team) = fog_team {
+                if active_spec.is_some() {
+                    !game.0.hero_unseen_by(team, hero)
+                } else {
+                    hero.instance != game.0.hero.instance && !game.0.hero_unseen_by(team, hero)
+                }
             } else {
-                hero.instance != game.0.hero.instance
-                    && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+                true
             }
     }) {
         let marker = projection.hero(hero.position, 4.0, view.zoom);
         canvas.dot(marker, 4.0, [12, 19, 26, 255]);
         canvas.dot(marker, 3.0, team_ink(hero.team));
     }
-    if game.0.hero.health > 0.0 {
+    if active_spec.is_none() && game.0.hero.health > 0.0 {
         let at = projection.hero(game.0.hero.position, PLAYER_RADIUS, view.zoom);
         if let Some((heading, slope)) = cone {
             canvas.cone(at, heading, slope, CONE_LENGTH, PLAYER);
@@ -691,29 +735,20 @@ fn refresh(
             canvas.line(corners[i], corners[(i + 1) % 4], 1.5, frustum_color);
         }
     }
-    if let Some((_, ping)) = signals.visible(time.elapsed_secs_f64()) {
+    let now_f64 = time.elapsed_secs_f64();
+    for (ping, age) in signals.active_pings(now_f64) {
         let color = match ping.kind {
-            PingKind::Contest => [255, 188, 212, 255],
-            PingKind::Cross => [172, 239, 222, 255],
-            PingKind::Retreat => [255, 155, 132, 255],
-            PingKind::Attention => [249, 241, 163, 255],
+            PingKind::Alert => [249, 241, 163, 255],
+            PingKind::EnemyMissing => [255, 212, 72, 255],
+            PingKind::OnMyWay => [118, 240, 222, 255],
+            PingKind::AssistMe => [112, 200, 255, 255],
+            PingKind::Retreat => [255, 130, 118, 255],
+            PingKind::ContestObjective => [255, 168, 206, 255],
         };
-        if let Some([x, z]) = ping.position {
-            canvas.ring(projection.point([f32::from(x), 0.0, f32::from(z)]), color);
-        } else if ping.kind == PingKind::Contest {
-            canvas.ring(anchor, color);
-        } else if let Some(site) = arena {
-            if ping.kind == PingKind::Retreat {
-                canvas.ring(
-                    projection.point(site.gate(game.0.hero.team).to_array()),
-                    color,
-                );
-            }
-        } else if let Some(points) = landings {
-            for point in points {
-                canvas.ring(point, color);
-            }
-        }
+        let pt = projection.point(ping.world_pos);
+        let ripple = 3.5 + ((age as f32 * 1.6) % 1.0) * 8.5;
+        canvas.circle_outline(pt, ripple, 0.9, color);
+        canvas.dot(pt, 2.0, color);
     }
 }
 

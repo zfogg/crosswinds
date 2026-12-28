@@ -27,6 +27,7 @@ mod seat_map;
 pub mod skills;
 mod team_roles;
 mod terrain;
+mod vision;
 pub mod zones;
 
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
@@ -82,6 +83,14 @@ pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
     BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
     TerrainBox, TerrainSurface, TerrainSurfaceContact,
+};
+pub use vision::{
+    HERO_VISION_RADIUS, MAX_ACTIVE_WARDS_PER_HERO, MINION_VISION_RADIUS, SENTRY_WARD_DURATION,
+    SENTRY_WARD_HEALTH, SENTRY_WARD_RADIUS, SIGHT_WARD_DURATION, SIGHT_WARD_FADE_SECONDS,
+    SIGHT_WARD_HEALTH, SIGHT_WARD_RADIUS, SightQuery, StormWard, TOWER_VISION_RADIUS,
+    VisionEmitter, VisionSource, WARD_HIT_DAMAGE, WARD_MAX_CHARGES, WARD_PLACE_RANGE,
+    WARD_PROP_HEIGHT, WARD_PROP_RADIUS, WARD_RECHARGE_SECONDS, WardBehavior, WardFrame, WardKind,
+    WardTrinket,
 };
 pub use zones::{DeployedZone, GroundArea, PlacedZone, ZoneBehavior, ZoneKind};
 

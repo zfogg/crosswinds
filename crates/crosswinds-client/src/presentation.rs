@@ -33,6 +33,7 @@ pub(crate) fn present_actors(
     camera: Query<&Transform, (With<CameraRig>, Without<Actor>)>,
     online: Option<Res<net::Online>>,
     director: Option<Res<script::DirectorMode>>,
+    spectator: Option<Res<spectator::SpectatorState>>,
     view: role_camera::CameraView,
     mut actors: Query<(
         &Actor,
@@ -80,8 +81,14 @@ pub(crate) fn present_actors(
                 (state, render_hero_position(state, alpha))
             }
         };
+        let hidden_by_vision = if let Some(spec) = spectator.as_deref().filter(|s| s.active) {
+            spec.fog_team()
+                .is_some_and(|team| game.0.hero_unseen_by(team, state))
+        } else {
+            game.0.hero_unseen_by(game.0.hero.team, state)
+        };
         let hide_avatar = avatar.0 != state.definition.id
-            || game.0.hero_hidden_in_bush(game.0.hero.team, state)
+            || hidden_by_vision
             || (close_to_hero && viewed.instance_id() == state.instance);
         visibility.set_if_neq(if hide_avatar {
             Visibility::Hidden

@@ -267,9 +267,10 @@ pub(crate) fn update_look(
     mut look: ResMut<ShoulderLook>,
     game: Res<Game>,
     modals: Query<(), With<MatchModal>>,
-    (script, device): (
+    (script, device, signals): (
         Option<Res<crate::script::ScriptInput>>,
         Option<Res<crate::script::ScriptDevice>>,
+        Option<Res<crate::team_hud::TeamSignals>>,
     ),
     seats: Option<Res<crate::script::ScriptSeats>>,
     console: Option<Res<crate::script::console::Interactive>>,
@@ -322,7 +323,11 @@ pub(crate) fn update_look(
         let (sensitivity, invert_y) = settings.mouse_look();
         let scale = 0.0025 * sensitivity;
         let vertical = if invert_y { -1.0 } else { 1.0 };
-        let delta = if was_captured {
+        let wheel_drag = signals
+            .as_deref()
+            .is_some_and(crate::team_hud::TeamSignals::wheel_open)
+            || keys.pressed(KeyCode::KeyG);
+        let delta = if was_captured && !wheel_drag {
             motion * Vec2::new(scale, scale * vertical)
         } else {
             Vec2::ZERO

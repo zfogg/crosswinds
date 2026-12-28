@@ -22,6 +22,43 @@ impl CombatSounds {
             ));
         }
     }
+
+    pub(crate) fn play_ping(
+        &self,
+        commands: &mut Commands,
+        kind: crosswinds_protocol::PingKind,
+        volume: f32,
+    ) {
+        if volume <= 0.0 {
+            return;
+        }
+        let (cue, speed, scale) = match kind {
+            crosswinds_protocol::PingKind::Alert => (12, 1.15, 0.42),
+            crosswinds_protocol::PingKind::EnemyMissing => (27, 0.92, 0.48),
+            crosswinds_protocol::PingKind::OnMyWay => (5, 1.18, 0.42),
+            crosswinds_protocol::PingKind::AssistMe => (12, 1.32, 0.48),
+            crosswinds_protocol::PingKind::Retreat => (11, 1.05, 0.52),
+            crosswinds_protocol::PingKind::ContestObjective => (6, 1.08, 0.50),
+        };
+        commands.spawn((
+            AudioPlayer::new(self.0[cue].clone()),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(volume * scale))
+                .with_speed(speed),
+        ));
+    }
+
+    pub(crate) fn play_vgs(&self, commands: &mut Commands, volume: f32) {
+        if volume <= 0.0 {
+            return;
+        }
+        commands.spawn((
+            AudioPlayer::new(self.0[5].clone()),
+            PlaybackSettings::DESPAWN
+                .with_volume(Volume::Linear(volume * 0.34))
+                .with_speed(1.24),
+        ));
+    }
 }
 
 #[derive(Resource)]
@@ -152,6 +189,14 @@ pub(crate) fn play(
     let position = Vec3::from_array(game.0.hero.position.to_array());
     for event in &game.0.events {
         let (index, gain) = match event {
+            SimEvent::WardPlaced {
+                position: origin, ..
+            } => (
+                5,
+                0.35 * (1.0 - position.distance(Vec3::from_array(origin.to_array())) / 40.0)
+                    .max(0.0),
+            ),
+            SimEvent::WardDestroyed { .. } => (8, 0.42),
             SimEvent::PriorityParcel {
                 owner,
                 position: origin,

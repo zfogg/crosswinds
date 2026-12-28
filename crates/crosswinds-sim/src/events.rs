@@ -7,7 +7,7 @@ use crate::{
     AbilityId, AttackResolution, Combatant, ContestedPushTransition, Damage, Death,
     DeliveryTransition, DeliveryZoneTransition, ExpressDashTransition, HeroInstanceId,
     KestralTransition, PassiveTriggerKind, ProjectileImpact, ScreenTransition, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface, WardKind,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub enum ImpactMarkTarget {
     Terrain(TerrainSurface),
     Core(Team),
     Banner(u32),
+    Ward(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +143,21 @@ pub enum SimEvent {
         owner: HeroInstanceId,
         kind: PassiveTriggerKind,
         position: Vec3,
+    },
+    WardPlaced {
+        id: u32,
+        owner: HeroInstanceId,
+        team: Team,
+        kind: WardKind,
+        position: Vec3,
+    },
+    WardDestroyed {
+        id: u32,
+        kind: WardKind,
+    },
+    WardExpired {
+        id: u32,
+        kind: WardKind,
     },
 }
 

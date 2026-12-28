@@ -48,14 +48,70 @@ impl<'a> Raster<'a> {
     }
 
     pub(super) fn ring(&mut self, center: Vec2, color: Ink) {
+        self.circle_outline(center, 7.0, 0.85, color);
+    }
+
+    pub(super) fn circle_outline(
+        &mut self,
+        center: Vec2,
+        radius: f32,
+        half_width: f32,
+        color: Ink,
+    ) {
         let center = center * self.scale;
         let density = self.scale.min_element();
-        let radius = 7.0 * density;
-        let half_width = 0.85 * density;
+        let radius = radius * density;
+        let half_width = half_width * density;
         let extent = Vec2::splat(radius + half_width + 0.5);
         self.shade(center - extent, center + extent, color, |point| {
             half_width + 0.5 - ((point - center).length() - radius).abs()
         });
+    }
+
+    /// Shade every pixel outside the given `(center_frame_px, radius_frame_px)` vision circles
+    /// to render real-time Fog of War on the minimap.
+    pub(super) fn fog_of_war(&mut self, emitters: &[(Vec2, f32)], shade: f32) {
+        let shade = shade.clamp(0.0, 1.0);
+        if shade <= 0.0 {
+            return;
+        }
+        let density = self.scale.min_element();
+        let scaled: Vec<(f32, f32, f32, f32)> = emitters
+            .iter()
+            .filter_map(|&(center, radius)| {
+                let c = center * self.scale;
+                let r = (radius * density).max(0.0);
+                (r > 0.0 && c.is_finite()).then_some((c.x, c.y, r, r * r))
+            })
+            .collect();
+        let keep = 1.0 - shade;
+        let w = self.size.x as usize;
+        let h = self.size.y as usize;
+        for y in 0..h {
+            let fy = y as f32;
+            let row_offset = y * w * 4;
+            for x in 0..w {
+                let fx = x as f32;
+                let lit = scaled.iter().any(|&(cx, cy, r, r_sq)| {
+                    let dx = fx - cx;
+                    if dx.abs() > r {
+                        return false;
+                    }
+                    let dy = fy - cy;
+                    if dy.abs() > r {
+                        return false;
+                    }
+                    dx * dx + dy * dy <= r_sq
+                });
+                if !lit {
+                    let offset = row_offset + x * 4;
+                    let pixel = &mut self.pixels[offset..offset + 4];
+                    pixel[0] = (pixel[0] as f32 * keep).round() as u8;
+                    pixel[1] = (pixel[1] as f32 * keep).round() as u8;
+                    pixel[2] = (pixel[2] as f32 * keep).round() as u8;
+                }
+            }
+        }
     }
 
     pub(super) fn glow(&mut self, center: Vec2, radius: f32, color: Ink) {
@@ -179,5 +235,18 @@ mod tests {
                 .iter()
                 .any(|pixel| (1..255).contains(&pixel[0]))
         );
+    }
+
+    #[test]
+    fn fog_of_war_darkens_unseen_pixels_and_keeps_vision_circles_lit() {
+        let size = UVec2::new(248, 225);
+        let mut pixels = vec![0; (size.x * size.y * 4) as usize];
+        let mut canvas = Raster::new(&mut pixels, size);
+        canvas.clear([100, 120, 140, 255]);
+        canvas.fog_of_war(&[(Vec2::new(40.0, 40.0), 20.0)], 0.5);
+        let lit_offset = (40 * size.x as usize + 40) * 4;
+        let dark_offset = (180 * size.x as usize + 180) * 4;
+        assert_eq!(&pixels[lit_offset..lit_offset + 4], &[100, 120, 140, 255]);
+        assert_eq!(&pixels[dark_offset..dark_offset + 4], &[50, 60, 70, 255]);
     }
 }

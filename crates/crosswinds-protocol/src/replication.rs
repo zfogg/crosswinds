@@ -21,6 +21,7 @@ pub struct Snapshot {
     pub wind_ribbons: Vec<crosswinds_sim::WindRibbonFrame>,
     pub delivery_zones: Vec<crosswinds_sim::DeliveryZoneFrame>,
     pub tempest_moorings: Vec<crosswinds_sim::TempestMooringFrame>,
+    pub wards: Vec<crosswinds_sim::WardFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],
@@ -68,7 +69,7 @@ pub struct HeroFrame {
     pub alive: bool,
     pub priority_parcel_ready: bool,
     pub revealed_to_viewer: bool,
-    pub hidden_in_bush: bool,
+    pub unseen: bool,
     pub vitals: Option<HeroVitals>,
     pub stats: crosswinds_sim::HeroStats,
     pub level: u32,
@@ -81,15 +82,18 @@ pub struct HeroFrame {
     pub slowed: bool,
     pub speed_multiplier: f32,
     pub dashing: bool,
+    pub ward_charges: u8,
+    pub ward_recharge: f32,
     pub abilities: [AbilityFrame; 4],
     pub cast: Option<CastFrame>,
 }
 
 impl HeroFrame {
-    /// Zero out live spatial, combat, ability, and status state when the hero
-    /// is concealed in a bush while keeping scoreboard roster fields intact.
-    pub fn scrub_concealed(&mut self) {
-        if !self.hidden_in_bush {
+    /// Zero out live spatial, combat, ability, ward, and status state when the hero
+    /// is unseen (in a bush or outside team Fog of War) while keeping scoreboard roster
+    /// fields intact.
+    pub fn scrub_unseen(&mut self) {
+        if !self.unseen {
             return;
         }
         self.position = [0.0; 3];
@@ -102,6 +106,8 @@ impl HeroFrame {
         self.slowed = false;
         self.speed_multiplier = 1.0;
         self.dashing = false;
+        self.ward_charges = 0;
+        self.ward_recharge = 0.0;
         self.abilities = [AbilityFrame::default(); 4];
         self.cast = None;
     }
@@ -198,6 +204,7 @@ pub enum ImpactMarkRecipient {
     ArenaCover(u32),
     Core(Team),
     Banner(u32),
+    Ward(u32),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -282,5 +289,15 @@ pub enum GameplayEvent {
         player: PlayerId,
         sequence: u32,
         released: bool,
+    },
+    WardPlaced {
+        id: u32,
+        team: Team,
+        kind: crosswinds_sim::WardKind,
+        position: [f32; 3],
+    },
+    WardDestroyed {
+        id: u32,
+        kind: crosswinds_sim::WardKind,
     },
 }

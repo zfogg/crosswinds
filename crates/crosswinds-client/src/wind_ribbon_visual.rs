@@ -15,7 +15,7 @@ fn draw(game: Res<Game>, time: Res<Time>, mut gizmos: Gizmos) {
     for hero in game.0.heroes().filter(|hero| {
         hero.definition.id == crosswinds_sim::HeroId::Pip
             && game.0.is_express_dashing(hero.instance)
-            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
+            && !game.0.hero_unseen_by(game.0.hero.team, hero)
     }) {
         let position = Vec3::from_array(hero.position.to_array());
         let delta =

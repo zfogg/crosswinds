@@ -229,6 +229,7 @@ mod tests {
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            wards: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [

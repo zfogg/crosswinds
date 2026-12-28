@@ -12,9 +12,10 @@ use crate::{
     HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
     MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
     MovableResponse, PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame,
-    PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng,
-    SkillId, Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring,
-    Terrain, Tower, WindRibbon, ZoneBehavior, ZoneKind,
+    PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SightQuery,
+    SimEvent, SimRng, SkillId, Slowable, StatusEffect, StormWard, TargetKind, TargetVitals, Team,
+    TeamRole, TempestMooring, Terrain, Tower, VisionSource, WARD_HIT_DAMAGE, WARD_PROP_RADIUS,
+    WindRibbon, ZoneBehavior, ZoneKind,
     bodies::{
         self,
         minions::Waves,
@@ -83,6 +84,7 @@ pub struct MatchState {
     pub(crate) zones: Vec<PlacedZone>,
     pub(crate) delivery_zones: Vec<DeliveryZone>,
     pub(crate) tempest_moorings: Vec<TempestMooring>,
+    pub(crate) wards: Vec<StormWard>,
     pub(crate) wall_sparks: Vec<kestral::WallSpark>,
     pub(crate) bush_visibility: SeatMap<bool>,
     pub(crate) wind_ribbons: Vec<WindRibbon>,
@@ -140,6 +142,7 @@ enum BasicTarget {
     Screen(usize),
     Banner(usize),
     Mooring(usize),
+    Ward(usize),
 }
 
 fn melee_surface_mark(
@@ -211,6 +214,7 @@ impl MatchState {
             zones: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            wards: Vec::new(),
             wall_sparks: Vec::new(),
             bush_visibility: SeatMap::default(),
             wind_ribbons: Vec::new(),
@@ -569,6 +573,7 @@ impl MatchState {
         self.advance_bolts(dt);
         self.advance_zones(dt);
         self.advance_delivery_zones(dt);
+        self.advance_wards(dt);
         self.advance_shockwaves(dt);
         self.advance_basic_attack(self.hero.instance, dt);
         self.advance_cast_for(self.hero.instance, dt);
@@ -666,6 +671,7 @@ impl MatchState {
             .chain(self.zones.iter_mut().map(|zone| &mut zone.id))
             .chain(self.delivery_zones.iter_mut().map(|zone| &mut zone.id))
             .chain(self.tempest_moorings.iter_mut().map(|zone| &mut zone.id))
+            .chain(self.wards.iter_mut().map(|ward| &mut ward.id))
             .chain(self.shockwaves.iter_mut().map(|wave| &mut wave.id))
             .filter(|id| **id == 0)
         {
@@ -791,27 +797,15 @@ impl MatchState {
     }
 
     pub fn can_scout_hero(&self, team: Team, subject: &(impl Player + ?Sized)) -> bool {
-        const SCOUT_RANGE: f32 = 24.0;
-        if subject.is_friend_of(team)
-            || subject.statuses().iter().any(|status| matches!(status, StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0))
-        {
-            return true;
-        }
-        let bush = concealment_bushes(&self.map).find(|bush| bush.contains(subject.position()));
-        self.heroes().any(|ally| {
-            ally.is_friend_of(team)
-                && ally.is_alive()
-                && ally.position().distance_squared(subject.position()) <= SCOUT_RANGE * SCOUT_RANGE
-                && bush.is_none_or(|bush| bush.contains(ally.position()))
-        })
+        self.can_team_see_hero(team, subject)
     }
 
-    /// A concealed enemy is hidden unless a teammate shares the bush or a reveal applies.
+    /// A concealed enemy is hidden in a bush unless team vision reveals it.
     pub fn hero_hidden_in_bush(&self, team: Team, hero: &HeroState) -> bool {
         hero.hidden_from_viewer
             || (!hero.is_friend_of(team)
                 && concealment_bushes(&self.map).any(|bush| bush.contains(hero.position))
-                && !self.can_scout_hero(team, hero))
+                && !self.can_team_see_hero(team, hero))
     }
 
     pub(crate) fn alloc_effect_id(&mut self) -> u32 {
@@ -840,7 +834,7 @@ impl MatchState {
         self.bush_visibility = observed;
     }
 
-    /// All ground-placed areas (placed zones, delivery banners, and tempest moorings).
+    /// All ground-placed areas (placed zones, delivery banners, tempest moorings, and storm wards).
     pub fn ground_areas(&self) -> impl Iterator<Item = &dyn GroundArea> {
         self.zones
             .iter()
@@ -855,68 +849,44 @@ impl MatchState {
                     .iter()
                     .map(|zone| zone as &dyn GroundArea),
             )
+            .chain(self.wards.iter().map(|ward| ward as &dyn GroundArea))
     }
 
-    /// A ground area is visible to `team` when a living teammate has nearby unobstructed sight.
+    /// A ground area is visible to `team` when a team vision source has unobstructed sight
+    /// (respecting bush concealment).
     pub fn can_scout_ground_area(&self, team: Team, area: &dyn GroundArea) -> bool {
-        self.can_scout_point(team, area.center() + Vec3::Y, None)
+        self.can_team_see(team, area.center() + Vec3::Y, SightQuery::standard())
     }
 
-    /// A screen is visible only while at least one living teammate has nearby sight.
+    /// A screen is visible only while at least one team vision source has unobstructed sight.
     pub fn can_scout_screen(&self, team: Team, wall: &PushableWall) -> bool {
         if wall.folding_screen().is_none() {
             return true;
         }
-        self.can_scout_point(
+        self.can_team_see(
             team,
             Vec3::from_array(wall.bounds().center),
-            Some(wall.id()),
+            SightQuery::wall(wall.id()),
         )
     }
 
-    /// A route is visible when a teammate can see an end or its middle.
+    /// A route is visible when a team vision source can see an end or its middle.
     pub fn can_scout_wind_ribbon(&self, team: Team, ribbon: &WindRibbon) -> bool {
         [ribbon.start, ribbon.start.lerp(ribbon.end, 0.5), ribbon.end]
             .into_iter()
-            .any(|point| self.can_scout_point(team, point, None))
+            .any(|point| self.can_team_see(team, point, SightQuery::point()))
     }
 
-    /// Living and dead heroes that are not currently concealed from `viewer` in a bush.
+    /// Living and dead heroes that are currently visible to `viewer` (not hidden in bush or Fog of War).
     pub fn visible_heroes(&self, viewer: Team) -> impl Iterator<Item = &HeroState> + Clone {
         self.heroes()
-            .filter(move |hero| !self.hero_hidden_in_bush(viewer, hero))
+            .filter(move |hero| !self.hero_unseen_by(viewer, hero))
     }
 
-    /// True when at least one living hero on `team` has nearby unobstructed sight to `target`.
+    /// True when at least one team vision source has unobstructed sight to `target`
+    /// (respecting bush concealment).
     pub fn can_scout_point_for_team(&self, team: Team, target: Vec3) -> bool {
-        self.can_scout_point(team, target, None)
-    }
-
-    pub(crate) fn can_scout_point(
-        &self,
-        team: Team,
-        target: Vec3,
-        ignored_wall: Option<u32>,
-    ) -> bool {
-        self.heroes().any(|ally| {
-            ally.team == team
-                && ally.is_alive()
-                && ally.position.distance_squared(target) <= 24.0_f32.powi(2)
-                && self
-                    .map
-                    .sphere_cast_in_match(
-                        ally.position.to_array(),
-                        target.to_array(),
-                        0.01,
-                        self.shortcut_active(),
-                    )
-                    .is_none()
-                && self
-                    .pushable_walls
-                    .iter()
-                    .filter(|other| Some(other.id()) != ignored_wall)
-                    .all(|other| other.sphere_cast(ally.position, target, 0.01).is_none())
-        })
+        self.can_team_see(team, target, SightQuery::standard())
     }
 
     pub fn basic_windup(&self, team: Team, seconds_before_tick: f32) -> Option<BasicWindupView> {
@@ -1082,6 +1052,19 @@ impl MatchState {
                     Damageable::target_hurtbox(zone).position,
                 )
             });
+        let wards = self
+            .wards
+            .iter()
+            .enumerate()
+            .filter(|(_, ward)| {
+                Damageable::can_be_damaged_by(*ward, team) && self.can_team_see_ward(team, ward)
+            })
+            .map(|(index, ward)| {
+                (
+                    BasicTarget::Ward(index),
+                    Damageable::target_hurtbox(ward).position,
+                )
+            });
         let target = heroes
             .chain(minions)
             .chain(towers)
@@ -1089,6 +1072,7 @@ impl MatchState {
             .chain(screens)
             .chain(banners)
             .chain(moorings)
+            .chain(wards)
             .chain(self.arena.is_none().then_some(core))
             .filter_map(|(target, position)| {
                 let offset = position - origin;
@@ -1200,6 +1184,23 @@ impl MatchState {
                         normal,
                     ))
                 }),
+                BasicTarget::Ward(index) => unit_hit_fraction_radius(
+                    origin,
+                    position,
+                    position,
+                    position,
+                    WARD_PROP_RADIUS,
+                    0.02,
+                )
+                .and_then(|fraction| {
+                    let center = origin.lerp(position, fraction);
+                    let normal = (center - position).try_normalize()?;
+                    Some((
+                        ImpactMarkTarget::Ward(self.wards[index].id),
+                        center - normal * 0.02,
+                        normal,
+                    ))
+                }),
             };
             if let Some((target, point, normal)) = mark {
                 self.events.push(SimEvent::ImpactMark {
@@ -1273,6 +1274,15 @@ impl MatchState {
                         index,
                         team,
                         damage,
+                        &mut self.events,
+                    );
+                }
+                BasicTarget::Ward(index) => {
+                    damage_deployed_zone(
+                        &mut self.wards,
+                        index,
+                        team,
+                        damage.min(WARD_HIT_DAMAGE),
                         &mut self.events,
                     );
                 }
@@ -1773,6 +1783,14 @@ impl MatchState {
         let map = &*terrain;
         let arena = self.arena.is_some();
         let shortcut_active = self.shortcut_active();
+        let visible_wards_for = |team: Team| -> Vec<u32> {
+            self.wards
+                .iter()
+                .filter(|ward| ward.team != team && self.can_team_see_ward(team, ward))
+                .map(|ward| ward.id)
+                .collect()
+        };
+        let visible_wards = [visible_wards_for(Team::Tide), visible_wards_for(Team::Gale)];
         let mut heroes = hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
         let mut impulses = Vec::new();
         let mut delivery_outcomes = Vec::new();
@@ -1859,11 +1877,25 @@ impl MatchState {
                     unit_hit_fraction_radius(bolt.position, end, center, center, DELIVERY_BANNER_RADIUS, projectile_radius)
                         .map(|hit| (hit, BasicTarget::Banner(index)))
                 });
+            let team_visible_wards = &visible_wards[usize::from(bolt.team == Team::Gale)];
+            let wards = self.wards.iter().enumerate()
+                .filter(|(_, ward)| {
+                    bolt.ability.is_none()
+                        && ward.team != bolt.team
+                        && ward.is_active()
+                        && team_visible_wards.contains(&ward.id)
+                })
+                .filter_map(|(index, ward)| {
+                    let center = ward.prop_center();
+                    unit_hit_fraction_radius(bolt.position, end, center, center, WARD_PROP_RADIUS, projectile_radius)
+                        .map(|hit| (hit, BasicTarget::Ward(index)))
+                });
             let target = hero_hits
                 .chain(minions)
                 .chain(towers)
                 .chain(barge)
                 .chain(banners)
+                .chain(wards)
                 .chain(core_hit.map(|hit| (hit, BasicTarget::Core)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((contact, hit_wall)) = wall.filter(|wall| target.is_none_or(|hit| wall.0 <= hit.0)) {
@@ -1908,7 +1940,15 @@ impl MatchState {
                             let target = candidate.hero.then(|| heroes.get(HeroInstanceId(candidate.key as u8))).flatten();
                             if target.is_some_and(|hero| hero.statuses.iter().any(|status| matches!(status, StatusEffect::Revealed { to, remaining } if *to == bolt.team && *remaining > 0.0))) { return true; }
                             let bush = target.and_then(|_| concealment_bushes(map).find(|bush| bush.contains(candidate.position)));
-                            heroes.values().any(|ally| ally.team == bolt.team && ally.is_alive() && ally.position.distance_squared(candidate.position) <= 24.0 * 24.0 && bush.is_none_or(|bush| bush.contains(ally.position)))
+                            let sees = |emitter: crate::VisionEmitter| {
+                                emitter.team == bolt.team
+                                    && emitter.origin.distance_squared(candidate.position) <= emitter.radius * emitter.radius
+                                    && bush.is_none_or(|bush| emitter.pierces_bushes || bush.contains(emitter.origin))
+                            };
+                            heroes.values().filter_map(|hero| hero.vision_emitter()).any(sees)
+                                || self.waves.units.iter().filter_map(VisionSource::vision_emitter).any(sees)
+                                || self.towers.iter().filter_map(VisionSource::vision_emitter).any(sees)
+                                || self.wards.iter().filter_map(VisionSource::vision_emitter).any(sees)
                         },
                         |from, to| map.sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut_active).is_none()
                             && self.pushable_walls.iter().enumerate().all(|(other, wall)| other == index || wall.sphere_cast(from, to, BOLT_RADIUS).is_none()),
@@ -1980,6 +2020,8 @@ impl MatchState {
                         .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.delivery_zones[index].owner.0)), normal)),
                     BasicTarget::Mooring(index) => (bolt.position.lerp(end, contact) - (self.tempest_moorings[index].center + Vec3::Y * 0.75)).try_normalize()
                         .map(|normal| (ImpactMarkTarget::Banner(u32::from(self.tempest_moorings[index].owner.0)), normal)),
+                    BasicTarget::Ward(index) => (bolt.position.lerp(end, contact) - self.wards[index].prop_center()).try_normalize()
+                        .map(|normal| (ImpactMarkTarget::Ward(self.wards[index].id), normal)),
                     BasicTarget::Screen(_) => None,
                 };
                 if let Some((target, normal)) = mark {
@@ -2030,6 +2072,7 @@ impl MatchState {
                     BasicTarget::Mooring(index) => Some(ImpactMarkTarget::Banner(u32::from(
                         self.tempest_moorings[index].owner.0,
                     ))),
+                    BasicTarget::Ward(index) => Some(ImpactMarkTarget::Ward(self.wards[index].id)),
                 };
                 match target {
                     BasicTarget::Hero(id) => {
@@ -2132,6 +2175,15 @@ impl MatchState {
                             index,
                             bolt.team,
                             bolt.damage,
+                            &mut self.events,
+                        );
+                    }
+                    BasicTarget::Ward(index) => {
+                        damage_deployed_zone(
+                            &mut self.wards,
+                            index,
+                            bolt.team,
+                            bolt.damage.min(WARD_HIT_DAMAGE),
                             &mut self.events,
                         );
                     }

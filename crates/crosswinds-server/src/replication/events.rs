@@ -7,7 +7,7 @@ use crosswinds_protocol::{
 };
 use crosswinds_sim::{
     AttackOutcome, DeliveryTransition, DeliveryZoneFrame, ImpactFeedbackTarget, ImpactMarkTarget,
-    PushableWall, SimEvent, TerrainSurface,
+    PushableWall, SimEvent, TerrainSurface, WardFrame,
 };
 
 use crate::match_host::RecordedEvent;
@@ -19,10 +19,11 @@ pub(super) fn filter_events(
     scope: &ViewerScope<'_>,
     walls: &[&PushableWall],
     delivery_zones: &[DeliveryZoneFrame],
+    wards: &[WardFrame],
 ) -> Vec<MatchEvent> {
     events
         .iter()
-        .filter_map(|recorded| filter_recorded_event(recorded, scope, walls, delivery_zones))
+        .filter_map(|recorded| filter_recorded_event(recorded, scope, walls, delivery_zones, wards))
         .collect()
 }
 
@@ -31,6 +32,7 @@ fn filter_recorded_event(
     scope: &ViewerScope<'_>,
     walls: &[&PushableWall],
     delivery_zones: &[DeliveryZoneFrame],
+    wards: &[WardFrame],
 ) -> Option<MatchEvent> {
     let team_index = scope.team_index();
     if team_index.is_some_and(|i| !recorded.visible_to_team[i]) {
@@ -84,13 +86,29 @@ fn filter_recorded_event(
                     ImpactMarkRecipient::Banner(id) => delivery_zones
                         .iter()
                         .any(|zone| u32::from(zone.owner) == id),
+                    ImpactMarkRecipient::Ward(id) => wards.iter().any(|ward| ward.id == id),
                     ImpactMarkRecipient::StaticTerrain { .. }
                     | ImpactMarkRecipient::ArenaCover(_)
                     | ImpactMarkRecipient::Core(_) => true,
                 }
         }
         GameplayEvent::Bridge { .. } => true,
-        GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
+        GameplayEvent::MinionStrike { id, .. } => {
+            scope.can_see_event_entity(NetEntityId::Minion(*id))
+        }
+        GameplayEvent::WardPlaced {
+            id, team, position, ..
+        } => {
+            scope.can_see_entity(NetEntityId::Ward(*id))
+                && (scope.is_omniscient()
+                    || scope.viewer_team().is_some_and(|viewer| {
+                        viewer == (*team).into()
+                            || scope.can_scout_point(
+                                glam::Vec3::from_array(*position) + glam::Vec3::Y * 0.55,
+                            )
+                    }))
+        }
+        GameplayEvent::WardDestroyed { id, .. } => scope.can_see_entity(NetEntityId::Ward(*id)),
     };
     keep.then_some(event)
 }
@@ -120,6 +138,7 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
                 }
                 ImpactMarkTarget::Core(team) => ImpactMarkRecipient::Core(team.into()),
                 ImpactMarkTarget::Banner(id) => ImpactMarkRecipient::Banner(id),
+                ImpactMarkTarget::Ward(id) => ImpactMarkRecipient::Ward(id),
             },
             point: point.to_array(),
             normal: normal.to_array(),
@@ -201,6 +220,19 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             landed,
             tick_fraction,
         }),
+        SimEvent::WardPlaced {
+            id,
+            team,
+            kind,
+            position,
+            ..
+        } => Some(GameplayEvent::WardPlaced {
+            id,
+            team: team.into(),
+            kind,
+            position: position.to_array(),
+        }),
+        SimEvent::WardDestroyed { id, kind } => Some(GameplayEvent::WardDestroyed { id, kind }),
         _ => None,
     }
 }

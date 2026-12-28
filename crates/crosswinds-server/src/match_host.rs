@@ -48,16 +48,45 @@ fn hero_visible_to(
     id: crosswinds_sim::HeroInstanceId,
 ) -> bool {
     sim.hero_instance(id)
-        .is_none_or(|hero| !sim.hero_hidden_in_bush(team, hero))
+        .is_none_or(|hero| !sim.hero_unseen_by(team, hero))
 }
 
 fn combatant_visible_to(
     sim: &MatchState,
     team: crosswinds_sim::Team,
     combatant: crosswinds_sim::Combatant,
+    fallback_pos: Option<glam::Vec3>,
 ) -> bool {
     match combatant {
         crosswinds_sim::Combatant::Hero { id, .. } => hero_visible_to(sim, team, id),
+        crosswinds_sim::Combatant::Minion {
+            id,
+            team: unit_team,
+        } => {
+            unit_team == team
+                || sim
+                    .minions()
+                    .iter()
+                    .find(|unit| unit.id() == id)
+                    .map_or_else(
+                        || {
+                            fallback_pos.is_some_and(|pos| {
+                                sim.can_team_see(
+                                    team,
+                                    pos + glam::Vec3::Y * 0.5,
+                                    crosswinds_sim::SightQuery::standard(),
+                                )
+                            })
+                        },
+                        |unit| {
+                            sim.can_team_see(
+                                team,
+                                unit.position + glam::Vec3::Y * 0.5,
+                                crosswinds_sim::SightQuery::standard(),
+                            )
+                        },
+                    )
+        }
         _ => true,
     }
 }
@@ -70,7 +99,7 @@ fn mark_target_visible_to(
 ) -> bool {
     match target {
         crosswinds_sim::ImpactMarkTarget::Body(combatant) => {
-            combatant_visible_to(sim, team, combatant)
+            combatant_visible_to(sim, team, combatant, Some(point))
         }
         crosswinds_sim::ImpactMarkTarget::Movable(id) => sim
             .pushable_walls()
@@ -78,6 +107,11 @@ fn mark_target_visible_to(
             .find(|wall| wall.id() == id)
             .is_none_or(|wall| sim.can_scout_screen(team, wall)),
         crosswinds_sim::ImpactMarkTarget::Banner(_) => sim.can_scout_point_for_team(team, point),
+        crosswinds_sim::ImpactMarkTarget::Ward(id) => sim
+            .wards()
+            .iter()
+            .find(|ward| ward.id == id)
+            .is_none_or(|ward| sim.can_team_see_ward(team, ward)),
         crosswinds_sim::ImpactMarkTarget::Terrain(_)
         | crosswinds_sim::ImpactMarkTarget::Core(_) => true,
     }
@@ -90,15 +124,24 @@ fn sim_event_visibility(
 ) -> (bool, bool) {
     match *event {
         SimEvent::ProjectileImpact(hit) => {
-            let visible = combatant_visible_to(sim, team, hit.source)
+            let visible = combatant_visible_to(sim, team, hit.source, Some(hit.from))
                 && hit
                     .target
                     .is_none_or(|target| mark_target_visible_to(sim, team, target, hit.center));
             (visible, true)
         }
-        SimEvent::AttackStarted { source, .. } => (combatant_visible_to(sim, team, source), true),
-        SimEvent::Damage(damage) => (combatant_visible_to(sim, team, damage.target), true),
-        SimEvent::Death(death) => (true, combatant_visible_to(sim, team, death.victim)),
+        SimEvent::AttackStarted { source, position } => (
+            combatant_visible_to(sim, team, source, Some(position)),
+            true,
+        ),
+        SimEvent::Damage(damage) => (
+            combatant_visible_to(sim, team, damage.target, Some(damage.position)),
+            true,
+        ),
+        SimEvent::Death(death) => (
+            true,
+            combatant_visible_to(sim, team, death.victim, Some(death.position)),
+        ),
         SimEvent::PriorityParcel { owner, .. } => (hero_visible_to(sim, team, owner), true),
         SimEvent::PassiveTriggered {
             owner, position, ..
@@ -107,10 +150,50 @@ fn sim_event_visibility(
                 hero_visible_to(sim, team, owner) && sim.can_scout_point_for_team(team, position);
             (visible, true)
         }
+        SimEvent::MinionStrike { id, position, .. } => {
+            let visible = sim
+                .minions()
+                .iter()
+                .find(|unit| unit.id() == id)
+                .map_or_else(
+                    || {
+                        sim.can_team_see(
+                            team,
+                            position + glam::Vec3::Y * 0.5,
+                            crosswinds_sim::SightQuery::standard(),
+                        )
+                    },
+                    |unit| {
+                        unit.team == team
+                            || sim.can_team_see(
+                                team,
+                                unit.position + glam::Vec3::Y * 0.5,
+                                crosswinds_sim::SightQuery::standard(),
+                            )
+                    },
+                );
+            (visible, true)
+        }
+        SimEvent::WardPlaced {
+            team: ward_team,
+            position,
+            ..
+        } => (
+            ward_team == team
+                || sim.can_team_see(
+                    team,
+                    position + glam::Vec3::Y * 0.55,
+                    crosswinds_sim::SightQuery::standard(),
+                ),
+            true,
+        ),
+        // Destroyed wards are already removed from `sim.wards()` before event recording,
+        // carry no world coordinates, and in 2-team play both owner and killer know.
+        SimEvent::WardDestroyed { .. } => (true, true),
         SimEvent::ImpactFeedback { target, .. } => {
             let visible = match target {
                 crosswinds_sim::ImpactFeedbackTarget::Body(combatant) => {
-                    combatant_visible_to(sim, team, combatant)
+                    combatant_visible_to(sim, team, combatant, None)
                 }
                 crosswinds_sim::ImpactFeedbackTarget::Movable(id) => sim
                     .pushable_walls()
@@ -126,7 +209,7 @@ fn sim_event_visibility(
             point,
             ..
         } => {
-            let visible = combatant_visible_to(sim, team, source)
+            let visible = combatant_visible_to(sim, team, source, Some(point))
                 && mark_target_visible_to(sim, team, target, point);
             (visible, true)
         }
@@ -371,20 +454,29 @@ impl LiveRound {
             let facing = [input.facing[0], 0.0, input.facing[1]];
             commands.extend([(id, aim), (id, MatchCommand::Face { direction: facing })]);
             if let Some(action) = input.action {
-                let slot = match action {
-                    Action::Cast(slot) | Action::RankUp(slot) => slot,
-                };
-                if let Some(ability) = hero
-                    .definition()
-                    .abilities
-                    .get(slot.index())
-                    .map(|ability| ability.id)
-                {
-                    let command = match action {
-                        Action::Cast(_) => MatchCommand::Cast { ability },
-                        Action::RankUp(_) => MatchCommand::RankUp { ability },
-                    };
-                    commands.push((id, command));
+                match action {
+                    Action::Cast(slot) | Action::RankUp(slot) => {
+                        if let Some(ability) = hero
+                            .definition()
+                            .abilities
+                            .get(slot.index())
+                            .map(|ability| ability.id)
+                        {
+                            let command = match action {
+                                Action::Cast(_) => MatchCommand::Cast { ability },
+                                Action::RankUp(_) => MatchCommand::RankUp { ability },
+                                Action::PlaceWard(_) => unreachable!(),
+                            };
+                            commands.push((id, command));
+                        }
+                    }
+                    Action::PlaceWard(kind) => {
+                        let target = match input.aim {
+                            Aim::GroundPoint(point) => Some(point),
+                            Aim::Direction(_) => None,
+                        };
+                        commands.push((id, MatchCommand::PlaceWard { kind, target }));
+                    }
                 }
             }
             if input.attack_held {

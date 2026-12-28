@@ -16,6 +16,8 @@ pub mod spectator;
 #[cfg(any(feature = "client", feature = "server"))]
 mod transport;
 
+#[cfg(feature = "simulation")]
+pub use crosswinds_sim::{WardFrame, WardKind};
 pub use handshake::{Compatibility, Incompatible, PROTOCOL_VERSION};
 pub use ids::{MatchId, NetEntityId, PlayerId, ServerTick};
 pub use input::{AbilitySlot, Action, Aim, InputFrame};
@@ -27,7 +29,7 @@ pub use replication::{
 pub use room::{
     ClientRoomMessage, HeroPick, PingKind, ROOM_CANCEL_FILE, ROOM_PROFILES_FILE, RoomMap, RoomMode,
     RoomPhase, RoomProfile, RoomProfiles, RoomRoster, RoomRules, ScriptExit, Seat,
-    ServerRoomMessage, TEAM_SIZE, Team, TeamPing,
+    ServerRoomMessage, TEAM_SIZE, TacticalPing, Team, VgsCallout,
 };
 #[cfg(any(feature = "client", feature = "server"))]
 pub use transport::{

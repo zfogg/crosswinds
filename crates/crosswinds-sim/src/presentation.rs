@@ -27,8 +27,10 @@ pub struct HeroView {
     pub attack_serial: u32,
     pub priority_parcel_ready: bool,
     pub revealed_to_viewer: bool,
-    pub hidden_in_bush: bool,
+    pub unseen: bool,
     pub dashing: bool,
+    pub ward_charges: u8,
+    pub ward_recharge: f32,
     pub abilities: [AbilityState; 4],
     pub cast: Option<CastView>,
 }
@@ -81,7 +83,7 @@ impl MatchState {
             {
                 *hero = HeroState::at_spawn(frame.id, frame.kit, frame.team, &self.map);
             }
-            if !frame.hidden_in_bush {
+            if !frame.unseen {
                 hero.previous_position = if hero.hidden_from_viewer {
                     frame.position
                 } else {
@@ -90,8 +92,10 @@ impl MatchState {
                 hero.position = frame.position;
                 hero.facing = frame.facing;
             }
-            hero.hidden_from_viewer = frame.hidden_in_bush;
+            hero.hidden_from_viewer = frame.unseen;
             hero.set_replica_express_dashing(frame.dashing);
+            hero.ward_trinket.charges = frame.ward_charges;
+            hero.ward_trinket.recharge_remaining = frame.ward_recharge;
             hero.health = frame.health;
             hero.mana = frame.mana;
             hero.level = frame.level;

@@ -280,17 +280,16 @@ impl SpectatorState {
         }
     }
 
-    /// Returns whether entities belonging to `team` are visible under the current `FogView`.
-    pub(crate) fn visible_to_fog(&self, team: crosswinds_sim::Team) -> bool {
+    /// Returns the team whose Fog of War perspective is active, or `None` for omniscient Both view.
+    pub(crate) fn fog_team(&self) -> Option<crosswinds_sim::Team> {
         if !self.can_cycle_fog() {
-            return true;
+            return None;
         }
-        matches!(
-            (self.fog_view, team),
-            (FogView::Both, _)
-                | (FogView::Tide, crosswinds_sim::Team::Tide)
-                | (FogView::Gale, crosswinds_sim::Team::Gale)
-        )
+        match self.fog_view {
+            FogView::Both => None,
+            FogView::Tide => Some(crosswinds_sim::Team::Tide),
+            FogView::Gale => Some(crosswinds_sim::Team::Gale),
+        }
     }
 
     pub(crate) fn step_playback(&mut self, forward: bool) {
@@ -907,7 +906,7 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
                 alive: hero.is_alive(),
                 priority_parcel_ready: false,
                 revealed_to_viewer: false,
-                hidden_in_bush: false,
+                unseen: false,
                 vitals: Some(crosswinds_protocol::HeroVitals {
                     health: hero.health(),
                     mana: hero.current_mana(),
@@ -924,6 +923,8 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
                 slowed: hero.is_slowed(),
                 speed_multiplier: hero.speed_multiplier(),
                 dashing: sim.is_express_dashing(hero.instance_id()),
+                ward_charges: hero.ward_trinket.charges,
+                ward_recharge: hero.ward_trinket.recharge_remaining,
                 abilities: [crosswinds_protocol::AbilityFrame::default(); 4],
                 cast: None,
             })
@@ -943,6 +944,11 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
         wind_ribbons: Vec::new(),
         delivery_zones: Vec::new(),
         tempest_moorings: Vec::new(),
+        wards: sim
+            .wards()
+            .iter()
+            .map(crosswinds_sim::StormWard::frame)
+            .collect(),
         pushable_latched: Vec::new(),
         pushable_cooldowns: Vec::new(),
         cores: [
@@ -1128,6 +1134,7 @@ mod tests {
             wind_ribbons: Vec::new(),
             delivery_zones: Vec::new(),
             tempest_moorings: Vec::new(),
+            wards: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
             cores: [
