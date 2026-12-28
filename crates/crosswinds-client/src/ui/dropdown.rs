@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     ui::{Pressed, UiScale},
     ui_widgets::Button,
-    window::PrimaryWindow,
+    window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged},
 };
 
 use crate::{modal::font, ui_style as style};
@@ -259,11 +259,18 @@ pub(crate) fn compute_popup_rect(
 fn handle_interactions(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut manager: ResMut<DropdownManager>,
+    mut resized: MessageReader<WindowResized>,
+    mut rescaled: MessageReader<WindowScaleFactorChanged>,
     triggers: Query<&DropdownTrigger, Added<Pressed>>,
     backdrops: Query<(), (With<DropdownBackdrop>, Added<Pressed>)>,
     options: Query<&DropdownOptionButton, Added<Pressed>>,
     mut picked: MessageWriter<DropdownPicked>,
 ) {
+    let layout_changed = resized.read().count() > 0 || rescaled.read().count() > 0;
+    if layout_changed && manager.is_open() {
+        manager.close();
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) && manager.is_open() {
         keys.clear_just_pressed(KeyCode::Escape);
         manager.close();
@@ -550,6 +557,8 @@ mod tests {
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<DropdownManager>()
             .add_message::<DropdownPicked>()
+            .add_message::<WindowResized>()
+            .add_message::<WindowScaleFactorChanged>()
             .add_systems(Update, handle_interactions);
 
         let id = DropdownId("speakers");
@@ -588,6 +597,19 @@ mod tests {
         // Backdrop click closes open dropdown.
         app.world_mut().resource_mut::<DropdownManager>().toggle(id);
         app.world_mut().spawn((DropdownBackdrop, Pressed));
+        app.update();
+        assert!(!app.world().resource::<DropdownManager>().is_open());
+
+        // Window resize closes open dropdown so popup coordinates never go stale.
+        let win = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<DropdownManager>().toggle(id);
+        app.world_mut()
+            .resource_mut::<Messages<WindowResized>>()
+            .write(WindowResized {
+                window: win,
+                width: 1440.0,
+                height: 900.0,
+            });
         app.update();
         assert!(!app.world().resource::<DropdownManager>().is_open());
     }

@@ -120,6 +120,19 @@ fn play_queued_audio(
     queued: Query<(Entity, &AudioPlayer<AudioSource>, &PlaybackSettings), Without<AudioSink>>,
 ) {
     let Some(stream) = output.stream.as_ref() else {
+        // Without an audio device, drain one-shot entities immediately so they
+        // never accumulate over a match, while keeping looping sources queued.
+        for (entity, _, settings) in &queued {
+            match settings.mode {
+                PlaybackMode::Despawn => commands.entity(entity).despawn(),
+                PlaybackMode::Remove => {
+                    commands
+                        .entity(entity)
+                        .remove::<(AudioPlayer<AudioSource>, PlaybackSettings)>();
+                }
+                PlaybackMode::Once | PlaybackMode::Loop => {}
+            }
+        }
         return;
     };
     let mixer = stream.mixer();
@@ -612,6 +625,49 @@ mod tests {
                 .decoder()
                 .take(48_000)
                 .any(|sample| sample.abs() > 0.02)
+        );
+    }
+
+    #[test]
+    fn no_output_stream_cleans_up_one_shot_audio_without_dropping_loops() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<GlobalVolume>()
+            .init_resource::<SoundOutput>()
+            .add_systems(PostUpdate, play_queued_audio);
+        let cue = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: include_bytes!("../../../assets/audio/hit.ogg")
+                    .as_slice()
+                    .into(),
+            });
+        let despawn_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue.clone()), PlaybackSettings::DESPAWN))
+            .id();
+        let remove_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue.clone()), PlaybackSettings::REMOVE))
+            .id();
+        let loop_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue), PlaybackSettings::LOOP))
+            .id();
+
+        app.update();
+
+        assert!(app.world().get_entity(despawn_entity).is_err());
+        assert!(
+            app.world()
+                .get::<AudioPlayer<AudioSource>>(remove_entity)
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get::<AudioPlayer<AudioSource>>(loop_entity)
+                .is_some()
         );
     }
 }

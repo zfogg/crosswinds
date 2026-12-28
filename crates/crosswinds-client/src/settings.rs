@@ -864,6 +864,7 @@ pub(crate) enum DisplayChange {
 pub(crate) struct DisplaySync {
     change: DisplayChange,
     validated_with_monitors: bool,
+    logged_monitor_fallback: bool,
     reapply_after_reveal: bool,
     fullscreen_after_reveal: bool,
     was_visible: bool,
@@ -1115,6 +1116,8 @@ pub(crate) fn apply_display_mode(
     _main_thread: NonSendMarker,
     settings: Res<ClientSettings>,
     monitors: Monitors,
+    changed_monitors: Query<(), Added<Monitor>>,
+    mut removed_monitors: RemovedComponents<Monitor>,
     chrome: Option<Res<WindowChrome>>,
     cli_devices: Option<Res<CliDeviceOverrides>>,
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
@@ -1122,6 +1125,9 @@ pub(crate) fn apply_display_mode(
     mut fallback_sync: Local<DisplaySync>,
     mut notice: Option<ResMut<DisplayNotice>>,
 ) {
+    if !changed_monitors.is_empty() || removed_monitors.read().next().is_some() {
+        devices::invalidate_edid_cache();
+    }
     let requested = settings.values.window_mode;
     let size = UVec2::new(settings.values.window_width, settings.values.window_height);
     let saved_position = settings
@@ -1154,10 +1160,14 @@ pub(crate) fn apply_display_mode(
     }
 
     let rects = monitor_rects(&monitors);
-    let monitor_entries = devices::enumerate_monitors(&monitors);
     let cli_monitor = cli_devices.as_deref().and_then(|c| c.monitor.as_deref());
     let has_explicit_monitor = cli_monitor.is_some() || settings.values.monitor.is_some();
-    let (resolved_monitor_entry, _monitor_fallback) = if has_explicit_monitor {
+    let monitor_entries = if has_explicit_monitor {
+        devices::enumerate_monitors(&monitors)
+    } else {
+        Vec::new()
+    };
+    let (resolved_monitor_entry, monitor_fallback) = if has_explicit_monitor {
         devices::resolve_monitor_entry(
             &monitor_entries,
             settings.values.monitor.as_ref(),
@@ -1166,6 +1176,12 @@ pub(crate) fn apply_display_mode(
     } else {
         (None, false)
     };
+    if monitor_fallback && !sync.logged_monitor_fallback {
+        warn!("Selected monitor is unavailable; falling back to OS default.");
+        sync.logged_monitor_fallback = true;
+    } else if !monitor_fallback {
+        sync.logged_monitor_fallback = false;
+    }
     let chrome_px = chrome.as_deref().map_or_else(
         || estimated_window_chrome(native_scale.max(MIN_DPI)),
         |c| c.size(native_scale.max(MIN_DPI)),
@@ -1758,10 +1774,12 @@ fn apply_window_state_update(
     settings: &mut ClientSettings,
     sync: &mut DisplaySync,
     observed_monitor_entity: Option<Entity>,
+    has_cli_monitor: bool,
 ) {
     let tracked_monitor = |settings: &ClientSettings| {
         if settings.values().window_mode != DisplayMode::Windowed
             || settings.values().monitor.is_some()
+            || has_cli_monitor
         {
             observed_monitor_entity
         } else {
@@ -1914,14 +1932,24 @@ fn apply_window_state_update(
     }
 }
 
-fn flush_pending_window_geometry(settings: &mut ClientSettings, sync: &mut DisplaySync) {
+fn flush_pending_window_geometry(
+    settings: &mut ClientSettings,
+    sync: &mut DisplaySync,
+    has_cli_monitor: bool,
+) {
     let monitor = sync.pending_monitor_change.take().map(|(mon, _)| mon);
     if settings.values().window_mode != DisplayMode::Windowed || settings.values().window_maximized
     {
         sync.pending_resize = None;
         sync.pending_move = None;
         if let Some(mon) = monitor {
-            apply_window_state_update(WindowStateUpdate::MonitorChanged(mon), settings, sync, None);
+            apply_window_state_update(
+                WindowStateUpdate::MonitorChanged(mon),
+                settings,
+                sync,
+                None,
+                has_cli_monitor,
+            );
         }
         return;
     }
@@ -1937,6 +1965,7 @@ fn flush_pending_window_geometry(settings: &mut ClientSettings, sync: &mut Displ
             settings,
             sync,
             None,
+            has_cli_monitor,
         );
     }
 }
@@ -1960,24 +1989,25 @@ pub(crate) fn remember_window_state(
     let had_resize = resized.read().count() > 0;
     let had_move = moved.read().count() > 0;
     let exiting = close_requests.read().count() > 0 || app_exits.read().count() > 0;
+    let has_cli_monitor = cli_devices.as_deref().is_some_and(|c| c.monitor.is_some());
 
     let Ok((window_entity, window, on_monitor)) = windows.single() else {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     };
 
     if !window.visible {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     }
 
     if sync.reapply_after_reveal || sync.pending_unmaximize_restore.is_some() {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     }
@@ -2015,7 +2045,7 @@ pub(crate) fn remember_window_state(
 
     let Some(observed) = observe_winit_window(window_entity, observed_monitor) else {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     };
@@ -2036,7 +2066,13 @@ pub(crate) fn remember_window_state(
                     ..
                 }
         );
-        apply_window_state_update(update, &mut settings, &mut sync, current_mon_entity);
+        apply_window_state_update(
+            update,
+            &mut settings,
+            &mut sync,
+            current_mon_entity,
+            has_cli_monitor,
+        );
         if monitor_updated && let Some(cli) = cli_devices.as_deref_mut() {
             cli.monitor = None;
         }
@@ -2593,7 +2629,7 @@ mod tests {
                 monitor: None,
             })
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -2639,7 +2675,7 @@ mod tests {
                 monitor: None,
             })
         );
-        apply_window_state_update(move_update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(move_update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(settings.values().window_position, Some([340, 210]));
 
         // Simultaneous resize + move (e.g. top-left corner drag) followed immediately
@@ -2665,7 +2701,7 @@ mod tests {
                 monitor: None,
             })
         );
-        apply_window_state_update(exit_update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(exit_update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -2735,7 +2771,7 @@ mod tests {
             &mut sync,
         );
         assert_eq!(update, Some(WindowStateUpdate::WindowedMaximized(true)));
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert!(settings.values().window_maximized);
         assert_eq!(
             (
@@ -2761,7 +2797,7 @@ mod tests {
             unmax_update,
             Some(WindowStateUpdate::WindowedMaximized(false))
         );
-        apply_window_state_update(unmax_update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(unmax_update.unwrap(), &mut settings, &mut sync, None, false);
         assert!(!settings.values().window_maximized);
         assert_eq!(
             (
@@ -3025,7 +3061,7 @@ mod tests {
             update,
             Some(WindowStateUpdate::UnmaximizeFullscreenWindowed)
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(settings.values().window_mode, DisplayMode::Windowed);
         assert!(!settings.values().window_maximized);
         assert_eq!(
@@ -3420,7 +3456,7 @@ mod tests {
                 monitor: None,
             })
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -3991,7 +4027,7 @@ mod tests {
             mon_update,
             Some(WindowStateUpdate::MonitorChanged(mon0.clone()))
         );
-        apply_window_state_update(mon_update.unwrap(), &mut settings, &mut sync, None);
+        apply_window_state_update(mon_update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(settings.values().monitor, Some(mon0));
         assert_eq!(
             (
@@ -3999,6 +4035,120 @@ mod tests {
                 settings.values().window_height
             ),
             (1440, 900)
+        );
+    }
+
+    #[test]
+    fn cli_monitor_override_preserves_tracked_monitor_on_resize_and_maximize() {
+        let settings = ClientSettings::default();
+        assert_eq!(settings.values().monitor, None);
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(CliDeviceOverrides {
+                monitor: Some("Right-LG".into()),
+                ..default()
+            })
+            .init_resource::<DisplaySync>()
+            .add_systems(Update, apply_display_mode);
+        let window = app.world().resource::<ClientSettings>().window();
+        let win_id = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Monitor {
+                name: Some("Left-Primary".into()),
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(60_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            },
+            PrimaryMonitor,
+        ));
+        let lg_id = app
+            .world_mut()
+            .spawn(Monitor {
+                name: Some("Right-LG".into()),
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::new(2560, 0),
+                refresh_rate_millihertz: Some(100_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            })
+            .id();
+
+        app.update();
+        assert_eq!(
+            app.world().resource::<DisplaySync>().change,
+            DisplayChange::Handled(
+                DisplayMode::Windowed,
+                UVec2::new(1280, 720),
+                false,
+                Some(lg_id),
+            )
+        );
+
+        // User resizes and then maximizes while --monitor is active and settings.ron
+        // still has monitor: None. Both updates must retain Some(lg_id) in sync.change
+        // so apply_display_mode does not see a spurious monitor_changed flicker!
+        {
+            let mut settings = app.world_mut().remove_resource::<ClientSettings>().unwrap();
+            let mut sync = app.world_mut().remove_resource::<DisplaySync>().unwrap();
+            apply_window_state_update(
+                WindowStateUpdate::WindowedGeometry {
+                    size: Some(UVec2::new(1500, 860)),
+                    position: None,
+                    monitor: None,
+                },
+                &mut settings,
+                &mut sync,
+                Some(lg_id),
+                true,
+            );
+            assert_eq!(
+                sync.change,
+                DisplayChange::Handled(
+                    DisplayMode::Windowed,
+                    UVec2::new(1500, 860),
+                    false,
+                    Some(lg_id),
+                )
+            );
+            apply_window_state_update(
+                WindowStateUpdate::WindowedMaximized(true),
+                &mut settings,
+                &mut sync,
+                Some(lg_id),
+                true,
+            );
+            assert_eq!(
+                sync.change,
+                DisplayChange::Handled(
+                    DisplayMode::Windowed,
+                    UVec2::new(1500, 860),
+                    true,
+                    Some(lg_id),
+                )
+            );
+            app.insert_resource(settings);
+            app.insert_resource(sync);
+        }
+
+        // Next apply_display_mode tick must be a complete no-op (no maximize request re-sent).
+        let _ = app
+            .world_mut()
+            .get_mut::<Window>(win_id)
+            .unwrap()
+            .internal
+            .take_maximize_request();
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .get_mut::<Window>(win_id)
+                .unwrap()
+                .internal
+                .take_maximize_request(),
+            None
         );
     }
 }

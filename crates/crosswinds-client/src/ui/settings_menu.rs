@@ -977,12 +977,11 @@ fn refresh(
 
         if let Some(audio) = audio_devices.as_deref() {
             let speaker_cli = cli_devices.as_deref().and_then(|c| c.speakers.as_deref());
-            let active_spk = speaker_cli
-                .and_then(|q| devices::resolve_cli_device(&audio.speakers, q))
-                .or_else(|| {
-                    devices::resolve_saved_device(&audio.speakers, values.speakers.as_ref())
-                })
-                .or_else(|| devices::default_device(&audio.speakers));
+            let (active_spk, _) = devices::resolve_device_entry(
+                &audio.speakers,
+                values.speakers.as_ref(),
+                speaker_cli,
+            );
             let active_spk_idx = active_spk.map(|d| d.index);
             let spk_label = active_spk
                 .map(devices::DeviceEntry::display_label)
@@ -998,12 +997,11 @@ fn refresh(
             manager.set_options(DROPDOWN_SPEAKERS, spk_options, spk_label);
 
             let mic_cli = cli_devices.as_deref().and_then(|c| c.microphone.as_deref());
-            let active_mic = mic_cli
-                .and_then(|q| devices::resolve_cli_device(&audio.microphones, q))
-                .or_else(|| {
-                    devices::resolve_saved_device(&audio.microphones, values.microphone.as_ref())
-                })
-                .or_else(|| devices::default_device(&audio.microphones));
+            let (active_mic, _) = devices::resolve_device_entry(
+                &audio.microphones,
+                values.microphone.as_ref(),
+                mic_cli,
+            );
             let active_mic_idx = active_mic.map(|d| d.index);
             let mic_label = active_mic
                 .map(devices::DeviceEntry::display_label)

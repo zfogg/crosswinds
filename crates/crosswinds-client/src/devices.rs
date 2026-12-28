@@ -1,4 +1,8 @@
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use bevy::{
     app::AppExit,
@@ -162,6 +166,36 @@ pub(crate) fn default_device(devices: &[DeviceEntry]) -> Option<&DeviceEntry> {
         .or_else(|| devices.first())
 }
 
+/// Resolves the effective audio/display device entry using unified precedence:
+/// CLI override -> saved `settings.ron` -> OS default.
+///
+/// If an explicit CLI override or saved selection does not match any connected
+/// device, falls back directly to the OS default (never silently falling from
+/// an unmatched CLI override into a different saved device) and returns
+/// `used_fallback = true`.
+pub(crate) fn resolve_device_entry<'a>(
+    devices: &'a [DeviceEntry],
+    saved: Option<&DeviceSelection>,
+    cli_override: Option<&str>,
+) -> (Option<&'a DeviceEntry>, bool) {
+    if devices.is_empty() {
+        return (None, cli_override.is_some() || saved.is_some());
+    }
+    if let Some(query) = cli_override {
+        if let Some(matched) = resolve_cli_device(devices, query) {
+            return (Some(matched), false);
+        }
+        return (default_device(devices), true);
+    }
+    if let Some(saved) = saved {
+        if let Some(matched) = resolve_saved_device(devices, Some(saved)) {
+            return (Some(matched), false);
+        }
+        return (default_device(devices), true);
+    }
+    (default_device(devices), false)
+}
+
 fn pick_matching(
     devices: &[DeviceEntry],
     preferred_index: Option<usize>,
@@ -206,7 +240,37 @@ pub(crate) fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
 }
 
 #[cfg(target_os = "linux")]
+static EDID_NAME_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub(crate) fn invalidate_edid_cache() {
+    if let Some(cache) = EDID_NAME_CACHE.get()
+        && let Ok(mut map) = cache.lock()
+    {
+        map.clear();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn invalidate_edid_cache() {}
+
+#[cfg(target_os = "linux")]
 fn linux_edid_monitor_name(connector: &str) -> Option<String> {
+    let cache = EDID_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(cached) = map.get(connector)
+    {
+        return cached.clone();
+    }
+    let resolved = read_linux_edid_monitor_name(connector);
+    if let Ok(mut map) = cache.lock() {
+        map.insert(connector.to_owned(), resolved.clone());
+    }
+    resolved
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_edid_monitor_name(connector: &str) -> Option<String> {
     let entries = std::fs::read_dir("/sys/class/drm").ok()?;
     let suffix = format!("-{connector}");
     for entry in entries.flatten() {
@@ -434,6 +498,7 @@ fn enumerate_cpal_devices(
     devices: impl Iterator<Item = cpal::Device>,
     default_device: Option<cpal::Device>,
 ) -> Vec<(DeviceEntry, cpal::Device)> {
+    let default_id = default_device.as_ref().and_then(|dev| dev.id().ok());
     let default_name = default_device.as_ref().and_then(cpal_device_name);
     let mut result: Vec<(DeviceEntry, cpal::Device)> = Vec::new();
     let mut marked_default = false;
@@ -448,7 +513,12 @@ fn enumerate_cpal_devices(
         if result.iter().any(|(existing, _)| existing.name == name) {
             continue;
         }
-        let is_default = !marked_default && default_name.as_deref() == Some(name.as_str());
+        let matches_default_id = default_id
+            .as_ref()
+            .is_some_and(|expected| device.id().ok().as_ref() == Some(expected));
+        let is_default = !marked_default
+            && (matches_default_id
+                || (default_id.is_none() && default_name.as_deref() == Some(name.as_str())));
         if is_default {
             marked_default = true;
         }
@@ -461,6 +531,15 @@ fn enumerate_cpal_devices(
             },
             device,
         ));
+    }
+    if !marked_default
+        && let Some(default_name) = default_name.as_deref()
+        && let Some((entry, _)) = result
+            .iter_mut()
+            .find(|(existing, _)| existing.name == default_name)
+    {
+        entry.is_default = true;
+        marked_default = true;
     }
     if !marked_default
         && let Some(device) = default_device
@@ -540,17 +619,13 @@ pub(crate) fn open_output_sink(
         .unwrap_or_default();
     let entries: Vec<DeviceEntry> = enumerated.iter().map(|(entry, _)| entry.clone()).collect();
 
+    let (resolved, fallback) = resolve_device_entry(&entries, saved, cli_override);
     let requested = cli_override.is_some() || saved.is_some();
-    let selected_index = if let Some(query) = cli_override {
-        resolve_cli_device(&entries, query).map(|entry| entry.index)
-    } else if let Some(saved) = saved {
-        resolve_saved_device(&entries, Some(saved)).map(|entry| entry.index)
-    } else {
-        None
-    };
-
-    if let Some(idx) = selected_index
-        && let Some((_, device)) = enumerated.into_iter().nth(idx)
+    if fallback {
+        warn!("Selected speaker device is unavailable; falling back to OS default.");
+    } else if requested
+        && let Some(entry) = resolved
+        && let Some((_, device)) = enumerated.into_iter().nth(entry.index)
     {
         match rodio::DeviceSinkBuilder::from_device(device)
             .and_then(|builder| builder.open_sink_or_fallback())
@@ -561,12 +636,11 @@ pub(crate) fn open_output_sink(
             }
             Err(error) => {
                 warn!(
-                    "Could not open selected speaker device (index {idx}): {error}; falling back to OS default."
+                    "Could not open selected speaker device (index {}): {error}; falling back to OS default.",
+                    entry.index
                 );
             }
         }
-    } else if requested {
-        warn!("Selected speaker device is unavailable; falling back to OS default.");
     }
 
     let mut sink = rodio::DeviceSinkBuilder::open_default_sink()?;
@@ -589,22 +663,15 @@ pub(crate) fn open_input_device(
         .unwrap_or_default();
     let entries: Vec<DeviceEntry> = enumerated.iter().map(|(entry, _)| entry.clone()).collect();
 
+    let (resolved, fallback) = resolve_device_entry(&entries, saved, cli_override);
     let requested = cli_override.is_some() || saved.is_some();
-    let selected_index = if let Some(query) = cli_override {
-        resolve_cli_device(&entries, query).map(|entry| entry.index)
-    } else if let Some(saved) = saved {
-        resolve_saved_device(&entries, Some(saved)).map(|entry| entry.index)
-    } else {
-        None
-    };
-
-    if let Some(idx) = selected_index
-        && let Some((_, device)) = enumerated.into_iter().nth(idx)
+    if fallback {
+        warn!("Selected microphone device is unavailable; falling back to OS default.");
+    } else if requested
+        && let Some(entry) = resolved
+        && let Some((_, device)) = enumerated.into_iter().nth(entry.index)
     {
         return Some((device, false));
-    }
-    if requested {
-        warn!("Selected microphone device is unavailable; falling back to OS default.");
     }
     host.default_input_device()
         .map(|device| (device, requested))
@@ -809,5 +876,17 @@ mod tests {
         // Omitted index defaults cleanly to None.
         let minimal: DeviceSelection = ron::from_str("(name: \"HDMI-A-1\")").unwrap();
         assert_eq!(minimal.index, None);
+    }
+
+    #[test]
+    fn unmatched_cli_override_falls_back_to_os_default_not_saved_device() {
+        let devices = sample_devices();
+        let saved = DeviceSelection {
+            name: "USB Headset".into(),
+            index: Some(2),
+        };
+        let (resolved, fallback) = resolve_device_entry(&devices, Some(&saved), Some("missing"));
+        assert_eq!(resolved.map(|d| d.index), Some(0));
+        assert!(fallback);
     }
 }
