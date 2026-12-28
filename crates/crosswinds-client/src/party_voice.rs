@@ -1,4 +1,8 @@
-use crate::{campaign_api::matchmaker_endpoint, party_voice_audio as audio};
+use crate::{
+    campaign_api::matchmaker_endpoint,
+    devices::{DeviceSelection, open_output_sink},
+    party_voice_audio as audio,
+};
 use bevy::prelude::Resource;
 use gotel::process::Span;
 use std::{
@@ -50,7 +54,14 @@ impl Voice {
         self.status
     }
 
-    pub(crate) fn toggle(&mut self, token: &str) {
+    pub(crate) fn toggle(
+        &mut self,
+        token: &str,
+        speakers: Option<DeviceSelection>,
+        speakers_cli: Option<String>,
+        microphone: Option<DeviceSelection>,
+        microphone_cli: Option<String>,
+    ) {
         if self.active() {
             self.stop();
             return;
@@ -66,7 +77,15 @@ impl Voice {
         });
         std::thread::spawn(move || {
             let span = Span::start("party.voice_client");
-            let result = run(&token, &worker, &send);
+            let result = run(
+                &token,
+                &worker,
+                &send,
+                speakers.as_ref(),
+                speakers_cli.as_deref(),
+                microphone.as_ref(),
+                microphone_cli.as_deref(),
+            );
             span.finish(
                 if result.is_ok() { "closed" } else { "failed" },
                 result.err().map(|_| "voice.client"),
@@ -118,6 +137,10 @@ fn run(
     token: &str,
     controls: &Controls,
     notify: &mpsc::Sender<Result<(), &'static str>>,
+    speakers: Option<&DeviceSelection>,
+    speakers_cli: Option<&str>,
+    microphone: Option<&DeviceSelection>,
+    microphone_cli: Option<&str>,
 ) -> Result<(), &'static str> {
     let endpoint = matchmaker_endpoint()
         .map_err(|_| "The matchmaking address is invalid.")?
@@ -177,13 +200,19 @@ fn run(
     if controls.stop.load(Ordering::Acquire) {
         return Ok(());
     }
-    let output = rodio::DeviceSinkBuilder::open_default_sink()
-        .map_err(|_| "Could not open the audio output.")?;
+    let (output, _speaker_fallback) =
+        open_output_sink(speakers, speakers_cli).map_err(|_| "Could not open the audio output.")?;
     let mut players = BTreeMap::<i64, rodio::Player>::new();
     let talking = Arc::new(AtomicBool::new(false));
     let microphone_failed = Arc::new(AtomicBool::new(false));
     let (send, receive) = mpsc::sync_channel(8);
-    let _input = audio::input(talking.clone(), send, microphone_failed.clone())?;
+    let _input = audio::input(
+        talking.clone(),
+        send,
+        microphone_failed.clone(),
+        microphone,
+        microphone_cli,
+    )?;
     let _ = notify.send(Ok(()));
     while !controls.stop.load(Ordering::Acquire) {
         if microphone_failed.load(Ordering::Acquire) {

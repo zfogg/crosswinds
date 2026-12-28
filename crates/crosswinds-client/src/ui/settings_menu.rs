@@ -1,5 +1,7 @@
 use crate::{
     bindings::{ALL, Control, KeyBinding},
+    devices::{self, AudioDevices, CliDeviceOverrides},
+    dropdown::{self, DropdownId, DropdownManager, DropdownOption, DropdownPicked},
     frame_pacing::NativeRefresh,
     menu::{Screen, SettingsTab as Page},
     modal::{self, font},
@@ -27,6 +29,8 @@ pub(crate) struct SettingsMenu;
 impl Plugin for SettingsMenu {
     fn build(&self, app: &mut App) {
         app.init_resource::<SettingsPage>()
+            .init_resource::<DropdownManager>()
+            .add_message::<DropdownPicked>()
             .add_computed_state::<SettingsOpen>()
             .add_systems(OnEnter(SettingsOpen), spawn)
             .add_systems(OnExit(SettingsOpen), despawn)
@@ -34,6 +38,7 @@ impl Plugin for SettingsMenu {
                 Update,
                 (interact.run_if(crate::too_small::fits), refresh)
                     .chain()
+                    .after(dropdown::DropdownSystems)
                     .run_if(in_state(SettingsOpen)),
             );
     }
@@ -50,6 +55,10 @@ impl ComputedStates for SettingsOpen {
         matches!(screen, Screen::TitleSettings(_) | Screen::MatchSettings(_)).then_some(Self)
     }
 }
+
+const DROPDOWN_MONITOR: DropdownId = DropdownId("settings.monitor");
+const DROPDOWN_SPEAKERS: DropdownId = DropdownId("settings.speakers");
+const DROPDOWN_MICROPHONE: DropdownId = DropdownId("settings.microphone");
 
 #[derive(Default, Resource)]
 struct SettingsPage {
@@ -550,8 +559,20 @@ fn update_setting_slider(
     commands.entity(event.source).insert(SliderValue(fraction));
 }
 
-fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<ClientSettings>) {
+fn spawn(
+    mut commands: Commands,
+    mut page: ResMut<SettingsPage>,
+    settings: Res<ClientSettings>,
+    mut audio_devices: Option<ResMut<AudioDevices>>,
+    mut dropdowns: Option<ResMut<DropdownManager>>,
+) {
     *page = SettingsPage::default();
+    if let Some(audio) = audio_devices.as_deref_mut() {
+        audio.refresh();
+    }
+    if let Some(manager) = dropdowns.as_deref_mut() {
+        manager.close();
+    }
     modal::spawn(&mut commands, SettingsOverlay, 576.0, |panel| {
         panel.spawn((Text::new("Settings"), font(25.0)));
         panel
@@ -579,6 +600,7 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 },
             ))
             .with_children(|form| {
+                dropdown::spawn_field(form, DROPDOWN_MONITOR, "Monitor", "System default");
                 form.spawn(Node {
                     column_gap: Val::Px(5.0),
                     ..default()
@@ -693,6 +715,8 @@ fn spawn(mut commands: Commands, mut page: ResMut<SettingsPage>, settings: Res<C
                 },
             ))
             .with_children(|form| {
+                dropdown::spawn_field(form, DROPDOWN_SPEAKERS, "Speakers", "System default");
+                dropdown::spawn_field(form, DROPDOWN_MICROPHONE, "Microphone", "System default");
                 for (kind, mute) in [
                     (SliderKind::Master, true),
                     (SliderKind::Music, true),
@@ -741,8 +765,63 @@ fn interact(
     mut page: ResMut<SettingsPage>,
     buttons: Query<&Action, Added<Pressed>>,
     transition: Option<Res<crate::view_transition::ViewTransition>>,
+    mut dropdowns: Option<ResMut<DropdownManager>>,
+    mut picked: MessageReader<DropdownPicked>,
+    audio_devices: Option<Res<AudioDevices>>,
+    mut cli_devices: Option<ResMut<CliDeviceOverrides>>,
 ) {
     if !crate::view_transition::accepts_input(transition) {
+        return;
+    }
+    for selection in picked.read() {
+        match selection.id {
+            DROPDOWN_MONITOR => {
+                let list = devices::enumerate_monitors(&monitors);
+                if let Some(monitor) = list.get(selection.index) {
+                    let chosen = monitor.entry.selection();
+                    settings.change(|values| {
+                        values.monitor = Some(chosen);
+                    });
+                    if let Some(cli) = cli_devices.as_deref_mut() {
+                        cli.monitor = None;
+                    }
+                    record_device_settings_change("monitor");
+                }
+            }
+            DROPDOWN_SPEAKERS => {
+                if let Some(device) = audio_devices
+                    .as_deref()
+                    .and_then(|audio| audio.speakers.get(selection.index))
+                {
+                    let chosen = device.selection();
+                    settings.change(|values| {
+                        values.speakers = Some(chosen);
+                    });
+                    if let Some(cli) = cli_devices.as_deref_mut() {
+                        cli.speakers = None;
+                    }
+                    record_device_settings_change("speakers");
+                }
+            }
+            DROPDOWN_MICROPHONE => {
+                if let Some(device) = audio_devices
+                    .as_deref()
+                    .and_then(|audio| audio.microphones.get(selection.index))
+                {
+                    let chosen = device.selection();
+                    settings.change(|values| {
+                        values.microphone = Some(chosen);
+                    });
+                    if let Some(cli) = cli_devices.as_deref_mut() {
+                        cli.microphone = None;
+                    }
+                    record_device_settings_change("microphone");
+                }
+            }
+            _ => {}
+        }
+    }
+    if dropdowns.as_deref().is_some_and(DropdownManager::is_open) {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -765,6 +844,9 @@ fn interact(
         match action {
             Action::Page(selected) => {
                 page.rebinding = None;
+                if let Some(manager) = dropdowns.as_deref_mut() {
+                    manager.close();
+                }
                 next.set_if_different(if matches!(screen.get(), Screen::MatchSettings(_)) {
                     Screen::MatchSettings(selected)
                 } else {
@@ -772,7 +854,12 @@ fn interact(
                 });
             }
             Action::Bind(control) => page.rebinding = Some(control),
-            Action::Back => back(*screen.get(), &mut next),
+            Action::Back => {
+                if let Some(manager) = dropdowns.as_deref_mut() {
+                    manager.close();
+                }
+                back(*screen.get(), &mut next);
+            }
             Action::Mode(mode) => settings::select_mode(
                 &mut settings,
                 mode,
@@ -860,10 +947,76 @@ fn refresh(
     >,
     sliders: Query<(Entity, &SliderKind, &SliderValue), With<Slider>>,
     checks: Query<(Entity, &SliderKind, Has<Checked>), With<Checkbox>>,
+    mut dropdowns: Option<ResMut<DropdownManager>>,
+    audio_devices: Option<Res<AudioDevices>>,
+    cli_devices: Option<Res<CliDeviceOverrides>>,
 ) {
     let (Screen::TitleSettings(active) | Screen::MatchSettings(active)) = *screen.get() else {
         return;
     };
+    let values = settings.values();
+    if let Some(manager) = dropdowns.as_deref_mut() {
+        let monitor_list = devices::enumerate_monitors(&monitors);
+        let (active_mon, _) = devices::resolve_monitor_entry(
+            &monitor_list,
+            values.monitor.as_ref(),
+            cli_devices.as_deref().and_then(|c| c.monitor.as_deref()),
+        );
+        let active_mon_idx = active_mon.map(|m| m.entry.index);
+        let mon_label = active_mon
+            .map(|m| m.entry.display_label())
+            .unwrap_or_else(|| "System default".into());
+        let mon_options = monitor_list
+            .iter()
+            .map(|m| DropdownOption {
+                label: m.entry.display_label(),
+                selected: active_mon_idx == Some(m.entry.index),
+            })
+            .collect();
+        manager.set_options(DROPDOWN_MONITOR, mon_options, mon_label);
+
+        if let Some(audio) = audio_devices.as_deref() {
+            let speaker_cli = cli_devices.as_deref().and_then(|c| c.speakers.as_deref());
+            let (active_spk, _) = devices::resolve_device_entry(
+                &audio.speakers,
+                values.speakers.as_ref(),
+                speaker_cli,
+            );
+            let active_spk_idx = active_spk.map(|d| d.index);
+            let spk_label = active_spk
+                .map(devices::DeviceEntry::display_label)
+                .unwrap_or_else(|| "No output device".into());
+            let spk_options = audio
+                .speakers
+                .iter()
+                .map(|d| DropdownOption {
+                    label: d.display_label(),
+                    selected: active_spk_idx == Some(d.index),
+                })
+                .collect();
+            manager.set_options(DROPDOWN_SPEAKERS, spk_options, spk_label);
+
+            let mic_cli = cli_devices.as_deref().and_then(|c| c.microphone.as_deref());
+            let (active_mic, _) = devices::resolve_device_entry(
+                &audio.microphones,
+                values.microphone.as_ref(),
+                mic_cli,
+            );
+            let active_mic_idx = active_mic.map(|d| d.index);
+            let mic_label = active_mic
+                .map(devices::DeviceEntry::display_label)
+                .unwrap_or_else(|| "No input device".into());
+            let mic_options = audio
+                .microphones
+                .iter()
+                .map(|d| DropdownOption {
+                    label: d.display_label(),
+                    selected: active_mic_idx == Some(d.index),
+                })
+                .collect();
+            manager.set_options(DROPDOWN_MICROPHONE, mic_options, mic_label);
+        }
+    }
     for (tab, mut node) in &mut pages {
         let visibility = if *tab == active {
             Display::Flex
@@ -874,7 +1027,6 @@ fn refresh(
             node.display = visibility;
         }
     }
-    let values = settings.values();
     let window = windows.single().ok();
     let monitor = window
         .and_then(|window| settings::current_monitor(window, &monitors))
@@ -1006,7 +1158,31 @@ fn refresh(
     }
 }
 
-fn despawn(mut commands: Commands, overlays: Query<Entity, With<SettingsOverlay>>) {
+fn record_device_settings_change(name: &'static str) {
+    use gotel::opentelemetry::{Context, trace::SpanKind};
+    let operation = gotel::process::Span::at(
+        "settings.changed",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    operation.attribute("settings.name", name);
+    operation.attribute("settings.control", "dropdown");
+    operation.finish("updated", None);
+}
+
+fn despawn(
+    mut commands: Commands,
+    overlays: Query<Entity, With<SettingsOverlay>>,
+    popups: Query<Entity, With<dropdown::DropdownPopupOverlay>>,
+    mut dropdowns: Option<ResMut<DropdownManager>>,
+) {
+    if let Some(manager) = dropdowns.as_deref_mut() {
+        manager.close();
+    }
+    for entity in &popups {
+        commands.entity(entity).despawn();
+    }
     for entity in &overlays {
         commands.entity(entity).despawn();
     }

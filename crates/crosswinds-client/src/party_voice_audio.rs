@@ -1,9 +1,11 @@
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
+
+use crate::devices::{DeviceSelection, open_input_device};
 
 pub(super) const SAMPLE_RATE: u32 = 16_000;
 pub(super) const FRAME_BYTES: usize = 640;
@@ -12,10 +14,11 @@ pub(super) fn input(
     talking: Arc<AtomicBool>,
     send: mpsc::SyncSender<[u8; FRAME_BYTES]>,
     failed: Arc<AtomicBool>,
+    microphone: Option<&DeviceSelection>,
+    cli_override: Option<&str>,
 ) -> Result<cpal::Stream, &'static str> {
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or("No microphone is available.")?;
+    let (device, _fallback) =
+        open_input_device(microphone, cli_override).ok_or("No microphone is available.")?;
     let settings = device
         .default_input_config()
         .map_err(|_| "Could not read the microphone settings.")?;

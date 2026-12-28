@@ -1,10 +1,212 @@
 use bevy::{
-    audio::{AudioSink, AudioSinkPlayback, Volume},
+    audio::{AudioSink, AudioSinkPlayback, Decodable, GlobalVolume, PlaybackMode, Source, Volume},
     prelude::*,
 };
 use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Combatant, SimEvent};
+use gotel::opentelemetry::{Context, trace::SpanKind};
 
-use crate::{Game, menu::Screen, settings::ClientSettings};
+use crate::{
+    Game,
+    devices::{CliDeviceOverrides, DeviceSelection, open_output_sink},
+    menu::Screen,
+    settings::ClientSettings,
+};
+
+/// Replaces Bevy's default `AudioPlugin` so audio playback routes through the
+/// player's selected speaker device (`--speakers` or `settings.ron`) and
+/// hot-swaps live when changed in Settings.
+pub(crate) struct SoundOutputPlugin;
+
+impl Plugin for SoundOutputPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_asset::<AudioSource>()
+            .init_resource::<GlobalVolume>()
+            .init_resource::<SoundOutput>()
+            .add_systems(
+                PostUpdate,
+                (
+                    sync_output_device,
+                    play_queued_audio,
+                    cleanup_finished_audio,
+                )
+                    .chain(),
+            );
+    }
+}
+
+#[derive(Resource, Default)]
+struct SoundOutput {
+    stream: Option<rodio::MixerDeviceSink>,
+    initialized: bool,
+    active_saved: Option<DeviceSelection>,
+    active_cli: Option<String>,
+}
+
+fn sync_output_device(
+    mut commands: Commands,
+    mut output: ResMut<SoundOutput>,
+    settings: Option<Res<ClientSettings>>,
+    cli_devices: Option<Res<CliDeviceOverrides>>,
+    active_sinks: Query<(Entity, &PlaybackSettings), With<AudioSink>>,
+) {
+    let desired_saved = settings
+        .as_deref()
+        .and_then(|s| s.values().speakers.clone());
+    let desired_cli = cli_devices.as_deref().and_then(|c| c.speakers.clone());
+    if output.initialized
+        && output.active_saved == desired_saved
+        && output.active_cli == desired_cli
+    {
+        return;
+    }
+    let switching = output.initialized;
+    let source_label = if desired_cli.is_some() {
+        "cli"
+    } else if desired_saved.is_some() {
+        "settings"
+    } else {
+        "default"
+    };
+    let (stream, fallback) = match open_output_sink(desired_saved.as_ref(), desired_cli.as_deref())
+    {
+        Ok((sink, used_fallback)) => (Some(sink), used_fallback),
+        Err(error) => {
+            warn!("No audio output device available: {error}");
+            (None, true)
+        }
+    };
+    output.stream = stream;
+    output.initialized = true;
+    output.active_saved = desired_saved;
+    output.active_cli = desired_cli;
+
+    if switching {
+        for (entity, playback) in &active_sinks {
+            match playback.mode {
+                PlaybackMode::Loop | PlaybackMode::Once | PlaybackMode::Remove => {
+                    commands.entity(entity).remove::<AudioSink>();
+                }
+                PlaybackMode::Despawn => {
+                    commands.entity(entity).despawn();
+                }
+            }
+        }
+    }
+
+    let span = gotel::process::Span::at(
+        "audio.output_configured",
+        SpanKind::Internal,
+        &Context::current(),
+        std::time::SystemTime::now(),
+    );
+    span.attribute("audio.selection_source", source_label);
+    span.attribute("audio.fallback", fallback);
+    span.attribute("audio.available", output.stream.is_some());
+    span.finish(
+        if output.stream.is_some() {
+            "ready"
+        } else {
+            "unavailable"
+        },
+        None,
+    );
+}
+
+fn play_queued_audio(
+    mut commands: Commands,
+    output: Res<SoundOutput>,
+    audio_sources: Res<Assets<AudioSource>>,
+    global_volume: Res<GlobalVolume>,
+    queued: Query<(Entity, &AudioPlayer<AudioSource>, &PlaybackSettings), Without<AudioSink>>,
+) {
+    let Some(stream) = output.stream.as_ref() else {
+        // Without an audio device, drain one-shot entities immediately so they
+        // never accumulate over a match, while keeping looping sources queued.
+        for (entity, _, settings) in &queued {
+            match settings.mode {
+                PlaybackMode::Despawn => commands.entity(entity).despawn(),
+                PlaybackMode::Remove => {
+                    commands
+                        .entity(entity)
+                        .remove::<(AudioPlayer<AudioSource>, PlaybackSettings)>();
+                }
+                PlaybackMode::Once | PlaybackMode::Loop => {}
+            }
+        }
+        return;
+    };
+    let mixer = stream.mixer();
+    for (entity, source_handle, settings) in &queued {
+        let Some(audio_source) = audio_sources.get(&source_handle.0) else {
+            continue;
+        };
+        let player = rodio::Player::connect_new(mixer);
+        let decoder = audio_source.decoder();
+        match settings.mode {
+            PlaybackMode::Loop => match (settings.start_position, settings.duration) {
+                (Some(start), Some(duration)) => {
+                    player.append(
+                        decoder
+                            .skip_duration(start)
+                            .take_duration(duration)
+                            .repeat_infinite(),
+                    );
+                }
+                (Some(start), None) => {
+                    player.append(decoder.skip_duration(start).repeat_infinite());
+                }
+                (None, Some(duration)) => {
+                    player.append(decoder.take_duration(duration).repeat_infinite());
+                }
+                (None, None) => player.append(decoder.repeat_infinite()),
+            },
+            PlaybackMode::Once | PlaybackMode::Despawn | PlaybackMode::Remove => {
+                match (settings.start_position, settings.duration) {
+                    (Some(start), Some(duration)) => {
+                        player.append(decoder.skip_duration(start).take_duration(duration));
+                    }
+                    (Some(start), None) => {
+                        player.append(decoder.skip_duration(start));
+                    }
+                    (None, Some(duration)) => {
+                        player.append(decoder.take_duration(duration));
+                    }
+                    (None, None) => player.append(decoder),
+                }
+            }
+        }
+        let mut sink = AudioSink::new(player);
+        if settings.muted {
+            sink.mute();
+        }
+        sink.set_speed(settings.speed);
+        sink.set_volume(settings.volume * global_volume.volume);
+        if settings.paused {
+            sink.pause();
+        }
+        commands.entity(entity).insert(sink);
+    }
+}
+
+fn cleanup_finished_audio(
+    mut commands: Commands,
+    playing: Query<(Entity, &AudioSink, &PlaybackSettings), With<AudioPlayer<AudioSource>>>,
+) {
+    for (entity, sink, settings) in &playing {
+        if !sink.empty() {
+            continue;
+        }
+        match settings.mode {
+            PlaybackMode::Despawn => commands.entity(entity).despawn(),
+            PlaybackMode::Remove => {
+                commands
+                    .entity(entity)
+                    .remove::<(AudioPlayer<AudioSource>, AudioSink, PlaybackSettings)>();
+            }
+            PlaybackMode::Once | PlaybackMode::Loop => {}
+        }
+    }
+}
 
 const CUE_COUNT: usize = 33;
 const BARGE_ARRIVAL: usize = 12;
@@ -423,6 +625,49 @@ mod tests {
                 .decoder()
                 .take(48_000)
                 .any(|sample| sample.abs() > 0.02)
+        );
+    }
+
+    #[test]
+    fn no_output_stream_cleans_up_one_shot_audio_without_dropping_loops() {
+        let mut app = App::new();
+        app.init_resource::<Assets<AudioSource>>()
+            .init_resource::<GlobalVolume>()
+            .init_resource::<SoundOutput>()
+            .add_systems(PostUpdate, play_queued_audio);
+        let cue = app
+            .world_mut()
+            .resource_mut::<Assets<AudioSource>>()
+            .add(AudioSource {
+                bytes: include_bytes!("../../../assets/audio/hit.ogg")
+                    .as_slice()
+                    .into(),
+            });
+        let despawn_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue.clone()), PlaybackSettings::DESPAWN))
+            .id();
+        let remove_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue.clone()), PlaybackSettings::REMOVE))
+            .id();
+        let loop_entity = app
+            .world_mut()
+            .spawn((AudioPlayer::new(cue), PlaybackSettings::LOOP))
+            .id();
+
+        app.update();
+
+        assert!(app.world().get_entity(despawn_entity).is_err());
+        assert!(
+            app.world()
+                .get::<AudioPlayer<AudioSource>>(remove_entity)
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .get::<AudioPlayer<AudioSource>>(loop_entity)
+                .is_some()
         );
     }
 }

@@ -30,6 +30,7 @@ mod cel_shading;
 mod core_foliage;
 mod deaths;
 mod debug_view;
+mod devices;
 mod fireball;
 mod frame_pacing;
 mod impact_flash;
@@ -72,6 +73,7 @@ pub(crate) use ui::campaign_queue;
 pub(crate) use ui::debrief;
 #[cfg(debug_assertions)]
 pub(crate) use ui::debug_menu;
+pub(crate) use ui::dropdown;
 pub(crate) use ui::hero_picker;
 pub(crate) use ui::hud;
 pub(crate) use ui::hud_input;
@@ -123,6 +125,35 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         script::print_builtins();
         return Ok(AppExit::Success);
     }
+    let list_monitors = args.get_flag("list-monitors");
+    let list_speakers = args.get_flag("list-speakers");
+    let list_microphones = args.get_flag("list-microphones");
+    if list_monitors || list_speakers || list_microphones {
+        if list_monitors {
+            let exit = devices::print_monitors_headless();
+            if exit != AppExit::Success {
+                return Ok(exit);
+            }
+        }
+        if list_speakers {
+            let output = devices::format_device_list(&devices::enumerate_speakers());
+            if !output.is_empty() {
+                println!("{output}");
+            }
+        }
+        if list_microphones {
+            let output = devices::format_device_list(&devices::enumerate_microphones());
+            if !output.is_empty() {
+                println!("{output}");
+            }
+        }
+        return Ok(AppExit::Success);
+    }
+    let cli_devices = devices::CliDeviceOverrides {
+        monitor: args.get_one::<String>("monitor").cloned(),
+        speakers: args.get_one::<String>("speakers").cloned(),
+        microphone: args.get_one::<String>("microphone").cloned(),
+    };
     let random_seed = RandomSeedConfig::from_args(&args);
     let invite = args.get_one::<std::path::PathBuf>("invite").cloned();
     let mut sources = script::batch::sources(&args)?;
@@ -264,6 +295,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             })
             .set(renderer::plugin())
             .set(background::task_pools(automated))
+            .disable::<bevy::audio::AudioPlugin>()
             .disable::<bevy::log::LogPlugin>(),
         scenery::MapArt,
         storm_bridge::StormBridge,
@@ -280,7 +312,12 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         debug_view::DebugViews,
         minion_visual::MinionVisuals,
     ))
-    .add_plugins((impact_flash::ImpactFlashes, impact_marks::ImpactMarks))
+    .add_plugins((
+        sound::SoundOutputPlugin,
+        dropdown::DropdownPlugin,
+        impact_flash::ImpactFlashes,
+        impact_marks::ImpactMarks,
+    ))
     .add_plugins((
         renderer::PersistentPipelineCache,
         art_textures::ArtTextures,
@@ -344,6 +381,8 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         script: online_script,
     })
     .insert_resource(settings)
+    .insert_resource(cli_devices)
+    .init_resource::<devices::AudioDevices>()
     .init_resource::<settings::DisplayNotice>()
     .init_resource::<settings::DisplaySync>()
     .init_resource::<settings::WindowChrome>()

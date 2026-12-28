@@ -128,6 +128,42 @@ pub(crate) fn cli() -> Command {
                 .value_name("SEED")
                 .value_parser(parse_random_seed)
                 .help("Seed simulation randomness from a UTF-8 string (up to 128 glyphs). Defaults to current nanosecond time."),
+        )
+        .arg(
+            Arg::new("monitor")
+                .long("monitor")
+                .value_name("INDEX_OR_NAME")
+                .help("Open on the matching monitor by 0-based index or case-insensitive name/substring."),
+        )
+        .arg(
+            Arg::new("list-monitors")
+                .long("list-monitors")
+                .action(ArgAction::SetTrue)
+                .help("List available monitors and exit."),
+        )
+        .arg(
+            Arg::new("speakers")
+                .long("speakers")
+                .value_name("INDEX_OR_NAME")
+                .help("Play audio on the matching speaker output by 0-based index or case-insensitive name/substring."),
+        )
+        .arg(
+            Arg::new("list-speakers")
+                .long("list-speakers")
+                .action(ArgAction::SetTrue)
+                .help("List available speaker output devices and exit."),
+        )
+        .arg(
+            Arg::new("microphone")
+                .long("microphone")
+                .value_name("INDEX_OR_NAME")
+                .help("Capture voice chat from the matching microphone by 0-based index or case-insensitive name/substring."),
+        )
+        .arg(
+            Arg::new("list-microphones")
+                .long("list-microphones")
+                .action(ArgAction::SetTrue)
+                .help("List available microphone input devices and exit."),
         );
     if cfg!(debug_assertions) {
         command
@@ -767,5 +803,39 @@ mod script_cli_tests {
                 .try_get_matches_from(["crosswinds", "--random-seed", &too_long])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn device_selection_and_list_flags_parse_cleanly() {
+        let matches = cli()
+            .try_get_matches_from([
+                "crosswinds",
+                "--monitor",
+                "LG ULTRAGEAR",
+                "--speakers",
+                "1",
+                "--microphone",
+                "Blue Yeti",
+            ])
+            .unwrap();
+        assert_eq!(
+            matches.get_one::<String>("monitor").map(String::as_str),
+            Some("LG ULTRAGEAR")
+        );
+        assert_eq!(
+            matches.get_one::<String>("speakers").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            matches.get_one::<String>("microphone").map(String::as_str),
+            Some("Blue Yeti")
+        );
+
+        for list_flag in ["--list-monitors", "--list-speakers", "--list-microphones"] {
+            let parsed = cli()
+                .try_get_matches_from(["crosswinds", list_flag])
+                .unwrap();
+            assert!(parsed.get_flag(list_flag.trim_start_matches("--")));
+        }
     }
 }

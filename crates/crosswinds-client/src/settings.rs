@@ -10,15 +10,18 @@ use bevy::{
     math::I64Vec2,
     prelude::*,
     window::{
-        Monitor, MonitorSelection, PresentMode, PrimaryMonitor, PrimaryWindow, VideoMode,
-        VideoModeSelection, WindowCloseRequested, WindowMode, WindowMoved, WindowPosition,
-        WindowResized, WindowResolution,
+        Monitor, MonitorSelection, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow,
+        VideoMode, VideoModeSelection, WindowCloseRequested, WindowMode, WindowMoved,
+        WindowPosition, WindowResized, WindowResolution,
     },
 };
 use gotel::opentelemetry::{Context, KeyValue, trace::SpanKind};
 use serde::{Deserialize, Serialize};
 
-use crate::bindings::{Bindings, Control, KeyBinding};
+use crate::{
+    bindings::{Bindings, Control, KeyBinding},
+    devices::{self, CliDeviceOverrides, DeviceSelection, MonitorEntry},
+};
 
 pub(crate) const MAX_VIDEO_SIZE: UVec2 = UVec2::new(7680, 4320);
 pub(crate) const MAX_DPI: f32 = 4.0;
@@ -29,6 +32,7 @@ const MAXIMIZE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const PENDING_MAXIMIZE_TIMEOUT: Duration = Duration::from_secs(2);
 const PENDING_SIZE_TIMEOUT: Duration = Duration::from_secs(1);
 const PENDING_POSITION_TIMEOUT: Duration = Duration::from_secs(1);
+const PENDING_MONITOR_TIMEOUT: Duration = Duration::from_millis(1500);
 const STARTUP_SETTLE_GRACE: Duration = Duration::from_millis(400);
 const UNMAXIMIZE_RESTORE_TIMEOUT: Duration = Duration::from_millis(500);
 const MINIMIZED_COORD_SENTINEL: i32 = -30_000;
@@ -101,6 +105,9 @@ pub(crate) struct PlayerSettings {
     pub(crate) dpi_scale: Option<f32>,
     pub(crate) window_mode: DisplayMode,
     pub(crate) vsync: bool,
+    pub(crate) monitor: Option<DeviceSelection>,
+    pub(crate) speakers: Option<DeviceSelection>,
+    pub(crate) microphone: Option<DeviceSelection>,
     #[serde(
         default,
         with = "frame_limit_setting",
@@ -145,6 +152,9 @@ impl Default for PlayerSettings {
             dpi_scale: None,
             window_mode: DisplayMode::Windowed,
             vsync: false,
+            monitor: None,
+            speakers: None,
+            microphone: None,
             max_fps: None,
         }
     }
@@ -848,24 +858,29 @@ pub(crate) enum DisplayChange {
 }
 
 /// Coordinates applying persisted display settings with observing OS-driven
-/// window moves, resizes, and maximize toggles so the two never fight each other.
+/// window moves, resizes, monitor changes, and maximize toggles so the two
+/// never fight each other.
 #[derive(Resource, Default)]
 pub(crate) struct DisplaySync {
     change: DisplayChange,
     validated_with_monitors: bool,
+    logged_monitor_fallback: bool,
     reapply_after_reveal: bool,
     fullscreen_after_reveal: bool,
     was_visible: bool,
     startup_settle_until: Option<Instant>,
-    pending_unmaximize_restore: Option<(UVec2, Option<IVec2>, Instant)>,
+    pending_unmaximize_restore: Option<(UVec2, Option<IVec2>, bool, Instant)>,
     pending_maximize: Option<(bool, Instant)>,
     pending_size: Option<(UVec2, Instant)>,
     pending_position: Option<(IVec2, Instant)>,
+    pending_monitor: Option<(DeviceSelection, Instant)>,
     last_observed_maximized: Option<bool>,
     last_observed_size: Option<UVec2>,
     last_observed_position: Option<IVec2>,
+    last_observed_monitor: Option<DeviceSelection>,
     pending_resize: Option<(UVec2, Instant)>,
     pending_move: Option<(IVec2, Instant)>,
+    pending_monitor_change: Option<(DeviceSelection, Instant)>,
     last_poll: Option<Instant>,
 }
 
@@ -881,21 +896,24 @@ impl DisplaySync {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ObservedWindowState {
     physical_size: UVec2,
     outer_position: Option<IVec2>,
+    monitor: Option<DeviceSelection>,
     maximized: bool,
     minimized: bool,
     fullscreen: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum WindowStateUpdate {
     WindowedGeometry {
         size: Option<UVec2>,
         position: Option<IVec2>,
+        monitor: Option<DeviceSelection>,
     },
+    MonitorChanged(DeviceSelection),
     WindowedMaximized(bool),
     UnmaximizeFullscreenWindowed,
 }
@@ -965,7 +983,10 @@ fn apply_winit_inner_size(window_entity: Entity, size: UVec2) {
     });
 }
 
-fn observe_winit_window(window_entity: Entity) -> Option<ObservedWindowState> {
+fn observe_winit_window(
+    window_entity: Entity,
+    monitor: Option<DeviceSelection>,
+) -> Option<ObservedWindowState> {
     bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
         let winit_window = windows.get_window(window_entity)?;
         let inner = winit_window.inner_size();
@@ -976,11 +997,50 @@ fn observe_winit_window(window_entity: Entity) -> Option<ObservedWindowState> {
         Some(ObservedWindowState {
             physical_size: UVec2::new(inner.width, inner.height),
             outer_position,
+            monitor,
             maximized: winit_window.is_maximized(),
             minimized: winit_window.is_minimized().unwrap_or(false),
             fullscreen: winit_window.fullscreen().is_some(),
         })
     })
+}
+
+fn position_overlaps_monitor(
+    pos: IVec2,
+    inner_size: UVec2,
+    chrome: UVec2,
+    monitor: &MonitorEntry,
+) -> bool {
+    let rect = MonitorRect {
+        position: monitor.position,
+        size: monitor.size,
+        primary: monitor.entry.is_default,
+    };
+    clamp_window_position(pos, inner_size, chrome, &[rect]) == pos
+}
+
+fn resolve_target_position_for_monitor(
+    saved_position: Option<IVec2>,
+    target_size: UVec2,
+    chrome_px: UVec2,
+    rects: &[MonitorRect],
+    explicit_monitor: Option<&MonitorEntry>,
+) -> (Option<IVec2>, bool) {
+    if let Some(target_mon) = explicit_monitor {
+        if let Some(pos) = saved_position
+            && position_overlaps_monitor(pos, target_size, chrome_px, target_mon)
+        {
+            return (Some(pos), false);
+        }
+        let outer = target_size.saturating_add(chrome_px);
+        let centered =
+            devices::centered_position_on_monitor(target_mon.position, target_mon.size, outer);
+        return (Some(centered), saved_position != Some(centered));
+    }
+    let clamped =
+        saved_position.map(|pos| clamp_window_position(pos, target_size, chrome_px, rects));
+    let changed = saved_position.is_some() && clamped != saved_position;
+    (clamped, changed)
 }
 
 fn valid_observed_position(pos: IVec2) -> bool {
@@ -1074,12 +1134,18 @@ pub(crate) fn apply_display_mode(
     _main_thread: NonSendMarker,
     settings: Res<ClientSettings>,
     monitors: Monitors,
+    changed_monitors: Query<(), Added<Monitor>>,
+    mut removed_monitors: RemovedComponents<Monitor>,
     chrome: Option<Res<WindowChrome>>,
+    cli_devices: Option<Res<CliDeviceOverrides>>,
     mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
     sync: Option<ResMut<DisplaySync>>,
     mut fallback_sync: Local<DisplaySync>,
     mut notice: Option<ResMut<DisplayNotice>>,
 ) {
+    if !changed_monitors.is_empty() || removed_monitors.read().next().is_some() {
+        devices::invalidate_edid_cache();
+    }
     let requested = settings.values.window_mode;
     let size = UVec2::new(settings.values.window_width, settings.values.window_height);
     let saved_position = settings
@@ -1112,15 +1178,47 @@ pub(crate) fn apply_display_mode(
     }
 
     let rects = monitor_rects(&monitors);
+    let cli_monitor = cli_devices.as_deref().and_then(|c| c.monitor.as_deref());
+    let has_explicit_monitor = cli_monitor.is_some() || settings.values.monitor.is_some();
+    let monitor_entries = if has_explicit_monitor {
+        devices::enumerate_monitors(&monitors)
+    } else {
+        Vec::new()
+    };
+    let (resolved_monitor_entry, monitor_fallback) = if has_explicit_monitor {
+        devices::resolve_monitor_entry(
+            &monitor_entries,
+            settings.values.monitor.as_ref(),
+            cli_monitor,
+        )
+    } else {
+        (None, false)
+    };
+    if monitor_fallback && !sync.logged_monitor_fallback {
+        warn!("Selected monitor is unavailable; falling back to OS default.");
+        sync.logged_monitor_fallback = true;
+    } else if !monitor_fallback {
+        sync.logged_monitor_fallback = false;
+    }
     let chrome_px = chrome.as_deref().map_or_else(
         || estimated_window_chrome(native_scale.max(MIN_DPI)),
         |c| c.size(native_scale.max(MIN_DPI)),
     );
-    let clamped_position =
-        saved_position.map(|pos| clamp_window_position(pos, size, chrome_px, &rects));
+    let (resolved_position, _) = resolve_target_position_for_monitor(
+        saved_position,
+        size,
+        chrome_px,
+        &rects,
+        resolved_monitor_entry,
+    );
     let is_startup = sync.change == DisplayChange::Pending;
-    let monitor = if is_startup && clamped_position.is_some() {
-        monitor_for_rect(clamped_position, size, &monitors)
+    let monitor = if let Some(target_mon) = resolved_monitor_entry {
+        monitors
+            .get(target_mon.entity)
+            .ok()
+            .map(|(entity, monitor, _)| (entity, monitor))
+    } else if is_startup && resolved_position.is_some() {
+        monitor_for_rect(resolved_position, size, &monitors)
     } else {
         current_monitor(&window, &monitors)
     };
@@ -1164,22 +1262,21 @@ pub(crate) fn apply_display_mode(
         DisplayMode::Windowed => mode_error.is_none() && settings.values.window_maximized,
         DisplayMode::Fullscreen => false,
     };
-    let handled = DisplayChange::Handled(
-        applied,
-        size,
-        maximized,
-        (applied != DisplayMode::Windowed)
-            .then_some(monitor_entity)
-            .flatten(),
-    );
+    let tracked_monitor_entity = if applied != DisplayMode::Windowed || has_explicit_monitor {
+        monitor_entity
+    } else {
+        None
+    };
+    let handled = DisplayChange::Handled(applied, size, maximized, tracked_monitor_entity);
     let now = Instant::now();
     let needs_monitor_validation = !sync.validated_with_monitors && !rects.is_empty();
 
     if sync.change == handled && !needs_monitor_validation {
-        // Complete deferred unmaximize -> size/position restore once Winit
-        // reports the window is no longer maximized so OSes that ignore
-        // resize/move while maximized honor the restored geometry.
-        if let Some((target_size, target_pos, started_at)) = sync.pending_unmaximize_restore
+        // Complete deferred unmaximize -> size/position restore (and optional
+        // re-maximize after moving monitors) once Winit reports the window is
+        // no longer maximized.
+        if let Some((target_size, target_pos, remaximize, started_at)) =
+            sync.pending_unmaximize_restore
             && (observe_winit_maximized(window_entity) != Some(true)
                 || now.saturating_duration_since(started_at) >= UNMAXIMIZE_RESTORE_TIMEOUT)
         {
@@ -1190,12 +1287,17 @@ pub(crate) fn apply_display_mode(
                 sync.last_observed_position = Some(pos);
                 sync.pending_position = Some((pos, now));
             }
-            window
-                .resolution
-                .set_physical_resolution(target_size.x, target_size.y);
-            apply_winit_inner_size(window_entity, target_size);
-            sync.last_observed_size = Some(target_size);
-            sync.pending_size = Some((target_size, now));
+            if !remaximize {
+                window
+                    .resolution
+                    .set_physical_resolution(target_size.x, target_size.y);
+                apply_winit_inner_size(window_entity, target_size);
+                sync.last_observed_size = Some(target_size);
+                sync.pending_size = Some((target_size, now));
+            } else {
+                window.set_maximized(true);
+                sync.pending_maximize = Some((true, now));
+            }
         }
 
         // X11 and some Wayland/Windows WMs ignore maximize, fullscreen, or
@@ -1214,6 +1316,9 @@ pub(crate) fn apply_display_mode(
             if let Some((expected, _)) = sync.pending_position {
                 sync.pending_position = Some((expected, now));
             }
+            if let Some((expected, _)) = sync.pending_monitor.clone() {
+                sync.pending_monitor = Some((expected, now));
+            }
             match applied {
                 DisplayMode::Fullscreen => {
                     if sync.fullscreen_after_reveal
@@ -1229,7 +1334,7 @@ pub(crate) fn apply_display_mode(
                 DisplayMode::Windowed | DisplayMode::FullscreenWindowed if maximized => {
                     match observe_winit_maximized(window_entity) {
                         Some(false) => {
-                            if let Some(pos) = clamped_position {
+                            if let Some(pos) = resolved_position {
                                 window.position = WindowPosition::At(pos);
                                 apply_winit_outer_position(window_entity, pos);
                             }
@@ -1244,7 +1349,7 @@ pub(crate) fn apply_display_mode(
                     }
                 }
                 DisplayMode::Windowed | DisplayMode::FullscreenWindowed => {
-                    if let Some(pos) = clamped_position {
+                    if let Some(pos) = resolved_position {
                         window.position = WindowPosition::At(pos);
                         apply_winit_outer_position(window_entity, pos);
                         sync.pending_position = Some((pos, now));
@@ -1255,6 +1360,14 @@ pub(crate) fn apply_display_mode(
         sync.was_visible = window.visible;
         return;
     }
+
+    let previous_monitor_entity = match sync.change {
+        DisplayChange::Handled(_, _, _, prev_mon) => prev_mon,
+        _ => None,
+    };
+    let monitor_changed = has_explicit_monitor
+        && monitor_entity.is_some()
+        && monitor_entity != previous_monitor_entity;
 
     sync.validated_with_monitors = !rects.is_empty();
     let mut applied_size = size;
@@ -1273,34 +1386,44 @@ pub(crate) fn apply_display_mode(
             } else {
                 size
             };
-            let target_pos =
-                saved_position.map(|pos| clamp_window_position(pos, target, chrome_px, &rects));
-            position_clamped = saved_position.is_some() && target_pos != saved_position;
+            let (target_pos, pos_adjusted) = resolve_target_position_for_monitor(
+                saved_position,
+                target,
+                chrome_px,
+                &rects,
+                resolved_monitor_entry,
+            );
+            position_clamped = pos_adjusted;
 
             let currently_maximized = observe_winit_maximized(window_entity) == Some(true);
-            set_windowed_mode(&mut window, maximized);
 
-            if applied == DisplayMode::Windowed
-                && !maximized
-                && currently_maximized
+            if currently_maximized
                 && !is_startup
                 && !leaving_fullscreen
+                && (!maximized || monitor_changed)
             {
                 // Unmaximize first; apply_display_mode applies size & position
-                // as soon as Winit reports `is_maximized() == false`.
+                // (and re-maximizes if `maximized` is true) once Winit reports
+                // `is_maximized() == false`.
+                set_windowed_mode(&mut window, false);
                 applied_size = target;
-                sync.pending_unmaximize_restore = Some((target, target_pos, now));
+                sync.pending_unmaximize_restore = Some((target, target_pos, maximized, now));
                 sync.pending_size = None;
                 sync.pending_position = None;
             } else {
+                set_windowed_mode(&mut window, maximized);
                 sync.pending_unmaximize_restore = None;
                 if let Some(pos) = target_pos
                     && (is_startup
                         || leaving_fullscreen
                         || needs_monitor_validation
-                        || position_clamped)
+                        || position_clamped
+                        || monitor_changed)
                 {
                     window.position = WindowPosition::At(pos);
+                    if window.visible {
+                        apply_winit_outer_position(window_entity, pos);
+                    }
                     sync.last_observed_position = Some(pos);
                     sync.pending_position = Some((pos, now));
                 }
@@ -1324,11 +1447,15 @@ pub(crate) fn apply_display_mode(
                     sync.pending_size = None;
                 }
             }
+            if let Some(target_mon) = resolved_monitor_entry {
+                sync.pending_monitor = Some((target_mon.entry.selection(), now));
+            }
             sync.pending_maximize = Some((maximized, now));
             sync.reapply_after_reveal = !window.visible;
             sync.fullscreen_after_reveal = false;
             sync.pending_resize = None;
             sync.pending_move = None;
+            sync.pending_monitor_change = None;
         }
         DisplayMode::Fullscreen => {
             // Winit publishes monitor video modes after it starts.
@@ -1351,6 +1478,7 @@ pub(crate) fn apply_display_mode(
                     sync.pending_position = None;
                     sync.pending_resize = None;
                     sync.pending_move = None;
+                    sync.pending_monitor_change = None;
                     sync.pending_unmaximize_restore = None;
                     sync.was_visible = window.visible;
                     return;
@@ -1368,6 +1496,9 @@ pub(crate) fn apply_display_mode(
                         VideoModeSelection::Specific(mode),
                     )
                 };
+                if let Some(target_mon) = resolved_monitor_entry {
+                    sync.pending_monitor = Some((target_mon.entry.selection(), now));
+                }
                 sync.pending_maximize = None;
                 sync.pending_size = None;
                 sync.pending_position = None;
@@ -1376,6 +1507,7 @@ pub(crate) fn apply_display_mode(
                 sync.fullscreen_after_reveal = !window.visible;
                 sync.pending_resize = None;
                 sync.pending_move = None;
+                sync.pending_monitor_change = None;
                 sync.last_observed_maximized = None;
                 sync.last_observed_size = None;
                 sync.last_observed_position = None;
@@ -1389,7 +1521,7 @@ pub(crate) fn apply_display_mode(
         maximized,
         is_startup,
         applied_size,
-        saved_position.is_some(),
+        saved_position.is_some() || resolved_monitor_entry.is_some(),
         position_clamped,
     );
 }
@@ -1405,22 +1537,26 @@ fn reconcile_window_state(
     if sync.reapply_after_reveal || sync.pending_unmaximize_restore.is_some() {
         sync.pending_resize = None;
         sync.pending_move = None;
+        sync.pending_monitor_change = None;
         return None;
     }
     if observed.minimized || observed.fullscreen || !window_mode_is_windowed {
         sync.pending_resize = None;
         sync.pending_move = None;
+        sync.pending_monitor_change = None;
         return None;
     }
     if current.window_mode == DisplayMode::Fullscreen {
         sync.pending_resize = None;
         sync.pending_move = None;
+        sync.pending_monitor_change = None;
         return None;
     }
 
     let observed_position = observed
         .outer_position
         .filter(|pos| valid_observed_position(*pos));
+    let observed_monitor = observed.monitor;
 
     if let Some((expected, requested_at)) = sync.pending_maximize {
         if observed.maximized == expected
@@ -1436,20 +1572,28 @@ fn reconcile_window_state(
                     sync.last_observed_position = Some(pos);
                 }
             }
+            if let Some(mon) = observed_monitor.clone() {
+                sync.last_observed_monitor = Some(mon);
+            }
             sync.pending_resize = None;
             sync.pending_move = None;
+            sync.pending_monitor_change = None;
         } else {
             sync.pending_resize = None;
             sync.pending_move = None;
+            sync.pending_monitor_change = None;
             return None;
         }
     }
 
-    // Absorb startup map/configure/frame-gravity events after reveal without
-    // overwriting the saved settings.
+    // Absorb startup map/configure/frame-gravity/compositor-placement events
+    // after reveal without overwriting the saved settings.
     if let Some(settle_until) = sync.startup_settle_until {
         if now < settle_until {
             sync.last_observed_maximized = Some(observed.maximized);
+            if let Some(mon) = observed_monitor {
+                sync.last_observed_monitor = Some(mon);
+            }
             if !observed.maximized
                 && !current.window_maximized
                 && current.window_mode == DisplayMode::Windowed
@@ -1463,11 +1607,13 @@ fn reconcile_window_state(
             }
             sync.pending_resize = None;
             sync.pending_move = None;
+            sync.pending_monitor_change = None;
             return None;
         }
         sync.startup_settle_until = None;
         sync.pending_size = None;
         sync.pending_position = None;
+        sync.pending_monitor = None;
     }
 
     let previous_maximized = sync.last_observed_maximized;
@@ -1479,6 +1625,9 @@ fn reconcile_window_state(
         sync.pending_move = None;
         sync.pending_size = None;
         sync.pending_position = None;
+        if let Some(mon) = observed_monitor.clone() {
+            sync.last_observed_monitor = Some(mon);
+        }
         match current.window_mode {
             DisplayMode::Windowed => {
                 if !observed.maximized {
@@ -1504,13 +1653,54 @@ fn reconcile_window_state(
         }
     }
 
+    // Track live moves to a different monitor (both mouse drag and OS
+    // keyboard shortcuts like Super+Shift+Left/Right), even when maximized
+    // or in FullscreenWindowed.
+    let mut track_monitor = true;
+    if let Some((expected_mon, requested_at)) = sync.pending_monitor.clone() {
+        if observed_monitor.as_ref() == Some(&expected_mon)
+            || observed_monitor.is_none()
+            || now.saturating_duration_since(requested_at) >= PENDING_MONITOR_TIMEOUT
+        {
+            sync.pending_monitor = None;
+            if let Some(mon) = observed_monitor.clone() {
+                sync.last_observed_monitor = Some(mon);
+            }
+            sync.pending_monitor_change = None;
+        } else {
+            track_monitor = false;
+        }
+    }
+
+    if track_monitor && let Some(mon) = observed_monitor {
+        match &sync.last_observed_monitor {
+            None => {
+                sync.last_observed_monitor = Some(mon);
+            }
+            Some(previous) if *previous != mon => {
+                sync.last_observed_monitor = Some(mon.clone());
+                sync.pending_monitor_change = Some((mon, now));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let commit_monitor = if let Some((new_mon, changed_at)) = sync.pending_monitor_change.clone()
+        && (exiting || now.saturating_duration_since(changed_at) >= devices::MONITOR_SAVE_DEBOUNCE)
+    {
+        sync.pending_monitor_change = None;
+        Some(new_mon)
+    } else {
+        None
+    };
+
     if current.window_mode != DisplayMode::Windowed
         || observed.maximized
         || current.window_maximized
     {
         sync.pending_resize = None;
         sync.pending_move = None;
-        return None;
+        return commit_monitor.map(WindowStateUpdate::MonitorChanged);
     }
 
     let mut track_size = true;
@@ -1588,10 +1778,11 @@ fn reconcile_window_state(
         None
     };
 
-    if commit_size.is_some() || commit_position.is_some() {
+    if commit_size.is_some() || commit_position.is_some() || commit_monitor.is_some() {
         return Some(WindowStateUpdate::WindowedGeometry {
             size: commit_size,
             position: commit_position,
+            monitor: commit_monitor,
         });
     }
 
@@ -1602,9 +1793,25 @@ fn apply_window_state_update(
     update: WindowStateUpdate,
     settings: &mut ClientSettings,
     sync: &mut DisplaySync,
+    observed_monitor_entity: Option<Entity>,
+    has_cli_monitor: bool,
 ) {
+    let tracked_monitor = |settings: &ClientSettings| {
+        if settings.values().window_mode != DisplayMode::Windowed
+            || settings.values().monitor.is_some()
+            || has_cli_monitor
+        {
+            observed_monitor_entity
+        } else {
+            None
+        }
+    };
     match update {
-        WindowStateUpdate::WindowedGeometry { size, position } => {
+        WindowStateUpdate::WindowedGeometry {
+            size,
+            position,
+            monitor,
+        } => {
             let valid_size = size.filter(|size| video_size_allowed(*size));
             let valid_pos = position.filter(|pos| valid_observed_position(*pos));
             let current_size = UVec2::new(
@@ -1617,7 +1824,10 @@ fn apply_window_state_update(
                 .map(|[x, y]| IVec2::new(x, y));
             let size_changed = valid_size.is_some_and(|next| next != current_size);
             let pos_changed = valid_pos.is_some_and(|next| Some(next) != current_pos);
-            if size_changed || pos_changed {
+            let mon_changed = monitor
+                .as_ref()
+                .is_some_and(|next| settings.values().monitor.as_ref() != Some(next));
+            if size_changed || pos_changed || mon_changed {
                 settings.change(|values| {
                     if let Some(next_size) = valid_size {
                         values.window_width = next_size.x;
@@ -1626,12 +1836,15 @@ fn apply_window_state_update(
                     if let Some(next_pos) = valid_pos {
                         values.window_position = Some([next_pos.x, next_pos.y]);
                     }
+                    if let Some(next_mon) = monitor {
+                        values.monitor = Some(next_mon);
+                    }
                 });
-                let setting_name = match (size_changed, pos_changed) {
-                    (true, true) => "window_geometry",
-                    (true, false) => "window_size",
-                    (false, true) => "window_position",
-                    (false, false) => unreachable!(),
+                let setting_name = match (size_changed, pos_changed, mon_changed) {
+                    (false, false, true) => "monitor",
+                    (true, false, false) => "window_size",
+                    (false, true, false) => "window_position",
+                    _ => "window_geometry",
                 };
                 record_window_settings_change(
                     setting_name,
@@ -1650,7 +1863,37 @@ fn apply_window_state_update(
                     settings.values().window_height,
                 ),
                 settings.values().window_maximized,
-                None,
+                tracked_monitor(settings),
+            );
+        }
+        WindowStateUpdate::MonitorChanged(monitor) => {
+            if settings.values().monitor.as_ref() != Some(&monitor) {
+                settings.change(|values| {
+                    values.monitor = Some(monitor);
+                });
+                record_window_settings_change(
+                    "monitor",
+                    settings.values().window_mode,
+                    settings.values().window_maximized,
+                    UVec2::new(
+                        settings.values().window_width,
+                        settings.values().window_height,
+                    ),
+                );
+            }
+            let applied_maximized = match settings.values().window_mode {
+                DisplayMode::FullscreenWindowed => true,
+                DisplayMode::Windowed => settings.values().window_maximized,
+                DisplayMode::Fullscreen => false,
+            };
+            sync.mark_applied(
+                settings.values().window_mode,
+                UVec2::new(
+                    settings.values().window_width,
+                    settings.values().window_height,
+                ),
+                applied_maximized,
+                tracked_monitor(settings),
             );
         }
         WindowStateUpdate::WindowedMaximized(maximized) => {
@@ -1675,7 +1918,7 @@ fn apply_window_state_update(
                     settings.values().window_height,
                 ),
                 maximized,
-                None,
+                tracked_monitor(settings),
             );
         }
         WindowStateUpdate::UnmaximizeFullscreenWindowed => {
@@ -1703,38 +1946,60 @@ fn apply_window_state_update(
                     settings.values().window_height,
                 ),
                 false,
-                None,
+                tracked_monitor(settings),
             );
         }
     }
 }
 
-fn flush_pending_window_geometry(settings: &mut ClientSettings, sync: &mut DisplaySync) {
+fn flush_pending_window_geometry(
+    settings: &mut ClientSettings,
+    sync: &mut DisplaySync,
+    has_cli_monitor: bool,
+) {
+    let monitor = sync.pending_monitor_change.take().map(|(mon, _)| mon);
     if settings.values().window_mode != DisplayMode::Windowed || settings.values().window_maximized
     {
         sync.pending_resize = None;
         sync.pending_move = None;
+        if let Some(mon) = monitor {
+            apply_window_state_update(
+                WindowStateUpdate::MonitorChanged(mon),
+                settings,
+                sync,
+                None,
+                has_cli_monitor,
+            );
+        }
         return;
     }
     let size = sync.pending_resize.take().map(|(size, _)| size);
     let position = sync.pending_move.take().map(|(pos, _)| pos);
-    if size.is_some() || position.is_some() {
+    if size.is_some() || position.is_some() || monitor.is_some() {
         apply_window_state_update(
-            WindowStateUpdate::WindowedGeometry { size, position },
+            WindowStateUpdate::WindowedGeometry {
+                size,
+                position,
+                monitor,
+            },
             settings,
             sync,
+            None,
+            has_cli_monitor,
         );
     }
 }
 
-/// Persists OS-driven window moves, resizes, and maximize toggles back into
-/// `ClientSettings` so the next launch restores the player's windowed geometry,
-/// maximize state, and display mode.
+/// Persists OS-driven window moves, resizes, monitor changes, and maximize
+/// toggles back into `ClientSettings` so the next launch restores the player's
+/// windowed geometry, monitor, maximize state, and display mode.
 pub(crate) fn remember_window_state(
     _main_thread: NonSendMarker,
     mut settings: ResMut<ClientSettings>,
     mut sync: ResMut<DisplaySync>,
-    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    monitors: Monitors,
+    mut cli_devices: Option<ResMut<CliDeviceOverrides>>,
+    windows: Query<(Entity, &Window, Option<&OnMonitor>), With<PrimaryWindow>>,
     mut resized: MessageReader<WindowResized>,
     mut moved: MessageReader<WindowMoved>,
     mut close_requests: MessageReader<WindowCloseRequested>,
@@ -1744,24 +2009,25 @@ pub(crate) fn remember_window_state(
     let had_resize = resized.read().count() > 0;
     let had_move = moved.read().count() > 0;
     let exiting = close_requests.read().count() > 0 || app_exits.read().count() > 0;
+    let has_cli_monitor = cli_devices.as_deref().is_some_and(|c| c.monitor.is_some());
 
-    let Ok((window_entity, window)) = windows.single() else {
+    let Ok((window_entity, window, on_monitor)) = windows.single() else {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     };
 
     if !window.visible {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     }
 
     if sync.reapply_after_reveal || sync.pending_unmaximize_restore.is_some() {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     }
@@ -1772,8 +2038,10 @@ pub(crate) fn remember_window_state(
         || sync.pending_maximize.is_some()
         || sync.pending_size.is_some()
         || sync.pending_position.is_some()
+        || sync.pending_monitor.is_some()
         || sync.pending_resize.is_some()
         || sync.pending_move.is_some()
+        || sync.pending_monitor_change.is_some()
         || sync.startup_settle_until.is_some()
         || sync.last_observed_maximized.is_none()
         || sync
@@ -1784,9 +2052,20 @@ pub(crate) fn remember_window_state(
     }
     sync.last_poll = Some(now);
 
-    let Some(observed) = observe_winit_window(window_entity) else {
+    let monitor_entries = devices::enumerate_monitors(&monitors);
+    let current_mon_entity = on_monitor
+        .map(|on| on.0)
+        .or_else(|| current_monitor(window, &monitors).map(|(entity, _)| entity));
+    let observed_monitor = current_mon_entity.and_then(|entity| {
+        monitor_entries
+            .iter()
+            .find(|entry| entry.entity == entity)
+            .map(|entry| entry.entry.selection())
+    });
+
+    let Some(observed) = observe_winit_window(window_entity, observed_monitor) else {
         if exiting {
-            flush_pending_window_geometry(&mut settings, &mut sync);
+            flush_pending_window_geometry(&mut settings, &mut sync, has_cli_monitor);
         }
         return;
     };
@@ -1799,7 +2078,24 @@ pub(crate) fn remember_window_state(
         settings.values(),
         &mut sync,
     ) {
-        apply_window_state_update(update, &mut settings, &mut sync);
+        let monitor_updated = matches!(
+            &update,
+            WindowStateUpdate::MonitorChanged(_)
+                | WindowStateUpdate::WindowedGeometry {
+                    monitor: Some(_),
+                    ..
+                }
+        );
+        apply_window_state_update(
+            update,
+            &mut settings,
+            &mut sync,
+            current_mon_entity,
+            has_cli_monitor,
+        );
+        if monitor_updated && let Some(cli) = cli_devices.as_deref_mut() {
+            cli.monitor = None;
+        }
     }
 }
 
@@ -2068,6 +2364,18 @@ mod tests {
             values.window_maximized = true;
             values.window_mode = DisplayMode::FullscreenWindowed;
             values.dpi_scale = Some(2.25);
+            values.monitor = Some(DeviceSelection {
+                name: "HDMI-A-1 — LG ULTRAGEAR".into(),
+                index: Some(1),
+            });
+            values.speakers = Some(DeviceSelection {
+                name: "Studio Monitors".into(),
+                index: Some(0),
+            });
+            values.microphone = Some(DeviceSelection {
+                name: "USB Condenser Mic".into(),
+                index: Some(2),
+            });
         });
         save_settings(&path, settings.values()).unwrap();
         assert_eq!(&read_settings(&path).unwrap().unwrap(), settings.values());
@@ -2289,23 +2597,31 @@ mod tests {
         let initial = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: Some(IVec2::new(100, 100)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
-            reconcile_window_state(initial, true, t0, false, settings.values(), &mut sync),
+            reconcile_window_state(
+                initial.clone(),
+                true,
+                t0,
+                false,
+                settings.values(),
+                &mut sync,
+            ),
             None
         );
 
         // User drags window border to 1500x880: debounced at first.
         let resized = ObservedWindowState {
             physical_size: UVec2::new(1500, 880),
-            ..initial
+            ..initial.clone()
         };
         assert_eq!(
             reconcile_window_state(
-                resized,
+                resized.clone(),
                 true,
                 t0 + Duration::from_millis(50),
                 false,
@@ -2318,7 +2634,7 @@ mod tests {
 
         // Once debounce elapses, update is emitted and applied cleanly.
         let update = reconcile_window_state(
-            resized,
+            resized.clone(),
             true,
             t0 + Duration::from_millis(50) + RESIZE_SAVE_DEBOUNCE,
             false,
@@ -2330,9 +2646,10 @@ mod tests {
             Some(WindowStateUpdate::WindowedGeometry {
                 size: Some(UVec2::new(1500, 880)),
                 position: None,
+                monitor: None,
             })
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -2353,7 +2670,7 @@ mod tests {
         };
         assert_eq!(
             reconcile_window_state(
-                moved,
+                moved.clone(),
                 true,
                 t0 + Duration::from_millis(500),
                 false,
@@ -2375,9 +2692,10 @@ mod tests {
             Some(WindowStateUpdate::WindowedGeometry {
                 size: None,
                 position: Some(IVec2::new(340, 210)),
+                monitor: None,
             })
         );
-        apply_window_state_update(move_update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(move_update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(settings.values().window_position, Some([340, 210]));
 
         // Simultaneous resize + move (e.g. top-left corner drag) followed immediately
@@ -2400,9 +2718,10 @@ mod tests {
             Some(WindowStateUpdate::WindowedGeometry {
                 size: Some(UVec2::new(1620, 940)),
                 position: Some(IVec2::new(220, 150)),
+                monitor: None,
             })
         );
-        apply_window_state_update(exit_update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(exit_update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -2425,12 +2744,13 @@ mod tests {
         let base = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: Some(IVec2::new(240, 160)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
-            reconcile_window_state(base, true, t0, false, settings.values(), &mut sync),
+            reconcile_window_state(base.clone(), true, t0, false, settings.values(), &mut sync),
             None
         );
 
@@ -2439,13 +2759,14 @@ mod tests {
         let resized_before_flag = ObservedWindowState {
             physical_size: UVec2::new(2560, 1368),
             outer_position: Some(IVec2::ZERO),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
             reconcile_window_state(
-                resized_before_flag,
+                resized_before_flag.clone(),
                 true,
                 t0 + Duration::from_millis(16),
                 false,
@@ -2470,7 +2791,7 @@ mod tests {
             &mut sync,
         );
         assert_eq!(update, Some(WindowStateUpdate::WindowedMaximized(true)));
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert!(settings.values().window_maximized);
         assert_eq!(
             (
@@ -2496,7 +2817,7 @@ mod tests {
             unmax_update,
             Some(WindowStateUpdate::WindowedMaximized(false))
         );
-        apply_window_state_update(unmax_update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(unmax_update.unwrap(), &mut settings, &mut sync, None, false);
         assert!(!settings.values().window_maximized);
         assert_eq!(
             (
@@ -2525,13 +2846,14 @@ mod tests {
         let not_yet = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: Some(IVec2::new(160, 100)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
             reconcile_window_state(
-                not_yet,
+                not_yet.clone(),
                 true,
                 t0 + Duration::from_millis(100),
                 false,
@@ -2545,7 +2867,7 @@ mod tests {
         // Even after timeout (e.g. tiling WM ignores maximize), setting is preserved.
         assert_eq!(
             reconcile_window_state(
-                not_yet,
+                not_yet.clone(),
                 true,
                 t0 + PENDING_MAXIMIZE_TIMEOUT + Duration::from_millis(10),
                 false,
@@ -2565,6 +2887,7 @@ mod tests {
         let confirmed = ObservedWindowState {
             physical_size: UVec2::new(2560, 1368),
             outer_position: Some(IVec2::ZERO),
+            monitor: None,
             maximized: true,
             minimized: false,
             fullscreen: false,
@@ -2617,13 +2940,14 @@ mod tests {
         let stale = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: Some(IVec2::new(200, 120)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
             reconcile_window_state(
-                stale,
+                stale.clone(),
                 true,
                 t0 + Duration::from_millis(300),
                 true,
@@ -2656,6 +2980,7 @@ mod tests {
         let minimized = ObservedWindowState {
             physical_size: UVec2::ZERO,
             outer_position: Some(IVec2::new(-32000, -32000)),
+            monitor: None,
             maximized: false,
             minimized: true,
             fullscreen: false,
@@ -2676,6 +3001,7 @@ mod tests {
         let windows_sentinel_lag = ObservedWindowState {
             physical_size: UVec2::new(1600, 900),
             outer_position: Some(IVec2::new(-32000, -32000)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
@@ -2716,6 +3042,7 @@ mod tests {
         let maximized = ObservedWindowState {
             physical_size: UVec2::new(2560, 1368),
             outer_position: Some(IVec2::ZERO),
+            monitor: None,
             maximized: true,
             minimized: false,
             fullscreen: false,
@@ -2737,6 +3064,7 @@ mod tests {
         let restored = ObservedWindowState {
             physical_size: UVec2::new(1440, 900),
             outer_position: Some(IVec2::new(180, 90)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
@@ -2753,7 +3081,7 @@ mod tests {
             update,
             Some(WindowStateUpdate::UnmaximizeFullscreenWindowed)
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(settings.values().window_mode, DisplayMode::Windowed);
         assert!(!settings.values().window_maximized);
         assert_eq!(
@@ -2986,6 +3314,7 @@ mod tests {
         let wm_noise = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: Some(IVec2::new(40, 40)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
@@ -3013,13 +3342,14 @@ mod tests {
         let gravity_nudge = ObservedWindowState {
             physical_size: UVec2::new(1440, 900),
             outer_position: Some(IVec2::new(220, 172)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
             reconcile_window_state(
-                gravity_nudge,
+                gravity_nudge.clone(),
                 true,
                 reveal_at + Duration::from_millis(100),
                 true,
@@ -3036,7 +3366,7 @@ mod tests {
         let settled_at = reveal_at + STARTUP_SETTLE_GRACE + Duration::from_millis(10);
         assert_eq!(
             reconcile_window_state(
-                gravity_nudge,
+                gravity_nudge.clone(),
                 true,
                 settled_at,
                 false,
@@ -3053,7 +3383,7 @@ mod tests {
         };
         assert_eq!(
             reconcile_window_state(
-                user_drag,
+                user_drag.clone(),
                 true,
                 settled_at + Duration::from_millis(50),
                 false,
@@ -3075,6 +3405,7 @@ mod tests {
             Some(WindowStateUpdate::WindowedGeometry {
                 size: None,
                 position: Some(IVec2::new(500, 300)),
+                monitor: None,
             })
         );
     }
@@ -3094,12 +3425,20 @@ mod tests {
         let initial = ObservedWindowState {
             physical_size: UVec2::new(1280, 720),
             outer_position: None,
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
         };
         assert_eq!(
-            reconcile_window_state(initial, true, t0, false, settings.values(), &mut sync),
+            reconcile_window_state(
+                initial.clone(),
+                true,
+                t0,
+                false,
+                settings.values(),
+                &mut sync,
+            ),
             None
         );
         // pending_position clears immediately on Wayland instead of stalling.
@@ -3112,7 +3451,7 @@ mod tests {
         };
         assert_eq!(
             reconcile_window_state(
-                resized,
+                resized.clone(),
                 true,
                 t0 + Duration::from_millis(20),
                 false,
@@ -3134,9 +3473,10 @@ mod tests {
             Some(WindowStateUpdate::WindowedGeometry {
                 size: Some(UVec2::new(1600, 900)),
                 position: None,
+                monitor: None,
             })
         );
-        apply_window_state_update(update.unwrap(), &mut settings, &mut sync);
+        apply_window_state_update(update.unwrap(), &mut settings, &mut sync, None, false);
         assert_eq!(
             (
                 settings.values().window_width,
@@ -3197,6 +3537,7 @@ mod tests {
         let obs = ObservedWindowState {
             physical_size: UVec2::new(1920, 1048),
             outer_position: Some(IVec2::new(0, 0)),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
@@ -3455,12 +3796,13 @@ mod tests {
         let mut sync = DisplaySync {
             change: DisplayChange::Handled(DisplayMode::Windowed, target_size, false, None),
             validated_with_monitors: true,
-            pending_unmaximize_restore: Some((target_size, Some(target_pos), t0)),
+            pending_unmaximize_restore: Some((target_size, Some(target_pos), false, t0)),
             ..default()
         };
         let transitional = ObservedWindowState {
             physical_size: UVec2::new(2560, 1368),
             outer_position: Some(IVec2::ZERO),
+            monitor: None,
             maximized: false,
             minimized: false,
             fullscreen: false,
@@ -3514,6 +3856,320 @@ mod tests {
         assert!(sync.pending_unmaximize_restore.is_none());
         assert_eq!(sync.last_observed_size, Some(target_size));
         assert_eq!(sync.last_observed_position, Some(target_pos));
+    }
+
+    #[test]
+    fn saved_monitor_restores_window_on_target_monitor_and_falls_back_when_unplugged() {
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.window_mode = DisplayMode::Windowed;
+            values.window_width = 1280;
+            values.window_height = 720;
+            values.monitor = Some(DeviceSelection {
+                name: "Right-LG".into(),
+                index: Some(1),
+            });
+        });
+        let window = settings.window();
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .init_resource::<DisplaySync>()
+            .add_systems(Update, apply_display_mode);
+        let win_id = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Monitor {
+                name: Some("Left-Primary".into()),
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(60_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            },
+            PrimaryMonitor,
+        ));
+        app.world_mut().spawn(Monitor {
+            name: Some("Right-LG".into()),
+            physical_width: 2560,
+            physical_height: 1440,
+            physical_position: IVec2::new(2560, 0),
+            refresh_rate_millihertz: Some(100_000),
+            scale_factor: 1.0,
+            video_modes: Vec::new(),
+        });
+
+        app.update();
+
+        // Window is centered on the right-hand LG monitor (x >= 2560).
+        let WindowPosition::At(pos) = app.world().get::<Window>(win_id).unwrap().position else {
+            panic!("expected explicit WindowPosition::At on target monitor");
+        };
+        assert!(pos.x >= 2560 && pos.x < 5120, "unexpected pos: {pos:?}");
+
+        // Switching to Left-Primary in settings relocates the window back to x < 2560.
+        app.world_mut()
+            .resource_mut::<ClientSettings>()
+            .change(|values| {
+                values.monitor = Some(DeviceSelection {
+                    name: "Left-Primary".into(),
+                    index: Some(0),
+                });
+            });
+        app.update();
+        let WindowPosition::At(moved) = app.world().get::<Window>(win_id).unwrap().position else {
+            panic!("expected explicit WindowPosition::At on left monitor");
+        };
+        assert!(
+            moved.x >= 0 && moved.x < 2560,
+            "unexpected moved pos: {moved:?}"
+        );
+    }
+
+    #[test]
+    fn dragging_window_to_new_monitor_persists_monitor_in_windowed_and_maximized_modes() {
+        let mon0 = DeviceSelection {
+            name: "DP-1 — U2790B".into(),
+            index: Some(0),
+        };
+        let mon1 = DeviceSelection {
+            name: "HDMI-A-1 — LG ULTRAGEAR".into(),
+            index: Some(1),
+        };
+        let mut settings = ClientSettings::default();
+        settings.change(|values| {
+            values.monitor = Some(mon1.clone());
+        });
+        let t0 = Instant::now();
+
+        // During STARTUP_SETTLE_GRACE (e.g. Wayland initially places floating window on mon0),
+        // saved mon1 in settings.ron is NOT clobbered.
+        let mut sync = DisplaySync {
+            startup_settle_until: Some(t0 + STARTUP_SETTLE_GRACE),
+            ..default()
+        };
+        let startup_obs = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            outer_position: None,
+            monitor: Some(mon0.clone()),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                startup_obs.clone(),
+                true,
+                t0 + Duration::from_millis(100),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        assert_eq!(settings.values().monitor.as_ref(), Some(&mon1));
+
+        // After settle elapses, dragging the window to mon1 persists mon1 after debounce.
+        let after_settle = t0 + STARTUP_SETTLE_GRACE + Duration::from_millis(20);
+        assert_eq!(
+            reconcile_window_state(
+                startup_obs,
+                true,
+                after_settle,
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        let dragged_to_mon1 = ObservedWindowState {
+            physical_size: UVec2::new(1280, 720),
+            outer_position: Some(IVec2::new(2800, 140)),
+            monitor: Some(mon1.clone()),
+            maximized: false,
+            minimized: false,
+            fullscreen: false,
+        };
+        assert_eq!(
+            reconcile_window_state(
+                dragged_to_mon1.clone(),
+                true,
+                after_settle + Duration::from_millis(50),
+                false,
+                settings.values(),
+                &mut sync,
+            ),
+            None
+        );
+        let update = reconcile_window_state(
+            dragged_to_mon1,
+            true,
+            after_settle + Duration::from_millis(50) + devices::MONITOR_SAVE_DEBOUNCE,
+            false,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            update,
+            Some(WindowStateUpdate::WindowedGeometry {
+                size: None,
+                position: None,
+                monitor: Some(mon1.clone()),
+            })
+        );
+
+        // Moving a maximized/FullscreenWindowed window via OS shortcut (e.g. Super+Shift+Left)
+        // to mon0 ALSO persists the new monitor without touching saved windowed size/position.
+        settings.change(|values| {
+            values.window_mode = DisplayMode::FullscreenWindowed;
+            values.window_width = 1440;
+            values.window_height = 900;
+            values.monitor = Some(mon1.clone());
+        });
+        sync.last_observed_maximized = Some(true);
+        sync.last_observed_monitor = Some(mon1);
+        let shifted_max = ObservedWindowState {
+            physical_size: UVec2::new(3840, 2052),
+            outer_position: Some(IVec2::ZERO),
+            monitor: Some(mon0.clone()),
+            maximized: true,
+            minimized: false,
+            fullscreen: false,
+        };
+        let mon_update = reconcile_window_state(
+            shifted_max,
+            true,
+            after_settle + Duration::from_secs(2),
+            true,
+            settings.values(),
+            &mut sync,
+        );
+        assert_eq!(
+            mon_update,
+            Some(WindowStateUpdate::MonitorChanged(mon0.clone()))
+        );
+        apply_window_state_update(mon_update.unwrap(), &mut settings, &mut sync, None, false);
+        assert_eq!(settings.values().monitor, Some(mon0));
+        assert_eq!(
+            (
+                settings.values().window_width,
+                settings.values().window_height
+            ),
+            (1440, 900)
+        );
+    }
+
+    #[test]
+    fn cli_monitor_override_preserves_tracked_monitor_on_resize_and_maximize() {
+        let settings = ClientSettings::default();
+        assert_eq!(settings.values().monitor, None);
+        let mut app = App::new();
+        app.insert_resource(settings)
+            .insert_resource(CliDeviceOverrides {
+                monitor: Some("Right-LG".into()),
+                ..default()
+            })
+            .init_resource::<DisplaySync>()
+            .add_systems(Update, apply_display_mode);
+        let window = app.world().resource::<ClientSettings>().window();
+        let win_id = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Monitor {
+                name: Some("Left-Primary".into()),
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::ZERO,
+                refresh_rate_millihertz: Some(60_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            },
+            PrimaryMonitor,
+        ));
+        let lg_id = app
+            .world_mut()
+            .spawn(Monitor {
+                name: Some("Right-LG".into()),
+                physical_width: 2560,
+                physical_height: 1440,
+                physical_position: IVec2::new(2560, 0),
+                refresh_rate_millihertz: Some(100_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            })
+            .id();
+
+        app.update();
+        assert_eq!(
+            app.world().resource::<DisplaySync>().change,
+            DisplayChange::Handled(
+                DisplayMode::Windowed,
+                UVec2::new(1280, 720),
+                false,
+                Some(lg_id),
+            )
+        );
+
+        // User resizes and then maximizes while --monitor is active and settings.ron
+        // still has monitor: None. Both updates must retain Some(lg_id) in sync.change
+        // so apply_display_mode does not see a spurious monitor_changed flicker!
+        {
+            let mut settings = app.world_mut().remove_resource::<ClientSettings>().unwrap();
+            let mut sync = app.world_mut().remove_resource::<DisplaySync>().unwrap();
+            apply_window_state_update(
+                WindowStateUpdate::WindowedGeometry {
+                    size: Some(UVec2::new(1500, 860)),
+                    position: None,
+                    monitor: None,
+                },
+                &mut settings,
+                &mut sync,
+                Some(lg_id),
+                true,
+            );
+            assert_eq!(
+                sync.change,
+                DisplayChange::Handled(
+                    DisplayMode::Windowed,
+                    UVec2::new(1500, 860),
+                    false,
+                    Some(lg_id),
+                )
+            );
+            apply_window_state_update(
+                WindowStateUpdate::WindowedMaximized(true),
+                &mut settings,
+                &mut sync,
+                Some(lg_id),
+                true,
+            );
+            assert_eq!(
+                sync.change,
+                DisplayChange::Handled(
+                    DisplayMode::Windowed,
+                    UVec2::new(1500, 860),
+                    true,
+                    Some(lg_id),
+                )
+            );
+            app.insert_resource(settings);
+            app.insert_resource(sync);
+        }
+
+        // Next apply_display_mode tick must be a complete no-op (no maximize request re-sent).
+        let _ = app
+            .world_mut()
+            .get_mut::<Window>(win_id)
+            .unwrap()
+            .internal
+            .take_maximize_request();
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .get_mut::<Window>(win_id)
+                .unwrap()
+                .internal
+                .take_maximize_request(),
+            None
+        );
     }
 
     #[test]
