@@ -1,9 +1,9 @@
 //! Snapshot frame builders for heroes, minions, towers, cores, arena, anchor, props, and effects.
 
 use crosswinds_protocol::{
-    AbilityFrame, AnchorFrame, ArenaFrame, CampBuffFrame, CampTimerFrame, CastFrame, CoreFrame,
-    HeroFrame, HeroVitals, MinionFrame, NetEntityId, NeutralFrame, ProjectileFrame, ShockwaveFrame,
-    TowerFrame, ZoneFrame, sim::ability_slot,
+    AbilityFrame, AnchorFrame, ArenaFrame, CampBuffFrame, CampTimerFrame, CampaignBargeFrame,
+    CastFrame, CoreFrame, HeroFrame, HeroVitals, MinionFrame, NetEntityId, NeutralFrame,
+    ProjectileFrame, ShockwaveFrame, TowerFrame, ZoneFrame, sim::ability_slot,
 };
 use crosswinds_sim::{
     CombatBody, Combatant, CrowdControllable, DeliveryZoneFrame, DynamicPushableFrame, Friend,
@@ -235,6 +235,32 @@ pub(super) fn camp_timer_frames(scope: &ViewerScope<'_>) -> Vec<CampTimerFrame> 
             buff: view.buff,
         })
         .collect()
+}
+
+pub(super) fn campaign_barge_frame(scope: &ViewerScope<'_>) -> Option<CampaignBargeFrame> {
+    let barge = scope.sim().campaign_barge()?;
+    if !barge.body.is_alive() {
+        return None;
+    }
+    let combatant = barge.body.combatant();
+    let crosswinds_sim::Combatant::Barge { id, team } = combatant else {
+        return None;
+    };
+    if !scope.can_see_entity(NetEntityId::Barge(id)) {
+        return None;
+    }
+    let position = barge.body.hurtbox().position;
+    let visible = scope
+        .viewer_team()
+        .is_none_or(|viewer_team| viewer_team == team || scope.can_scout_point(position));
+    visible.then(|| CampaignBargeFrame {
+        id,
+        team: team.into(),
+        position: position.to_array(),
+        facing: barge.body.facing().to_array(),
+        health: barge.body.health(),
+        max_health: barge.body.max_health,
+    })
 }
 
 pub(super) fn tower_frames(scope: &ViewerScope<'_>) -> Vec<TowerFrame> {

@@ -19,6 +19,8 @@ pub struct Snapshot {
     pub neutrals: Vec<NeutralFrame>,
     #[serde(default)]
     pub camp_timers: Vec<CampTimerFrame>,
+    #[serde(default)]
+    pub campaign_barge: Option<CampaignBargeFrame>,
     pub towers: Vec<TowerFrame>,
     pub pushable_walls: Vec<[f32; 3]>,
     pub dynamic_pushables: Vec<crosswinds_sim::DynamicPushableFrame>,
@@ -169,6 +171,16 @@ pub struct CampTimerFrame {
     pub position: [f32; 3],
     pub status: crosswinds_sim::CampTimerStatus,
     pub buff: Option<crosswinds_sim::CampBuffKind>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CampaignBargeFrame {
+    pub id: u32,
+    pub team: Team,
+    pub position: [f32; 3],
+    pub facing: [f32; 3],
+    pub health: f32,
+    pub max_health: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

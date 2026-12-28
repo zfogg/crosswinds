@@ -760,48 +760,54 @@ impl MatchState {
 
     pub(crate) fn record_defeat(&mut self, death: Death) {
         const ASSIST_WINDOW_SECONDS: f32 = 10.0;
+        let pvp_killer = match death.killer {
+            Combatant::Hero { id, team, .. } => Some((id, team)),
+            _ => None,
+        };
+        let mut transferred_buffs = Vec::new();
         let recent_attackers = match death.victim {
-            Combatant::Hero { id, .. } => self.hero_instance_mut(id).map(|hero| {
+            Combatant::Hero {
+                id,
+                team: victim_team,
+                ..
+            } => self.hero_instance_mut(id).map(|hero| {
                 hero.stats.deaths += 1;
+                if let Some((killer_id, killer_team)) = pvp_killer
+                    && killer_team != victim_team
+                {
+                    transferred_buffs = bodies::neutral::transfer_camp_buffs_on_pvp_kill(
+                        hero,
+                        killer_id,
+                        killer_team,
+                    );
+                } else {
+                    // Always clear camp buffs on non-PvP executions (neutrals/towers)
+                    // so dead heroes do not retain/replicate active buffs until respawn.
+                    hero.statuses
+                        .retain(|status| !matches!(status, StatusEffect::CampBuff { .. }));
+                }
                 std::mem::take(&mut hero.recent_attackers)
             }),
             _ => None,
         };
-        let Combatant::Hero {
-            id: killer, team, ..
-        } = death.killer
-        else {
+        let Some((killer, team)) = pvp_killer else {
             return;
         };
         if death.victim.team_opt() == Some(team) {
             return;
         }
-        if let Combatant::Hero {
-            id: victim_id,
-            team: victim_team,
-            ..
-        } = death.victim
-            && victim_team != team
-        {
-            let transferred = self
-                .hero_instance_mut(victim_id)
-                .map(|victim| {
-                    bodies::neutral::transfer_camp_buffs_on_pvp_kill(victim, killer, team)
-                })
-                .unwrap_or_default();
-            for (kind, duration_s) in transferred {
-                if let Some(killer_hero) = self.hero_instance_mut(killer)
-                    && killer_hero.is_alive()
-                {
-                    killer_hero.grant_camp_buff(kind, duration_s);
-                    self.events.push(SimEvent::CampBuffGranted {
-                        hero: killer,
-                        team,
-                        kind,
-                        duration_s,
-                        transferred: true,
-                    });
-                }
+        for (kind, duration_s) in transferred_buffs {
+            if let Some(killer_hero) = self.hero_instance_mut(killer)
+                && killer_hero.is_alive()
+            {
+                killer_hero.grant_camp_buff(kind, duration_s);
+                self.events.push(SimEvent::CampBuffGranted {
+                    hero: killer,
+                    team,
+                    kind,
+                    duration_s,
+                    transferred: true,
+                });
             }
         }
         let Some(hero) = self.hero_instance_mut(killer) else {
@@ -1823,7 +1829,14 @@ impl MatchState {
     }
 
     pub fn campaign_barge(&self) -> Option<&CampaignBarge> {
+        if let Some(replica) = &self.jungle.replica_campaign_barge {
+            return replica.as_ref();
+        }
         self.jungle.campaign_barge.as_ref()
+    }
+
+    pub fn campaign_barge_mut(&mut self) -> Option<&mut CampaignBarge> {
+        self.jungle.campaign_barge.as_mut()
     }
 
     /// Force spawn a neutral camp immediately (for tests and scripted practice drills).

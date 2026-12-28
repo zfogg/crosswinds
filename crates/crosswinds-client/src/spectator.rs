@@ -942,8 +942,53 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
             })
             .collect(),
         minions: Vec::new(),
-        neutrals: Vec::new(),
-        camp_timers: Vec::new(),
+        neutrals: sim
+            .neutrals()
+            .into_iter()
+            .map(|unit| crosswinds_protocol::NeutralFrame {
+                id: unit.id(),
+                camp: unit.camp,
+                kind: unit.kind,
+                position: unit.position.to_array(),
+                facing: unit.facing.to_array(),
+                health: unit.health,
+                max_health: unit.max_health,
+                attack_pose: unit.attack_pose(0.0),
+                leashing: unit.leashing,
+                cc_mask: crosswinds_sim::CrowdControllable::cc_mask(unit),
+                boss_telegraph: unit
+                    .telegraph
+                    .map(|t| (t.origin.to_array(), t.radius, t.kind as u8)),
+            })
+            .collect(),
+        camp_timers: sim
+            .camp_timers_for_team(None)
+            .into_iter()
+            .map(|view| crosswinds_protocol::CampTimerFrame {
+                camp: view.camp,
+                kind: view.kind,
+                position: view.position.to_array(),
+                status: view.status,
+                buff: view.buff,
+            })
+            .collect(),
+        campaign_barge: sim.campaign_barge().and_then(|barge| {
+            let crosswinds_sim::Combatant::Barge { id, team } =
+                crosswinds_sim::CombatBody::combatant(&barge.body)
+            else {
+                return None;
+            };
+            Some(crosswinds_protocol::CampaignBargeFrame {
+                id,
+                team: team.into(),
+                position: crosswinds_sim::CombatBody::hurtbox(&barge.body)
+                    .position
+                    .to_array(),
+                facing: crosswinds_sim::CombatBody::facing(&barge.body).to_array(),
+                health: crosswinds_sim::CombatBody::health(&barge.body),
+                max_health: barge.body.max_health,
+            })
+        }),
         towers: sim
             .towers()
             .iter()
@@ -1141,6 +1186,7 @@ mod tests {
             minions: Vec::new(),
             neutrals: Vec::new(),
             camp_timers: Vec::new(),
+            campaign_barge: None,
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),

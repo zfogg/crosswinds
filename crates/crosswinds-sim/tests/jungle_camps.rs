@@ -522,3 +522,182 @@ fn jungle_camp_simulation_is_deterministic_for_identical_seed() {
     assert!(!a.is_empty(), "camps should spawn at 35s");
     assert_eq!(a, b, "jungle simulation must be bit-deterministic");
 }
+
+#[test]
+fn campaign_barge_respects_ram_cooldown_and_emits_death_on_lethal_recoil() {
+    let mut game = campaign_game("barge-ram-cooldown");
+    game.time = 179.5;
+    game.tick(1.0);
+    kill_all_camp_units(&mut game, CampId(0), true);
+    assert!(game.campaign_barge().is_some());
+
+    // Position the summoned Tide barge right next to a live Gale tower.
+    let (tower_id, tower_pos, initial_tower_hp) = game
+        .towers()
+        .iter()
+        .find(|t| t.team == Team::Gale && t.is_alive())
+        .map(|t| (t.id, t.position, t.health))
+        .expect("Gale tower");
+    game.campaign_barge_mut().unwrap().body.position = tower_pos + Vec3::new(1.0, 0.0, 0.0);
+
+    // Tick 1: first ram hits for 150 and puts ram on cooldown (2.5s), leaving 45% barge HP.
+    game.tick(MATCH_TICK_SECONDS);
+    let hp_after_first = game
+        .towers()
+        .iter()
+        .find(|t| t.id == tower_id)
+        .unwrap()
+        .health;
+    assert!(
+        (initial_tower_hp - hp_after_first - 150.0).abs() < 0.01,
+        "first ram should deal exactly 150 damage (was {} -> {})",
+        initial_tower_hp,
+        hp_after_first
+    );
+    assert!(
+        game.campaign_barge().is_some(),
+        "barge should survive first ram at 45% HP"
+    );
+
+    // Tick 2 (16.7ms later): must NOT double-ram while on cooldown!
+    game.tick(MATCH_TICK_SECONDS);
+    let hp_after_second_tick = game
+        .towers()
+        .iter()
+        .find(|t| t.id == tower_id)
+        .unwrap()
+        .health;
+    assert_eq!(
+        hp_after_second_tick, hp_after_first,
+        "barge must not double-ram tower on consecutive 60Hz tick"
+    );
+
+    // Advance past 2.5s ram cooldown -> second ram lands and lethal recoil emits SimEvent::Death!
+    let mut saw_barge_death = false;
+    for _ in 0..200 {
+        game.tick(MATCH_TICK_SECONDS);
+        if game.events.iter().any(|ev| {
+            matches!(
+                ev,
+                SimEvent::Death(death)
+                    if matches!(death.victim, crosswinds_sim::Combatant::Barge { .. })
+            )
+        }) {
+            saw_barge_death = true;
+            break;
+        }
+    }
+    assert!(
+        saw_barge_death,
+        "lethal tower recoil must emit SimEvent::Death for CampaignBarge"
+    );
+    assert!(game.campaign_barge().is_none());
+}
+
+#[test]
+fn closed_pushable_wall_blocks_scouting_empty_camp_pit() {
+    let mut game = campaign_game("wall-blocks-pit-scout");
+    assert!(game.force_spawn_camp(CampId(5))); // Tide Reef Brute behind Breach Gate
+    let pit_pos = Vec3::from_array(
+        game.camps()
+            .iter()
+            .find(|c| c.site.id == CampId(5))
+            .unwrap()
+            .site
+            .position,
+    );
+
+    // Tide clears Reef Brute while Gale stays far away.
+    kill_all_camp_units(&mut game, CampId(5), true);
+    assert_eq!(
+        game.camp_timers_for_team(Some(Team::Gale))
+            .into_iter()
+            .find(|t| t.camp == CampId(5))
+            .unwrap()
+            .status,
+        CampTimerStatus::Alive
+    );
+
+    // Place a pushable wall flush on the amphitheater deck between Gale hero and the empty pit.
+    let wall_center = pit_pos + Vec3::new(3.5, 2.0, 0.0);
+    assert!(
+        game.add_pushable_wall(
+            crosswinds_sim::TerrainBox {
+                center: wall_center.to_array(),
+                size: [1.2, 4.0, 4.0],
+            },
+            0.12,
+        )
+        .is_some()
+    );
+    game.enemy.position = pit_pos + Vec3::new(7.0, 1.0, 0.0);
+    game.tick(MATCH_TICK_SECONDS);
+    assert_eq!(
+        game.camp_timers_for_team(Some(Team::Gale))
+            .into_iter()
+            .find(|t| t.camp == CampId(5))
+            .unwrap()
+            .status,
+        CampTimerStatus::Alive,
+        "closed pushable wall must block scouting an empty camp pit"
+    );
+
+    // Move Gale past the wall with clear LOS -> now Gale scouts the empty pit!
+    game.enemy.position = pit_pos + Vec3::new(1.5, 1.0, 0.0);
+    game.tick(MATCH_TICK_SECONDS);
+    assert!(matches!(
+        game.camp_timers_for_team(Some(Team::Gale))
+            .into_iter()
+            .find(|t| t.camp == CampId(5))
+            .unwrap()
+            .status,
+        CampTimerStatus::Respawning { .. }
+    ));
+}
+
+#[test]
+fn non_pvp_hero_execution_clears_camp_buffs_immediately() {
+    let mut game = campaign_game("non-pvp-clears-buff");
+    assert!(game.force_spawn_camp(CampId(1)));
+    kill_all_camp_units(&mut game, CampId(1), true);
+    assert!(game.hero.has_camp_buff(CampBuffKind::GaleCrest));
+
+    // Spawn Reef Brute and let it execute Tide hero at low HP (neutral execution, non-PvP).
+    assert!(game.force_spawn_camp(CampId(5)));
+    let brute = game
+        .neutrals()
+        .into_iter()
+        .find(|u| u.camp == CampId(5))
+        .unwrap();
+    let brute_pos = brute.position;
+    let tide_id = game.hero.instance;
+    game.hero.position = brute_pos + Vec3::new(1.6, 0.3, 0.0);
+    game.hero.facing = Vec3::NEG_X;
+    // Aggro the brute, then drop hero HP so the brute kills the hero.
+    for _ in 0..25 {
+        game.step_campaign([
+            (
+                tide_id,
+                MatchCommand::Aim {
+                    direction: [-1.0, 0.0, 0.0],
+                },
+            ),
+            (tide_id, MatchCommand::BasicAttack),
+        ]);
+    }
+    game.hero.health = 5.0;
+    for _ in 0..120 {
+        game.tick(MATCH_TICK_SECONDS);
+        if !game.hero.is_alive() {
+            break;
+        }
+    }
+    assert!(
+        !game.hero.is_alive(),
+        "Reef Brute should execute low-HP hero"
+    );
+    assert!(
+        !game.hero.has_camp_buff(CampBuffKind::GaleCrest),
+        "camp buffs must clear immediately on non-PvP execution before respawn"
+    );
+}

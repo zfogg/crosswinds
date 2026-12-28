@@ -11,7 +11,9 @@ use crosswinds_sim::{
     MATCH_TICK_HZ, MATCH_TICK_SECONDS, MatchCommand, MatchState, PlacementPreview, ProjectileFrame,
     ProjectileImpact, SimEvent, ZoneKind,
     modes::arena::BargeStatus,
-    presentation::{HeroView, MinionView, NeutralView, ShockwaveView, TowerView, ZoneView},
+    presentation::{
+        CampaignBargeView, HeroView, MinionView, NeutralView, ShockwaveView, TowerView, ZoneView,
+    },
 };
 use lightyear::prelude::{Connected, MessageSender};
 
@@ -716,22 +718,40 @@ impl Playback {
                 max_radius: wave.max_radius,
             })
         }));
-        let neutrals_valid = before.neutrals.iter().all(|unit| {
+        let valid_neutral = |unit: &crosswinds_protocol::NeutralFrame| {
             unit.position.iter().all(|v| v.is_finite())
                 && unit.facing.iter().all(|v| v.is_finite())
                 && unit.health.is_finite()
                 && unit.max_health.is_finite()
                 && unit.max_health > 0.0
-        }) && newest.camp_timers.iter().all(|timer| {
-            timer.position.iter().all(|v| v.is_finite())
-                && match timer.status {
-                    crosswinds_sim::CampTimerStatus::Alive => true,
-                    crosswinds_sim::CampTimerStatus::Waiting { remaining }
-                    | crosswinds_sim::CampTimerStatus::Respawning { remaining } => {
-                        remaining.is_finite() && remaining >= 0.0
+                && unit.attack_pose.is_finite()
+                && unit.boss_telegraph.is_none_or(|(origin, radius, _)| {
+                    origin.iter().all(|v| v.is_finite()) && radius.is_finite() && radius >= 0.0
+                })
+        };
+        let valid_barge = |barge: &crosswinds_protocol::CampaignBargeFrame| {
+            barge.position.iter().all(|v| v.is_finite())
+                && barge.facing.iter().all(|v| v.is_finite())
+                && barge.health.is_finite()
+                && barge.health >= 0.0
+                && barge.max_health.is_finite()
+                && barge.max_health > 0.0
+        };
+        let neutrals_valid = before.neutrals.iter().all(valid_neutral)
+            && after.neutrals.iter().all(valid_neutral)
+            && newest.camp_timers.iter().all(|timer| {
+                timer.position.iter().all(|v| v.is_finite())
+                    && match timer.status {
+                        crosswinds_sim::CampTimerStatus::Alive => true,
+                        crosswinds_sim::CampTimerStatus::Waiting { remaining }
+                        | crosswinds_sim::CampTimerStatus::Respawning { remaining } => {
+                            remaining.is_finite() && remaining >= 0.0
+                        }
                     }
-                }
-        });
+            })
+            && before.campaign_barge.as_ref().is_none_or(valid_barge)
+            && after.campaign_barge.as_ref().is_none_or(valid_barge)
+            && newest.campaign_barge.as_ref().is_none_or(valid_barge);
         if neutrals_valid {
             let neutrals = before.neutrals.iter().map(|unit| {
                 let next = after
@@ -773,6 +793,29 @@ impl Playback {
                     buff: timer.buff,
                 });
             game.replace_neutral_views(neutrals, timers);
+            let barge_view = newest.campaign_barge.map(|barge| {
+                let (position, facing) = match (before.campaign_barge, after.campaign_barge) {
+                    (Some(from), Some(to)) if from.id == barge.id && to.id == barge.id => (
+                        Vec3::from_array(from.position).lerp(Vec3::from_array(to.position), blend),
+                        Vec3::from_array(from.facing)
+                            .lerp(Vec3::from_array(to.facing), blend)
+                            .normalize_or(Vec3::NEG_Z),
+                    ),
+                    _ => (
+                        Vec3::from_array(barge.position),
+                        Vec3::from_array(barge.facing).normalize_or(Vec3::NEG_Z),
+                    ),
+                };
+                CampaignBargeView {
+                    id: barge.id,
+                    team: barge.team.into(),
+                    position: sim_vec(position),
+                    facing: sim_vec(facing),
+                    health: barge.health,
+                    max_health: barge.max_health,
+                }
+            });
+            game.set_replica_campaign_barge(barge_view);
         } else {
             record_rejected_neutral_snapshot();
         }
@@ -1763,6 +1806,7 @@ pub(in crate::net) mod tests {
             minions: Vec::new(),
             neutrals: Vec::new(),
             camp_timers: Vec::new(),
+            campaign_barge: None,
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),

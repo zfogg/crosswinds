@@ -225,6 +225,7 @@ mod tests {
             minions: Vec::new(),
             neutrals: Vec::new(),
             camp_timers: Vec::new(),
+            campaign_barge: None,
             towers: Vec::new(),
             pushable_walls: Vec::new(),
             dynamic_pushables: Vec::new(),

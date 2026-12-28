@@ -608,7 +608,12 @@ fn refresh(
                 },
             );
         }
-        for timer in game.0.camp_timers() {
+        let timer_viewer = if spectator.as_ref().is_some_and(|s| s.active) {
+            None
+        } else {
+            Some(game.0.hero.team)
+        };
+        for timer in game.0.camp_timers_for_team(timer_viewer) {
             let point = projection.point(timer.position.to_array());
             let is_boss = timer.kind.is_boss();
             let base_radius = if is_boss {

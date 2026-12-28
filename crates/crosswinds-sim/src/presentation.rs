@@ -53,6 +53,15 @@ pub struct NeutralView {
     pub boss_telegraph: Option<(Vec3, f32, u8)>,
 }
 
+pub struct CampaignBargeView {
+    pub id: u32,
+    pub team: Team,
+    pub position: Vec3,
+    pub facing: Vec3,
+    pub health: f32,
+    pub max_health: f32,
+}
+
 pub struct MinionView {
     pub kind: crate::MinionKind,
     pub id: u32,
@@ -243,5 +252,9 @@ impl MatchState {
         units.sort_unstable_by_key(NeutralUnit::id);
         self.jungle.replica_units = Some(units);
         self.jungle.replica_timers = Some(timers.into_iter().collect());
+    }
+
+    pub fn set_replica_campaign_barge(&mut self, view: Option<CampaignBargeView>) {
+        self.jungle.replica_campaign_barge = Some(view.map(crate::CampaignBarge::replica));
     }
 }

@@ -2395,3 +2395,83 @@ fn jungle_camps_replicate_with_scouting_timers_and_scrub_concealed_buffs() {
         .is_some()
     );
 }
+
+#[test]
+fn campaign_barge_replicates_to_allies_spectators_and_scouting_enemies() {
+    use crosswinds_sim::{CampId, CombatBody, NeutralKind};
+
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Brann));
+    }
+    let mut round = LiveRound::new_with_seed(
+        MatchId(37),
+        lobby.roster(),
+        None,
+        crosswinds_sim::RandomSeed::parse("barge-36-repl").unwrap(),
+    );
+
+    // Spawn Squall Herald at 180s and slay it with Tide hero.
+    round.sim.time = 179.5;
+    round.sim.tick(1.0);
+    let tide_id = round.sim.hero.instance;
+    for _ in 0..4000 {
+        let Some(pos) = round
+            .sim
+            .neutrals()
+            .into_iter()
+            .find(|u| u.camp == CampId(0) && u.kind == NeutralKind::SquallHerald)
+            .map(|u| u.position)
+        else {
+            break;
+        };
+        round.sim.hero.position = pos + glam::Vec3::new(2.0, 0.3, 0.0);
+        round.sim.hero.facing = glam::Vec3::NEG_X;
+        round.sim.hero.health = round.sim.hero.effective_stats().max_health;
+        round.sim.step_campaign([
+            (
+                tide_id,
+                crosswinds_sim::MatchCommand::Aim {
+                    direction: [-1.0, 0.0, 0.0],
+                },
+            ),
+            (tide_id, crosswinds_sim::MatchCommand::BasicAttack),
+        ]);
+    }
+    round.sim.step([]);
+    let barge_pos = round
+        .sim
+        .campaign_barge()
+        .expect("Squall Herald kill spawns CampaignBarge")
+        .body
+        .hurtbox()
+        .position;
+
+    // Owning team (Tide) and omniscient spectator receive campaign_barge.
+    let tide_snap = Visibility::default().snapshot(&round, PlayerId(0), 20, None);
+    let tide_barge = tide_snap
+        .campaign_barge
+        .expect("Tide ally should receive summoned CampaignBargeFrame");
+    assert_eq!(tide_barge.team, crosswinds_protocol::Team::Tide);
+    assert!(tide_barge.health > 0.0);
+
+    let spec_snap = Visibility::default().spectator_snapshot(&round, 20);
+    assert_eq!(spec_snap.campaign_barge, Some(tide_barge));
+
+    // Distant unscouted Gale enemy does NOT receive campaign_barge until scouting it.
+    let gale_far = Visibility::default().snapshot(&round, PlayerId(5), 20, None);
+    assert!(
+        gale_far.campaign_barge.is_none(),
+        "unscouted enemy should not see distant CampaignBarge"
+    );
+
+    round.sim.enemy.position = barge_pos + glam::Vec3::new(5.0, 1.0, 0.0);
+    let gale_near = Visibility::default().snapshot(&round, PlayerId(5), 21, None);
+    assert_eq!(
+        gale_near.campaign_barge,
+        Some(tide_barge),
+        "scouting enemy should see CampaignBarge"
+    );
+}

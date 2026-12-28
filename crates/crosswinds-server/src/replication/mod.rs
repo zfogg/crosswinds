@@ -96,6 +96,7 @@ impl Visibility {
             minions: frames::minion_frames(&scope),
             neutrals: frames::neutral_frames(&scope),
             camp_timers: frames::camp_timer_frames(&scope),
+            campaign_barge: frames::campaign_barge_frame(&scope),
             towers: frames::tower_frames(&scope),
             cores: frames::core_frames(sim),
             anchor: frames::anchor_frame(sim),

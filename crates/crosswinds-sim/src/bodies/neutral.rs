@@ -24,6 +24,7 @@ const BOSS_PATTERN_INTERVAL_S: f32 = 5.5;
 const BUFF_TRANSFER_MIN_DURATION_S: f32 = 30.0;
 const TEMPEST_BANNER_MINION_AURA_RANGE: f32 = 14.0;
 const TEMPEST_BANNER_MINION_DAMAGE_MULT: f32 = 1.35;
+const BARGE_RAM_COOLDOWN_S: f32 = 2.5;
 
 /// Static combat and reward profile for each [`NeutralKind`].
 #[derive(Clone, Copy, Debug)]
@@ -729,9 +730,30 @@ pub struct CampaignBarge {
     pub speed: f32,
     pub escort_radius: f32,
     pub remaining_lifetime: f32,
+    pub ram_cooldown: f32,
 }
 
 impl CampaignBarge {
+    pub(crate) fn replica(view: crate::presentation::CampaignBargeView) -> Self {
+        let mut body = Barge::new_campaign(
+            view.id,
+            view.team,
+            view.position,
+            view.facing,
+            view.max_health.max(1.0),
+        );
+        body.set_health(view.health);
+        Self {
+            body,
+            lane: 0,
+            waypoint: 0,
+            speed: 0.0,
+            escort_radius: 0.0,
+            remaining_lifetime: 1.0,
+            ram_cooldown: 0.0,
+        }
+    }
+
     pub(crate) fn spawn(
         id: u32,
         team: Team,
@@ -769,6 +791,7 @@ impl CampaignBarge {
             speed: rules.speed.max(3.5),
             escort_radius: rules.escort_radius.max(5.0),
             remaining_lifetime: 90.0,
+            ram_cooldown: 0.0,
         }
     }
 }
@@ -792,6 +815,7 @@ pub(crate) struct JungleState {
     next_barge_id: u32,
     pub replica_units: Option<Vec<NeutralUnit>>,
     pub replica_timers: Option<Vec<CampTimerView>>,
+    pub replica_campaign_barge: Option<Option<CampaignBarge>>,
 }
 
 impl Default for JungleState {
@@ -803,6 +827,7 @@ impl Default for JungleState {
             next_barge_id: 1000,
             replica_units: None,
             replica_timers: None,
+            replica_campaign_barge: None,
         }
     }
 }
@@ -819,6 +844,7 @@ impl JungleState {
             next_barge_id: 1000,
             replica_units: None,
             replica_timers: None,
+            replica_campaign_barge: None,
         }
     }
 
@@ -925,6 +951,9 @@ impl JungleState {
                         && map
                             .sphere_cast(hero.position.to_array(), pit_pos.to_array(), 0.05)
                             .is_none()
+                        && walls
+                            .iter()
+                            .all(|wall| wall.sphere_cast(hero.position, pit_pos, 0.05).is_none())
                 });
                 if scouted {
                     match camp.lifecycle {
@@ -1456,16 +1485,24 @@ fn step_campaign_barge(
         barge.speed
     };
 
-    // Check enemy tower collision: ram for heavy siege damage!
+    barge.ram_cooldown = (barge.ram_cooldown - dt).max(0.0);
+
+    // Check enemy tower collision: ram on cooldown for heavy siege damage,
+    // emitting recoil Damage/Death cleanly instead of double-ramming on consecutive ticks.
     for tower in towers.iter_mut() {
         if tower.is_alive()
             && tower.is_foe_of(barge.body.team)
             && tower.position.xz().distance(barge.body.position.xz())
                 <= BARGE_RADIUS + crate::TOWER_RADIUS + 1.5
         {
-            let source = barge.body.combatant();
-            tower.receive_hit(source, 420.0, events);
-            barge.body.take_damage(barge.body.max_health * 0.55);
+            if barge.ram_cooldown <= 0.0 {
+                let source = barge.body.combatant();
+                let tower_combatant = tower.combatant();
+                tower.receive_hit(source, 150.0, events);
+                let recoil = barge.body.max_health * 0.55;
+                barge.body.receive_hit(tower_combatant, recoil, events);
+                barge.ram_cooldown = BARGE_RAM_COOLDOWN_S;
+            }
             return barge.body.is_alive();
         }
     }
