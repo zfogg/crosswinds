@@ -83,6 +83,7 @@ pub struct HeroFrame {
     pub attack_serial: u32,
     pub respawn_seconds: f32,
     pub slowed: bool,
+    pub cc_mask: crosswinds_sim::CcMask,
     pub speed_multiplier: f32,
     pub dashing: bool,
     pub abilities: [AbilityFrame; 4],
@@ -104,6 +105,7 @@ impl HeroFrame {
         self.attack_pose = 0.0;
         self.attack_serial = 0;
         self.slowed = false;
+        self.cc_mask = crosswinds_sim::CcMask::default();
         self.speed_multiplier = 1.0;
         self.dashing = false;
         self.abilities = [AbilityFrame::default(); 4];
@@ -114,7 +116,9 @@ impl HeroFrame {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HeroVitals {
     pub health: f32,
+    pub max_health: f32,
     pub mana: f32,
+    pub max_mana: f32,
     pub shield: f32,
 }
 
@@ -295,5 +299,12 @@ pub enum GameplayEvent {
         player: PlayerId,
         sequence: u32,
         released: bool,
+    },
+    CrowdControlApplied {
+        source: NetEntityId,
+        target: NetEntityId,
+        teams: [Team; 2],
+        kind: crosswinds_sim::CcKind,
+        duration: f32,
     },
 }

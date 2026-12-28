@@ -591,7 +591,9 @@ fn scoreboard_visibility_uses_the_viewers_team_at_each_snapshot() {
         enemy_vitals(&round, 2),
         Some(HeroVitals {
             health: 233.0,
+            max_health: round.sim.enemy.definition.health,
             mana: 77.0,
+            max_mana: round.sim.enemy.definition.mana,
             shield: 0.0,
         })
     );
@@ -2091,5 +2093,87 @@ fn wind_lift_cooldowns_dual_bridge_override_and_chime_scoping_replicate() {
             .iter()
             .any(|ev| matches!(ev.effect, GameplayEvent::WindLiftUsed { vent_id: 3, .. })),
         "nearby viewer within audible chime range should receive WindLiftUsed"
+    );
+}
+
+#[test]
+fn hero_frame_replicates_cc_mask_and_effective_max_vitals_and_scrubs_when_concealed() {
+    use crosswinds_sim::{CcKind, CrowdControllable, StatModifiers};
+
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new(MatchId(81), lobby.roster(), None);
+    let viewer = PlayerId(0);
+    let enemy_id = round.sim.enemy.instance;
+    round.sim.enemy.position = round.sim.hero.position + glam::Vec3::Z * 4.0;
+    round.sim.enemy.add_stat_mod(
+        "test_item",
+        StatModifiers {
+            flat_health: 150.0,
+            flat_mana: 80.0,
+            ..Default::default()
+        },
+        10.0,
+    );
+    round.sim.enemy.apply_cc(CcKind::Stun, 2.0);
+    round.sim.enemy.apply_cc(CcKind::Root, 2.0);
+
+    let visible = Visibility::default().snapshot(&round, viewer, 1, None);
+    let frame = visible
+        .heroes
+        .iter()
+        .find(|hero| hero.player == PlayerId(enemy_id.0))
+        .expect("enemy hero frame");
+    assert!(!frame.hidden_in_bush);
+    assert!(frame.cc_mask.stunned);
+    assert!(frame.cc_mask.rooted);
+    let vitals = frame.vitals.expect("scouted vitals");
+    assert!((vitals.max_health - (round.sim.enemy.definition.health + 150.0)).abs() < 0.001);
+    assert!((vitals.max_mana - (round.sim.enemy.definition.mana + 80.0)).abs() < 0.001);
+
+    // Move enemy into an unscouted bush -> cc_mask and vitals must be scrubbed.
+    let bush = crosswinds_sim::concealment_bushes(round.sim.terrain())
+        .next()
+        .expect("campaign bush");
+    round.sim.enemy.position = bush.center + glam::Vec3::Y;
+    round.sim.hero.position = bush.center + glam::Vec3::new(30.0, 1.0, 0.0);
+    let concealed = Visibility::default().snapshot(&round, viewer, 2, None);
+    let scrubbed = concealed
+        .heroes
+        .iter()
+        .find(|hero| hero.player == PlayerId(enemy_id.0))
+        .expect("concealed enemy hero frame");
+    assert!(scrubbed.hidden_in_bush);
+    assert_eq!(scrubbed.cc_mask, crosswinds_sim::CcMask::default());
+    assert!(scrubbed.vitals.is_none());
+
+    // CrowdControlApplied event targeting concealed hero is filtered out for enemy viewer.
+    round
+        .events
+        .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+            tick: 2,
+            ordinal: 0,
+            effect: GameplayEvent::CrowdControlApplied {
+                source: NetEntityId::Hero(PlayerId(0)),
+                target: NetEntityId::Hero(PlayerId(enemy_id.0)),
+                teams: [
+                    crosswinds_protocol::Team::Tide,
+                    crosswinds_protocol::Team::Gale,
+                ],
+                kind: CcKind::Stun,
+                duration: 1.0,
+            },
+        }));
+    let hidden_events = Visibility::default().snapshot(&round, viewer, 2, None);
+    assert!(
+        !hidden_events
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::CrowdControlApplied { .. })),
+        "CC event on concealed hero must not leak to opposing team"
     );
 }

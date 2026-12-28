@@ -329,6 +329,7 @@ impl Playback {
         if let Some(Action::Cast(slot)) = frame.action
             && let Some(hero) = newest.heroes.iter().find(|hero| hero.player == self.player)
             && hero.alive
+            && !hero.cc_mask.blocks_casts()
             && hero.cast.is_none()
             && hero.abilities[slot.index()].rank > 0
             && hero.abilities[slot.index()].cooldown <= 0.0
@@ -434,7 +435,7 @@ impl Playback {
                 cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
             }
         }
-        if hero.health > 0.0 && !local.dashing {
+        if hero.health > 0.0 && !local.dashing && !local.cc_mask.blocks_movement() {
             let map = game.terrain();
             let blockers = newest
                 .heroes
@@ -723,9 +724,12 @@ fn hero_view(frame: &HeroFrame) -> HeroView {
         position: frame.position.into(),
         facing: frame.facing.into(),
         health,
+        max_health: frame.vitals.map_or(0.0, |vitals| vitals.max_health),
         mana: frame.vitals.map_or(0.0, |vitals| vitals.mana),
+        max_mana: frame.vitals.map_or(0.0, |vitals| vitals.max_mana),
         shield: frame.vitals.map_or(0.0, |vitals| vitals.shield),
         slowed: frame.slowed,
+        cc_mask: frame.cc_mask,
         level: frame.level,
         xp: frame.xp,
         skill_points: frame.skill_points,
@@ -911,6 +915,18 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
                 target: None,
             }))
         }
+        GameplayEvent::CrowdControlApplied {
+            source,
+            target,
+            teams,
+            kind,
+            duration,
+        } => Some(SimEvent::CrowdControlApplied {
+            source: actor(source, teams[0])?,
+            target: actor(target, teams[1])?,
+            kind,
+            duration,
+        }),
         GameplayEvent::AbilityStarted { player, slot }
         | GameplayEvent::AbilityReleased { player, slot } => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
@@ -1539,7 +1555,9 @@ pub(in crate::net) mod tests {
             hidden_in_bush: false,
             vitals: Some(HeroVitals {
                 health: 480.0,
+                max_health: 480.0,
                 mana: 340.0,
+                max_mana: 340.0,
                 shield: 0.0,
             }),
             stats: Default::default(),
@@ -1551,6 +1569,7 @@ pub(in crate::net) mod tests {
             attack_serial: 0,
             respawn_seconds: 0.0,
             slowed: false,
+            cc_mask: Default::default(),
             speed_multiplier: 1.0,
             dashing: false,
             abilities: [AbilityFrame {

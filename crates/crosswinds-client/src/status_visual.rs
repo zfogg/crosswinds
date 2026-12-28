@@ -4,7 +4,7 @@ use bevy::{
     asset::io::embedded::EmbeddedAssetRegistry, prelude::*, render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use crosswinds_sim::{CAMPAIGN_TEAM_SIZE, HeroId, MINION_MODEL_LIFT, Player, Slowable};
+use crosswinds_sim::{CAMPAIGN_TEAM_SIZE, CrowdControllable, HeroId, MINION_MODEL_LIFT, Player};
 
 use crate::{
     Game, PreviousPositions,
@@ -28,7 +28,10 @@ impl Plugin for StatusVisuals {
             .add_systems(Startup, build_shields)
             .add_systems(
                 Update,
-                (sync_shields, draw_slows.run_if(in_state(LiveMatch))),
+                (
+                    sync_shields,
+                    draw_status_effects.run_if(in_state(LiveMatch)),
+                ),
             );
     }
 }
@@ -140,7 +143,7 @@ fn sync_shields(
     }
 }
 
-fn draw_slows(
+fn draw_status_effects(
     game: Res<Game>,
     previous: Res<PreviousPositions>,
     fixed: Res<Time<Fixed>>,
@@ -149,27 +152,56 @@ fn draw_slows(
     let blend = fixed.overstep_fraction();
     let phase = game.0.time * 1.8;
     for (index, hero) in game.0.heroes().enumerate() {
-        if hero.health > 0.0
-            && hero.is_slowed()
-            && !game.0.hero_hidden_in_bush(game.0.hero.team, hero)
-        {
-            let before = match index {
-                0 => previous.hero,
-                1 => previous.enemy,
-                _ => Vec3::from_array(hero.previous_position().to_array()),
-            };
-            let center = before.lerp(Vec3::from_array(hero.position.to_array()), blend);
+        if hero.health <= 0.0 || game.0.hero_hidden_in_bush(game.0.hero.team, hero) {
+            continue;
+        }
+        let cc = hero.cc_mask();
+        if !cc.has_any_cc() && !cc.cc_immune {
+            continue;
+        }
+        let before = match index {
+            0 => previous.hero,
+            1 => previous.enemy,
+            _ => Vec3::from_array(hero.previous_position().to_array()),
+        };
+        let center = before.lerp(Vec3::from_array(hero.position.to_array()), blend);
+        if cc.slowed {
             slow_bands(&mut gizmos, center - Vec3::Y * 0.70, 0.55, phase);
         }
+        if cc.rooted {
+            root_snare(&mut gizmos, center - Vec3::Y * 0.85, 0.62);
+        }
+        if cc.silenced {
+            silence_mark(&mut gizmos, center + Vec3::Y * 1.38, 0.34);
+        }
+        if cc.stunned {
+            stun_halo(&mut gizmos, center + Vec3::Y * 1.52, 0.44, phase * 1.7);
+        }
+        if cc.cc_immune {
+            immunity_ring(&mut gizmos, center, 0.72, phase);
+        }
     }
-    for unit in game.0.minions().iter().filter(|unit| unit.is_slowed()) {
+    for unit in game.0.minions().iter() {
+        let cc = unit.cc_mask();
+        if !cc.has_any_cc() {
+            continue;
+        }
         let center = unit.previous_position().lerp(unit.position, blend);
-        slow_bands(
-            &mut gizmos,
-            Vec3::from_array(center.to_array()) + Vec3::Y * MINION_MODEL_LIFT,
-            0.37,
-            phase + unit.id() as f32 * 0.23,
-        );
+        let pos = Vec3::from_array(center.to_array()) + Vec3::Y * MINION_MODEL_LIFT;
+        if cc.slowed {
+            slow_bands(&mut gizmos, pos, 0.37, phase + unit.id() as f32 * 0.23);
+        }
+        if cc.rooted {
+            root_snare(&mut gizmos, pos - Vec3::Y * 0.25, 0.44);
+        }
+        if cc.stunned {
+            stun_halo(
+                &mut gizmos,
+                pos + Vec3::Y * 0.85,
+                0.30,
+                phase * 1.7 + unit.id() as f32 * 0.3,
+            );
+        }
     }
 }
 
@@ -185,4 +217,76 @@ fn slow_bands(gizmos: &mut Gizmos, center: Vec3, radius: f32, phase: f32) {
         let tip = point(1.0);
         gizmos.line(tip, tip + Vec3::Y * radius * 0.38, color);
     }
+}
+
+fn root_snare(gizmos: &mut Gizmos, base: Vec3, radius: f32) {
+    let color = Color::srgb(0.95, 0.38, 0.22);
+    let ring = |y_offset: f32| {
+        (0..=16).map(move |step| {
+            let angle = step as f32 / 16.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            base + Vec3::new(cos * radius, y_offset, sin * radius)
+        })
+    };
+    gizmos.linestrip(ring(0.05), color);
+    gizmos.linestrip(ring(0.32), color);
+    for i in 0..4 {
+        let angle = i as f32 * std::f32::consts::FRAC_PI_2;
+        let (sin, cos) = angle.sin_cos();
+        let offset = Vec3::new(cos * radius, 0.0, sin * radius);
+        gizmos.line(base + offset, base + offset + Vec3::Y * 0.42, color);
+    }
+}
+
+fn silence_mark(gizmos: &mut Gizmos, center: Vec3, radius: f32) {
+    let color = Color::srgb(0.76, 0.36, 0.98);
+    gizmos.linestrip(
+        (0..=16).map(|step| {
+            let angle = step as f32 / 16.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            center + Vec3::new(cos * radius, 0.0, sin * radius)
+        }),
+        color,
+    );
+    gizmos.line(
+        center + Vec3::new(-radius, 0.0, -radius) * 0.72,
+        center + Vec3::new(radius, 0.0, radius) * 0.72,
+        color,
+    );
+    gizmos.line(
+        center + Vec3::new(-radius, 0.0, radius) * 0.72,
+        center + Vec3::new(radius, 0.0, -radius) * 0.72,
+        color,
+    );
+}
+
+fn stun_halo(gizmos: &mut Gizmos, center: Vec3, radius: f32, phase: f32) {
+    let color = Color::srgb(1.0, 0.84, 0.24);
+    gizmos.linestrip(
+        (0..=18).map(|step| {
+            let angle = step as f32 / 18.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            center + Vec3::new(cos * radius, 0.0, sin * radius)
+        }),
+        color,
+    );
+    for star in 0..3 {
+        let angle = phase + star as f32 * (std::f32::consts::TAU / 3.0);
+        let (sin, cos) = angle.sin_cos();
+        let pos = center + Vec3::new(cos * radius, 0.04, sin * radius);
+        gizmos.line(pos - Vec3::Y * 0.08, pos + Vec3::Y * 0.08, color);
+        gizmos.line(pos - Vec3::X * 0.08, pos + Vec3::X * 0.08, color);
+    }
+}
+
+fn immunity_ring(gizmos: &mut Gizmos, center: Vec3, radius: f32, phase: f32) {
+    let color = Color::srgb(0.98, 0.96, 0.72);
+    gizmos.linestrip(
+        (0..=20).map(|step| {
+            let angle = phase + step as f32 / 20.0 * std::f32::consts::TAU;
+            let (sin, cos) = angle.sin_cos();
+            center + Vec3::new(cos * radius, 0.1 * (angle * 2.0).sin(), sin * radius)
+        }),
+        color,
+    );
 }

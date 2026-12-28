@@ -443,3 +443,30 @@ panels:
       w: 6
       h: 1
     position: 21
+  - title: Crowd control applied and cleansed
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes, service_name
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND name IN ('combat.cc_applied', 'combat.cc_cleansed')
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT service_name, name,
+             coalesce(json_extract_string(attributes, '$."cc.kind"'),
+                      json_extract_string(attributes, '$."cc.filter"')) AS category,
+             sum(value) AS events
+      FROM points
+      GROUP BY 1, 2, 3
+      ORDER BY service_name, name, category
+    settings: {}
+    layout:
+      x: 1
+      y: 12
+      w: 12
+      h: 1
+    position: 22

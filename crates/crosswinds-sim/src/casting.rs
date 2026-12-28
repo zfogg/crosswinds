@@ -3,8 +3,9 @@ use glam::Vec3;
 use crate::commands::ActionWindup;
 
 use crate::{
-    AbilityId, AbilityRank, AbilityRejection, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
-    PlacedZone, PlacementPreview, Player, Shockwave, SimEvent, StatusEffect, ZoneKind,
+    AbilityId, AbilityRank, AbilityRejection, ChannelInterrupt, CombatBody, CrowdControllable,
+    HeroInstanceId, MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave,
+    SimEvent, StatusEffect, ZoneKind,
     heroes::brann,
     physics::projectiles::{Bolt, BoltEffect, OrbArc},
 };
@@ -606,6 +607,7 @@ impl MatchState {
                         || self.can_deploy_folding_screen(id, center)))
                 && rank.is_some()
                 && hero.is_alive()
+                && !hero.cc_mask().blocks_casts()
                 && hero.ability_action.is_none()
                 && hero.pending_attack.is_none()
                 && (recall || (hero.mana >= definition.mana && state.cooldown <= 0.0)),
@@ -684,6 +686,7 @@ impl MatchState {
         let Some(index) = hero.ability_index(ability) else {
             return false;
         };
+        let cast_blocked = hero.cc_mask().blocks_casts();
         let busy = self.outcome != MatchOutcome::InProgress
             || !hero.is_alive()
             || hero.ability_action.is_some()
@@ -691,6 +694,13 @@ impl MatchState {
             || (ability == AbilityId::PipExpressRoute && self.is_express_dashing(id));
         self.events.push(SimEvent::AbilityAttempt(ability));
         if busy {
+            return false;
+        }
+        if cast_blocked {
+            self.events.push(SimEvent::AbilityRejected {
+                ability,
+                reason: AbilityRejection::CrowdControlled,
+            });
             return false;
         }
         let hero = self.hero_instance(id).expect("active caster");
@@ -769,6 +779,14 @@ impl MatchState {
                 delivery_gust,
             }),
         };
+        let caster = self.hero_instance_mut(id).expect("active caster");
+        if let Some(kind) = caster.interrupt_channel(ChannelInterrupt::AttackOrCast) {
+            self.events.push(SimEvent::ChannelInterrupted {
+                hero: id,
+                kind,
+                reason: ChannelInterrupt::AttackOrCast,
+            });
+        }
         self.hero_instance_mut(id)
             .expect("active caster")
             .ability_action = Some(action);
@@ -786,7 +804,7 @@ impl MatchState {
             return;
         };
         let ability = action.id;
-        if !hero.is_alive() {
+        if !hero.is_alive() || (action.queued.is_some() && hero.cc_mask().blocks_casts()) {
             if action.queued.is_some() {
                 self.events.push(SimEvent::AbilityCanceled(ability));
                 self.events.push(SimEvent::CastEnded {
@@ -1015,10 +1033,12 @@ impl MatchState {
 
         // Phase 2: commit resource cost, cooldown, and release events.
         let hero = self.hero_instance_mut(id).expect("active caster");
+        let stats = hero.effective_stats();
         let mana = hero.definition.abilities[cast.index].mana;
         hero.mana -= mana;
-        hero.ability_states[cast.index].cooldown = cast.rank.cooldown;
+        hero.ability_states[cast.index].cooldown = stats.scaled_cooldown(cast.rank.cooldown);
         let power = cast.rank.power;
+        let ap_scale = stats.ability_power_scale;
         self.events.push(SimEvent::AbilityReleased(ability));
         self.events.push(SimEvent::AbilityCost {
             ability,
@@ -1039,10 +1059,10 @@ impl MatchState {
                 let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage = 65.0 * power;
+                bolt.damage = 65.0 * power * ap_scale;
                 bolt.ability = Some(ability);
                 bolt.speed = 26.0;
-                bolt.effect = BoltEffect::Parcel(power);
+                bolt.effect = BoltEffect::Parcel(power * ap_scale);
                 self.bolts.push(bolt);
             }
             AbilityId::PipGrandOpening => {
@@ -1085,7 +1105,7 @@ impl MatchState {
                 );
                 self.hero_instance_mut(id).expect("active caster").position = end;
                 if ability == AbilityId::BrannShoulderCharge {
-                    self.strike_hostile_units(killer, ability, 45.0 * power, |target| {
+                    self.strike_hostile_units(killer, ability, 45.0 * power * ap_scale, |target| {
                         brann::charge_hits(map, start, end + direction * 0.02, target)
                     });
                 }
@@ -1099,17 +1119,19 @@ impl MatchState {
                 let terrain = self.map.clone();
                 let map = &*terrain;
                 let aim = planar();
-                self.strike_hostile_units(killer, ability, 76.0 * power, |target| {
+                self.strike_hostile_units(killer, ability, 76.0 * power * ap_scale, |target| {
                     brann::sweep_hits(map, origin, aim, target)
                 });
             }
             AbilityId::BrannShockwave => {
-                self.shockwaves.push(Shockwave::new(origin, power, killer));
+                let mut wave = Shockwave::new(origin, power, killer);
+                wave.set_damage_scale(ap_scale);
+                self.shockwaves.push(wave);
                 self.events.push(SimEvent::ShockwaveReleased);
             }
             AbilityId::BrannGuardStance | AbilityId::IoneShield => {
                 let hero = self.hero_instance_mut(id).expect("active caster");
-                let amount = hero.definition.health * 0.18 * power;
+                let amount = stats.max_health * 0.18 * power * ap_scale;
                 hero.statuses.push(StatusEffect::Shield {
                     amount,
                     remaining: 2.5,
@@ -1122,7 +1144,7 @@ impl MatchState {
                 let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage *= 1.65 * power;
+                bolt.damage *= 1.65 * power * ap_scale;
                 bolt.ability = Some(ability);
                 bolt.speed = 38.0;
                 bolt.effect = BoltEffect::Pierce {
@@ -1135,9 +1157,12 @@ impl MatchState {
                 let direction = Bolt::direction_to(origin, action.point, direction);
                 let mut bolt =
                     Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                bolt.damage *= 0.7 * power;
+                bolt.damage *= 0.7 * power * ap_scale;
                 bolt.ability = Some(ability);
-                bolt.effect = BoltEffect::Snare(2.0 * power);
+                bolt.effect = BoltEffect::Snare {
+                    slow_duration: 2.0 * power,
+                    root_duration: (power >= 1.5).then_some(0.85),
+                };
                 self.bolts.push(bolt);
             }
             AbilityId::SableVolley => {
@@ -1146,7 +1171,7 @@ impl MatchState {
                     let direction = glam::Quat::from_rotation_y(angle) * direction;
                     let mut bolt =
                         Bolt::basic(self.hero_instance(id).expect("active caster"), direction);
-                    bolt.damage *= 0.85 * power;
+                    bolt.damage *= 0.85 * power * ap_scale;
                     bolt.ability = Some(ability);
                     self.bolts.push(bolt);
                 }
@@ -1156,6 +1181,7 @@ impl MatchState {
                 let arc = OrbArc::new(origin, center);
                 let mut bolt =
                     Bolt::arcing_orb(self.hero_instance(id).expect("active caster"), arc, power);
+                bolt.damage *= ap_scale;
                 bolt.ability = Some(ability);
                 self.bolts.push(bolt);
             }
@@ -1166,8 +1192,9 @@ impl MatchState {
                 } else {
                     ZoneKind::GroundSlow
                 };
-                self.zones
-                    .push(PlacedZone::new(kind, center, power, killer));
+                let mut zone = PlacedZone::new(kind, center, power, killer);
+                zone.damage *= ap_scale;
+                self.zones.push(zone);
                 self.events.push(SimEvent::ZoneCreated);
             }
         }
