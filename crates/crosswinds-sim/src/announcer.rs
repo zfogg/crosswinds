@@ -137,6 +137,16 @@ pub struct HeroKillStreak {
 pub struct KillTracker {
     streaks: SeatMap<HeroKillStreak>,
     first_blood_claimed: bool,
+    /// Tracks whether `Ace` has already been announced for `[Tide, Gale]` being wiped, preventing
+    /// duplicate `Ace` callouts on same-tick AoE multi-kills until a hero on that team respawns.
+    team_wiped: [bool; 2],
+}
+
+fn team_slot(team: Team) -> usize {
+    match team {
+        Team::Tide => 0,
+        Team::Gale => 1,
+    }
 }
 
 impl KillTracker {
@@ -146,6 +156,11 @@ impl KillTracker {
 
     pub fn streak_of(&self, hero: HeroInstanceId) -> HeroKillStreak {
         self.streaks.get(hero).copied().unwrap_or_default()
+    }
+
+    /// Rearm Ace detection for `team` once any hero on that team respawns.
+    pub fn on_hero_respawned(&mut self, team: Team) {
+        self.team_wiped[team_slot(team)] = false;
     }
 
     /// Reset a hero's streak when executed by non-hero damage (tower/minion/environment).
@@ -218,9 +233,15 @@ impl KillTracker {
             }));
         }
         if victim_team_all_dead {
-            events.push(SimEvent::Announcer(AnnouncerEvent::Ace {
-                team: killer_team,
-            }));
+            let slot = team_slot(killer_team.opponent());
+            if !self.team_wiped[slot] {
+                self.team_wiped[slot] = true;
+                events.push(SimEvent::Announcer(AnnouncerEvent::Ace {
+                    team: killer_team,
+                }));
+            }
+        } else {
+            self.team_wiped[team_slot(killer_team.opponent())] = false;
         }
 
         bonus_gold
@@ -341,6 +362,49 @@ mod tests {
         );
         assert_eq!(tracker.streak_of(killer).kill_streak, 0);
         assert_eq!(tracker.streak_of(killer).multikill_count, 0);
+    }
+
+    #[test]
+    fn same_tick_multi_kill_emits_ace_only_once_until_respawn() {
+        let mut tracker = KillTracker::default();
+        let mut events = Vec::new();
+        let killer = HeroInstanceId(0);
+
+        // Two final enemies die in the same tick; both calls observe `victim_team_all_dead == true`.
+        tracker.on_hero_kill(
+            30.0,
+            killer,
+            HeroInstanceId(8),
+            Team::Tide,
+            true,
+            &mut events,
+        );
+        tracker.on_hero_kill(
+            30.0,
+            killer,
+            HeroInstanceId(9),
+            Team::Tide,
+            true,
+            &mut events,
+        );
+        let ace_count = announcer_events(&events)
+            .into_iter()
+            .filter(|e| matches!(e, AnnouncerEvent::Ace { team: Team::Tide }))
+            .count();
+        assert_eq!(ace_count, 1, "Ace must fire once per team wipe");
+
+        // Once a Gale hero respawns, a subsequent wipe emits Ace again.
+        events.clear();
+        tracker.on_hero_respawned(Team::Gale);
+        tracker.on_hero_kill(
+            45.0,
+            killer,
+            HeroInstanceId(5),
+            Team::Tide,
+            true,
+            &mut events,
+        );
+        assert!(announcer_events(&events).contains(&AnnouncerEvent::Ace { team: Team::Tide }));
     }
 
     #[test]

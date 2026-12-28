@@ -642,6 +642,7 @@ impl MatchState {
             if let Some(bot) = self.bots.get_mut(enemy_id) {
                 bot.reset_on_respawn();
             }
+            self.kill_tracker.on_hero_respawned(self.enemy.team);
             self.events.push(SimEvent::HeroRespawned(self.enemy.team));
         }
         let hero_id = self.hero.instance;
@@ -649,6 +650,7 @@ impl MatchState {
             if let Some(bot) = self.bots.get_mut(hero_id) {
                 bot.reset_on_respawn();
             }
+            self.kill_tracker.on_hero_respawned(self.hero.team);
             self.events.push(SimEvent::HeroRespawned(self.hero.team));
         }
         for id in other_ids.into_iter().flatten() {
@@ -663,6 +665,7 @@ impl MatchState {
                 if let Some(bot) = self.bots.get_mut(id) {
                     bot.reset_on_respawn();
                 }
+                self.kill_tracker.on_hero_respawned(team);
                 self.events.push(SimEvent::HeroRespawned(team));
             }
         }

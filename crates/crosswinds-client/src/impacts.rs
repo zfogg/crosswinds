@@ -231,7 +231,11 @@ fn spawn(
                 let hero_pos = Vec3::from_array(game.hero.position.to_array());
                 let Some(pos) = game
                     .heroes()
-                    .filter(|h| h.definition.id == crosswinds_sim::HeroId::Kestral)
+                    .filter(|h| {
+                        h.definition.id == crosswinds_sim::HeroId::Kestral
+                            && !h.hidden_from_viewer
+                            && !game.hero_hidden_in_bush(game.hero.team, h)
+                    })
                     .map(|h| Vec3::from_array(h.position.to_array()))
                     .filter(|p| p.distance_squared(hero_pos) <= 32.0 * 32.0)
                     .min_by(|a, b| {
@@ -303,6 +307,9 @@ fn combatant_position(game: &crosswinds_sim::MatchState, combatant: Combatant) -
     match combatant {
         Combatant::Hero { id, .. } => game
             .hero_instance(id)
+            .filter(|hero| {
+                !hero.hidden_from_viewer && !game.hero_hidden_in_bush(game.hero.team, hero)
+            })
             .map(|hero| Vec3::from_array(hero.position.to_array())),
         Combatant::Minion { id, .. } => game
             .minions()
@@ -492,5 +499,34 @@ mod tests {
             classify_hit_direction(forward, right, hero, Vec3::new(-10.0, 0.0, 0.0)),
             HitDirection::Left
         );
+    }
+
+    #[test]
+    fn combatant_position_hides_concealed_and_bush_hidden_enemies() {
+        use crosswinds_sim::{CombatBody, HeroId, MatchState, concealment_bushes};
+
+        let mut game = MatchState::new(HeroId::Sable);
+        let enemy = game.enemy.combatant();
+
+        // Visible enemy in open ground resolves normally.
+        game.enemy.position =
+            game.hero.position + crosswinds_sim::presentation::Position::new(4.0, 0.0, 0.0);
+        assert!(combatant_position(&game, enemy).is_some());
+
+        // Online scrubbed replica (`hidden_from_viewer == true`, position zeroed) must return None
+        // instead of pointing directional hit ticks toward map origin (0, 0, 0).
+        game.enemy.hidden_from_viewer = true;
+        game.enemy.position = crosswinds_sim::presentation::Position::ZERO;
+        assert_eq!(combatant_position(&game, enemy), None);
+
+        // Offline enemy concealed inside an unscouted bush must also return None.
+        game.enemy.hidden_from_viewer = false;
+        let bush = concealment_bushes(game.terrain())
+            .next()
+            .expect("Gale Reach bush");
+        game.enemy.position = bush.center + crosswinds_sim::presentation::Position::Y;
+        game.hero.position =
+            bush.center + crosswinds_sim::presentation::Position::new(35.0, 1.0, 0.0);
+        assert_eq!(combatant_position(&game, enemy), None);
     }
 }

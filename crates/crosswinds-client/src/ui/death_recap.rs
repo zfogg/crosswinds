@@ -207,6 +207,7 @@ fn toggle_recap(
     game: Res<Game>,
     mut state: ResMut<DeathRecapUiState>,
     seats: Option<Res<crate::script::ScriptSeats>>,
+    console: Option<Res<crate::script::console::Interactive>>,
 ) {
     let hero = seats
         .as_ref()
@@ -217,7 +218,7 @@ fn toggle_recap(
         state.manual_open = None;
     }
     state.was_alive = alive;
-    if keys.just_pressed(KeyCode::KeyY) {
+    if !console.is_some_and(|console| console.open) && keys.just_pressed(KeyCode::KeyY) {
         state.toggle(alive);
     }
 }

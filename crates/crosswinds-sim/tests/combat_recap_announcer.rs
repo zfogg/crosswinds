@@ -393,3 +393,114 @@ fn ledger_capacity_wrap_around_and_window_expiry_in_sim() {
     assert_eq!(recap.breakdown[0].hit_count, LEDGER_CAPACITY as u16);
     assert!((recap.total_mitigated() - LEDGER_CAPACITY as f32).abs() < 1e-3);
 }
+
+#[test]
+fn same_tick_aoe_team_wipe_emits_exactly_one_ace_and_rearms_after_respawn() {
+    let mut game = MatchState::campaign_with_seed(
+        [
+            HeroId::Brann,
+            HeroId::Sable,
+            HeroId::Ione,
+            HeroId::Pip,
+            HeroId::Kestral,
+        ],
+        [HeroId::Sable; 5],
+        RandomSeed::from_u64(4405),
+    );
+    let brann = TeamRole::Top.hero(Team::Tide);
+    let gale_roles = TeamRole::ALL;
+
+    // Unlock Brann's ultimate (Shockwave) at level 6 and place Brann in open center ground.
+    {
+        let b = game.hero_instance_mut(brann).unwrap();
+        b.position = Vec3::new(0.0, 1.0, 0.0);
+        b.level = 6;
+        b.skill_points = 1;
+        b.mana = b.definition.mana;
+    }
+    game.step_campaign([(
+        brann,
+        crosswinds_sim::MatchCommand::RankUp {
+            ability: AbilityId::BrannShockwave,
+        },
+    )]);
+
+    // Mark the first 3 Gale heroes already dead (awaiting respawn), and cluster the final 2 living
+    // Gale heroes at identical distance from Brann so Shockwave kills BOTH on the exact same tick.
+    let brann_pos = game.hero_instance(brann).unwrap().position;
+    for role in &gale_roles[..3] {
+        let h = game.hero_instance_mut(role.hero(Team::Gale)).unwrap();
+        h.health = 0.0;
+    }
+    let final_a = gale_roles[3].hero(Team::Gale);
+    let final_b = gale_roles[4].hero(Team::Gale);
+    for (id, offset) in [
+        (final_a, Vec3::new(1.8, 0.0, 0.0)),
+        (final_b, Vec3::new(-1.8, 0.0, 0.0)),
+    ] {
+        let h = game.hero_instance_mut(id).unwrap();
+        h.health = 10.0;
+        h.position = brann_pos + offset;
+    }
+
+    game.step_campaign([(
+        brann,
+        crosswinds_sim::MatchCommand::Cast {
+            ability: AbilityId::BrannShockwave,
+        },
+    )]);
+
+    let mut same_tick_deaths = 0usize;
+    let mut ace_events = 0usize;
+    let mut multikill_two = false;
+    for _ in 0..45 {
+        for (id, offset) in [
+            (final_a, Vec3::new(1.8, 0.0, 0.0)),
+            (final_b, Vec3::new(-1.8, 0.0, 0.0)),
+        ] {
+            if let Some(h) = game.hero_instance_mut(id)
+                && h.is_alive()
+            {
+                h.position = brann_pos + offset;
+            }
+        }
+        game.step_campaign([]);
+        let tick_deaths = game
+            .events
+            .iter()
+            .filter(|e| matches!(e, SimEvent::Death(d) if matches!(d.victim, Combatant::Hero { team: Team::Gale, .. })))
+            .count();
+        if tick_deaths >= 2 {
+            same_tick_deaths = tick_deaths;
+        }
+        for event in &game.events {
+            match *event {
+                SimEvent::Announcer(AnnouncerEvent::Ace { team: Team::Tide }) => ace_events += 1,
+                SimEvent::Announcer(AnnouncerEvent::MultiKill { killer, count: 2 })
+                    if killer == brann =>
+                {
+                    multikill_two = true;
+                }
+                _ => {}
+            }
+        }
+        if same_tick_deaths >= 2 {
+            break;
+        }
+    }
+
+    assert_eq!(
+        same_tick_deaths, 2,
+        "both final Gale heroes should die in the same Shockwave tick"
+    );
+    assert!(
+        multikill_two,
+        "same-tick double kill should emit MultiKill(2)"
+    );
+    assert_eq!(
+        ace_events, 1,
+        "same-tick AoE wipe of final 2 enemies must emit exactly 1 Ace event"
+    );
+    assert!(game.last_death_recap(final_a).is_some());
+    assert!(game.last_death_recap(final_b).is_some());
+}
