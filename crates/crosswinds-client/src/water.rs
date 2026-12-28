@@ -20,7 +20,7 @@ use crate::{
 };
 
 const SHADER: &str = "shaders/gale_water.wesl";
-type Sea = ExtendedMaterial<StandardMaterial, SeaWaves>;
+pub(crate) type Sea = ExtendedMaterial<StandardMaterial, SeaWaves>;
 
 pub(crate) struct GaleWater;
 
@@ -34,7 +34,6 @@ impl Plugin for GaleWater {
                 include_bytes!("../../../assets/shaders/gale_water.wesl").as_slice(),
             );
         app.add_plugins((OceanFft, MaterialPlugin::<Sea>::default()))
-            .add_systems(Startup, spawn)
             .add_systems(
                 Update,
                 animate_sea
@@ -53,7 +52,7 @@ struct SeaLook {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct SeaWaves {
+pub(crate) struct SeaWaves {
     #[uniform(100)]
     palette: SeaLook,
     #[texture(101, dimension = "2d_array", filterable = false)]
@@ -80,48 +79,88 @@ impl MaterialExtension for SeaWaves {
     }
 }
 
-fn spawn(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Sea>>,
-    mut images: ResMut<Assets<Image>>,
+#[derive(Component)]
+struct OceanSurface;
+
+pub(crate) fn init_ocean_spectrum(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+) -> OceanField {
+    let field = OceanField::new(images);
+    commands.insert_resource(field.clone());
+    field
+}
+
+pub(crate) fn spawn_ocean_surface(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<Sea>,
+    images: &mut Assets<Image>,
+    field: &OceanField,
+    probe_position: Vec3,
 ) {
-    let field = OceanField::new(&mut images);
     let terrain = Terrain::gale_reach();
     let [start, end] = terrain.shortcut_endpoints();
     let floor = images.add(floor_heights(terrain));
+    let material = materials.add(Sea {
+        base: StandardMaterial {
+            base_color: Color::srgb(0.20, 0.53, 0.57),
+            reflectance: 0.32,
+            perceptual_roughness: 0.43,
+            opaque_render_method: OpaqueRendererMethod::Forward,
+            ..default()
+        },
+        extension: SeaWaves {
+            palette: SeaLook {
+                crossing_start: start.extend(
+                    Terrain::the_bellring()
+                        .arena_site()
+                        .expect("Bellring Arena geometry")
+                        .floor_radius,
+                ),
+                crossing_end: end.extend(0.0),
+                anchor: Vec3::from_array(terrain.anchor().position).extend(0.0),
+                look: Vec4::ZERO,
+            },
+            field: field.surface(),
+            floor,
+        },
+    });
     commands.spawn((
+        OceanSurface,
         Name::new("Spectral ocean"),
         Mesh3d(meshes.add(sea_mesh())),
-        MeshMaterial3d(
-            materials.add(Sea {
-                base: StandardMaterial {
-                    base_color: Color::srgb(0.20, 0.53, 0.57),
-                    reflectance: 0.32,
-                    perceptual_roughness: 0.43,
-                    opaque_render_method: OpaqueRendererMethod::Forward,
-                    ..default()
-                },
-                extension: SeaWaves {
-                    palette: SeaLook {
-                        crossing_start: start.extend(
-                            Terrain::the_bellring()
-                                .arena_site()
-                                .expect("Bellring Arena geometry")
-                                .floor_radius,
-                        ),
-                        crossing_end: end.extend(0.0),
-                        anchor: Vec3::from_array(terrain.anchor().position).extend(0.0),
-                        look: Vec4::ZERO,
-                    },
-                    field: field.surface(),
-                    floor,
-                },
-            }),
-        ),
+        MeshMaterial3d(material.clone()),
         Transform::from_xyz(0.0, -5.1, 0.0),
+        Visibility::Hidden,
     ));
-    commands.insert_resource(field);
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: gale_water"),
+        // Match `sea_mesh()` vertex layout (POSITION + NORMAL only, no UV_0) so
+        // Bevy specializes the exact `OceanSurface` pipeline variant.
+        Mesh3d(meshes.add(sea_warmup_probe_mesh())),
+        MeshMaterial3d(material),
+        Transform::from_translation(probe_position).with_scale(Vec3::splat(0.001)),
+    ));
+}
+
+fn sea_warmup_probe_mesh() -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-0.5, 0.0, -0.5],
+            [0.5, 0.0, -0.5],
+            [-0.5, 0.0, 0.5],
+            [0.5, 0.0, 0.5],
+        ],
+    )
+    .with_inserted_indices(Indices::U32(vec![0, 2, 1, 1, 2, 3]))
 }
 
 // A metre per texel. The small overlap covers both texel quantization and
@@ -220,12 +259,19 @@ fn animate_sea(
     game: Res<Game>,
     screen: Res<State<Screen>>,
     camera: Query<&Transform, With<CameraRig>>,
-    mut surface: Query<(&MeshMaterial3d<Sea>, &mut Transform), Without<CameraRig>>,
+    mut surface: Query<
+        (&MeshMaterial3d<Sea>, &mut Transform, &mut Visibility),
+        (With<OceanSurface>, Without<CameraRig>),
+    >,
     mut materials: ResMut<Assets<Sea>>,
-    mut field: ResMut<OceanField>,
+    mut field: Option<ResMut<OceanField>>,
     mut crossing: Local<Crossing>,
 ) {
+    let Some(field) = field.as_mut() else {
+        return;
+    };
     field.time = time.elapsed_secs();
+    let loading = *screen.get() == Screen::Loading;
     let arena = MapLayer::current(&game, *screen.get()) == MapLayer::Arena;
     let live = screen.get().match_is_live() && !arena;
     let opened = live && game.0.shortcut_active();
@@ -255,7 +301,15 @@ fn animate_sea(
         },
         f32::from(warning),
     );
-    for (handle, mut transform) in &mut surface {
+    for (handle, mut transform, mut visibility) in &mut surface {
+        visibility.set_if_neq(if loading {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        if loading {
+            continue;
+        }
         if let Ok(camera) = camera.single() {
             let center = (camera.translation.xz() / 6.0).round() * 6.0;
             let position = Vec3::new(center.x, transform.translation.y, center.y);
@@ -270,5 +324,30 @@ fn animate_sea(
         {
             material.extension.palette.look = look;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sea_warmup_probe_matches_ocean_surface_vertex_layout() {
+        let sea = sea_mesh();
+        let probe = sea_warmup_probe_mesh();
+        assert_eq!(probe.primitive_topology(), sea.primitive_topology());
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_POSITION),
+            sea.contains_attribute(Mesh::ATTRIBUTE_POSITION)
+        );
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_NORMAL),
+            sea.contains_attribute(Mesh::ATTRIBUTE_NORMAL)
+        );
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_UV_0),
+            sea.contains_attribute(Mesh::ATTRIBUTE_UV_0)
+        );
+        assert!(!probe.contains_attribute(Mesh::ATTRIBUTE_UV_0));
     }
 }

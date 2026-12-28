@@ -26,9 +26,24 @@ impl Plugin for UltimateVisuals {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-struct SigilMaterial {
+pub(crate) struct SigilMaterial {
     #[uniform(0)]
     state: Vec4,
+}
+
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<SigilMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: ultimate_sigil"),
+        Mesh3d(meshes.add(Circle::new(1.0))),
+        MeshMaterial3d(materials.add(SigilMaterial { state: Vec4::ONE })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
 }
 
 impl Material for SigilMaterial {

@@ -98,3 +98,24 @@ panels:
       w: 12
       h: 2
     position: 3
+  - title: Shader warmup and loading stages
+    display_type: table
+    query: |
+      SELECT
+        name AS operation,
+        coalesce(json_extract_string(attributes, '$.stage'), 'total') AS stage,
+        json_extract_string(attributes, '$.outcome') AS outcome,
+        count(*) AS runs,
+        round(quantile_cont(duration_ns / 1000000.0, 0.95), 1) AS p95_ms
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND service_name = 'crosswinds-client'
+        AND name IN ('loading.shader_warmup', 'loading.shader_warmup.stage', 'window.presented')
+      GROUP BY 1, 2, 3
+      ORDER BY operation, stage
+    layout:
+      x: 1
+      y: 9
+      w: 12
+      h: 2
+    position: 4

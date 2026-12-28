@@ -34,9 +34,26 @@ impl Plugin for StatusVisuals {
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-struct ShieldMaterial {
+pub(crate) struct ShieldMaterial {
     #[uniform(0)]
     tint: Vec4,
+}
+
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ShieldMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: hero_shield"),
+        Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(8, 6))),
+        MeshMaterial3d(materials.add(ShieldMaterial {
+            tint: Vec4::new(0.46, 0.40, 1.0, 1.0),
+        })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
 }
 
 impl Material for ShieldMaterial {

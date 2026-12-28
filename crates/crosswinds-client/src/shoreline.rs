@@ -22,104 +22,199 @@ use crate::scenery::MapLayer;
 const SEA_LEVEL: f32 = -5.1;
 const HAZE_RANGE: std::ops::Range<f32> = 1_420.0..1_690.0;
 
-pub(crate) fn build(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    maps: [(&Terrain, Entity, MapLayer); 2],
-) {
-    let stone = materials.add(StandardMaterial {
-        perceptual_roughness: 0.92,
-        reflectance: 0.19,
-        ..default()
-    });
-    for (map, parent, layer) in maps {
-        let span = Span::at(
-            "render.coastline",
-            SpanKind::Internal,
-            &Context::current(),
-            SystemTime::now(),
-        );
-        let arena = layer == MapLayer::Arena;
-        span.attribute(
-            "game.map",
-            if arena { "the_bellring" } else { "gale_reach" },
-        );
-        let detail_range = if arena { 140.0..218.0 } else { 290.0..395.0 };
-        let radius = if arena {
-            187.0
-        } else {
-            map.bounds[0].hypot(map.bounds[1]) * 0.64
-        };
-        let mut triangles = [0_u64; 2];
-        let mut cache_hits = 0_i64;
-        // Broad islands sit farther back than the skerries so their silhouettes overlap.
-        for (belt, count, offset) in [(0, 9, 0.04), (1, 11, 0.46)] {
-            for index in 0..count {
-                let seed = index + belt * 19;
-                let angle = TAU * (index as f32 + offset + 0.21 * random(seed, 1)) / count as f32;
-                let dist = radius * (1.0 + 0.20 * random(seed, 2)) + belt as f32 * radius * 0.68;
-                let center = Vec3::new(dist * angle.cos(), SEA_LEVEL, dist * angle.sin());
-                let width = radius * (0.12 + 0.13 * random(seed, 3) + belt as f32 * 0.12);
-                let depth = width * (0.33 + 0.21 * random(seed, 4));
-                let height = (15.0 + 27.0 * random(seed, 5)) * if arena { 0.54 } else { 1.12 }
-                    + belt as f32 * if arena { 11.0 } else { 18.0 };
-                let transform = Transform::from_translation(center).with_rotation(
-                    Quat::from_rotation_y(-angle - TAU * 0.25 + random(seed, 6) * 0.36),
-                );
-                let island = Island {
-                    width,
-                    depth,
-                    height,
-                    seed,
-                };
-                for (level, segments, rings, range) in [
-                    (
-                        0,
-                        96,
-                        12,
-                        VisibilityRange {
-                            start_margin: 0.0..0.0,
-                            end_margin: detail_range.clone(),
-                            use_aabb: false,
-                        },
-                    ),
-                    (
-                        1,
-                        32,
-                        5,
-                        VisibilityRange {
-                            start_margin: detail_range.clone(),
-                            end_margin: HAZE_RANGE,
-                            use_aabb: false,
-                        },
-                    ),
-                ] {
-                    let (mesh, hit) = island.mesh(segments, rings);
-                    cache_hits += i64::from(hit);
-                    triangles[level] +=
-                        mesh.indices().map_or(0, |indices| indices.len() as u64 / 3);
-                    commands.spawn((
-                        Name::new(if level == 0 {
-                            "Coastal island"
-                        } else {
-                            "Coastal island silhouette"
-                        }),
-                        ChildOf(parent),
-                        Mesh3d(meshes.add(mesh)),
-                        MeshMaterial3d(stone.clone()),
+struct IslandJob {
+    map_index: usize,
+    parent: Entity,
+    detail_range: std::ops::Range<f32>,
+    transform: Transform,
+    island: Island,
+}
+
+struct MapTelemetry {
+    map_name: &'static str,
+    started: SystemTime,
+    triangles: [u64; 2],
+    cache_hits: i64,
+    remaining: usize,
+    finished: bool,
+}
+
+/// Builds procedural coastal islands incrementally across frames so startup
+/// shader warmup and loading animations stay responsive.
+pub(crate) struct CoastlineBuilder {
+    stone: Handle<StandardMaterial>,
+    jobs: Vec<IslandJob>,
+    cursor: usize,
+    telemetry: [MapTelemetry; 2],
+}
+
+impl CoastlineBuilder {
+    pub(crate) fn new(
+        materials: &mut Assets<StandardMaterial>,
+        maps: [(&Terrain, Entity, MapLayer); 2],
+    ) -> Self {
+        let stone = materials.add(StandardMaterial {
+            perceptual_roughness: 0.92,
+            reflectance: 0.19,
+            ..default()
+        });
+        let now = SystemTime::now();
+        let mut jobs = Vec::with_capacity(40);
+        let mut counts = [0_usize; 2];
+        for (map_index, (map, parent, layer)) in maps.into_iter().enumerate() {
+            let arena = layer == MapLayer::Arena;
+            let detail_range = if arena { 140.0..218.0 } else { 290.0..395.0 };
+            let radius = if arena {
+                187.0
+            } else {
+                map.bounds[0].hypot(map.bounds[1]) * 0.64
+            };
+            // Broad islands sit farther back than the skerries so their silhouettes overlap.
+            for (belt, count, offset) in [(0, 9, 0.04), (1, 11, 0.46)] {
+                for index in 0..count {
+                    let seed = index + belt * 19;
+                    let angle =
+                        TAU * (index as f32 + offset + 0.21 * random(seed, 1)) / count as f32;
+                    let dist =
+                        radius * (1.0 + 0.20 * random(seed, 2)) + belt as f32 * radius * 0.68;
+                    let center = Vec3::new(dist * angle.cos(), SEA_LEVEL, dist * angle.sin());
+                    let width = radius * (0.12 + 0.13 * random(seed, 3) + belt as f32 * 0.12);
+                    let depth = width * (0.33 + 0.21 * random(seed, 4));
+                    let height = (15.0 + 27.0 * random(seed, 5)) * if arena { 0.54 } else { 1.12 }
+                        + belt as f32 * if arena { 11.0 } else { 18.0 };
+                    let transform = Transform::from_translation(center).with_rotation(
+                        Quat::from_rotation_y(-angle - TAU * 0.25 + random(seed, 6) * 0.36),
+                    );
+                    jobs.push(IslandJob {
+                        map_index,
+                        parent,
+                        detail_range: detail_range.clone(),
                         transform,
-                        range,
-                        NotShadowCaster,
-                    ));
+                        island: Island {
+                            width,
+                            depth,
+                            height,
+                            seed,
+                        },
+                    });
+                    counts[map_index] += 1;
                 }
             }
         }
-        span.attribute("cache.hits", cache_hits);
-        span.attribute("render.islands", 20_i64);
-        span.attribute("render.detail_triangles", triangles[0] as i64);
-        span.attribute("render.silhouette_triangles", triangles[1] as i64);
-        span.finish("generated", None);
+        let telemetry = [
+            MapTelemetry {
+                map_name: if maps[0].2 == MapLayer::Arena {
+                    "the_bellring"
+                } else {
+                    "gale_reach"
+                },
+                started: now,
+                triangles: [0; 2],
+                cache_hits: 0,
+                remaining: counts[0],
+                finished: false,
+            },
+            MapTelemetry {
+                map_name: if maps[1].2 == MapLayer::Arena {
+                    "the_bellring"
+                } else {
+                    "gale_reach"
+                },
+                started: now,
+                triangles: [0; 2],
+                cache_hits: 0,
+                remaining: counts[1],
+                finished: false,
+            },
+        ];
+        Self {
+            stone,
+            jobs,
+            cursor: 0,
+            telemetry,
+        }
+    }
+
+    pub(crate) fn is_complete(&self) -> bool {
+        self.cursor >= self.jobs.len()
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        if self.jobs.is_empty() {
+            1.0
+        } else {
+            (self.cursor as f32 / self.jobs.len() as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        budget: usize,
+    ) -> bool {
+        let end = (self.cursor + budget.max(1)).min(self.jobs.len());
+        for job in &self.jobs[self.cursor..end] {
+            let stats = &mut self.telemetry[job.map_index];
+            for (level, segments, rings, range) in [
+                (
+                    0,
+                    96,
+                    12,
+                    VisibilityRange {
+                        start_margin: 0.0..0.0,
+                        end_margin: job.detail_range.clone(),
+                        use_aabb: false,
+                    },
+                ),
+                (
+                    1,
+                    32,
+                    5,
+                    VisibilityRange {
+                        start_margin: job.detail_range.clone(),
+                        end_margin: HAZE_RANGE,
+                        use_aabb: false,
+                    },
+                ),
+            ] {
+                let (mesh, hit) = job.island.mesh(segments, rings);
+                stats.cache_hits += i64::from(hit);
+                stats.triangles[level] +=
+                    mesh.indices().map_or(0, |indices| indices.len() as u64 / 3);
+                commands.spawn((
+                    Name::new(if level == 0 {
+                        "Coastal island"
+                    } else {
+                        "Coastal island silhouette"
+                    }),
+                    ChildOf(job.parent),
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(self.stone.clone()),
+                    job.transform,
+                    range,
+                    NotShadowCaster,
+                ));
+            }
+            stats.remaining = stats.remaining.saturating_sub(1);
+            if stats.remaining == 0 && !stats.finished {
+                stats.finished = true;
+                let span = Span::at(
+                    "render.coastline",
+                    SpanKind::Internal,
+                    &Context::current(),
+                    stats.started,
+                );
+                span.attribute("game.map", stats.map_name);
+                span.attribute("cache.hits", stats.cache_hits);
+                span.attribute("render.islands", 20_i64);
+                span.attribute("render.detail_triangles", stats.triangles[0] as i64);
+                span.attribute("render.silhouette_triangles", stats.triangles[1] as i64);
+                span.finish("generated", None);
+            }
+        }
+        self.cursor = end;
+        self.is_complete()
     }
 }
 

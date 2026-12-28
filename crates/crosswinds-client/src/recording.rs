@@ -754,11 +754,12 @@ pub(crate) fn finish(
         Option<ResMut<Online>>,
         Option<ResMut<crate::party_voice::Voice>>,
     ),
-    (script, batch, history, shutdown): (
+    (script, batch, history, shutdown, preview): (
         Option<Res<script::ScriptInput>>,
         Option<Res<script::batch::LocalScripts>>,
         Option<Res<crate::action_recording::History>>,
         Option<Res<crate::shutdown::ShutdownHandle>>,
+        Option<Res<crate::loading::LoadingPreview>>,
     ),
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut exits: ResMut<Messages<AppExit>>,
@@ -818,8 +819,10 @@ pub(crate) fn finish(
     let scripted = script.is_some_and(|script| script.active)
         || batch.is_some_and(|batch| batch.pending())
         || history.is_some_and(|history| history.playing_tape());
+    let preview_active = preview.is_some_and(|preview| preview.active_on(*screen.get()));
     let ended = recorder.match_started
-        && (!screen.get().match_is_live() || (recorder.scripted_match && !scripted));
+        && ((!screen.get().match_is_live() && !preview_active)
+            || (recorder.scripted_match && !scripted));
 
     recorder.update_workers(&mut commands);
     if ended && !recorder.scheduled.is_empty() {

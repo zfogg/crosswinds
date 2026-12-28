@@ -72,13 +72,6 @@ impl MapLayer {
             Self::Campaign
         }
     }
-
-    fn visibility(self) -> Visibility {
-        match self {
-            Self::Campaign => Visibility::Inherited,
-            Self::Arena => Visibility::Hidden,
-        }
-    }
 }
 
 pub(crate) struct MapArt;
@@ -98,12 +91,11 @@ impl Plugin for MapArt {
         ] {
             registry.insert_asset(PathBuf::new(), Path::new(path), bytes);
         }
-        app.add_systems(Startup, (spawn_environment, spawn_arena_cover))
-            .add_systems(Update, (show_active_map, present_arena_cover));
+        app.add_systems(Update, (show_active_map, present_arena_cover));
     }
 }
 
-fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
+pub(crate) fn spawn_environment_maps(commands: &mut Commands, assets: &AssetServer) {
     for (layer, name, path) in [
         (
             MapLayer::Campaign,
@@ -119,7 +111,7 @@ fn spawn_environment(mut commands: Commands, assets: Res<AssetServer>) {
         commands
             .spawn((
                 layer,
-                layer.visibility(),
+                Visibility::Hidden,
                 Name::new(name),
                 WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(path))),
                 InitialScene::default(),
@@ -134,11 +126,11 @@ pub(crate) struct ArenaCoverModel {
     height: f32,
 }
 
-fn spawn_arena_cover(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    textures: Res<PropTextures>,
+pub(crate) fn spawn_arena_cover_meshes(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    textures: &PropTextures,
 ) {
     let block = meshes.add(Cuboid::from_size(Vec3::ONE));
     let face = materials.add(StandardMaterial {
@@ -233,6 +225,12 @@ fn show_active_map(
     screen: Res<State<Screen>>,
     mut maps: Query<(&MapLayer, &mut Visibility)>,
 ) {
+    if *screen.get() == Screen::Loading {
+        for (_, mut visibility) in &mut maps {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
     let active = MapLayer::current(&game, *screen.get());
     for (layer, mut visibility) in &mut maps {
         visibility.set_if_neq(if *layer == active {
@@ -245,7 +243,7 @@ fn show_active_map(
 
 pub(crate) fn map_props(commands: &mut Commands, layer: MapLayer) -> Entity {
     commands
-        .spawn((layer, layer.visibility(), Transform::IDENTITY))
+        .spawn((layer, Visibility::Hidden, Transform::IDENTITY))
         .id()
 }
 

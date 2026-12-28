@@ -58,6 +58,21 @@ impl Material for AnchorSlamMaterial {
     }
 }
 
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<AnchorSlamMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: anchor_slam"),
+        Mesh3d(meshes.add(Circle::new(1.0))),
+        MeshMaterial3d(materials.add(AnchorSlamMaterial { progress: 0.5 })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct BrannSlamPoses(pub(crate) HashMap<HeroInstanceId, f32>);
 

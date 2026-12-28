@@ -33,9 +33,24 @@ impl Plugin for ZoneVisuals {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct ZoneMaterial {
+pub(crate) struct ZoneMaterial {
     #[uniform(0)]
     storm: f32,
+}
+
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ZoneMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: ione_zone"),
+        Mesh3d(meshes.add(Circle::new(1.0))),
+        MeshMaterial3d(materials.add(ZoneMaterial { storm: 1.0 })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
 }
 
 impl Material for ZoneMaterial {

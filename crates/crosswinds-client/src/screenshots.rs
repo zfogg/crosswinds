@@ -117,6 +117,32 @@ pub(crate) fn cli() -> Command {
                 .value_name("SEED")
                 .value_parser(parse_random_seed)
                 .help("Seed simulation randomness from a UTF-8 string (up to 128 glyphs). Defaults to current nanosecond time."),
+        )
+        .arg(
+            Arg::new("loading-preview")
+                .long("loading-preview")
+                .value_name("SECONDS")
+                .num_args(0..=1)
+                .default_missing_value("0")
+                .allow_negative_numbers(true)
+                .value_parser(clap::value_parser!(f64))
+                .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                .help("Hold the animated 3D hero loading screen for preview/capture. Omit SECONDS to hold until dismissed, or pass SECONDS to pace the showcase."),
+        )
+        .arg(
+            Arg::new("loading-preview-hero")
+                .long("loading-preview-hero")
+                .value_name("HERO")
+                .value_parser(["brann", "sable", "ione", "pip", "kestral"])
+                .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                .help("Start the loading screen vignette on a specific hero."),
+        )
+        .arg(
+            Arg::new("loading-preview-exit")
+                .long("loading-preview-exit")
+                .action(ArgAction::SetTrue)
+                .conflicts_with_all(["headless", "invite", "script-list-builtins"])
+                .help("Exit cleanly after --loading-preview finishes its duration and any scheduled captures."),
         );
     if cfg!(debug_assertions) {
         command
@@ -283,6 +309,10 @@ impl CapturePlan {
 
     pub(crate) fn script_captures_pending(&self) -> bool {
         self.script_completed < self.script_requests
+    }
+
+    pub(crate) fn has_pending_scheduled(&self) -> bool {
+        !self.pending.is_empty()
     }
 }
 
@@ -458,11 +488,17 @@ fn extract_match_tick(
     mut commands: Commands,
     screen: Extract<Res<State<Screen>>>,
     game: Extract<Res<Game>>,
+    preview: Extract<Option<Res<crate::loading::LoadingPreview>>>,
+    startup: Extract<Option<Res<crate::loading::StartupFrame>>>,
     start: Res<FirstMatchFrame>,
 ) {
     if start.0.get().is_none() {
+        let preview_ready = preview
+            .as_ref()
+            .is_some_and(|preview| preview.active_on(*screen.get()))
+            && startup.as_ref().is_none_or(|startup| startup.is_finished());
         commands.insert_resource(RenderedMatchTick(
-            screen.get().match_is_live() && game.0.time > 0.0,
+            (screen.get().match_is_live() && game.0.time > 0.0) || preview_ready,
         ));
     }
 }
