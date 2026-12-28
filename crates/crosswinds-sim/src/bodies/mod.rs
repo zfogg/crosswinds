@@ -30,7 +30,7 @@ pub trait Slowable {
     fn slow_multiplier(&self) -> f32;
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, Serialize, PartialEq, Eq)]
 pub enum Team {
     Tide,
     Gale,
@@ -42,5 +42,65 @@ impl Team {
             Self::Tide => Self::Gale,
             Self::Gale => Self::Tide,
         }
+    }
+}
+
+/// Faction membership for combatants, hurtboxes, and ground areas.
+///
+/// `Neutral` actors (such as jungle camps or unowned scenery) are hostile to both
+/// `Team::Tide` and `Team::Gale`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum Allegiance {
+    Team(Team),
+    Neutral,
+}
+
+impl From<Team> for Allegiance {
+    fn from(team: Team) -> Self {
+        Self::Team(team)
+    }
+}
+
+impl Allegiance {
+    pub const fn team(self) -> Option<Team> {
+        match self {
+            Self::Team(team) => Some(team),
+            Self::Neutral => None,
+        }
+    }
+
+    pub const fn is_friend_of(self, viewer: Team) -> bool {
+        match self {
+            Self::Team(team) => matches!(
+                (team, viewer),
+                (Team::Tide, Team::Tide) | (Team::Gale, Team::Gale)
+            ),
+            Self::Neutral => false,
+        }
+    }
+
+    pub const fn is_hostile_to(self, viewer: Team) -> bool {
+        !self.is_friend_of(viewer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allegiance_treats_neutral_as_hostile_to_both_teams() {
+        assert!(Allegiance::Team(Team::Tide).is_friend_of(Team::Tide));
+        assert!(!Allegiance::Team(Team::Tide).is_friend_of(Team::Gale));
+        assert!(Allegiance::Team(Team::Tide).is_hostile_to(Team::Gale));
+        assert_eq!(Allegiance::Team(Team::Gale).team(), Some(Team::Gale));
+
+        assert_eq!(Allegiance::Neutral.team(), None);
+        assert!(!Allegiance::Neutral.is_friend_of(Team::Tide));
+        assert!(!Allegiance::Neutral.is_friend_of(Team::Gale));
+        assert!(Allegiance::Neutral.is_hostile_to(Team::Tide));
+        assert!(Allegiance::Neutral.is_hostile_to(Team::Gale));
+        assert!(Allegiance::Neutral.is_foe_of(Team::Tide));
+        assert!(Allegiance::Neutral.is_foe_of(Team::Gale));
     }
 }

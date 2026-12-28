@@ -4,7 +4,10 @@ use std::ops::{Deref, DerefMut};
 
 use glam::Vec3;
 
-use crate::{Damageable, HeroInstanceId, HitShape, Hurtbox, SimEvent, Team};
+use crate::{
+    Allegiance, Damageable, GroundArea, HeroInstanceId, HitShape, Hurtbox, SimEvent, SkillId, Team,
+    Terrain,
+};
 
 /// Per-zone geometry and lifecycle hooks for a [`DeployedZone`].
 pub trait ZoneBehavior: Send + Sync {
@@ -15,11 +18,16 @@ pub trait ZoneBehavior: Send + Sync {
     fn prop_radius(&self) -> f32;
     fn prop_height(&self) -> f32;
     fn destroyed_event(&self) -> SimEvent;
+
+    fn skill_source(&self) -> Option<SkillId> {
+        None
+    }
 }
 
 /// A ground-planted, damageable zone with a shared health/lifetime/hurtbox contract.
 #[derive(Debug, Clone)]
 pub struct DeployedZone<B: ZoneBehavior> {
+    pub id: u32,
     pub owner: HeroInstanceId,
     pub team: Team,
     pub center: Vec3,
@@ -55,6 +63,7 @@ impl<B: ZoneBehavior> DeployedZone<B> {
         behavior: B,
     ) -> Self {
         Self {
+            id: 0,
             owner,
             team,
             center,
@@ -90,17 +99,58 @@ impl<B: ZoneBehavior> DeployedZone<B> {
     }
 }
 
+/// [`GroundArea`] implementation for destructible deployed zones.
+///
+/// Unlike [`GroundArea`]'s default `Terrain::zone_reach` + ground-feet check, deployed zones
+/// intentionally enforce a raw `±3m` vertical cylinder (`Self::contains`) with no terrain-reach
+/// raycast or `- Vec3::Y` adjustment.
+impl<B: ZoneBehavior> GroundArea for DeployedZone<B> {
+    fn area_id(&self) -> u32 {
+        self.id
+    }
+
+    fn owner_hero(&self) -> Option<HeroInstanceId> {
+        Some(self.owner)
+    }
+
+    fn allegiance(&self) -> Allegiance {
+        Allegiance::Team(self.team)
+    }
+
+    fn skill_source(&self) -> Option<SkillId> {
+        self.behavior.skill_source()
+    }
+
+    fn center(&self) -> Vec3 {
+        self.center
+    }
+
+    fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    fn is_active(&self) -> bool {
+        DeployedZone::is_active(self)
+    }
+
+    /// Uses a raw `±3m` vertical cylinder without `Terrain::zone_reach`.
+    fn contains_point(&self, _map: &Terrain, point: Vec3, _bridge: bool) -> bool {
+        self.contains(point)
+    }
+
+    /// Uses a raw `±3m` vertical cylinder directly against the actor's position (no `- Vec3::Y`).
+    fn contains_actor(&self, _map: &Terrain, position: Vec3, _bridge: bool) -> bool {
+        self.contains(position)
+    }
+}
+
 impl<B: ZoneBehavior> Damageable for DeployedZone<B> {
     fn can_be_damaged_by(&self, attacker: Team) -> bool {
         self.is_active() && attacker != self.team
     }
 
     fn target_hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            position: self.prop_center(),
-            radius: self.behavior.prop_radius(),
-            team: self.team,
-        }
+        Hurtbox::from_team(self.prop_center(), self.behavior.prop_radius(), self.team)
     }
 
     fn visit_target_shapes(&self, visit: &mut dyn FnMut(HitShape)) {

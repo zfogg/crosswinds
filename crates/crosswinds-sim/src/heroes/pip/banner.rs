@@ -46,6 +46,10 @@ impl ZoneBehavior for DeliveryBannerBehavior {
     fn destroyed_event(&self) -> SimEvent {
         SimEvent::DeliveryZone(DeliveryZoneTransition::Destroyed)
     }
+
+    fn skill_source(&self) -> Option<crate::SkillId> {
+        Some(crate::SkillId::PipGrandOpening)
+    }
 }
 
 pub type DeliveryZone = DeployedZone<DeliveryBannerBehavior>;
@@ -140,7 +144,7 @@ impl MatchState {
     }
 
     pub fn can_scout_delivery_zone(&self, team: Team, zone: &DeliveryZone) -> bool {
-        self.can_scout_point(team, zone.center + Vec3::Y, None)
+        self.can_scout_ground_area(team, zone)
     }
 
     /// Validate the entire snapshot before replacing any visible zone state.
@@ -172,6 +176,7 @@ impl MatchState {
                 return false;
             }
             zones.push(DeployedZone {
+                id: 0,
                 owner,
                 team: frame.team,
                 center,
@@ -213,8 +218,9 @@ impl MatchState {
             self.events
                 .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Replaced));
         }
-        self.delivery_zones
-            .push(DeliveryZone::new_banner(owner, team, center));
+        let mut zone = DeliveryZone::new_banner(owner, team, center);
+        zone.id = self.alloc_effect_id();
+        self.delivery_zones.push(zone);
         self.events
             .push(SimEvent::DeliveryZone(DeliveryZoneTransition::Created));
         true
@@ -278,7 +284,7 @@ impl MatchState {
             if let Some(source) = self.hero_instance(zone.owner).map(CombatBody::combatant) {
                 for hero in [&mut self.hero, &mut self.enemy]
                     .into_iter()
-                    .chain(&mut self.other_heroes)
+                    .chain(self.other_heroes.values_mut())
                 {
                     if hero.team != zone.team
                         && hero.is_alive()
@@ -387,7 +393,7 @@ mod tests {
     #[test]
     fn cast_plants_after_windup_at_latest_aim_and_refreshes_screen() {
         let mut game = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
-        game.campaign_bots.clear();
+        game.bots.clear();
         game.hero.position = Vec3::new(0.0, 1.0, 0.0);
         game.hero.definition.abilities[0].id = AbilityId::PipFoldaway;
         game.hero.ability_states[0].cooldown = 9.0;
@@ -650,7 +656,7 @@ mod tests {
     #[test]
     fn contested_cover_uses_authoritative_campaign_ticks() {
         let mut game = MatchState::on_map(HeroId::Pip, crate::test_arena());
-        game.campaign_bots.clear();
+        game.bots.clear();
         let wall = game
             .add_pushable_wall(
                 crate::TerrainBox {

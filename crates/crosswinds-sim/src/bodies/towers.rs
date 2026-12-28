@@ -52,11 +52,7 @@ impl CombatBody for Tower {
     }
 
     fn hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            position: self.position,
-            radius: TOWER_RADIUS,
-            team: self.team,
-        }
+        Hurtbox::from_team(self.position, TOWER_RADIUS, self.team)
     }
 
     fn health(&self) -> f32 {

@@ -97,11 +97,7 @@ impl CombatBody for Barge {
     }
 
     fn hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            position: self.position,
-            radius: BARGE_RADIUS,
-            team: self.team,
-        }
+        Hurtbox::from_team(self.position, BARGE_RADIUS, self.team)
     }
 
     fn health(&self) -> f32 {

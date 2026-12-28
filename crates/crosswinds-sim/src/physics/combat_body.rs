@@ -3,7 +3,8 @@ use glam::Vec3;
 use super::hit_geometry::{body_contact_details, body_contact_radius, visit_hit_shapes};
 
 use crate::{
-    AbilityId, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent, Team,
+    AbilityId, Allegiance, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent,
+    Team,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,10 @@ impl Combatant {
             | Self::Barge { team, .. } => team,
         }
     }
+
+    pub fn allegiance(self) -> Allegiance {
+        Allegiance::Team(self.team())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,7 +89,17 @@ pub struct Damage {
 pub struct Hurtbox {
     pub position: Vec3,
     pub radius: f32,
-    pub team: Team,
+    pub allegiance: Allegiance,
+}
+
+impl Hurtbox {
+    pub const fn from_team(position: Vec3, radius: f32, team: Team) -> Self {
+        Self {
+            position,
+            radius,
+            allegiance: Allegiance::Team(team),
+        }
+    }
 }
 
 /// Shared contract for any actor, deployable, or destructible scenery that can take damage.

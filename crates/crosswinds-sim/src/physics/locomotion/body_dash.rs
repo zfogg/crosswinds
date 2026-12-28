@@ -1,7 +1,7 @@
 //! Unified tick-driven dash state for bodies (heroes today, non-heroes later).
 
 use super::*;
-use crate::kestral::BelayZip;
+use crate::heroes::kestral::BelayZip;
 use express_dash::ExpressDash;
 
 #[derive(Debug)]

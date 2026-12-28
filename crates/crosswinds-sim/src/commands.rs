@@ -2,8 +2,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AttackWindup, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS,
-    MatchOutcome, MatchState, Player, SimEvent,
+    AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome,
+    MatchState, Player, SimEvent, bodies::player::AttackWindup,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -162,9 +162,7 @@ impl MatchState {
     }
 
     fn clear_movement_intents(&mut self) {
-        self.hero.movement_intent = Vec3::ZERO;
-        self.enemy.movement_intent = Vec3::ZERO;
-        for hero in &mut self.other_heroes {
+        for hero in self.heroes_mut() {
             hero.movement_intent = Vec3::ZERO;
         }
     }

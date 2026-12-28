@@ -474,7 +474,7 @@ impl Observed {
         };
         let hurtbox = body.hurtbox();
         Self {
-            team: hurtbox.team,
+            team: body.combatant().team(),
             id,
             point: hurtbox.position.xz(),
             alive: body.is_alive(),

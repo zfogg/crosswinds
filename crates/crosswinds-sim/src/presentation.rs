@@ -135,17 +135,23 @@ impl MatchState {
         } else {
             self.enemy.health = 0.0;
         }
-        let mut count = 0;
+        let mut present = [false; crate::SEAT_COUNT];
         for frame in remotes {
-            if count == self.other_heroes.len() {
-                self.other_heroes.push(HeroState::at_spawn(
-                    frame.id, frame.kit, frame.team, &self.map,
-                ));
+            let id = frame.id;
+            if let Some(hero) = self.other_heroes.entry_or_insert_with(id, || {
+                HeroState::at_spawn(id, frame.kit, frame.team, &self.map)
+            }) {
+                apply(hero, frame);
+                if let Some(flag) = present.get_mut(usize::from(id.0)) {
+                    *flag = true;
+                }
             }
-            apply(&mut self.other_heroes[count], frame);
-            count += 1;
         }
-        self.other_heroes.truncate(count);
+        for (index, keep) in present.into_iter().enumerate() {
+            if !keep {
+                self.other_heroes.remove(HeroInstanceId(index as u8));
+            }
+        }
     }
 
     pub fn replace_field_views(

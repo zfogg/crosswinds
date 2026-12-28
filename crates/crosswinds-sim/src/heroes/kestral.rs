@@ -103,6 +103,10 @@ impl ZoneBehavior for TempestMooringBehavior {
     fn destroyed_event(&self) -> SimEvent {
         SimEvent::Kestral(KestralTransition::MooringDestroyed)
     }
+
+    fn skill_source(&self) -> Option<crate::SkillId> {
+        Some(crate::SkillId::KestralTempestMooring)
+    }
 }
 
 pub type TempestMooring = DeployedZone<TempestMooringBehavior>;
@@ -133,6 +137,7 @@ impl TempestMooring {
 
     pub fn from_frame(frame: TempestMooringFrame) -> Self {
         DeployedZone {
+            id: 0,
             owner: HeroInstanceId(frame.owner),
             team: frame.team,
             center: Vec3::from_array(frame.center),
@@ -153,7 +158,7 @@ impl MatchState {
     }
 
     pub fn can_scout_tempest_mooring(&self, team: Team, zone: &TempestMooring) -> bool {
-        self.can_scout_point(team, zone.center + Vec3::Y, None)
+        self.can_scout_ground_area(team, zone)
     }
 
     /// Validate the entire snapshot before replacing any visible mooring state.
@@ -703,7 +708,7 @@ impl MatchState {
         let team = hero.team;
         let max_health = MOORING_HEALTH * power;
         self.tempest_moorings.retain(|zone| zone.owner != owner);
-        self.tempest_moorings.push(DeployedZone::new(
+        let mut zone = DeployedZone::new(
             owner,
             team,
             center,
@@ -713,7 +718,9 @@ impl MatchState {
             TempestMooringBehavior {
                 snapped_until: Vec::new(),
             },
-        ));
+        );
+        zone.id = self.alloc_effect_id();
+        self.tempest_moorings.push(zone);
         self.events
             .push(SimEvent::Kestral(KestralTransition::MooringPlanted));
         true

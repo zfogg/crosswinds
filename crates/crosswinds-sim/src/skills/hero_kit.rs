@@ -639,37 +639,42 @@ pub const ABILITY_META: [AbilityMeta; 20] = [
     },
 ];
 
+const _: () = {
+    assert!(ABILITY_META.len() == AbilityId::ALL.len());
+    let mut i = 0;
+    while i < ABILITY_META.len() {
+        assert!(ABILITY_META[i].id as usize == i);
+        assert!(ABILITY_META[i].metric_index == i);
+        assert!(AbilityId::ALL[i] as usize == i);
+        i += 1;
+    }
+};
+
 impl AbilityId {
-    pub fn meta(self) -> &'static AbilityMeta {
-        let index = match self {
-            Self::BrannShoulderCharge => 0,
-            Self::BrannGuardStance => 1,
-            Self::BrannAnchorSweep => 2,
-            Self::BrannShockwave => 3,
-            Self::SablePiercingShot => 4,
-            Self::SableSidestep => 5,
-            Self::SableSnaringLine => 6,
-            Self::SableVolley => 7,
-            Self::IoneArcingOrb => 8,
-            Self::IoneGroundSlow => 9,
-            Self::IoneShield => 10,
-            Self::IoneStormZone => 11,
-            Self::PipFoldaway => 12,
-            Self::PipExpressRoute => 13,
-            Self::PipParcelPost => 14,
-            Self::PipGrandOpening => 15,
-            Self::KestralBelayLine => 16,
-            Self::KestralCrossCut => 17,
-            Self::KestralLeewardVault => 18,
-            Self::KestralTempestMooring => 19,
-        };
-        &ABILITY_META[index]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn meta(self) -> &'static AbilityMeta {
+        &ABILITY_META[self.index()]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ability_meta_order_matches_ability_id_meta() {
+        assert_eq!(ABILITY_META.len(), AbilityId::ALL.len());
+        for (i, id) in AbilityId::ALL.into_iter().enumerate() {
+            let meta = id.meta();
+            assert_eq!(id.index(), i);
+            assert_eq!(meta.id, id);
+            assert_eq!(meta.metric_index, i);
+            assert_eq!(ABILITY_META[i].id, id);
+        }
+    }
 
     #[test]
     fn all_descriptions_fit_within_character_limit() {
