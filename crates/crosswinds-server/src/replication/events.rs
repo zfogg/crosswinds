@@ -89,7 +89,10 @@ fn filter_recorded_event(
                     | ImpactMarkRecipient::Core(_) => true,
                 }
         }
-        GameplayEvent::Bridge { .. } => true,
+        GameplayEvent::Bridge { .. } | GameplayEvent::DualBridgeOverride { .. } => true,
+        GameplayEvent::WindLiftUsed { origin, .. } => {
+            scope.can_hear_landmark(glam::Vec3::from_array(*origin), 45.0)
+        }
         GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
     };
     keep.then_some(event)
@@ -190,6 +193,20 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
         }),
         SimEvent::AnchorOpened => Some(GameplayEvent::Bridge { open: true }),
         SimEvent::AnchorClosed => Some(GameplayEvent::Bridge { open: false }),
+        SimEvent::DualBridgeOverride { active, .. } => {
+            Some(GameplayEvent::DualBridgeOverride { active })
+        }
+        SimEvent::WindLiftUsed {
+            vent_id,
+            rider,
+            origin,
+            elevation_delta,
+        } => Some(GameplayEvent::WindLiftUsed {
+            vent_id,
+            player: rider.into(),
+            origin: origin.to_array(),
+            elevation_delta,
+        }),
         SimEvent::MinionStrike {
             id,
             position,

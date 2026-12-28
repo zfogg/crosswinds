@@ -86,6 +86,7 @@ fn record_slide(surface: PushSurface, kind: PushableKind, moving: bool) {
         PushableKind::Stone => "stone",
         PushableKind::Planter => "planter",
         PushableKind::CourierCart => "courier_cart",
+        PushableKind::CargoCrate => "cargo_crate",
         PushableKind::HollowLog => "hollow_log",
         PushableKind::FoldingScreen => "folding_screen",
     };
@@ -281,6 +282,7 @@ fn spawn_walls(
         match wall.kind() {
             PushableKind::Planter => body_material.base_color = Color::srgb(0.66, 0.46, 0.36),
             PushableKind::CourierCart => body_material.base_color = Color::srgb(0.54, 0.30, 0.16),
+            PushableKind::CargoCrate => body_material.base_color = Color::srgb(0.58, 0.37, 0.20),
             PushableKind::HollowLog => body_material.base_color = Color::srgb(0.41, 0.25, 0.14),
             PushableKind::FoldingScreen => body_material.base_color = Color::srgb(0.30, 0.68, 0.66),
             PushableKind::Stone => {}
@@ -330,6 +332,7 @@ fn spawn_walls(
                     PushableKind::Stone => "Movable stone cover",
                     PushableKind::Planter => "Movable planter",
                     PushableKind::CourierCart => "Movable courier cart",
+                    PushableKind::CargoCrate => "Movable cargo crate",
                     PushableKind::HollowLog => "Movable hollow log",
                     PushableKind::FoldingScreen => "Folding courier screen",
                 }),
@@ -508,6 +511,18 @@ fn spawn_walls(
                                             std::f32::consts::FRAC_PI_2,
                                         ))
                                         .with_scale(Vec3::splat(0.7)),
+                                ));
+                            }
+                        }
+                    }
+                    PushableKind::CargoCrate => {
+                        for sx in [-0.46, 0.46] {
+                            for sz in [-0.46, 0.46] {
+                                parent.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(wood.clone()),
+                                    Transform::from_xyz(sx * size.x, 0.0, sz * size.z)
+                                        .with_scale(Vec3::new(0.14, size.y + 0.04, 0.14)),
                                 ));
                             }
                         }
@@ -900,6 +915,12 @@ mod tests {
     #[test]
     fn authoritative_latch_changes_color_and_plays_one_nearby_click() {
         let mut game = MatchState::new(HeroId::Sable);
+        let wall_count = game.pushable_walls().len();
+        let gate_states = |first: bool| {
+            let mut states = vec![false; wall_count];
+            states[0] = first;
+            states
+        };
         game.hero.position = Vec3::new(-158.0, -1.0, 19.0);
         let mut app = App::new();
         app.init_resource::<Time>()
@@ -914,12 +935,12 @@ mod tests {
             app.world_mut()
                 .resource_mut::<Game>()
                 .0
-                .set_replica_gate_states(&[true], &[false])
+                .set_replica_gate_states(&gate_states(true), &gate_states(false))
         );
         app.update();
         let world = app.world_mut();
         let mut walls = world.query::<&WallModel>();
-        let model = walls.single(world).unwrap();
+        let model = walls.iter(world).find(|wall| wall.index == 0).unwrap();
         assert!(model.latched);
         let accent = model.accent.clone();
         assert_eq!(
@@ -931,25 +952,29 @@ mod tests {
             Color::srgb(0.25, 0.95, 0.68)
         );
         let mut players = world.query::<&AudioPlayer>();
-        assert_eq!(players.iter(world).count(), 2, "loop and one latch click");
+        assert_eq!(
+            players.iter(world).count(),
+            wall_count + 1,
+            "slide loops and one latch click"
+        );
         app.update();
         let world = app.world_mut();
         let mut players = world.query::<&AudioPlayer>();
         assert_eq!(
             players.iter(world).count(),
-            2,
+            wall_count + 1,
             "a repeated snapshot must not replay the click"
         );
         assert!(
             world
                 .resource_mut::<Game>()
                 .0
-                .set_replica_gate_states(&[false], &[true])
+                .set_replica_gate_states(&gate_states(false), &gate_states(true))
         );
         app.update();
         let world = app.world_mut();
         let mut walls = world.query::<&WallModel>();
-        let wall = walls.single(world).unwrap();
+        let wall = walls.iter(world).find(|wall| wall.index == 0).unwrap();
         assert!(wall.cooling);
         let accent = wall.accent.clone();
         let body = wall.body.clone();
@@ -972,14 +997,14 @@ mod tests {
         let mut players = world.query::<&AudioPlayer>();
         assert_eq!(
             players.iter(world).count(),
-            2,
+            wall_count + 1,
             "cooldown must not replay the latch click"
         );
         assert!(
             world
                 .resource_mut::<Game>()
                 .0
-                .set_replica_gate_states(&[false], &[false])
+                .set_replica_gate_states(&gate_states(false), &gate_states(false))
         );
         app.update();
         let world = app.world_mut();
@@ -1008,6 +1033,10 @@ mod tests {
             (Vec3::new(-158.0, -1.0, 19.0), true),
         ] {
             let mut game = MatchState::new(HeroId::Sable);
+            let wall_count = game.pushable_walls().len();
+            let mut latched = vec![false; wall_count];
+            latched[0] = true;
+            let cooldowns = vec![false; wall_count];
             game.hero.position = position;
             let mut settings = crate::settings::ClientSettings::default();
             settings.change(|values| values.effects_muted = muted);
@@ -1024,15 +1053,15 @@ mod tests {
                 app.world_mut()
                     .resource_mut::<Game>()
                     .0
-                    .set_replica_gate_states(&[true], &[false])
+                    .set_replica_gate_states(&latched, &cooldowns)
             );
             app.update();
             let world = app.world_mut();
             let mut players = world.query::<&AudioPlayer>();
             assert_eq!(
                 players.iter(world).count(),
-                1,
-                "only the silent slide loop should exist"
+                wall_count,
+                "only the silent slide loops should exist"
             );
         }
     }
@@ -1040,8 +1069,12 @@ mod tests {
     #[test]
     fn initially_latched_wall_is_green_without_playing_a_click() {
         let mut game = MatchState::new(HeroId::Sable);
+        let wall_count = game.pushable_walls().len();
+        let mut latched = vec![false; wall_count];
+        latched[0] = true;
+        let cooldowns = vec![false; wall_count];
         game.hero.position = Vec3::new(-158.0, -1.0, 19.0);
-        assert!(game.set_replica_gate_states(&[true], &[false]));
+        assert!(game.set_replica_gate_states(&latched, &cooldowns));
         let mut app = App::new();
         app.init_resource::<Time>()
             .init_resource::<Assets<Mesh>>()
@@ -1053,7 +1086,12 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let mut walls = world.query::<&WallModel>();
-        let accent = walls.single(world).unwrap().accent.clone();
+        let accent = walls
+            .iter(world)
+            .find(|wall| wall.index == 0)
+            .unwrap()
+            .accent
+            .clone();
         let material = world
             .resource::<Assets<StandardMaterial>>()
             .get(&accent)
@@ -1061,7 +1099,7 @@ mod tests {
         assert_eq!(material.base_color, Color::srgb(0.25, 0.95, 0.68));
         assert!(material.emissive.green > material.emissive.red);
         let mut players = world.query::<&AudioPlayer>();
-        assert_eq!(players.iter(world).count(), 1);
+        assert_eq!(players.iter(world).count(), wall_count);
     }
 
     #[test]
@@ -1075,12 +1113,25 @@ mod tests {
             .add_systems(Update, (reconcile, present, animate_dust).chain());
         app.update();
         let world = app.world_mut();
+        let expected_rails = world
+            .resource::<Game>()
+            .0
+            .pushable_walls()
+            .iter()
+            .filter(|wall| wall.opening_rail().is_some())
+            .count();
         let mut query = world.query::<&WallModel>();
-        let campaign_size = query.single(world).unwrap().size;
+        let campaign_size = query.iter(world).find(|wall| wall.index == 0).unwrap().size;
         let mut tracks = world.query::<&TrackModel>();
-        assert_eq!(tracks.iter(world).count(), 1);
-        let mut audio = world.query::<&AudioPlayer>();
-        let gate_audio = audio.single(world).unwrap().0.clone();
+        assert_eq!(tracks.iter(world).count(), expected_rails);
+        let mut audio = world.query::<(&WallModel, &AudioPlayer)>();
+        let gate_audio = audio
+            .iter(world)
+            .find(|(wall, _)| wall.index == 0)
+            .unwrap()
+            .1
+            .0
+            .clone();
         assert_eq!(
             world
                 .resource::<Assets<AudioSource>>()

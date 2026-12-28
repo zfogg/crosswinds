@@ -573,6 +573,45 @@ fn refresh(
             canvas.dot(endpoint, 2.0, [24, 21, 40, 255]);
         }
     }
+    if arena.is_none()
+        && let Some([sa, sb]) = map
+            .secondary_shortcut_endpoints()
+            .map(|pair| pair.map(|point| projection.point(point.to_array())))
+    {
+        if game.0.secondary_shortcut_active() {
+            canvas.line(sa, sb, 1.0, [92, 226, 232, 255]);
+        }
+        let landing = if game.0.secondary_shortcut_active() {
+            [172, 239, 222, 255]
+        } else {
+            [129, 100, 145, 255]
+        };
+        for endpoint in [sa, sb] {
+            canvas.dot(endpoint, 4.0, landing);
+            canvas.dot(endpoint, 2.0, [24, 21, 40, 255]);
+        }
+    }
+    if arena.is_none() {
+        for (index, vent) in map.wind_lifts.iter().enumerate() {
+            let ready = game
+                .0
+                .wind_lift_cooldowns()
+                .get(index)
+                .is_none_or(|&remaining| remaining <= 0.0);
+            canvas.dot(
+                projection.point(vent.origin),
+                2.0,
+                if ready {
+                    [92, 226, 232, 255]
+                } else {
+                    [129, 100, 145, 255]
+                },
+            );
+        }
+        if let Some(boss) = map.camps.iter().find(|camp| camp.evolution.is_some()) {
+            canvas.dot(projection.point(boss.position), 3.0, [132, 218, 235, 255]);
+        }
+    }
     for team in [Team::Tide, Team::Gale] {
         let site = arena.map_or_else(|| map.core_position(team), |site| site.gate(team));
         canvas.dot(

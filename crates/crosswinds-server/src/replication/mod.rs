@@ -7,8 +7,8 @@ mod tests;
 
 use crosswinds_protocol::{NetEntityId, PlayerId, ServerTick, Snapshot};
 use crosswinds_sim::{
-    DeliveryZone, Friend, HeroState, MatchState, Player, PushableWall, StatusEffect, Team,
-    TempestMooring, WindRibbon,
+    CombatBody, DeliveryZone, Friend, HeroState, MatchState, Player, PushableWall, StatusEffect,
+    Team, TempestMooring, WindRibbon,
 };
 
 use crate::match_host::LiveRound;
@@ -88,6 +88,8 @@ impl Visibility {
             tempest_moorings,
             pushable_latched: frames::pushable_wall_latched(&walls),
             pushable_cooldowns: frames::pushable_wall_cooldowns(&walls),
+            wind_lift_cooldowns: frames::wind_lift_cooldowns(sim),
+            dual_bridge_override: frames::dual_bridge_override(sim),
             arena: frames::arena_frame(sim),
             objectives: frames::objective_events(sim),
             heroes: frames::hero_frames(&scope),
@@ -203,6 +205,19 @@ impl<'a> ViewerScope<'a> {
     pub(super) fn can_scout_point(&self, point: glam::Vec3) -> bool {
         self.viewer_team
             .is_none_or(|team| self.sim.can_scout_point_for_team(team, point))
+    }
+
+    pub(super) fn can_hear_landmark(&self, point: glam::Vec3, audible_range: f32) -> bool {
+        let Some(team) = self.viewer_team else {
+            return true;
+        };
+        let range_sq = audible_range * audible_range;
+        self.sim.can_scout_point_for_team(team, point)
+            || self.sim.heroes().any(|hero| {
+                hero.team == team
+                    && hero.is_alive()
+                    && hero.position.distance_squared(point) <= range_sq
+            })
     }
 
     pub(super) fn can_see_cast_lifecycle(&self, caster: PlayerId) -> bool {

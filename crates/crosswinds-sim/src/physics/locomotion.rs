@@ -4,6 +4,7 @@ mod contested;
 mod express_dash;
 mod gates;
 mod terrain_impulse;
+mod wind_lift;
 
 pub(crate) use body_dash::{BodyDash, BodyDashKind};
 
@@ -140,6 +141,9 @@ impl PushableWall {
         let one_way = matches!(self.piece, MovablePiece::Gate { .. });
         if self.last_push.is_none_or(|last| time - last > 0.3) {
             events.push(crate::SimEvent::TerrainPushStarted { one_way });
+            if one_way {
+                events.push(crate::SimEvent::BreachGatePushed { gate_id: self.id });
+            }
         }
         self.last_push = Some(time);
         self.bounds.center = end.to_array();
@@ -905,8 +909,18 @@ mod tests {
     #[test]
     fn shipped_maps_install_their_movable_cover() {
         let campaign = MatchState::new(HeroId::Sable);
-        assert_eq!(campaign.pushable_walls().len(), 1);
+        assert_eq!(campaign.pushable_walls().len(), 7);
         assert!(campaign.pushable_walls()[0].opening_rail().is_some());
+        assert!(campaign.pushable_walls()[1].opening_rail().is_some());
+        assert!(campaign.pushable_walls()[2].opening_rail().is_some());
+        assert_eq!(
+            campaign.pushable_walls()[3].kind(),
+            crate::PushableKind::CargoCrate
+        );
+        assert_eq!(
+            campaign.pushable_walls()[4].kind(),
+            crate::PushableKind::CargoCrate
+        );
         let arena = MatchState::arena_practice_with_seed(HeroId::Sable, 0);
         assert_eq!(arena.pushable_walls().len(), 4);
         assert!(arena.pushable_walls()[0].opening_rail().is_none());
@@ -2027,9 +2041,13 @@ mod tests {
     #[test]
     fn invalid_replica_gate_flags_leave_the_current_state_unchanged() {
         let mut game = MatchState::new(HeroId::Sable);
-        assert!(game.set_replica_gate_states(&[false], &[true]));
-        assert!(!game.set_replica_gate_states(&[true], &[true]));
-        assert!(!game.set_replica_gate_states(&[false], &[]));
+        let count = game.pushable_walls().len();
+        let all_false = vec![false; count];
+        let mut first_true = vec![false; count];
+        first_true[0] = true;
+        assert!(game.set_replica_gate_states(&all_false, &first_true));
+        assert!(!game.set_replica_gate_states(&first_true, &first_true));
+        assert!(!game.set_replica_gate_states(&all_false, &[]));
         assert!(game.pushable_walls()[0].is_cooling_down());
     }
 
@@ -2169,6 +2187,26 @@ impl Terrain {
         self.walk_with_push_slide(mover, step, body, bridge_open, true, colliders)
     }
 
+    pub(crate) fn walk_with_push_bridges<K: Copy + Eq>(
+        &self,
+        mover: CollisionFootprint,
+        step: Vec3,
+        body: GroundedBody,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
+    ) -> WalkMotion<K> {
+        self.walk_with_push_slide_bridges(
+            mover,
+            step,
+            body,
+            bridge_open,
+            secondary_bridge_open,
+            true,
+            colliders,
+        )
+    }
+
     pub(crate) fn walk_with_push_slide<K: Copy + Eq>(
         &self,
         mover: CollisionFootprint,
@@ -2178,13 +2216,28 @@ impl Terrain {
         slide: bool,
         colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
     ) -> WalkMotion<K> {
+        self.walk_with_push_slide_bridges(mover, step, body, bridge_open, false, slide, colliders)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn walk_with_push_slide_bridges<K: Copy + Eq>(
+        &self,
+        mover: CollisionFootprint,
+        step: Vec3,
+        body: GroundedBody,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        slide: bool,
+        colliders: impl Iterator<Item = WalkCollider<K>> + Clone,
+    ) -> WalkMotion<K> {
         let footprints = || colliders.clone().map(|other| other.footprint);
         let distance = step.with_y(0.0).length();
-        let contact = self.move_with_bodies(
+        let contact = self.move_with_bodies_and_bridges(
             mover,
             step,
             false,
             bridge_open,
+            secondary_bridge_open,
             body,
             BodyInteraction::Block,
             footprints(),
@@ -2251,11 +2304,12 @@ impl Terrain {
                     })
                     .chain(std::iter::once(mover))
             };
-            let end = self.move_with_bodies(
+            let end = self.move_with_bodies_and_bridges(
                 footprint,
                 push,
                 false,
                 bridge_open,
+                secondary_bridge_open,
                 body,
                 BodyInteraction::Block,
                 blockers(),
@@ -2274,13 +2328,21 @@ impl Terrain {
                 })
         };
         let end = if slide {
-            self.slide_walking_body(mover, step, bridge_open, body, footprints())
+            self.slide_walking_body_with_bridges(
+                mover,
+                step,
+                bridge_open,
+                secondary_bridge_open,
+                body,
+                footprints(),
+            )
         } else {
-            self.move_with_bodies(
+            self.move_with_bodies_and_bridges(
                 mover,
                 step,
                 false,
                 bridge_open,
+                secondary_bridge_open,
                 body,
                 BodyInteraction::Block,
                 footprints(),
@@ -2907,11 +2969,12 @@ impl MatchState {
         slide: bool,
         interaction: BodyInteraction,
     ) -> Vec3 {
-        self.map.move_with_bodies(
+        self.map.move_with_bodies_and_bridges(
             CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
             step,
             slide,
-            self.anchor.is_open(),
+            self.primary_bridge_open(),
+            self.secondary_bridge_open(),
             GroundedBody::Hero,
             interaction,
             self.blockers_except(hero.combatant()),
@@ -3104,11 +3167,12 @@ impl MatchState {
                         WalkCollider::movable(PushTarget::Wall(index), wall, response)
                     }),
             );
-        let motion = self.map.walk_with_push(
+        let motion = self.map.walk_with_push_bridges(
             mover,
             step,
             GroundedBody::Hero,
-            self.anchor.is_open(),
+            self.primary_bridge_open(),
+            self.secondary_bridge_open(),
             colliders,
         );
         let attempted = match motion.attempted {

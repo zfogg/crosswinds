@@ -41,7 +41,7 @@ pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
 pub use commands::MatchCommand;
 pub use events::{
-    AbilityRejection, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
+    AbilityRejection, BossPitPhase, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
     WindRibbonTransition,
 };
 pub use foliage::{CORE_GROVE, ConcealmentBush, HEADLAND_GROVES, concealment_bushes};
@@ -80,8 +80,9 @@ pub use skills::{
 };
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
-    BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
-    TerrainBox, TerrainSurface, TerrainSurfaceContact,
+    BossEvolution, BridgeContact, BushSite, CampBuffKind, CampId, CampSite, DropEdge,
+    HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, NeutralKind, PushSurface, PushableKind, Terrain,
+    TerrainBox, TerrainSurface, TerrainSurfaceContact, WindLiftSite,
 };
 pub use zones::{DeployedZone, GroundArea, PlacedZone, ZoneBehavior, ZoneKind};
 

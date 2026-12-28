@@ -366,6 +366,10 @@ impl Playback {
             if !game.set_replica_tempest_moorings(&newest.tempest_moorings) {
                 record_rejected_tempest_mooring_snapshot();
             }
+            if !newest.wind_lift_cooldowns.is_empty() {
+                let _ = game.set_replica_wind_lift_cooldowns(&newest.wind_lift_cooldowns);
+            }
+            game.set_replica_dual_bridge_override(newest.dual_bridge_override);
         }
         if !newest.objectives.is_empty() && game.objective_events() != newest.objectives {
             game.set_replica_objectives(&newest.objectives);
@@ -930,6 +934,21 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
         }
         GameplayEvent::Bridge { open: true } => Some(SimEvent::AnchorOpened),
         GameplayEvent::Bridge { open: false } => Some(SimEvent::AnchorClosed),
+        GameplayEvent::DualBridgeOverride { active } => Some(SimEvent::DualBridgeOverride {
+            active,
+            duration_s: 0.0,
+        }),
+        GameplayEvent::WindLiftUsed {
+            vent_id,
+            player,
+            origin,
+            elevation_delta,
+        } => Some(SimEvent::WindLiftUsed {
+            vent_id,
+            rider: player.into(),
+            origin: origin.into(),
+            elevation_delta,
+        }),
         GameplayEvent::MinionStrike {
             id,
             position,
@@ -1022,26 +1041,34 @@ pub(in crate::net) mod tests {
     #[test]
     fn movable_cover_follows_the_latest_authoritative_snapshot() {
         let mut game = MatchState::new(HeroId::Sable);
-        let start = game.pushable_walls()[0].bounds().center;
+        let centers: Vec<_> = game
+            .pushable_walls()
+            .iter()
+            .map(|wall| wall.bounds().center)
+            .collect();
+        let count = centers.len();
         let mut baseline = world(120);
-        baseline.pushable_walls = vec![start];
-        baseline.pushable_latched = vec![false];
-        baseline.pushable_cooldowns = vec![false];
+        baseline.pushable_walls = centers.clone();
+        baseline.pushable_latched = vec![false; count];
+        baseline.pushable_cooldowns = vec![false; count];
         let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
         let mut update = world(121);
-        let mut moved = start;
-        moved[0] -= 1.0;
-        update.pushable_walls = vec![moved];
-        update.pushable_latched = vec![true];
-        update.pushable_cooldowns = vec![false];
+        let mut moved_walls = centers.clone();
+        moved_walls[0][0] -= 1.0;
+        let moved = moved_walls[0];
+        update.pushable_walls = moved_walls;
+        update.pushable_latched = vec![false; count];
+        update.pushable_latched[0] = true;
+        update.pushable_cooldowns = vec![false; count];
         assert!(playback.push(update, 0.0));
         playback.present(&mut game, 0.0);
         assert_eq!(game.pushable_walls()[0].bounds().center, moved);
         assert!(game.pushable_walls()[0].is_latched());
         let mut cooling = world(122);
-        cooling.pushable_walls = vec![start];
-        cooling.pushable_latched = vec![false];
-        cooling.pushable_cooldowns = vec![true];
+        cooling.pushable_walls = centers;
+        cooling.pushable_latched = vec![false; count];
+        cooling.pushable_cooldowns = vec![false; count];
+        cooling.pushable_cooldowns[0] = true;
         assert!(playback.push(cooling, 0.0));
         playback.present(&mut game, 0.0);
         assert!(game.pushable_walls()[0].is_cooling_down());
@@ -1554,6 +1581,8 @@ pub(in crate::net) mod tests {
             tempest_moorings: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
+            wind_lift_cooldowns: Vec::new(),
+            dual_bridge_override: 0.0,
             cores: [Team::Tide, Team::Gale].map(|team| CoreFrame {
                 team,
                 health: crosswinds_sim::CORE_MAX_HEALTH,

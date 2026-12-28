@@ -7,7 +7,7 @@ use std::{
 use crate::{
     AnchorSite, Deck, MINION_RADIUS, Team, TowerLine,
     modes::arena::{
-        ArenaSite,
+        ArenaSite, BargeRules,
         cover::{COVER_COUNT, CoverClock},
     },
     physics::{
@@ -74,8 +74,94 @@ pub enum PushableKind {
     Stone,
     Planter,
     CourierCart,
+    CargoCrate,
     HollowLog,
     FoldingScreen,
+}
+
+/// Stable identifier for a neutral jungle camp or boss pit.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct CampId(pub u8);
+
+/// Neutral camp or boss archetype authored in map RON.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum NeutralKind {
+    GaleWisp,
+    BasaltCrag,
+    ReefBrute,
+    BarnacleSkitterer,
+    IroncladHermit,
+    SlipstreamStrider,
+    SquallHerald,
+    TempestLeviathan,
+}
+
+/// Timed buff granted by clearing a neutral camp or epic boss.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum CampBuffKind {
+    GaleCrest,
+    ReefMight,
+    Slipstream,
+    TempestBanner,
+}
+
+/// Timed boss pit evolution (Tempest Eye: Squall Herald -> Tempest Leviathan).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BossEvolution {
+    pub evolve_at_s: f32,
+    pub evolved_kind: NeutralKind,
+    pub evolved_respawn_s: f32,
+    pub evolved_buff: CampBuffKind,
+    pub open_all_bridges_s: f32,
+    #[serde(default)]
+    pub early_barge_rules: Option<BargeRules>,
+}
+
+/// Neutral jungle camp or boss pit authored directly in map RON.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CampSite {
+    pub id: CampId,
+    pub name: String,
+    pub position: [f32; 3],
+    pub pit_radius: f32,
+    pub leash_radius: f32,
+    pub lantern_position: [f32; 3],
+    pub initial_spawn_s: f32,
+    pub respawn_s: f32,
+    pub kind: NeutralKind,
+    pub count: u8,
+    #[serde(default)]
+    pub buff: Option<CampBuffKind>,
+    #[serde(default)]
+    pub evolution: Option<BossEvolution>,
+}
+
+/// Storm-fed vertical updraft launching heroes +4m with an audible chime.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WindLiftSite {
+    pub id: u8,
+    pub origin: [f32; 3],
+    pub landing: [f32; 3],
+    pub radius: f32,
+    pub launch_height: f32,
+    pub travel_seconds: f32,
+    pub cooldown_seconds: f32,
+}
+
+/// Data-driven concealment brush authored in map RON (`Terrain::bushes`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BushSite {
+    pub center: [f32; 3],
+    pub radius: f32,
+}
+
+/// Directed one-way drop ledge navigable downward only.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DropEdge {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub width: f32,
 }
 
 /// Movable map geometry. A direction and distance constrain a one-way door.
@@ -118,6 +204,8 @@ pub struct Terrain {
     #[serde(skip)]
     shortcut: OnceLock<Deck>,
     #[serde(skip)]
+    secondary_shortcut: OnceLock<Option<Deck>>,
+    #[serde(skip)]
     queries: OnceLock<TerrainQueries>,
     cover: Vec<TerrainBox>,
     #[serde(default)]
@@ -130,6 +218,15 @@ pub struct Terrain {
     pub(crate) outcrops: RockOutcrops,
     pub lanes: Vec<Lane>,
     pub connections: Vec<Vec<[f32; 3]>>,
+    /// Directed one-way drop-offs navigable downward only.
+    #[serde(default)]
+    pub drop_edges: Vec<DropEdge>,
+    #[serde(default)]
+    pub camps: Vec<CampSite>,
+    #[serde(default)]
+    pub wind_lifts: Vec<WindLiftSite>,
+    #[serde(default)]
+    pub bushes: Vec<BushSite>,
     pub cores: Vec<CoreSite>,
     pub towers: Vec<TowerSite>,
     #[serde(default, deserialize_with = "read_anchor")]
@@ -186,6 +283,8 @@ impl Terrain {
             position.y + footprint.bottom,
             footprint.radius,
             None,
+            None,
+            false,
         )
     }
 
@@ -194,13 +293,27 @@ impl Terrain {
     }
 
     pub fn ground_point(&self, point: Vec3, shortcut: bool) -> Option<Vec3> {
+        self.ground_point_with_bridges(point, shortcut, false)
+    }
+
+    pub fn ground_point_with_bridges(
+        &self,
+        point: Vec3,
+        shortcut: bool,
+        secondary_shortcut: bool,
+    ) -> Option<Vec3> {
         if self.arena.is_some() {
             return (point.y >= -0.16 && self.on_arena_floor(point, 0.0))
                 .then(|| point.with_y(0.0));
         }
         self.decks()
             .iter()
-            .chain(shortcut.then(|| self.shortcut()))
+            .chain((shortcut && self.anchor.is_some()).then(|| self.shortcut()))
+            .chain(
+                secondary_shortcut
+                    .then(|| self.secondary_shortcut())
+                    .flatten(),
+            )
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| *height <= point.y + 0.16)
             .max_by(f32::total_cmp)
@@ -208,19 +321,49 @@ impl Terrain {
     }
 
     pub(crate) fn zone_reach(&self, center: Vec3, edge: Vec3, bridge: bool) -> Vec3 {
+        self.zone_reach_with_bridges(center, edge, bridge, false)
+    }
+
+    pub(crate) fn zone_reach_with_bridges(
+        &self,
+        center: Vec3,
+        edge: Vec3,
+        bridge: bool,
+        secondary_bridge: bool,
+    ) -> Vec3 {
         let shortcut = (bridge && self.anchor.is_some()).then(|| self.shortcut());
-        let surface = self.supported_path(center, edge.with_y(0.0), 0.0, 0.0, shortcut);
+        let secondary = secondary_bridge
+            .then(|| self.secondary_shortcut())
+            .flatten();
+        let surface = self.supported_path(
+            center,
+            edge.with_y(0.0),
+            0.0,
+            0.0,
+            shortcut,
+            secondary,
+            false,
+        );
         let lift = Vec3::Y * 0.25;
-        let Some(contact) = self.sphere_cast_in_match(
+        let Some(contact) = self.sphere_cast_with_bridges(
             (center + lift).to_array(),
             (surface + lift).to_array(),
             0.03,
             bridge,
+            secondary_bridge,
         ) else {
             return surface;
         };
         let blocked = center.lerp(surface, contact);
-        self.supported_path(center, blocked.with_y(0.0), 0.0, 0.0, shortcut)
+        self.supported_path(
+            center,
+            blocked.with_y(0.0),
+            0.0,
+            0.0,
+            shortcut,
+            secondary,
+            false,
+        )
     }
 
     pub fn decks(&self) -> &[Deck] {
@@ -233,6 +376,17 @@ impl Terrain {
             .get_or_init(|| Deck::from_spec(&self.anchor().shortcut))
     }
 
+    pub fn secondary_shortcut(&self) -> Option<&Deck> {
+        self.secondary_shortcut
+            .get_or_init(|| {
+                self.anchor
+                    .as_ref()
+                    .and_then(|anchor| anchor.secondary_shortcut.as_ref())
+                    .map(Deck::from_spec)
+            })
+            .as_ref()
+    }
+
     pub(crate) fn with_moving_cover(&self, seed: u64) -> Self {
         Self {
             bounds: self.bounds,
@@ -242,6 +396,7 @@ impl Terrain {
             decks: OnceLock::new(),
             deck_cells: OnceLock::new(),
             shortcut: OnceLock::new(),
+            secondary_shortcut: OnceLock::new(),
             queries: OnceLock::new(),
             cover: self.cover.clone(),
             pushables: self.pushables.clone(),
@@ -258,6 +413,10 @@ impl Terrain {
             outcrops: self.outcrops.clone(),
             lanes: self.lanes.clone(),
             connections: self.connections.clone(),
+            drop_edges: self.drop_edges.clone(),
+            camps: self.camps.clone(),
+            wind_lifts: self.wind_lifts.clone(),
+            bushes: self.bushes.clone(),
             cores: self.cores.clone(),
             towers: self.towers.clone(),
             anchor: self.anchor.clone(),
@@ -402,6 +561,14 @@ impl Terrain {
             Vec3::from_array(shortcut.end),
         ]
     }
+
+    pub fn secondary_shortcut_endpoints(&self) -> Option<[Vec3; 2]> {
+        let shortcut = self.anchor.as_ref()?.secondary_shortcut.as_ref()?;
+        Some([
+            Vec3::from_array(shortcut.start),
+            Vec3::from_array(shortcut.end),
+        ])
+    }
     pub fn core_position(&self, team: Team) -> Vec3 {
         Vec3::from_array(self.core(team).position)
     }
@@ -487,11 +654,22 @@ impl Terrain {
         radius: f32,
         bridge_open: bool,
     ) -> Option<f32> {
+        self.sphere_cast_with_bridges(start, end, radius, bridge_open, false)
+    }
+
+    pub fn sphere_cast_with_bridges(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        radius: f32,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Option<f32> {
         let from = Vec3::from_array(start);
         let delta = Vec3::from_array(end) - from;
-        let fixed = self
-            .queries()
-            .sweep_sphere(from, delta, radius, bridge_open);
+        let fixed =
+            self.queries()
+                .sweep_sphere(from, delta, radius, bridge_open, secondary_bridge_open);
         let moving = self
             .sweep_cover(from, delta, Vec3::splat(radius), &Ball::new(radius))
             .map(|hit| hit.fraction);
@@ -506,10 +684,21 @@ impl Terrain {
         radius: f32,
         bridge_open: bool,
     ) -> Option<TerrainSurfaceContact> {
+        self.sphere_surface_contact_with_bridges(from, to, radius, bridge_open, false)
+    }
+
+    pub fn sphere_surface_contact_with_bridges(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        radius: f32,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Option<TerrainSurfaceContact> {
         let delta = to - from;
         let fixed = self
             .queries()
-            .sphere_surface(from, delta, radius, bridge_open)
+            .sphere_surface(from, delta, radius, bridge_open, secondary_bridge_open)
             .map(|(fraction, point, normal, id)| TerrainSurfaceContact {
                 fraction,
                 point,
@@ -534,17 +723,34 @@ impl Terrain {
         self.bridge_contact(position) == Some(BridgeContact::Deck)
     }
 
+    pub fn on_secondary_bridge(&self, position: Vec3) -> bool {
+        self.secondary_bridge_contact(position) == Some(BridgeContact::Deck)
+    }
+
+    pub fn on_any_bridge(&self, position: Vec3) -> bool {
+        self.on_bridge(position) || self.on_secondary_bridge(position)
+    }
+
     /// Identify the surface beneath a hero where the shortcut overlaps solid terrain.
     pub fn bridge_contact(&self, position: Vec3) -> Option<BridgeContact> {
         self.anchor.as_ref()?;
-        let deck = self.shortcut();
+        self.deck_bridge_contact(self.shortcut(), position)
+    }
+
+    /// Identify the surface beneath a hero on the mirrored secondary Storm Bridge.
+    pub fn secondary_bridge_contact(&self, position: Vec3) -> Option<BridgeContact> {
+        let deck = self.secondary_shortcut()?;
+        self.deck_bridge_contact(deck, position)
+    }
+
+    fn deck_bridge_contact(&self, deck: &Deck, position: Vec3) -> Option<BridgeContact> {
         let feet = position.y - 1.0;
         let height = deck
             .height_at(position)
             .filter(|height| (feet - height).abs() < MAX_STEP_DOWN)?;
         // Keep the bridge under a capsule until its entire footprint has a landing.
         if self
-            .support_at(position, feet, HERO_CAPSULE_RADIUS, None)
+            .support_at(position, feet, HERO_CAPSULE_RADIUS, None, None, false)
             .is_none()
         {
             return Some(BridgeContact::Deck);
@@ -561,17 +767,38 @@ impl Terrain {
         speed_multiplier: f32,
         bridge_open: bool,
     ) -> Vec3 {
+        self.predict_hero_movement_with_bridges(
+            position,
+            direction,
+            seconds,
+            speed_multiplier,
+            bridge_open,
+            false,
+        )
+    }
+
+    pub fn predict_hero_movement_with_bridges(
+        &self,
+        position: Vec3,
+        direction: Vec3,
+        seconds: f32,
+        speed_multiplier: f32,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Vec3 {
         if self.has_moving_cover() && position.y > 1.001 {
             return position;
         }
         let Some(heading) = direction.with_y(0.0).try_normalize() else {
             return position;
         };
-        self.move_capsule(
+        self.move_grounded_with_bridges(
             position,
             heading * crate::commands::PLAYER_SPEED * seconds * speed_multiplier,
             true,
             bridge_open,
+            secondary_bridge_open,
+            GroundedBody::Hero,
         )
     }
 
@@ -583,6 +810,24 @@ impl Terrain {
         bridge_open: bool,
     ) -> Vec3 {
         self.move_grounded(start, step, slide, bridge_open, GroundedBody::Hero)
+    }
+
+    pub(crate) fn move_capsule_with_bridges(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Vec3 {
+        self.move_grounded_with_bridges(
+            start,
+            step,
+            slide,
+            bridge_open,
+            secondary_bridge_open,
+            GroundedBody::Hero,
+        )
     }
 
     pub(crate) fn move_minion(&self, start: Vec3, step: Vec3, slide: bool) -> Vec3 {
@@ -597,6 +842,18 @@ impl Terrain {
         bridge_open: bool,
         body: GroundedBody,
     ) -> Vec3 {
+        self.move_grounded_with_bridges(start, step, slide, bridge_open, false, body)
+    }
+
+    pub(crate) fn move_grounded_with_bridges(
+        &self,
+        start: Vec3,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        body: GroundedBody,
+    ) -> Vec3 {
         let footprint = match body {
             GroundedBody::Hero => crate::CollisionFootprint::terrain_probe(start),
             GroundedBody::Minion => crate::CollisionFootprint::minion(start),
@@ -607,6 +864,7 @@ impl Terrain {
             step,
             slide,
             bridge_open,
+            secondary_bridge_open,
             body,
             false,
             std::iter::empty(),
@@ -624,6 +882,30 @@ impl Terrain {
         interaction: crate::physics::locomotion::BodyInteraction,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
+        self.move_with_bodies_and_bridges(
+            footprint,
+            step,
+            slide,
+            bridge_open,
+            false,
+            body,
+            interaction,
+            blockers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn move_with_bodies_and_bridges(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        slide: bool,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        body: GroundedBody,
+        interaction: crate::physics::locomotion::BodyInteraction,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
         use crate::physics::locomotion::BodyInteraction;
 
         if interaction == BodyInteraction::PassThrough {
@@ -632,6 +914,7 @@ impl Terrain {
                 step,
                 slide,
                 bridge_open,
+                secondary_bridge_open,
                 body,
                 false,
                 blockers.clone().filter(|other| !other.phaseable()),
@@ -645,7 +928,16 @@ impl Terrain {
                 return end;
             }
         }
-        self.solve_grounded(footprint, step, slide, bridge_open, body, false, blockers)
+        self.solve_grounded(
+            footprint,
+            step,
+            slide,
+            bridge_open,
+            secondary_bridge_open,
+            body,
+            false,
+            blockers,
+        )
     }
 
     pub(crate) fn slide_walking_body(
@@ -656,7 +948,28 @@ impl Terrain {
         body: GroundedBody,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
     ) -> Vec3 {
-        self.solve_grounded(footprint, step, true, bridge_open, body, true, blockers)
+        self.slide_walking_body_with_bridges(footprint, step, bridge_open, false, body, blockers)
+    }
+
+    pub(crate) fn slide_walking_body_with_bridges(
+        &self,
+        footprint: crate::CollisionFootprint,
+        step: Vec3,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        body: GroundedBody,
+        blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
+    ) -> Vec3 {
+        self.solve_grounded(
+            footprint,
+            step,
+            true,
+            bridge_open,
+            secondary_bridge_open,
+            body,
+            true,
+            blockers,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -666,6 +979,7 @@ impl Terrain {
         step: Vec3,
         slide: bool,
         bridge_open: bool,
+        secondary_bridge_open: bool,
         body: GroundedBody,
         walking: bool,
         blockers: impl Iterator<Item = crate::CollisionFootprint> + Clone,
@@ -683,6 +997,11 @@ impl Terrain {
             && matches!(body, GroundedBody::Hero)
             && (bridge_open || self.on_bridge(start)))
         .then(|| self.shortcut());
+        let secondary = (matches!(body, GroundedBody::Hero)
+            && (secondary_bridge_open || self.on_secondary_bridge(start)))
+        .then(|| self.secondary_shortcut())
+        .flatten();
+        let allow_drops = matches!(body, GroundedBody::Hero | GroundedBody::Minion);
         let limit = Vec3::new(
             self.bounds[0] * 0.5 - radius,
             0.0,
@@ -699,7 +1018,15 @@ impl Terrain {
         let mut position = start;
         let mut target = clip(start + step);
         for _ in 0..if slide { 3 } else { 1 } {
-            let supported = self.supported_path(position, target, radius, ground_offset, shortcut);
+            let supported = self.supported_path(
+                position,
+                target,
+                radius,
+                ground_offset,
+                shortcut,
+                secondary,
+                allow_drops,
+            );
             let delta = supported - position;
             let distance = delta.length();
             if distance <= f32::EPSILON {
@@ -770,6 +1097,7 @@ impl Terrain {
         position
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn supported_path(
         &self,
         start: Vec3,
@@ -777,6 +1105,8 @@ impl Terrain {
         radius: f32,
         offset: f32,
         shortcut: Option<&Deck>,
+        secondary_shortcut: Option<&Deck>,
+        allow_drops: bool,
     ) -> Vec3 {
         let travel = end - start.with_y(0.0);
         if travel.length_squared() <= f32::EPSILON {
@@ -785,7 +1115,14 @@ impl Terrain {
         // On the circular floor, two supported endpoints put the entire segment
         // on flat ground. Cover is tested separately by the movement query.
         if self.on_arena_floor(start, radius)
-            && let Some(height) = self.support_at(end, start.y - offset, radius, shortcut)
+            && let Some(height) = self.support_at(
+                end,
+                start.y - offset,
+                radius,
+                shortcut,
+                secondary_shortcut,
+                allow_drops,
+            )
         {
             return end.with_y(height + offset);
         }
@@ -793,12 +1130,26 @@ impl Terrain {
         let mut last = start;
         for sample in 1..=samples {
             let point = start + travel * (sample as f32 / samples as f32);
-            let Some(height) = self.support_at(point, last.y - offset, radius, shortcut) else {
+            let Some(height) = self.support_at(
+                point,
+                last.y - offset,
+                radius,
+                shortcut,
+                secondary_shortcut,
+                allow_drops,
+            ) else {
                 // Walk to the edge of the deck, even when a long dash reaches it first.
                 let mut gap = point;
                 for _ in 0..8 {
                     let mid = last.lerp(gap, 0.5);
-                    if let Some(height) = self.support_at(mid, last.y - offset, radius, shortcut) {
+                    if let Some(height) = self.support_at(
+                        mid,
+                        last.y - offset,
+                        radius,
+                        shortcut,
+                        secondary_shortcut,
+                        allow_drops,
+                    ) {
                         last = mid.with_y(height + offset);
                     } else {
                         gap = mid;
@@ -815,6 +1166,7 @@ impl Terrain {
         &'a self,
         point: Vec3,
         shortcut: Option<&'a Deck>,
+        secondary_shortcut: Option<&'a Deck>,
     ) -> impl Iterator<Item = &'a Deck> {
         let cell = |point: Vec2| (point / DECK_CELL_SIZE).floor().as_ivec2();
         let decks = self.decks();
@@ -836,6 +1188,7 @@ impl Terrain {
             .flatten()
             .map(|&index| &decks[index])
             .chain(shortcut)
+            .chain(secondary_shortcut)
     }
 
     fn support_at(
@@ -844,13 +1197,16 @@ impl Terrain {
         feet: f32,
         radius: f32,
         shortcut: Option<&Deck>,
+        secondary_shortcut: Option<&Deck>,
+        allow_drops: bool,
     ) -> Option<f32> {
         if self.arena.is_some() {
             return ((-MAX_STEP_UP..=MAX_STEP_DOWN).contains(&feet)
                 && self.on_arena_floor(point, radius))
             .then_some(0.0);
         }
-        self.decks_at(point, shortcut)
+        let deck_floor = self
+            .decks_at(point, shortcut, secondary_shortcut)
             .filter_map(|deck| deck.height_at(point))
             .filter(|height| (feet - MAX_STEP_DOWN..=feet + MAX_STEP_UP).contains(height))
             .filter(|&floor| {
@@ -859,12 +1215,53 @@ impl Terrain {
                         .into_iter()
                         .all(|side| {
                             let edge = point + side * radius;
-                            self.decks_at(edge, shortcut)
+                            self.decks_at(edge, shortcut, secondary_shortcut)
                                 .filter_map(|deck| deck.height_at(edge))
                                 .any(|height| (height - floor).abs() <= MAX_STEP_DOWN + 0.08)
                         })
             })
-            .max_by(f32::total_cmp)
+            .max_by(f32::total_cmp);
+        if deck_floor.is_some() {
+            return deck_floor;
+        }
+        allow_drops
+            .then(|| self.drop_edge_height(point, feet, radius))
+            .flatten()
+    }
+
+    fn drop_edge_height(&self, point: Vec3, feet: f32, radius: f32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for edge in &self.drop_edges {
+            let from = Vec3::from_array(edge.from);
+            let to = Vec3::from_array(edge.to);
+            if from.y <= to.y + MAX_STEP_UP {
+                continue;
+            }
+            let span_xz = (to - from).xz();
+            let span = span_xz.length();
+            if span <= 0.01 {
+                continue;
+            }
+            let forward = span_xz / span;
+            let side = Vec2::new(-forward.y, forward.x);
+            let rel = point.xz() - from.xz();
+            let along = rel.dot(forward);
+            let across = rel.dot(side).abs();
+            let half_width = (edge.width * 0.5 - radius).max(0.25);
+            if across > half_width || along < -0.75 || along > span + 0.75 {
+                continue;
+            }
+            if feet < to.y - MAX_STEP_DOWN || feet > from.y + MAX_STEP_UP + 0.15 {
+                continue;
+            }
+            let t = (along / span).clamp(0.0, 1.0);
+            let corridor_y = from.y + (to.y - from.y) * t;
+            // Strictly one-way downward: never allow climbing back up a drop ledge.
+            if corridor_y <= feet + 0.001 && corridor_y >= to.y - 0.001 {
+                best = Some(best.map_or(corridor_y, |prev| prev.max(corridor_y)));
+            }
+        }
+        best
     }
 }
 
@@ -998,7 +1395,7 @@ mod tests {
                     .filter_map(|deck| deck.height_at(point))
                     .collect();
                 let actual: Vec<_> = map
-                    .decks_at(point, None)
+                    .decks_at(point, None, None)
                     .filter_map(|deck| deck.height_at(point))
                     .collect();
                 assert_eq!(actual, expected, "at {point}");

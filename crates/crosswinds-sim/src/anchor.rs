@@ -10,6 +10,15 @@ pub struct AnchorSite {
     pub open_seconds: f32,
     pub cooldown_seconds: f32,
     pub(crate) shortcut: DeckSpec,
+    /// Optional mirrored second Storm Bridge forced open during Tempest Leviathan's override.
+    #[serde(default)]
+    pub(crate) secondary_shortcut: Option<DeckSpec>,
+}
+
+impl AnchorSite {
+    pub fn has_secondary_shortcut(&self) -> bool {
+        self.secondary_shortcut.is_some()
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]

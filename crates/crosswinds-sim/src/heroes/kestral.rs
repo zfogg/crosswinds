@@ -619,6 +619,7 @@ impl MatchState {
                 PushableKind::Planter
                     | PushableKind::HollowLog
                     | PushableKind::CourierCart
+                    | PushableKind::CargoCrate
                     | PushableKind::FoldingScreen
             ) && wall
                 .sphere_cast(hero.position, hero.position + step, HERO_CAPSULE_RADIUS)
@@ -640,6 +641,7 @@ impl MatchState {
                             PushableKind::Planter
                                 | PushableKind::HollowLog
                                 | PushableKind::CourierCart
+                                | PushableKind::CargoCrate
                                 | PushableKind::FoldingScreen
                         ) =>
                     {

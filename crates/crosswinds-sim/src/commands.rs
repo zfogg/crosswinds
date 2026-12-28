@@ -221,7 +221,7 @@ impl MatchState {
             return false;
         }
         if let MatchCommand::Move { direction } = command
-            && self.is_express_dashing(id)
+            && (self.is_express_dashing(id) || self.is_wind_lifting(id))
         {
             return self.hero_instance(id).is_some_and(|hero| hero.is_alive())
                 && Vec3::from_array(direction)

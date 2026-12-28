@@ -398,3 +398,48 @@ panels:
       w: 6
       h: 1
     position: 19
+  - title: Gale Reach WindLift and breach gate activity
+    display_type: table
+    query: |
+      SELECT
+        name,
+        coalesce(
+          json_extract_string(attributes, '$."wind_lift.vent_id"'),
+          json_extract_string(attributes, '$."gate.id"')
+        ) AS feature_id,
+        count(*) AS uses
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND name IN ('wind_lift.used', 'breach_gate.pushed')
+      GROUP BY 1, 2
+      ORDER BY name, uses DESC
+    settings: {}
+    layout:
+      x: 1
+      y: 11
+      w: 6
+      h: 1
+    position: 20
+  - title: Tempest Eye evolution and dual Storm Bridge overrides
+    display_type: table
+    query: |
+      SELECT
+        name,
+        coalesce(
+          json_extract_string(attributes, '$."phase"'),
+          json_extract_string(attributes, '$."state"'),
+          json_extract_string(attributes, '$."game.team"')
+        ) AS detail,
+        count(*) AS events
+      FROM telemetry_spans
+      WHERE session_id = $session_id
+        AND name IN ('boss_pit.evolved', 'boss_pit.barge_summoned', 'bridge.dual_override')
+      GROUP BY 1, 2
+      ORDER BY name, events DESC
+    settings: {}
+    layout:
+      x: 7
+      y: 11
+      w: 6
+      h: 1
+    position: 21

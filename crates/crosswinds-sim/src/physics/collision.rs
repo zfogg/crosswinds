@@ -19,6 +19,7 @@ const COVER: u32 = 1 << 0;
 const DECK: u32 = 1 << 1;
 const SHORTCUT: u32 = 1 << 2;
 const ANCHOR: u32 = 1 << 3;
+const SECONDARY_SHORTCUT: u32 = 1 << 4;
 
 #[derive(Clone, Copy)]
 pub(crate) enum GroundedBody {
@@ -75,6 +76,10 @@ impl TerrainQueries {
             .iter()
             .map(|deck| (deck, DECK))
             .chain(map.anchor_site().map(|_| (map.shortcut(), SHORTCUT)))
+            .chain(
+                map.secondary_shortcut()
+                    .map(|deck| (deck, SECONDARY_SHORTCUT)),
+            )
         {
             let [width, height, length] = deck.size.to_array();
             insert(
@@ -148,8 +153,16 @@ impl TerrainQueries {
         step: Vec3,
         radius: f32,
         include_shortcut: bool,
+        include_secondary_shortcut: bool,
     ) -> Option<f32> {
-        let mask = COVER | DECK | if include_shortcut { SHORTCUT } else { 0 };
+        let mask = COVER
+            | DECK
+            | if include_shortcut { SHORTCUT } else { 0 }
+            | if include_secondary_shortcut {
+                SECONDARY_SHORTCUT
+            } else {
+                0
+            };
         let sphere = Collider::sphere(radius);
         if step == Vec3::ZERO {
             return self.with_query(|query| {
@@ -178,8 +191,16 @@ impl TerrainQueries {
         step: Vec3,
         radius: f32,
         include_shortcut: bool,
+        include_secondary_shortcut: bool,
     ) -> Option<(f32, Vec3, Vec3, u64)> {
-        let mask = COVER | DECK | if include_shortcut { SHORTCUT } else { 0 };
+        let mask = COVER
+            | DECK
+            | if include_shortcut { SHORTCUT } else { 0 }
+            | if include_secondary_shortcut {
+                SECONDARY_SHORTCUT
+            } else {
+                0
+            };
         let (direction, distance) = Dir3::new_and_length(step).ok()?;
         let hit = self.with_query(|query| {
             query.cast_shape(

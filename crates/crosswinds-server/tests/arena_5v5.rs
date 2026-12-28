@@ -304,11 +304,16 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
         scripts: vec![(0, "speed: 8x|navigate: x=-161 y=-58|navigate: x=-136.5 y=-3.2|navigate: x=-154.5 y=17.6|navigate: x=-158.2 y=19|navigate: x=-171 y=19 async|sleep: 13.5|navigate: x=-164 y=19 async|sleep: 300".into())],
         viewport: [1280, 720],
     });
+    let wall_count = peers[0].snapshot().unwrap().pushable_walls.len();
+    assert_eq!(wall_count, 7);
+    let mut first_only = vec![false; wall_count];
+    first_only[0] = true;
+    let all_false = vec![false; wall_count];
     until(Duration::from_secs(60), || {
         peers.iter_mut().for_each(Peer::cycle);
         peers.iter().all(|peer| {
             peer.snapshot()
-                .is_some_and(|frame| frame.pushable_latched == [true])
+                .is_some_and(|frame| frame.pushable_latched == first_only)
         })
     });
     let open = peers[0].snapshot().unwrap().pushable_walls[0][0];
@@ -318,7 +323,7 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
         peers.iter_mut().for_each(Peer::cycle);
         peers.iter().all(|peer| {
             peer.snapshot().is_some_and(|frame| {
-                frame.pushable_latched == [false] && frame.pushable_walls[0][0] > open + 0.2
+                frame.pushable_latched == all_false && frame.pushable_walls[0][0] > open + 0.2
             })
         })
     });
@@ -351,7 +356,7 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
         }
         peers.iter().all(|peer| {
             peer.snapshot()
-                .is_some_and(|frame| frame.pushable_cooldowns == [true])
+                .is_some_and(|frame| frame.pushable_cooldowns == first_only)
         })
     });
     eprintln!("all ten clients observed the cooldown starting");
@@ -359,7 +364,7 @@ fn campaign_gate_latch_and_release_reach_all_ten_udp_clients() {
         peers.iter_mut().for_each(Peer::cycle);
         peers.iter().all(|peer| {
             peer.snapshot()
-                .is_some_and(|frame| frame.pushable_cooldowns == [false])
+                .is_some_and(|frame| frame.pushable_cooldowns == all_false)
         })
     });
     eprintln!("all ten clients observed the cooldown ending");

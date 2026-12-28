@@ -72,6 +72,7 @@ pub(crate) fn build(
     });
 
     let mut triangles = 0;
+    let mut bush_variants: Option<[PlantMesh; 4]> = None;
     for (core_index, core) in map.cores.iter().enumerate() {
         let sign = if core.team == Team::Tide { 1.0 } else { -1.0 };
         let variants: [PlantMesh; CORE_GROVE.len()] = std::array::from_fn(|index| {
@@ -84,21 +85,35 @@ pub(crate) fn build(
                 pivot,
             }
         });
+        if core_index == 0 {
+            bush_variants = Some(std::array::from_fn(|index| {
+                let (wood, canopy, pivot) = plant(false, (index + 4) as u32);
+                PlantMesh {
+                    triangles: wood.triangles() + canopy.triangles(),
+                    wood: meshes.add(wood.mesh()),
+                    canopy: meshes.add(canopy.mesh()),
+                    pivot,
+                }
+            }));
+        }
+        // Decorative headland trees remain separate scenery; all gameplay concealment
+        // bushes below come exclusively from `Terrain::bushes`.
         for (index, (x, z, size, tree)) in CORE_GROVE.into_iter().chain(HEADLAND_GROVES).enumerate()
         {
+            if !tree {
+                continue;
+            }
             let (model, yaw) = if index < CORE_GROVE.len() {
                 (&variants[index], 0.0)
             } else {
                 let seed = 1 + index as u32 + 97 * core_index as u32;
                 let mut variation = Random(seed.wrapping_mul(0x9e37_79b9));
-                let first_variant = if tree { 0 } else { 4 };
-                let model = &variants[first_variant + (index + index / 3) % 4];
+                let model = &variants[(index + index / 3) % 4];
                 (model, variation.range(-PI, PI))
             };
             let base = Vec3::from_array(core.position) + Vec3::new(sign * x, -0.04, sign * z);
             let rotation = Quat::from_rotation_y(yaw);
             triangles += model.triangles;
-            // Keep an entire headland in view while dropping the opposite base.
             let range = VisibilityRange {
                 start_margin: 0.0..0.0,
                 end_margin: 145.0..165.0,
@@ -108,11 +123,7 @@ pub(crate) fn build(
                 .spawn((
                     ChildOf(parent),
                     crate::cel_shading::CelShadeRoot,
-                    Name::new(if tree {
-                        "Headland tree"
-                    } else {
-                        "Headland bush"
-                    }),
+                    Name::new("Headland tree"),
                     Transform::from_translation(base).with_scale(Vec3::splat(size)),
                     Visibility::Inherited,
                 ))
@@ -131,7 +142,7 @@ pub(crate) fn build(
                 Transform::from_translation(Vec3::Y * model.pivot).with_rotation(rotation),
                 range,
                 Foliage {
-                    radius: if tree { 0.0 } else { 1.42 * size },
+                    radius: 0.0,
                     bend: Vec2::ZERO,
                     brushed: false,
                     rotation,
@@ -140,7 +151,59 @@ pub(crate) fn build(
         }
     }
 
-    let count = (map.cores.len() * (CORE_GROVE.len() + HEADLAND_GROVES.len())) as i64;
+    if let Some(bush_variants) = &bush_variants {
+        for (index, site) in map.bushes.iter().enumerate() {
+            let mut variation = Random((index as u32 + 1).wrapping_mul(0x9e37_79b9));
+            let model = &bush_variants[(index + index / 3) % bush_variants.len()];
+            let yaw = variation.range(-PI, PI);
+            let rotation = Quat::from_rotation_y(yaw);
+            let scale = (site.radius / 1.42).clamp(0.55, 2.4);
+            triangles += model.triangles;
+            let range = VisibilityRange {
+                start_margin: 0.0..0.0,
+                end_margin: 145.0..165.0,
+                use_aabb: false,
+            };
+            let root = commands
+                .spawn((
+                    ChildOf(parent),
+                    crate::cel_shading::CelShadeRoot,
+                    Name::new("Concealment bush"),
+                    Transform::from_translation(Vec3::from_array(site.center))
+                        .with_scale(Vec3::splat(scale)),
+                    Visibility::Inherited,
+                ))
+                .id();
+            commands.spawn((
+                ChildOf(root),
+                Mesh3d(model.wood.clone()),
+                MeshMaterial3d(bark.clone()),
+                Transform::from_rotation(rotation),
+                range.clone(),
+            ));
+            commands.spawn((
+                ChildOf(root),
+                Mesh3d(model.canopy.clone()),
+                MeshMaterial3d(leaf.clone()),
+                Transform::from_translation(Vec3::Y * model.pivot).with_rotation(rotation),
+                range,
+                Foliage {
+                    radius: site.radius,
+                    bend: Vec2::ZERO,
+                    brushed: false,
+                    rotation,
+                },
+            ));
+        }
+    }
+
+    let tree_count = map.cores.len()
+        * CORE_GROVE
+            .into_iter()
+            .chain(HEADLAND_GROVES)
+            .filter(|(_, _, _, tree)| *tree)
+            .count();
+    let count = (tree_count + map.bushes.len()) as i64;
     let duration_ms = start.elapsed().as_secs_f64() * 1_000.0;
     span.attribute("foliage.plants", count);
     span.attribute("foliage.triangles", triangles as i64);
