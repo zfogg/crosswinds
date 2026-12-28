@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Slowable, Team, foe::Foe, friend::Friend};
 use crate::{
-    ActiveChannel, BodyPushable, CAMPAIGN_TEAM_SIZE, CcKind, CcMask, CcOutcome, CcTracker,
-    ChannelAction, ChannelInterrupt, ChannelKind, CleanseFilter, CollisionFootprint, CombatBody,
+    ActiveChannel, BodyPushable, CcKind, CcMask, CcOutcome, CcTracker, ChannelAction,
+    ChannelInterrupt, ChannelKind, CleanseFilter, CollisionFootprint, CombatBody, CombatLedger,
     Combatant, CrowdControllable, EffectiveStats, HERO_CAPSULE_RADIUS, HeroSilhouette,
     HorizontalCollider, Hurtbox, SimEvent, StatContributor, StatModifiers, Terrain,
     casting::{AbilityAction, CastView},
@@ -38,10 +38,10 @@ impl HeroId {
 }
 
 /// A hero's seat for the lifetime of a match, independent of its kit and team.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct HeroInstanceId(pub u8);
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, Serialize, PartialEq, Eq)]
 pub enum AbilityId {
     BrannShoulderCharge,
     BrannGuardStance,
@@ -282,7 +282,7 @@ pub struct HeroState {
     pub health: f32,
     pub mana: f32,
     pub stats: HeroStats,
-    pub(crate) recent_attackers: [Option<f32>; CAMPAIGN_TEAM_SIZE * 2],
+    pub combat_ledger: CombatLedger,
     pub level: u32,
     pub xp: f32,
     pub skill_points: u32,
@@ -721,7 +721,7 @@ impl HeroState {
             health: definition.health,
             mana: definition.mana,
             stats: HeroStats::default(),
-            recent_attackers: [None; CAMPAIGN_TEAM_SIZE * 2],
+            combat_ledger: CombatLedger::default(),
             ability_states: initial_ability_states(&definition),
             definition,
             team,
@@ -786,33 +786,16 @@ impl CombatBody for HeroState {
     }
 
     fn take_damage(&mut self, damage: f32) -> f32 {
-        let mut damage = self.effective_stats().mitigate_damage(damage);
-        if damage > 0.0 {
-            let _ = self.interrupt_channel(ChannelInterrupt::Damaged);
-        }
-        let previous = self.health;
-        for status in &mut self.statuses {
-            if let StatusEffect::Shield { amount, .. } = status {
-                let absorbed = amount.min(damage);
-                *amount -= absorbed;
-                damage -= absorbed;
-            }
-        }
-        self.statuses.retain(
-            |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
-        );
-        self.health = (self.health - damage).max(0.0);
-        if previous > 0.0 && self.health <= 0.0 {
-            self.passive.on_death();
-            self.cc.clear();
-            self.active_channel = None;
-        }
-        previous - self.health
+        self.apply_damage_detailed(damage).0
     }
 
     fn take_damage_with_events(&mut self, amount: f32, events: &mut Vec<SimEvent>) -> f32 {
+        self.take_damage_detailed(amount, events).0
+    }
+
+    fn take_damage_detailed(&mut self, amount: f32, events: &mut Vec<SimEvent>) -> (f32, f32) {
         let had_channel = self.active_channel.map(|channel| channel.kind());
-        let dealt = self.take_damage(amount);
+        let (dealt, mitigated) = self.apply_damage_detailed(amount);
         if let Some(kind) = had_channel
             && self.active_channel.is_none()
         {
@@ -827,11 +810,41 @@ impl CombatBody for HeroState {
                 reason,
             });
         }
-        dealt
+        (dealt, mitigated)
     }
 }
 
 impl HeroState {
+    fn apply_damage_detailed(&mut self, raw: f32) -> (f32, f32) {
+        let raw = raw.max(0.0);
+        let post_armor = self.effective_stats().mitigate_damage(raw);
+        let armor_mitigated = (raw - post_armor).max(0.0);
+        let mut damage = post_armor;
+        if damage > 0.0 {
+            let _ = self.interrupt_channel(ChannelInterrupt::Damaged);
+        }
+        let previous = self.health;
+        let mut shield_absorbed = 0.0_f32;
+        for status in &mut self.statuses {
+            if let StatusEffect::Shield { amount, .. } = status {
+                let absorbed = amount.min(damage);
+                *amount -= absorbed;
+                damage -= absorbed;
+                shield_absorbed += absorbed;
+            }
+        }
+        self.statuses.retain(
+            |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
+        );
+        self.health = (self.health - damage).max(0.0);
+        if previous > 0.0 && self.health <= 0.0 {
+            self.passive.on_death();
+            self.cc.clear();
+            self.active_channel = None;
+        }
+        (previous - self.health, armor_mitigated + shield_absorbed)
+    }
+
     /// Fold all active [`StatContributor`] sources (passives, status modifiers, and future
     /// inventory/buffs/zones) into resolved live combat statistics.
     pub fn effective_stats(&self) -> EffectiveStats {

@@ -213,6 +213,14 @@ pub(crate) fn play(
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
             SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
+            SimEvent::Announcer(announcer) => match announcer {
+                crosswinds_sim::AnnouncerEvent::FirstBlood { .. }
+                | crosswinds_sim::AnnouncerEvent::MultiKill { .. }
+                | crosswinds_sim::AnnouncerEvent::Ace { .. } => (BARGE_ARRIVAL, 0.72),
+                crosswinds_sim::AnnouncerEvent::KillingSpree { .. }
+                | crosswinds_sim::AnnouncerEvent::Shutdown { .. } => (5, 0.62),
+                crosswinds_sim::AnnouncerEvent::ObjectiveClaimed { .. } => (6, 0.64),
+            },
             SimEvent::Death(death) => match death.victim {
                 Combatant::Hero { .. } => (7, 0.70),
                 Combatant::Minion { .. } => {

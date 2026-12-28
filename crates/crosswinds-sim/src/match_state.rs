@@ -5,17 +5,18 @@ use std::{ops::Deref, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    AbilityId, ActiveChannel, AimContact, AnchorState, AttackOutcome, AttackResolution,
-    AttackStyle, BasicWindupView, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CcKind,
-    CcOutcome, ChannelAction, CleanseFilter, CombatBody, Combatant, CrowdControllable,
-    DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
-    DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId,
-    HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
-    MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
-    MovableResponse, PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame,
-    PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng,
-    SkillId, Slowable, StatusEffect, TargetKind, TargetVitals, Team, TeamRole, TempestMooring,
-    Terrain, Tower, WindRibbon, ZoneBehavior, ZoneKind,
+    AbilityId, ActiveChannel, AimContact, AnchorState, AnnouncerEvent, AnnouncerObjective,
+    AttackOutcome, AttackResolution, AttackStyle, BasicWindupView, CAMPAIGN_TEAM_SIZE,
+    CORE_MAX_HEALTH, CORE_RADIUS, CcKind, CcOutcome, ChannelAction, CleanseFilter, CombatBody,
+    Combatant, CrowdControllable, DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeathRecap,
+    DeliveryTransition, DeliveryZone, DeliveryZoneTransition, DeployedZone, Foe, Friend,
+    GroundArea, HeroId, HeroInstanceId, HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget,
+    KillTracker, MINION_RADIUS, MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion,
+    MovableContext, MovableInteraction, MovableResponse, PassiveTriggerKind, PhysicalBody,
+    PlacedZone, Player, ProjectileFrame, PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition,
+    SeatMap, Shockwave, SimEvent, SimRng, SkillId, Slowable, StatusEffect, TargetKind,
+    TargetVitals, Team, TeamRole, TempestMooring, Terrain, Tower, WindRibbon, ZoneBehavior,
+    ZoneKind,
     bodies::{
         self,
         minions::Waves,
@@ -72,6 +73,8 @@ pub struct MatchState {
     pub anchor: AnchorState,
     pub events: Vec<SimEvent>,
     pub combat_relationships: bodies::CombatRelationships,
+    pub kill_tracker: KillTracker,
+    pub(crate) last_death_recaps: SeatMap<DeathRecap>,
     pub(crate) recent_actions: Vec<(HeroInstanceId, MatchCommand)>,
     pub tide_core: f32,
     pub gale_core: f32,
@@ -201,6 +204,8 @@ impl MatchState {
             anchor: AnchorState::Ready,
             events: Vec::new(),
             combat_relationships: bodies::CombatRelationships::default(),
+            kill_tracker: KillTracker::default(),
+            last_death_recaps: SeatMap::default(),
             recent_actions: Vec::new(),
             tide_core: CORE_MAX_HEALTH,
             gale_core: CORE_MAX_HEALTH,
@@ -482,7 +487,7 @@ impl MatchState {
         }
     }
 
-    pub(crate) fn hero_instance_mut(&mut self, id: HeroInstanceId) -> Option<&mut HeroState> {
+    pub fn hero_instance_mut(&mut self, id: HeroInstanceId) -> Option<&mut HeroState> {
         if self.hero.instance == id {
             Some(&mut self.hero)
         } else if self.enemy.instance == id {
@@ -689,6 +694,14 @@ impl MatchState {
                         .chain(self.other_heroes.values()),
                 )
             });
+        if let Some(ArenaScoreEvent::BargeAtGate { team, .. }) = barge_score {
+            self.events
+                .push(SimEvent::Announcer(AnnouncerEvent::ObjectiveClaimed {
+                    team,
+                    kind: AnnouncerObjective::BargeClaimed,
+                }));
+        }
+        let previous_outcome = self.outcome;
         if let Some(arena) = &mut self.arena {
             self.outcome = arena.resolve_tick(
                 self.events
@@ -702,60 +715,180 @@ impl MatchState {
             );
         } else {
             self.outcome = modes::campaign::victory(self.tide_core, self.gale_core);
+            if previous_outcome == MatchOutcome::InProgress {
+                let winner = match self.outcome {
+                    MatchOutcome::TideVictory => Some(Team::Tide),
+                    MatchOutcome::GaleVictory => Some(Team::Gale),
+                    MatchOutcome::InProgress => None,
+                };
+                if let Some(team) = winner {
+                    self.events
+                        .push(SimEvent::Announcer(AnnouncerEvent::ObjectiveClaimed {
+                            team,
+                            kind: AnnouncerObjective::CoreDestroyed,
+                        }));
+                }
+            }
             self.record_objectives(was_open);
         }
     }
 
+    /// Most recent authoritative [`DeathRecap`] captured when `victim` died.
+    pub fn last_death_recap(&self, victim: HeroInstanceId) -> Option<&DeathRecap> {
+        self.last_death_recaps.get(victim)
+    }
+
+    /// Store a server-replicated [`DeathRecap`] on a client replica.
+    pub fn set_replica_death_recap(&mut self, recap: DeathRecap) {
+        self.last_death_recaps.insert(recap.victim, recap);
+    }
+
     pub(crate) fn record_hero_stats(&mut self) {
+        let mut dead_this_tick = [false; SEAT_COUNT];
         for index in 0..self.events.len() {
             match self.events[index] {
-                SimEvent::Damage(damage) => self.remember_assist_damage(damage),
-                SimEvent::Death(death) => self.record_defeat(death),
+                SimEvent::Damage(damage) => {
+                    if !matches!(damage.target, Combatant::Hero { id, .. } if dead_this_tick.get(usize::from(id.0)).copied().unwrap_or(false))
+                    {
+                        self.record_ledger_damage(damage);
+                    }
+                }
+                SimEvent::CrowdControlApplied {
+                    source,
+                    target,
+                    kind,
+                    duration,
+                } => {
+                    if !matches!(target, Combatant::Hero { id, .. } if dead_this_tick.get(usize::from(id.0)).copied().unwrap_or(false))
+                    {
+                        self.record_ledger_cc(source, target, kind, duration);
+                    }
+                }
+                SimEvent::Death(death) => {
+                    if let Combatant::Hero { id, .. } = death.victim
+                        && let Some(slot) = dead_this_tick.get_mut(usize::from(id.0))
+                    {
+                        *slot = true;
+                    }
+                    self.record_defeat(death);
+                }
+                SimEvent::AnchorCaptured(team) => {
+                    self.events
+                        .push(SimEvent::Announcer(AnnouncerEvent::ObjectiveClaimed {
+                            team,
+                            kind: AnnouncerObjective::AnchorCaptured,
+                        }));
+                }
                 _ => {}
             }
         }
     }
 
-    fn remember_assist_damage(&mut self, damage: Damage) {
-        let (
-            Combatant::Hero {
-                id: attacker, team, ..
-            },
-            Combatant::Hero {
-                id: victim,
-                team: victim_team,
-                ..
-            },
-        ) = (damage.source, damage.target)
+    fn record_ledger_damage(&mut self, damage: Damage) {
+        let Combatant::Hero {
+            id: victim,
+            team: victim_team,
+            ..
+        } = damage.target
         else {
             return;
         };
+        if damage.source.team() == victim_team {
+            return;
+        }
         let now = self.time;
-        if team != victim_team
-            && damage.amount > 0.0
-            && let Some(hero) = self.hero_instance_mut(victim)
-            && let Some(credit) = hero.recent_attackers.get_mut(usize::from(attacker.0))
-        {
-            *credit = Some(now);
+        if let Some(hero) = self.hero_instance_mut(victim) {
+            hero.combat_ledger.record_damage(
+                now,
+                damage.source,
+                damage.kind,
+                damage.amount,
+                damage.mitigated,
+            );
+        }
+    }
+
+    fn record_ledger_cc(
+        &mut self,
+        source: Combatant,
+        target: Combatant,
+        kind: CcKind,
+        duration: f32,
+    ) {
+        let Combatant::Hero {
+            id: victim,
+            team: victim_team,
+            ..
+        } = target
+        else {
+            return;
+        };
+        if source.team() == victim_team {
+            return;
+        }
+        let now = self.time;
+        if let Some(hero) = self.hero_instance_mut(victim) {
+            hero.combat_ledger.record_cc(now, source, kind, duration);
         }
     }
 
     pub(crate) fn record_defeat(&mut self, death: Death) {
-        const ASSIST_WINDOW_SECONDS: f32 = 10.0;
-        let recent_attackers = match death.victim {
-            Combatant::Hero { id, .. } => self.hero_instance_mut(id).map(|hero| {
-                hero.stats.deaths += 1;
-                std::mem::take(&mut hero.recent_attackers)
-            }),
+        if let Combatant::Tower {
+            team: tower_team, ..
+        } = death.victim
+        {
+            self.events
+                .push(SimEvent::Announcer(AnnouncerEvent::ObjectiveClaimed {
+                    team: tower_team.opponent(),
+                    kind: AnnouncerObjective::TowerDestroyed,
+                }));
+        }
+
+        let killer_hero = match death.killer {
+            Combatant::Hero { id, .. } => Some(id),
             _ => None,
         };
+        let now = self.time;
+
+        let victim_assisters: Option<Vec<HeroInstanceId>> = match death.victim {
+            Combatant::Hero { id: victim, .. } => {
+                let (recap, assisters) = if let Some(hero) = self.hero_instance_mut(victim) {
+                    hero.stats.deaths += 1;
+                    let recap = hero
+                        .combat_ledger
+                        .build_death_recap(now, victim, death.killer);
+                    let assisters: Vec<HeroInstanceId> =
+                        hero.combat_ledger.assisters(now, killer_hero).collect();
+                    hero.combat_ledger.clear();
+                    (Some(recap), Some(assisters))
+                } else {
+                    (None, None)
+                };
+                if let Some(recap) = recap {
+                    self.last_death_recaps.insert(victim, recap);
+                    self.events.push(SimEvent::DeathRecapAvailable {
+                        victim,
+                        killer: death.killer,
+                    });
+                }
+                assisters
+            }
+            _ => None,
+        };
+
         let Combatant::Hero {
             id: killer, team, ..
         } = death.killer
         else {
+            if let Combatant::Hero { id: victim, .. } = death.victim {
+                self.kill_tracker.on_hero_executed(victim);
+            }
             return;
         };
         if team == death.victim.team() {
+            if let Combatant::Hero { id: victim, .. } = death.victim {
+                self.kill_tracker.on_hero_executed(victim);
+            }
             return;
         }
         let Some(hero) = self.hero_instance_mut(killer) else {
@@ -766,29 +899,54 @@ impl MatchState {
             Combatant::Minion { .. } => hero.stats.minion_kills += 1,
             _ => {}
         }
-        if let Combatant::Hero { id: victim, .. } = death.victim
-            && let Some(contributions) = recent_attackers
+        if let Combatant::Hero {
+            id: victim,
+            team: victim_team,
+            ..
+        } = death.victim
         {
-            let earliest = self.time - ASSIST_WINDOW_SECONDS;
-            let mut participants = [killer; CAMPAIGN_TEAM_SIZE];
-            let mut count = 1;
-            for role in TeamRole::ALL {
-                let contributor = role.hero(team);
-                if contributor != killer
-                    && contributions[usize::from(contributor.0)].is_some_and(|at| at >= earliest)
-                    && let Some(hero) = self.hero_instance_mut(contributor)
-                {
-                    hero.stats.assists += 1;
-                    participants[count] = contributor;
-                    count += 1;
-                    self.events.push(SimEvent::AssistCredited {
-                        killer,
-                        assistant: contributor,
-                    });
+            if let Some(assisters) = victim_assisters {
+                let mut participants = [killer; CAMPAIGN_TEAM_SIZE];
+                let mut count = 1;
+                for contributor in assisters {
+                    let same_team = self
+                        .hero_instance(contributor)
+                        .is_some_and(|hero| hero.team == team);
+                    if contributor != killer
+                        && same_team
+                        && let Some(hero) = self.hero_instance_mut(contributor)
+                    {
+                        hero.stats.assists += 1;
+                        if count < participants.len() {
+                            participants[count] = contributor;
+                            count += 1;
+                        }
+                        self.events.push(SimEvent::AssistCredited {
+                            killer,
+                            assistant: contributor,
+                        });
+                    }
                 }
+                self.combat_relationships
+                    .record_takedown(killer, victim, &participants[..count]);
             }
-            self.combat_relationships
-                .record_takedown(killer, victim, &participants[..count]);
+
+            let victim_team_count = self.heroes().filter(|h| h.team == victim_team).count();
+            let victim_team_all_dead = victim_team_count >= 2
+                && self
+                    .heroes()
+                    .filter(|h| h.team == victim_team)
+                    .all(|h| h.instance == victim || !h.is_alive());
+            let mut announcer_events = Vec::new();
+            let _shutdown_gold = self.kill_tracker.on_hero_kill(
+                now,
+                killer,
+                victim,
+                team,
+                victim_team_all_dead,
+                &mut announcer_events,
+            );
+            self.events.extend(announcer_events);
         }
     }
 
@@ -2110,7 +2268,7 @@ impl MatchState {
                         let opponent = heroes.get_mut(id).expect("projectile target");
                         let friendly_parcel = matches!(bolt.effect, BoltEffect::Parcel(_)) && opponent.team == bolt.team;
                         if !friendly_parcel {
-                            opponent.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                            opponent.receive_typed_hit(bolt.source, bolt.damage, bolt.damage_kind(), tick_fraction, &mut self.events);
                         }
                         if matches!(bolt.delivery, Some(DeliveryShot::Priority | DeliveryShot::Ricochet)) {
                             let remaining = (2.0 - (1.0 - tick_fraction) * dt).max(0.0);
@@ -2182,7 +2340,7 @@ impl MatchState {
                     }
                     BasicTarget::Minion(i) => {
                         let unit = &mut self.waves.units[i];
-                        unit.receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events);
+                        unit.receive_typed_hit(bolt.source, bolt.damage, bolt.damage_kind(), tick_fraction, &mut self.events);
                         match &mut bolt.effect {
                             BoltEffect::Pierce { hit_minions, .. } => {
                                 hit_minions.push(unit.id);
@@ -2203,9 +2361,9 @@ impl MatchState {
                             BoltEffect::Stop => {}
                         }
                     }
-                    BasicTarget::Tower(i) => self.towers[i].receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
+                    BasicTarget::Tower(i) => self.towers[i].receive_typed_hit(bolt.source, bolt.damage, bolt.damage_kind(), tick_fraction, &mut self.events),
                     BasicTarget::Barge => self.barge.as_mut().unwrap().body.as_mut().unwrap()
-                        .receive_hit_with_ability_at(bolt.source, bolt.damage, bolt.ability, tick_fraction, &mut self.events),
+                        .receive_typed_hit(bolt.source, bolt.damage, bolt.damage_kind(), tick_fraction, &mut self.events),
                     BasicTarget::Core => {
                         if core_protected(&self.towers, target_team) {
                             bolt.resolve_target(&mut self.events, end, contact, fraction, AttackOutcome::Blocked, true, impact_target);

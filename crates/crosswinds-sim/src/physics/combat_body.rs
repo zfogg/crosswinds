@@ -1,13 +1,75 @@
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 
 use super::hit_geometry::{body_contact_details, body_contact_radius, visit_hit_shapes};
 
 use crate::{
-    AbilityId, Allegiance, Friend, HeroId, HeroInstanceId, HitShape, HorizontalCollider, SimEvent,
-    Team,
+    AbilityId, Allegiance, Friend, HeroDefinition, HeroId, HeroInstanceId, HitShape,
+    HorizontalCollider, SimEvent, SkillId, Team,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Typed source category for every damage instance across sim and protocol.
+///
+/// Designed to be extended by economy relics/items (#42) and neutral jungle camps (#36).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub enum DamageKind {
+    BasicAttack,
+    Ability(AbilityId),
+    Passive(SkillId),
+    Tower,
+    Minion,
+    Environment,
+}
+
+impl DamageKind {
+    /// Infer the default damage kind from the attacking [`Combatant`] when no ability or passive
+    /// was explicitly supplied.
+    pub const fn default_for_source(source: Combatant) -> Self {
+        match source {
+            Combatant::Tower { .. } => Self::Tower,
+            Combatant::Minion { .. } => Self::Minion,
+            Combatant::Hero { .. } | Combatant::Barge { .. } => Self::BasicAttack,
+        }
+    }
+
+    /// Returns the active [`AbilityId`] if this damage came from an ability cast.
+    pub const fn ability(self) -> Option<AbilityId> {
+        match self {
+            Self::Ability(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Plain-English source label for Death Recap rows and combat tooltips.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BasicAttack => "Basic Attack",
+            Self::Ability(id) => HeroDefinition::roster()
+                .iter()
+                .flat_map(|hero| hero.abilities.iter())
+                .find(|ability| ability.id == id)
+                .map_or(id.meta().telemetry_name, |ability| ability.name.as_str()),
+            Self::Passive(skill) => skill.hero().kit().passive().name,
+            Self::Tower => "Tower Shot",
+            Self::Minion => "Minion Strike",
+            Self::Environment => "Environment",
+        }
+    }
+
+    /// Bounded low-cardinality label suitable for OTLP attributes (`damage.kind`).
+    pub const fn telemetry_category(self) -> &'static str {
+        match self {
+            Self::BasicAttack => "basic_attack",
+            Self::Ability(_) => "ability",
+            Self::Passive(_) => "passive",
+            Self::Tower => "tower",
+            Self::Minion => "minion",
+            Self::Environment => "environment",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
 pub enum Combatant {
     Hero {
         id: HeroInstanceId,
@@ -80,9 +142,18 @@ pub struct Damage {
     pub target: Combatant,
     pub position: Vec3,
     pub amount: f32,
-    pub ability: Option<AbilityId>,
+    pub kind: DamageKind,
+    /// Damage absorbed by armor mitigation and shields before reaching health.
+    pub mitigated: f32,
     /// Fraction of the fixed step when the hit made contact.
     pub tick_fraction: f32,
+}
+
+impl Damage {
+    /// Returns the active [`AbilityId`] if this hit came from an ability.
+    pub const fn ability(self) -> Option<AbilityId> {
+        self.kind.ability()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +218,11 @@ pub trait CombatBody: HorizontalCollider {
         self.take_damage(amount)
     }
 
+    /// Apply raw incoming damage and return `(dealt_to_health, mitigated_by_armor_and_shields)`.
+    fn take_damage_detailed(&mut self, amount: f32, events: &mut Vec<SimEvent>) -> (f32, f32) {
+        (self.take_damage_with_events(amount, events), 0.0)
+    }
+
     fn facing(&self) -> Vec3 {
         Vec3::NEG_Z
     }
@@ -166,7 +242,13 @@ pub trait CombatBody: HorizontalCollider {
         tick_fraction: f32,
         events: &mut Vec<SimEvent>,
     ) {
-        self.receive_hit_with_ability_at(killer, amount, None, tick_fraction, events);
+        self.receive_typed_hit(
+            killer,
+            amount,
+            DamageKind::default_for_source(killer),
+            tick_fraction,
+            events,
+        );
     }
 
     fn receive_ability_hit(
@@ -176,7 +258,17 @@ pub trait CombatBody: HorizontalCollider {
         ability: AbilityId,
         events: &mut Vec<SimEvent>,
     ) {
-        self.receive_hit_with_ability_at(killer, amount, Some(ability), 1.0, events);
+        self.receive_typed_hit(killer, amount, DamageKind::Ability(ability), 1.0, events);
+    }
+
+    fn receive_passive_hit(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        skill: SkillId,
+        events: &mut Vec<SimEvent>,
+    ) {
+        self.receive_typed_hit(killer, amount, DamageKind::Passive(skill), 1.0, events);
     }
 
     fn receive_hit_with_ability_at(
@@ -187,15 +279,32 @@ pub trait CombatBody: HorizontalCollider {
         tick_fraction: f32,
         events: &mut Vec<SimEvent>,
     ) {
+        let kind = ability.map_or_else(
+            || DamageKind::default_for_source(killer),
+            DamageKind::Ability,
+        );
+        self.receive_typed_hit(killer, amount, kind, tick_fraction, events);
+    }
+
+    fn receive_typed_hit(
+        &mut self,
+        killer: Combatant,
+        amount: f32,
+        kind: DamageKind,
+        tick_fraction: f32,
+        events: &mut Vec<SimEvent>,
+    ) {
         if !self.is_alive() {
             return;
         }
+        let (dealt, mitigated) = self.take_damage_detailed(amount, events);
         let damage = Damage {
             source: killer,
             target: self.combatant(),
             position: self.hurtbox().position,
-            amount: self.take_damage_with_events(amount, events),
-            ability,
+            amount: dealt,
+            kind,
+            mitigated,
             tick_fraction,
         };
         events.push(SimEvent::Damage(damage));

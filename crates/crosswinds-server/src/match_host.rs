@@ -469,7 +469,7 @@ impl LiveRound {
                 }
                 _ => {}
             }
-            if let Some(effect) = replication::event(*event) {
+            if let Some(effect) = replication::event_for_match(&self.sim, *event) {
                 let (tide_vis, tide_death) =
                     sim_event_visibility(&self.sim, crosswinds_sim::Team::Tide, event);
                 let (gale_vis, gale_death) =
@@ -887,7 +887,8 @@ mod tests {
                 target: victim,
                 position: target_pos,
                 amount: 42.0,
-                ability: None,
+                kind: crosswinds_sim::DamageKind::BasicAttack,
+                mitigated: 0.0,
                 tick_fraction: 0.5,
             }));
         round

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use super::cast_fraction;
 
 use crate::{
-    AbilityId, AttackOutcome, AttackResolution, Combatant, HeroInstanceId, Player, SimEvent, Team,
-    Terrain,
+    AbilityId, AttackOutcome, AttackResolution, Combatant, DamageKind, HeroInstanceId, Player,
+    SimEvent, SkillId, Team, Terrain,
 };
 
 pub const BOLT_RADIUS: f32 = 0.096;
@@ -125,6 +125,19 @@ pub struct ProjectileImpact {
 }
 
 impl Bolt {
+    pub(crate) fn damage_kind(&self) -> DamageKind {
+        if let Some(ability) = self.ability {
+            DamageKind::Ability(ability)
+        } else if matches!(
+            self.delivery,
+            Some(DeliveryShot::Priority | DeliveryShot::Ricochet)
+        ) {
+            DamageKind::Passive(SkillId::PipPriorityParcel)
+        } else {
+            DamageKind::default_for_source(self.source)
+        }
+    }
+
     pub(crate) fn kind(&self) -> ProjectileKind {
         if matches!(
             self.delivery,

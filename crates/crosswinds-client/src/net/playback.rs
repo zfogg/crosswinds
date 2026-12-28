@@ -685,6 +685,16 @@ impl Playback {
             .is_some_and(|event| event.tick as f64 <= target)
         {
             let event = self.pending_events.pop_front().expect("front event");
+            if let GameplayEvent::DeathRecap(recap) = &event.effect
+                && let Some(sim_recap) = convert_death_recap(recap, before)
+            {
+                let victim = sim_recap.victim;
+                let killer = sim_recap.killer;
+                game.set_replica_death_recap(sim_recap);
+                game.events
+                    .push(SimEvent::DeathRecapAvailable { victim, killer });
+                continue;
+            }
             if let Some(event) = convert_event(&event.effect, before) {
                 game.events.push(event);
             }
@@ -760,8 +770,8 @@ fn sim_vec(vector: Vec3) -> crosswinds_sim::presentation::Position {
     vector.to_array().into()
 }
 
-fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
-    let actor = |id, team: Team| match id {
+fn resolve_actor(id: NetEntityId, team: Team, frame: &Snapshot) -> Option<Combatant> {
+    match id {
         NetEntityId::Hero(player) => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
             Some(Combatant::Hero {
@@ -783,7 +793,38 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             id,
         }),
         _ => None,
-    };
+    }
+}
+
+fn convert_death_recap(
+    recap: &crosswinds_protocol::DeathRecap,
+    frame: &Snapshot,
+) -> Option<crosswinds_sim::DeathRecap> {
+    let killer = resolve_actor(recap.killer, recap.killer_team, frame)?;
+    let breakdown = recap
+        .breakdown
+        .iter()
+        .filter_map(|entry| {
+            Some(crosswinds_sim::DeathRecapEntry {
+                source: resolve_actor(entry.source, entry.source_team, frame)?,
+                kind: entry.kind,
+                total_damage: entry.total_damage,
+                total_mitigated: entry.total_mitigated,
+                hit_count: entry.hit_count,
+            })
+        })
+        .collect();
+    Some(crosswinds_sim::DeathRecap {
+        victim: recap.victim.into(),
+        killer,
+        window_seconds: recap.window_seconds,
+        total_cc_seconds: recap.total_cc_seconds,
+        breakdown,
+    })
+}
+
+fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
+    let actor = |id, team: Team| resolve_actor(id, team, frame);
     match *event {
         GameplayEvent::ImpactMark {
             source,
@@ -870,9 +911,12 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             teams,
             position,
             amount,
+            kind,
+            mitigated,
             tick_fraction,
         } => Some(SimEvent::Damage(Damage {
-            ability: None,
+            kind,
+            mitigated,
             source: actor(source, teams[0])?,
             target: actor(target, teams[1])?,
             position: position.into(),
@@ -923,6 +967,11 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             kind,
             duration,
         }),
+        GameplayEvent::DeathRecap(ref recap) => Some(SimEvent::DeathRecapAvailable {
+            victim: recap.victim.into(),
+            killer: actor(recap.killer, recap.killer_team)?,
+        }),
+        GameplayEvent::Announcer(announcer) => Some(SimEvent::Announcer(announcer)),
         GameplayEvent::AbilityStarted { player, slot }
         | GameplayEvent::AbilityReleased { player, slot } => {
             let hero = frame.heroes.iter().find(|hero| hero.player == player)?;
@@ -1303,6 +1352,84 @@ pub(in crate::net) mod tests {
             game.projectile_frames().next().unwrap().kind,
             crosswinds_sim::ProjectileKind::Parcel
         );
+    }
+
+    #[test]
+    fn damage_kind_death_recap_and_announcer_survive_playback() {
+        let baseline = world(120);
+        let killer = baseline.heroes[0].player;
+        let victim = baseline.heroes[1].player;
+        let damage_ev = GameplayEvent::Damage {
+            source: NetEntityId::Hero(killer),
+            target: NetEntityId::Hero(victim),
+            teams: [Team::Tide, Team::Gale],
+            position: [1.0, 1.0, 2.0],
+            amount: 55.0,
+            kind: crosswinds_sim::DamageKind::Ability(crosswinds_sim::AbilityId::BrannShockwave),
+            mitigated: 25.0,
+            tick_fraction: 0.5,
+        };
+        assert!(matches!(
+            convert_event(&damage_ev, &baseline),
+            Some(SimEvent::Damage(hit))
+                if hit.kind
+                    == crosswinds_sim::DamageKind::Ability(
+                        crosswinds_sim::AbilityId::BrannShockwave
+                    )
+                    && (hit.mitigated - 25.0).abs() < 1e-3
+        ));
+
+        let announcer_ev = GameplayEvent::Announcer(crosswinds_sim::AnnouncerEvent::MultiKill {
+            killer: killer.into(),
+            count: 3,
+        });
+        assert!(matches!(
+            convert_event(&announcer_ev, &baseline),
+            Some(SimEvent::Announcer(
+                crosswinds_sim::AnnouncerEvent::MultiKill { count: 3, .. }
+            ))
+        ));
+
+        let proto_recap = crosswinds_protocol::DeathRecap {
+            victim,
+            killer: NetEntityId::Hero(killer),
+            killer_team: Team::Tide,
+            window_seconds: 3.5,
+            total_cc_seconds: 1.2,
+            breakdown: vec![crosswinds_protocol::DeathRecapEntry {
+                source: NetEntityId::Hero(killer),
+                source_team: Team::Tide,
+                kind: crosswinds_sim::DamageKind::Ability(
+                    crosswinds_sim::AbilityId::BrannShockwave,
+                ),
+                total_damage: 140.0,
+                total_mitigated: 30.0,
+                hit_count: 1,
+            }],
+        };
+        let mut playback = Playback::new(baseline, victim, 0.0);
+        let mut next = world(123);
+        next.events.push(crosswinds_protocol::MatchEvent {
+            tick: 121,
+            ordinal: 0,
+            effect: GameplayEvent::DeathRecap(proto_recap),
+        });
+        assert!(playback.push(next, 0.05));
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.25);
+        let stored = game
+            .last_death_recap(victim.into())
+            .expect("replicated DeathRecap stored on MatchState");
+        assert!((stored.total_cc_seconds - 1.2).abs() < 1e-3);
+        assert_eq!(stored.breakdown.len(), 1);
+        assert_eq!(
+            stored.breakdown[0].kind,
+            crosswinds_sim::DamageKind::Ability(crosswinds_sim::AbilityId::BrannShockwave)
+        );
+        assert!(game.events.iter().any(|e| matches!(
+            e,
+            SimEvent::DeathRecapAvailable { victim: v, .. } if *v == victim.into()
+        )));
     }
 
     #[test]

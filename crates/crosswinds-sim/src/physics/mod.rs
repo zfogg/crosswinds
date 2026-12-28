@@ -10,7 +10,8 @@ mod movable;
 pub(crate) mod projectiles;
 
 pub use combat_body::{
-    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Damageable, Death, Hurtbox,
+    AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, DamageKind, Damageable, Death,
+    Hurtbox,
 };
 pub use decks::Deck;
 pub use hit_geometry::{

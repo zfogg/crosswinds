@@ -4,10 +4,11 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AttackResolution, CcKind, ChannelInterrupt, ChannelKind, CleanseFilter, Combatant,
-    ContestedPushTransition, Damage, Death, DeliveryTransition, DeliveryZoneTransition,
-    ExpressDashTransition, HeroInstanceId, KestralTransition, PassiveTriggerKind, ProjectileImpact,
-    ScreenTransition, Team, TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    AbilityId, AnnouncerEvent, AttackResolution, CcKind, ChannelInterrupt, ChannelKind,
+    CleanseFilter, Combatant, ContestedPushTransition, Damage, Death, DeliveryTransition,
+    DeliveryZoneTransition, ExpressDashTransition, HeroInstanceId, KestralTransition,
+    PassiveTriggerKind, ProjectileImpact, ScreenTransition, Team, TerrainImpulseSource,
+    TerrainImpulseTransition, TerrainSurface,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -163,6 +164,11 @@ pub enum SimEvent {
         kind: ChannelKind,
         reason: ChannelInterrupt,
     },
+    DeathRecapAvailable {
+        victim: HeroInstanceId,
+        killer: Combatant,
+    },
+    Announcer(AnnouncerEvent),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

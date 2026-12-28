@@ -78,6 +78,31 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         }
         return;
     }
+    if let SimEvent::Announcer(announcer) = event {
+        static ANNOUNCER_EVENTS: OnceLock<Counter<u64>> = OnceLock::new();
+        let kind = announcer.telemetry_kind();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            ANNOUNCER_EVENTS
+                .get_or_init(|| meter.u64_counter("combat.announcer_event").build())
+                .add(1, &[KeyValue::new("announcer.kind", kind)]);
+        }
+        return;
+    }
+    if let SimEvent::DeathRecapAvailable { killer, .. } = event {
+        static DEATH_RECAPS: OnceLock<Counter<u64>> = OnceLock::new();
+        let killer_kind = match killer {
+            Combatant::Hero { .. } => "hero",
+            Combatant::Minion { .. } => "minion",
+            Combatant::Tower { .. } => "tower",
+            Combatant::Barge { .. } => "barge",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            DEATH_RECAPS
+                .get_or_init(|| meter.u64_counter("combat.death_recap_generated").build())
+                .add(1, &[KeyValue::new("killer.kind", killer_kind)]);
+        }
+        return;
+    }
     if let SimEvent::PriorityParcel { transition, .. } = event {
         let state = match transition {
             crosswinds_sim::DeliveryTransition::Ready => "ready",

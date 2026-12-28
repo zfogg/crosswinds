@@ -205,6 +205,26 @@ pub enum ImpactMarkRecipient {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DeathRecapEntry {
+    pub source: NetEntityId,
+    pub source_team: Team,
+    pub kind: crosswinds_sim::DamageKind,
+    pub total_damage: f32,
+    pub total_mitigated: f32,
+    pub hit_count: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct DeathRecap {
+    pub victim: PlayerId,
+    pub killer: NetEntityId,
+    pub killer_team: Team,
+    pub window_seconds: f32,
+    pub total_cc_seconds: f32,
+    pub breakdown: Vec<DeathRecapEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum GameplayEvent {
     ImpactMark {
         source: NetEntityId,
@@ -245,6 +265,8 @@ pub enum GameplayEvent {
         teams: [Team; 2],
         position: [f32; 3],
         amount: f32,
+        kind: crosswinds_sim::DamageKind,
+        mitigated: f32,
         tick_fraction: f32,
     },
     Impact {
@@ -294,4 +316,6 @@ pub enum GameplayEvent {
         kind: crosswinds_sim::CcKind,
         duration: f32,
     },
+    DeathRecap(DeathRecap),
+    Announcer(crosswinds_sim::AnnouncerEvent),
 }
