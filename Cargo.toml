@@ -25,7 +25,7 @@ bevy_math = "0.20.1"
 blake3 = "1.8.9"
 parry3d = "0.31.1"
 pathfinding = "4.16"
-gotel = { git = "https://github.com/zfogg/gotel", rev = "9f06ecc4dbc495166137a016cdcd07921dae6a11", features = [
+gotel = { git = "https://github.com/zfogg/gotel", rev = "e67a20fd825596b49535a35fec1e11be93139155", features = [
   "process",
   "otlp-grpc",
 ] }
