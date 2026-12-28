@@ -19,6 +19,9 @@ use crate::{
     menu::{LiveMatch, Screen},
 };
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct StartupWindowReveal;
+
 pub(crate) struct LoadGaleReach;
 
 impl Plugin for LoadGaleReach {
@@ -29,7 +32,7 @@ impl Plugin for LoadGaleReach {
         app.insert_resource(warmup.clone())
             .insert_resource(match_frames.clone())
             .insert_resource(startup_frame.clone())
-            .add_systems(Update, reveal_startup_window)
+            .add_systems(Update, reveal_startup_window.in_set(StartupWindowReveal))
             .add_systems(OnEnter(LiveMatch), begin_match_warmup)
             .add_systems(Update, finish_loading.run_if(in_state(Screen::Loading)));
         app.sub_app_mut(RenderApp)
