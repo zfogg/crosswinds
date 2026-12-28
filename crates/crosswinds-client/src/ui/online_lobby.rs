@@ -74,6 +74,7 @@ type RoomButtons<'w, 's> = Query<
         Entity,
         &'static Control,
         Option<Ref<'static, Pressed>>,
+        Has<InteractionDisabled>,
         &'static mut style::HoverMotion,
         &'static mut Node,
         Option<&'static mut BorderColor>,
@@ -254,10 +255,14 @@ pub(super) fn update(
         color.set_if_neq(TextColor(match label {
             RoomLabel::Ready => style::INK,
             RoomLabel::Clock => {
-                if remaining_secs.is_some_and(|secs| secs <= 10.0) {
+                if matches!(draft_info, Some((DraftStage::Finalization, ..))) {
+                    if remaining_secs.is_some_and(|secs| secs <= 3.0) {
+                        style::LOSS
+                    } else {
+                        style::MINT
+                    }
+                } else if remaining_secs.is_some_and(|secs| secs <= 10.0) {
                     style::LOSS
-                } else if matches!(draft_info, Some((DraftStage::Finalization, ..))) {
-                    style::MINT
                 } else {
                     style::PEACH
                 }
@@ -320,7 +325,7 @@ pub(super) fn update(
     .zip(HeroDefinition::roster())
     .find_map(|(key, hero)| keys.just_pressed(key).then_some(HeroPick::from(hero.id)));
 
-    for (entity, &control, pressed, mut motion, mut node, border) in &mut controls {
+    for (entity, &control, pressed, was_disabled, mut motion, mut node, border) in &mut controls {
         let is_pick_disabled = match control {
             Control::Pick(pick) => online
                 .roster
@@ -360,9 +365,9 @@ pub(super) fn update(
         };
         node.display = if shown { Display::Flex } else { Display::None };
 
-        if is_pick_disabled {
+        if is_pick_disabled && !was_disabled {
             commands.entity(entity).insert(InteractionDisabled);
-        } else {
+        } else if !is_pick_disabled && was_disabled {
             commands.entity(entity).remove::<InteractionDisabled>();
         }
 

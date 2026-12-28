@@ -285,7 +285,11 @@ impl Online {
             .player
             .and_then(|player| roster.seats.get(usize::from(player.0)))
             .and_then(|seat| seat.locked_hero());
-        if matches!(roster.phase, RoomPhase::Draft { .. }) {
+        let was_in_draft = self
+            .roster
+            .as_ref()
+            .is_some_and(|prev| matches!(prev.phase, RoomPhase::Draft { .. }));
+        if was_in_draft || matches!(roster.phase, RoomPhase::Draft { .. }) {
             match (prev_local_locked, next_local_locked) {
                 (None, Some(_)) => self.draft_cue = Some(DraftAudioCue::Locked),
                 (Some(prev), Some(next)) if prev != next => {

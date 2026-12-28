@@ -512,11 +512,7 @@ fn receive(mut room: ResMut<Room>, mut connections: Connections, time: Res<Time<
                     sender.send::<RoomChannel>(ServerRoomMessage::JoinDenied);
                     continue;
                 }
-                if room.draft.is_none()
-                    && matches!(room.lobby.roster().phase, RoomPhase::Draft { .. })
-                {
-                    room.start_draft_span();
-                }
+                room.sync_draft_span();
                 if reconnect {
                     room.operation("room.reconnect").finish("accepted", None);
                 }
@@ -842,6 +838,7 @@ fn tick_room(
     }
     transition = room.lobby.tick(now).or(transition);
     room.apply_transition(transition);
+    room.sync_draft_span();
     let mut finished = false;
     if matches!(room.lobby.roster().phase, RoomPhase::Playing { .. }) {
         let inputs = std::array::from_fn(|i| room.sessions[i].input.for_tick(now));
@@ -1085,6 +1082,18 @@ impl Room {
         self.draft = Some(draft);
     }
 
+    fn sync_draft_span(&mut self) {
+        if matches!(self.lobby.roster().phase, RoomPhase::Draft { .. }) {
+            if self.lobby.draft_clock_active() && self.draft.is_none() {
+                self.start_draft_span();
+            } else if !self.lobby.draft_clock_active()
+                && let Some(draft) = self.draft.take()
+            {
+                draft.finish("abandoned", None);
+            }
+        }
+    }
+
     fn record_draft_summary(&mut self) {
         let Some(summary) = self.lobby.take_draft_summary() else {
             return;
@@ -1191,16 +1200,7 @@ impl Room {
                     session.input = SeatInput::default();
                     session.reserved_until = None;
                 }
-                if matches!(self.lobby.roster().phase, RoomPhase::Draft { .. })
-                    && self
-                        .lobby
-                        .roster()
-                        .seats
-                        .iter()
-                        .any(|s| s.connected && !s.bot)
-                {
-                    self.start_draft_span();
-                }
+                self.sync_draft_span();
             }
             _ => {}
         }

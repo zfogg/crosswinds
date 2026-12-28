@@ -52,6 +52,17 @@ pub trait DraftPolicy: Send + Sync {
         hero: HeroPick,
     ) -> Result<(), DraftError>;
 
+    /// Validates whether `player` may hover `hero`. Defaults to `validate_lock` so custom
+    /// ban and uniqueness policies apply consistently to hovers as well as locks.
+    fn validate_hover(
+        &self,
+        roster: &RoomRoster,
+        player: PlayerId,
+        hero: HeroPick,
+    ) -> Result<(), DraftError> {
+        self.validate_lock(roster, player, hero)
+    }
+
     /// Deterministic fallback hero selection when the draft clock expires.
     fn fallback_pick(&self, roster: &RoomRoster, player: PlayerId) -> HeroPick;
 }
@@ -338,6 +349,11 @@ impl Lobby {
         self.last_draft_summary.take()
     }
 
+    /// Returns whether the draft countdown clock is actively running (all non-bot seats connected).
+    pub fn draft_clock_active(&self) -> bool {
+        self.draft_clock_active
+    }
+
     pub fn sync_tick(&mut self, now: ServerTick) {
         self.roster.server_tick = now;
         if !self.draft_clock_active
@@ -383,6 +399,7 @@ impl Lobby {
         }
         seat.connected = true;
         if !self.draft_clock_active
+            && self.all_humans_connected()
             && let RoomPhase::Draft { deadline_tick, .. } = &mut self.roster.phase
         {
             self.draft_clock_active = true;
@@ -404,8 +421,23 @@ impl Lobby {
                 Some(Transition::CancelLoad(match_id))
             }
             RoomPhase::Results { .. } => self.reset_if_returned(),
+            RoomPhase::Draft { stage, bans, .. } => {
+                if !self.any_human_connected() {
+                    self.draft_clock_active = false;
+                    self.draft_started_tick = None;
+                    if stage == DraftStage::TeamUniquePick {
+                        self.roster.phase = RoomPhase::Draft {
+                            stage,
+                            deadline_tick: self.roster.server_tick
+                                + self.policy.draft_duration_ticks(),
+                            bans,
+                        };
+                    }
+                }
+                None
+            }
             // During Draft we preserve the seat's hover/lock so reconnect restores draft state.
-            RoomPhase::Draft { .. } | RoomPhase::ReadyUp | RoomPhase::Playing { .. } => None,
+            RoomPhase::ReadyUp | RoomPhase::Playing { .. } => None,
         }
     }
 
@@ -427,38 +459,12 @@ impl Lobby {
 
     /// Updates a player's visible allied hover without locking it in.
     pub fn hover_hero(&mut self, player: PlayerId, hero: HeroPick) -> Result<(), DraftError> {
-        let bans = match self.roster.phase {
-            RoomPhase::Draft {
-                stage: DraftStage::TeamUniquePick,
-                bans,
-                ..
-            } => bans,
-            RoomPhase::ReadyUp => {
-                let Some(seat) = self.connected_seat(player) else {
-                    return Err(DraftError::SeatNotConnected);
-                };
-                seat.pick = SeatPickState::Hovered(hero);
-                seat.ready = false;
-                return Ok(());
-            }
-            _ => return Err(DraftError::WrongPhase),
-        };
-        let Some(seat) = self.roster.seats.get(usize::from(player.0)).copied() else {
-            return Err(DraftError::SeatNotConnected);
-        };
-        if !seat.connected {
-            return Err(DraftError::SeatNotConnected);
+        self.policy.validate_hover(&self.roster, player, hero)?;
+        let slot = usize::from(player.0);
+        self.roster.seats[slot].pick = SeatPickState::Hovered(hero);
+        if self.roster.phase == RoomPhase::ReadyUp {
+            self.roster.seats[slot].ready = false;
         }
-        if seat.is_locked() {
-            return Err(DraftError::AlreadyLocked);
-        }
-        if bans.contains(&Some(hero)) {
-            return Err(DraftError::HeroBanned(hero));
-        }
-        if team_has_locked(&self.roster, seat.team, Some(player), hero) {
-            return Err(DraftError::DuplicateOnTeam(hero));
-        }
-        self.roster.seats[usize::from(player.0)].pick = SeatPickState::Hovered(hero);
         Ok(())
     }
 
@@ -596,6 +602,9 @@ impl Lobby {
                 deadline_tick,
                 bans,
             } => {
+                if self.all_seats_locked() {
+                    return Some(self.finish_pick_stage(now, 0, 0, false));
+                }
                 if !self.draft_clock_active {
                     self.roster.phase = RoomPhase::Draft {
                         stage: DraftStage::TeamUniquePick,
@@ -617,13 +626,25 @@ impl Lobby {
                     };
                     return None;
                 }
-                Some(self.auto_pick_on_timeout(now, bans))
+                if !self.all_humans_connected() {
+                    return None;
+                }
+                Some(self.auto_pick_on_timeout(now))
             }
             RoomPhase::Draft {
                 stage: DraftStage::Finalization,
                 deadline_tick,
                 ..
-            } if now >= deadline_tick => Some(self.enter_loading(now)),
+            } if now >= deadline_tick => {
+                if self.all_humans_connected() {
+                    Some(self.enter_loading(now))
+                } else if !self.any_human_connected() {
+                    self.reset();
+                    Some(Transition::Reset)
+                } else {
+                    None
+                }
+            }
             RoomPhase::Loading { match_id } if now >= self.load_deadline => {
                 self.reset();
                 Some(Transition::CancelLoad(match_id))
@@ -670,18 +691,20 @@ impl Lobby {
         self.reset_if_returned()
     }
 
-    fn auto_pick_on_timeout(&mut self, now: ServerTick, bans: [Option<HeroPick>; 4]) -> Transition {
+    fn auto_pick_on_timeout(&mut self, now: ServerTick) -> Transition {
         let mut hover_auto_picks = 0u8;
         let mut fallback_auto_picks = 0u8;
 
-        // Pass 1: lock any valid non-conflicting hover in stable TeamRole order.
+        // Pass 1: lock any valid non-conflicting hover in stable TeamRole order via DraftPolicy.
         for team in [Team::Tide, Team::Gale] {
             for role in TeamRole::ALL {
                 let player = PlayerId(role.hero(team.into()).0);
                 let slot = usize::from(player.0);
                 if let SeatPickState::Hovered(hero) = self.roster.seats[slot].pick
-                    && !bans.contains(&Some(hero))
-                    && !team_has_locked(&self.roster, team, Some(player), hero)
+                    && self
+                        .policy
+                        .validate_lock(&self.roster, player, hero)
+                        .is_ok()
                 {
                     self.roster.seats[slot].pick = SeatPickState::Locked(hero);
                     hover_auto_picks += 1;
@@ -788,7 +811,17 @@ impl Lobby {
     }
 
     fn all_seats_locked(&self) -> bool {
-        self.roster.seats.iter().all(Seat::is_locked)
+        self.roster
+            .seats
+            .iter()
+            .all(|seat| seat.is_locked() && (seat.bot || seat.connected))
+    }
+
+    fn all_humans_connected(&self) -> bool {
+        self.roster
+            .seats
+            .iter()
+            .all(|seat| seat.bot || seat.connected)
     }
 
     fn any_human_connected(&self) -> bool {
@@ -862,10 +895,10 @@ impl Lobby {
             }
         }
         let now = self.roster.server_tick;
-        let any_human = self.any_human_connected();
+        let ready_to_draft = in_draft_mode && self.all_humans_connected();
         self.roster.phase = initial_phase(self.policy.as_ref(), now);
-        self.draft_clock_active = in_draft_mode && any_human;
-        self.draft_started_tick = self.draft_clock_active.then_some(now);
+        self.draft_clock_active = ready_to_draft;
+        self.draft_started_tick = ready_to_draft.then_some(now);
         self.assign_bot_heroes();
     }
 }
@@ -917,7 +950,16 @@ mod tests {
         }
 
         fn fallback_pick(&self, roster: &RoomRoster, player: PlayerId) -> HeroPick {
-            UniqueTeamDraftPolicy::default().fallback_pick(roster, player)
+            let team = roster
+                .seats
+                .get(usize::from(player.0))
+                .map_or(Team::Tide, |seat| seat.team);
+            HeroPick::ALL
+                .into_iter()
+                .find(|&hero| {
+                    hero != self.banned && !team_has_locked(roster, team, Some(player), hero)
+                })
+                .unwrap_or(HeroPick::Brann)
         }
     }
 
@@ -1341,9 +1383,84 @@ mod tests {
 
         assert!(lobby.connect(PlayerId(0)));
         assert_eq!(
+            lobby.hover_hero(PlayerId(0), HeroPick::Sable),
+            Err(DraftError::HeroBanned(HeroPick::Sable))
+        );
+        assert_eq!(
             lobby.lock_hero(PlayerId(0), HeroPick::Sable, 505),
             Err(DraftError::HeroBanned(HeroPick::Sable))
         );
         assert_eq!(lobby.lock_hero(PlayerId(0), HeroPick::Brann, 505), Ok(None));
+
+        // Partial room (only 1 of 10 humans connected) never activates draft clock or stalls in Loading.
+        assert!(!lobby.draft_clock_active());
+        assert_eq!(lobby.tick(10_000), None);
+        assert!(matches!(
+            lobby.roster().phase,
+            RoomPhase::Draft {
+                stage: DraftStage::TeamUniquePick,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn timeout_auto_pick_respects_custom_policy_bans_on_existing_hovers() {
+        let mut lobby = Lobby::new(300).with_policy(Box::new(BannedHeroPolicy {
+            banned: HeroPick::Sable,
+        }));
+        connect_all(&mut lobby);
+        // Simulate a seat holding a hover that became banned by policy before timeout.
+        lobby.roster.seats[0].pick = SeatPickState::Hovered(HeroPick::Sable);
+        assert_eq!(lobby.tick(120), Some(Transition::DraftFinalization));
+        assert_ne!(
+            lobby.roster().seats[0].pick,
+            SeatPickState::Locked(HeroPick::Sable)
+        );
+    }
+
+    #[test]
+    fn mid_draft_and_finalization_disconnects_wait_for_reconnect_before_loading() {
+        let mut lobby = Lobby::new(300)
+            .with_rules(RoomRules::for_mode(RoomMode::Campaign))
+            .with_policy(Box::new(UniqueTeamDraftPolicy::new(100, 60)));
+        connect_all(&mut lobby);
+        assert!(lobby.draft_clock_active());
+
+        // Seat 0 locks then disconnects before seats 1..9 lock.
+        assert_eq!(lobby.lock_hero(PlayerId(0), HeroPick::Brann, 10), Ok(None));
+        assert_eq!(lobby.disconnect(PlayerId(0)), None);
+        for i in 1..SEAT_COUNT {
+            let hero = HeroPick::ALL[i % TEAM_SIZE];
+            assert_eq!(lobby.lock_hero(PlayerId(i as u8), hero, 15), Ok(None));
+        }
+        // Still in TeamUniquePick (must NOT enter Finalization/Loading while seat 0 is offline).
+        assert!(matches!(
+            lobby.roster().phase,
+            RoomPhase::Draft {
+                stage: DraftStage::TeamUniquePick,
+                ..
+            }
+        ));
+        assert_eq!(lobby.tick(120), None);
+
+        // Seat 0 reconnects -> next tick advances cleanly into Finalization!
+        assert!(lobby.connect(PlayerId(0)));
+        assert_eq!(lobby.tick(121), Some(Transition::DraftFinalization));
+
+        // Seat 1 disconnects during Finalization -> expiry at 181 waits for reconnect instead of stalling Loading.
+        assert_eq!(lobby.disconnect(PlayerId(1)), None);
+        assert_eq!(lobby.tick(181), None);
+        assert!(matches!(
+            lobby.roster().phase,
+            RoomPhase::Draft {
+                stage: DraftStage::Finalization,
+                ..
+            }
+        ));
+
+        // Seat 1 reconnects -> next tick enters Loading cleanly.
+        assert!(lobby.connect(PlayerId(1)));
+        assert_eq!(lobby.tick(182), Some(Transition::Load(MatchId(1))));
     }
 }
