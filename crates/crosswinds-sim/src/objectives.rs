@@ -116,7 +116,7 @@ impl MatchState {
 
         for hero in [&self.hero, &self.enemy]
             .into_iter()
-            .chain(&self.other_heroes)
+            .chain(self.other_heroes.values())
         {
             let slot = usize::from(hero.instance.0);
             let Some(crossing) = log.crossing.get_mut(slot) else {

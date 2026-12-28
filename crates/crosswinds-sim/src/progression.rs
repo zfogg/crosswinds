@@ -4,7 +4,7 @@ impl MatchState {
     pub(crate) fn award_passive_xp(&mut self, amount: f32) {
         self.grant_xp(amount);
         self.enemy.gain_xp(amount);
-        for hero in &mut self.other_heroes {
+        for hero in self.other_heroes.values_mut() {
             hero.gain_xp(amount);
         }
     }
@@ -14,7 +14,7 @@ impl MatchState {
         let enemy_xp = self.enemy.nearby_defeat_xp(&self.events);
         self.grant_xp(player_xp);
         self.enemy.gain_xp(enemy_xp);
-        for hero in &mut self.other_heroes {
+        for hero in self.other_heroes.values_mut() {
             hero.gain_xp(hero.nearby_defeat_xp(&self.events));
         }
     }

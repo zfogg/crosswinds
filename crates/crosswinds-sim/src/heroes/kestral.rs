@@ -103,6 +103,10 @@ impl ZoneBehavior for TempestMooringBehavior {
     fn destroyed_event(&self) -> SimEvent {
         SimEvent::Kestral(KestralTransition::MooringDestroyed)
     }
+
+    fn skill_source(&self) -> Option<crate::SkillId> {
+        Some(crate::SkillId::KestralTempestMooring)
+    }
 }
 
 pub type TempestMooring = DeployedZone<TempestMooringBehavior>;
@@ -153,7 +157,7 @@ impl MatchState {
     }
 
     pub fn can_scout_tempest_mooring(&self, team: Team, zone: &TempestMooring) -> bool {
-        self.can_scout_point(team, zone.center + Vec3::Y, None)
+        self.can_scout_ground_area(team, zone)
     }
 
     /// Validate the entire snapshot before replacing any visible mooring state.

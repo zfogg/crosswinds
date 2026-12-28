@@ -1,9 +1,9 @@
 use glam::Vec3;
 
 use crate::{
-    AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant,
-    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SimEvent, Terrain,
-    Tower,
+    AttackOutcome, AttackResolution, CollisionFootprint, CombatBody, Combatant, Foe,
+    HERO_CAPSULE_RADIUS, HeroInstanceId, HeroState, HorizontalCollider, Hurtbox, SEAT_COUNT,
+    SeatMap, SimEvent, Terrain, Tower,
     modes::arena::Barge,
     physics::{cast_fraction, collision::GroundedBody, locomotion::BodyInteraction},
 };
@@ -49,7 +49,7 @@ impl Shockwave {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
-        heroes: &mut [&mut HeroState],
+        heroes: &mut SeatMap<&mut HeroState>,
         minions: &mut [crate::Minion],
         towers: &[Tower],
         walls: &[crate::PushableWall],
@@ -62,7 +62,7 @@ impl Shockwave {
         let can_reach = |body: Hurtbox| {
             let delta = body.position - self.origin;
             let distance = delta.with_y(0.0).length();
-            body.team != self.caster.team()
+            body.is_foe_of(self.caster.team())
                 && delta.y.abs() <= 1.8
                 && distance - body.radius <= self.radius
                 && distance + body.radius >= previous
@@ -77,9 +77,13 @@ impl Shockwave {
                 .iter()
                 .filter_map(HorizontalCollider::collision_footprint),
         );
-        for index in 0..heroes.len() {
-            let (before, tail) = heroes.split_at_mut(index);
-            let (hero, after) = tail.split_first_mut().expect("active seat");
+        let hero_slots = heroes.as_mut_slice();
+        for index in 0..SEAT_COUNT {
+            let (before, tail) = hero_slots.split_at_mut(index);
+            let (slot, after) = tail.split_first_mut().expect("active seat");
+            let Some(hero) = slot.as_deref_mut() else {
+                continue;
+            };
             if !hero.is_alive()
                 || self.hit_heroes.contains(&hero.instance)
                 || !can_reach(hero.hurtbox())
@@ -88,7 +92,8 @@ impl Shockwave {
             }
             let blockers = before
                 .iter()
-                .chain(after.iter())
+                .flatten()
+                .chain(after.iter().flatten())
                 .filter_map(|hero| hero.collision_footprint())
                 .chain(
                     minions
@@ -127,7 +132,11 @@ impl Shockwave {
                     .iter()
                     .chain(after.iter())
                     .filter_map(crate::Minion::collision_footprint)
-                    .chain(heroes.iter().filter_map(|hero| hero.collision_footprint()))
+                    .chain(
+                        heroes
+                            .values()
+                            .filter_map(|hero| hero.collision_footprint()),
+                    )
                     .chain(fixed.clone());
                 unit.position = map.move_with_bodies(
                     CollisionFootprint::minion(unit.position),
@@ -155,11 +164,11 @@ impl Shockwave {
         banners.retain_mut(|banner| {
             let position = banner.banner_center();
             if !self.hit_banners.contains(&banner.owner)
-                && can_reach(Hurtbox {
+                && can_reach(Hurtbox::from_team(
                     position,
-                    radius: crate::DELIVERY_BANNER_RADIUS,
-                    team: banner.team,
-                })
+                    crate::DELIVERY_BANNER_RADIUS,
+                    banner.team,
+                ))
                 && banner.damage(self.caster.team(), 90.0 * self.power)
             {
                 self.hit_banners.push(banner.owner);
@@ -246,11 +255,13 @@ mod tests {
         minions.next().unwrap().position = Vec3::new(-5.4, MINION_RADIUS, -2.6);
         minions.next().unwrap().position = Vec3::new(-5.4, MINION_RADIUS, 0.0);
         let mut wave = Shockwave::new(Vec3::new(-8.0, 1.0, -2.6), 1.0, game.hero.combatant());
+        let mut heroes = SeatMap::default();
+        heroes.insert(game.enemy.instance, &mut game.enemy);
         wave.step(
             0.3,
             map,
             false,
-            &mut [&mut game.enemy],
+            &mut heroes,
             &mut game.waves.units,
             &[],
             &[],

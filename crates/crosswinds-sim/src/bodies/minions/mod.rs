@@ -5,8 +5,8 @@ use glam::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use crate::{
     BodyPushable, CollisionFootprint, CombatBody, Combatant, Damage, Foe, Friend, HeroInstanceId,
     HeroState, HorizontalCollider, HorizontalFriendlyBoundary, HorizontalLine, Hurtbox,
-    MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape, SimEvent,
-    Slowable, Team, Terrain, Tower, TowerLine,
+    MovableContext, MovableInteraction, MovablePressure, PhysicalBody, PhysicalShape, SeatMap,
+    SimEvent, Slowable, Team, Terrain, Tower, TowerLine,
     physics::{collision::GroundedBody, locomotion::WalkCollider},
 };
 
@@ -262,7 +262,7 @@ impl Minion {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum WaveContact {
-    Hero(usize),
+    Hero(HeroInstanceId),
     Minion(u32),
     Wall(usize),
 }
@@ -270,7 +270,7 @@ enum WaveContact {
 struct WaveWalk<'a, 'hero> {
     before: &'a mut [Minion],
     after: &'a mut [Minion],
-    heroes: &'a mut [&'hero mut HeroState],
+    heroes: &'a mut SeatMap<&'hero mut HeroState>,
     towers: &'a [Tower],
     walls: &'a mut [crate::PushableWall],
     minions_can_push: bool,
@@ -297,87 +297,89 @@ impl WaveWalk<'_, '_> {
         let team = unit.team;
         // The displaced body must also sweep against neighbors beyond the mover's reach.
         let blocker_reach = dt * MINION_SPEED * 2.0 + 3.0;
-        let colliders = self
-            .before
-            .iter()
-            .chain(self.after.iter())
-            .filter(|other| {
-                other.position.xz().distance_squared(start.xz()) <= blocker_reach.powi(2)
-            })
-            .filter_map(|other| {
-                if pursuing_hero && other.team == team {
-                    other.collision_footprint().map(WalkCollider::fixed)
+        let motion = {
+            let colliders = self
+                .before
+                .iter()
+                .chain(self.after.iter())
+                .filter(|other| {
+                    other.position.xz().distance_squared(start.xz()) <= blocker_reach.powi(2)
+                })
+                .filter_map(|other| {
+                    if pursuing_hero && other.team == team {
+                        other.collision_footprint().map(WalkCollider::fixed)
+                    } else {
+                        WalkCollider::pushable(
+                            WaveContact::Minion(other.id),
+                            GroundedBody::Minion,
+                            other,
+                        )
+                    }
+                })
+                .chain(self.heroes.iter().filter_map(|(id, other)| {
+                    WalkCollider::pushable(WaveContact::Hero(id), GroundedBody::Hero, &**other)
+                }))
+                .chain(
+                    self.towers
+                        .iter()
+                        .filter_map(Tower::collision_footprint)
+                        .map(WalkCollider::fixed),
+                )
+                .chain(self.walls.iter().enumerate().filter_map(|(index, wall)| {
+                    let response = unit.movable_response(
+                        wall,
+                        MovableContext {
+                            allow_continuous_push: self.minions_can_push,
+                            ..Default::default()
+                        },
+                    );
+                    WalkCollider::movable(WaveContact::Wall(index), wall, response)
+                }));
+            let step = |point: Vec3| {
+                map.walk_with_push(
+                    mover,
+                    (point - start).clamp_length_max(speed * dt),
+                    GroundedBody::Minion,
+                    self.bridge_open,
+                    colliders.clone(),
+                )
+            };
+            let direct = step(destination);
+            let minimum_step = (dt * speed * 0.25).powi(2);
+            if pursuing_hero && sidestep && direct.displaced.is_none() {
+                let forward = (destination - start).with_y(0.0).normalize_or_zero();
+                let progress = |position: Vec3| (position - start).dot(forward);
+                if progress(direct.position) >= speed * dt * 0.75 {
+                    direct
                 } else {
-                    WalkCollider::pushable(
-                        WaveContact::Minion(other.id),
-                        GroundedBody::Minion,
-                        other,
-                    )
+                    let side = Vec3::Y.cross(forward) * if unit.column < 0.0 { -1.0 } else { 1.0 };
+                    // Compare both shoulders so a blocked preferred side cannot cause a
+                    // chase to stall. Preserve some momentum when the routes are similar.
+                    let score = |position: Vec3| {
+                        let travel = position - start;
+                        progress(position) + 0.25 * travel.dot(unit.facing)
+                    };
+                    [forward + side, forward - side, side, -side]
+                        .into_iter()
+                        .map(|direction| step(start + direction))
+                        .filter(|motion| motion.position.distance_squared(start) >= minimum_step)
+                        .max_by(|a, b| score(a.position).total_cmp(&score(b.position)))
+                        .unwrap_or(direct)
                 }
-            })
-            .chain(self.heroes.iter().enumerate().filter_map(|(index, other)| {
-                WalkCollider::pushable(WaveContact::Hero(index), GroundedBody::Hero, &**other)
-            }))
-            .chain(
-                self.towers
-                    .iter()
-                    .filter_map(Tower::collision_footprint)
-                    .map(WalkCollider::fixed),
-            )
-            .chain(self.walls.iter().enumerate().filter_map(|(index, wall)| {
-                let response = unit.movable_response(
-                    wall,
-                    MovableContext {
-                        allow_continuous_push: self.minions_can_push,
-                        ..Default::default()
-                    },
-                );
-                WalkCollider::movable(WaveContact::Wall(index), wall, response)
-            }));
-        let step = |point: Vec3| {
-            map.walk_with_push(
-                mover,
-                (point - start).clamp_length_max(speed * dt),
-                GroundedBody::Minion,
-                self.bridge_open,
-                colliders.clone(),
-            )
-        };
-        let direct = step(destination);
-        let minimum_step = (dt * speed * 0.25).powi(2);
-        let motion = if pursuing_hero && sidestep && direct.displaced.is_none() {
-            let forward = (destination - start).with_y(0.0).normalize_or_zero();
-            let progress = |position: Vec3| (position - start).dot(forward);
-            if progress(direct.position) >= speed * dt * 0.75 {
-                direct
-            } else {
+            } else if sidestep
+                && direct.displaced.is_none()
+                && direct.position.distance_squared(start) < minimum_step
+            {
+                let forward = (destination - start).with_y(0.0).normalize_or_zero();
                 let side = Vec3::Y.cross(forward) * if unit.column < 0.0 { -1.0 } else { 1.0 };
-                // Compare both shoulders so a blocked preferred side cannot cause a
-                // chase to stall. Preserve some momentum when the routes are similar.
-                let score = |position: Vec3| {
-                    let travel = position - start;
-                    progress(position) + 0.25 * travel.dot(unit.facing)
-                };
-                [forward + side, forward - side, side, -side]
+                [side, -side]
                     .into_iter()
                     .map(|direction| step(start + direction))
-                    .filter(|motion| motion.position.distance_squared(start) >= minimum_step)
-                    .max_by(|a, b| score(a.position).total_cmp(&score(b.position)))
+                    .find(|motion| motion.position.distance_squared(start) >= minimum_step)
                     .unwrap_or(direct)
+            } else {
+                direct
             }
-        } else if sidestep
-            && direct.displaced.is_none()
-            && direct.position.distance_squared(start) < minimum_step
-        {
-            let forward = (destination - start).with_y(0.0).normalize_or_zero();
-            let side = Vec3::Y.cross(forward) * if unit.column < 0.0 { -1.0 } else { 1.0 };
-            [side, -side]
-                .into_iter()
-                .map(|direction| step(start + direction))
-                .find(|motion| motion.position.distance_squared(start) >= minimum_step)
-                .unwrap_or(direct)
-        } else {
-            direct
         };
         unit.movable_pressure = None;
         if let Some(WaveContact::Wall(index)) = motion.attempted {
@@ -397,7 +399,11 @@ impl WaveWalk<'_, '_> {
         }
         if let Some((target, position)) = motion.displaced {
             match target {
-                WaveContact::Hero(index) => self.heroes[index].position = position,
+                WaveContact::Hero(id) => {
+                    if let Some(hero) = self.heroes.get_mut(id) {
+                        hero.position = position;
+                    }
+                }
                 WaveContact::Minion(id) => {
                     self.before
                         .iter_mut()
@@ -429,11 +435,7 @@ impl CombatBody for Minion {
     }
 
     fn hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            position: self.position,
-            radius: MINION_RADIUS,
-            team: self.team,
-        }
+        Hurtbox::from_team(self.position, MINION_RADIUS, self.team)
     }
 
     fn visit_hit_shapes(&self, visit: &mut dyn FnMut(crate::HitShape)) {
@@ -646,8 +648,9 @@ impl Waves {
     }
 
     fn friendly_cover(&self, map: &Terrain, lane: usize, hero: Hurtbox) -> Option<&Minion> {
-        let friendly = self.near_friendly_minion(map, lane, hero.team, hero.position)?;
-        self.wave_boundary(map, friendly, hero.team)?
+        let team = hero.team_opt()?;
+        let friendly = self.near_friendly_minion(map, lane, team, hero.position)?;
+        self.wave_boundary(map, friendly, team)?
             .is_on_friendly_side(hero.position.xz())
             .then_some(friendly)
     }
@@ -671,7 +674,12 @@ impl Waves {
     ) -> WaveDamage {
         self.remember_positions();
         let mut walls = walls.to_vec();
-        self.advance(dt, map, heroes, events, towers, &mut walls, false)
+        let mut seat_heroes = SeatMap::default();
+        for hero in heroes.iter_mut() {
+            let id = hero.instance;
+            seat_heroes.insert(id, &mut **hero);
+        }
+        self.advance(dt, map, &mut seat_heroes, events, towers, &mut walls, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -679,7 +687,7 @@ impl Waves {
         &mut self,
         dt: f32,
         map: &Terrain,
-        heroes: &mut [&mut HeroState],
+        heroes: &mut SeatMap<&mut HeroState>,
         events: &mut Vec<SimEvent>,
         towers: &mut [Tower],
         walls: &mut [crate::PushableWall],
@@ -739,7 +747,7 @@ struct WaveField<'a, 'hero> {
     waves: &'a Waves,
     map: &'a Terrain,
     grid: &'a WaveGrid,
-    heroes: &'a [&'hero mut HeroState],
+    heroes: &'a SeatMap<&'hero mut HeroState>,
     towers: &'a [Tower],
 }
 
@@ -810,7 +818,7 @@ fn queue_due_row(waves: &mut Waves, map: &Terrain, dt: f32) {
 fn spawn_pending_minions(
     waves: &mut Waves,
     map: &Terrain,
-    heroes: &[&mut HeroState],
+    heroes: &SeatMap<&mut HeroState>,
     towers: &[Tower],
     walls: &[crate::PushableWall],
 ) {
@@ -819,7 +827,7 @@ fn spawn_pending_minions(
     waves.pending_spawns.retain(|&(lane, team, wave, slot)| {
         let origin = map.wave_endpoint(team) + Vec3::Y * MINION_RADIUS;
         let blockers = heroes
-            .iter()
+            .values()
             .filter_map(|hero| hero.collision_footprint())
             .chain(waves.units.iter().filter_map(Minion::collision_footprint))
             .chain(towers.iter().filter_map(Tower::collision_footprint))
@@ -941,19 +949,19 @@ fn target_body(field: &WaveField<'_, '_>, target: WaveTarget) -> Option<Hurtbox>
         }
         WaveTarget::Hero(id) | WaveTarget::NearbyHero(id) => field
             .heroes
-            .iter()
-            .find(|hero| hero.instance == id && hero.is_alive())
+            .get(id)
+            .filter(|hero| hero.is_alive())
             .map(|hero| hero.hurtbox()),
         WaveTarget::Tower(index) => field
             .towers
             .get(index)
             .filter(|tower| tower.is_alive())
             .map(Tower::hurtbox),
-        WaveTarget::Core(team) => Some(Hurtbox {
-            position: field.map.core_position(team) + Vec3::Y * MINION_RADIUS,
-            radius: CORE_RADIUS,
+        WaveTarget::Core(team) => Some(Hurtbox::from_team(
+            field.map.core_position(team) + Vec3::Y * MINION_RADIUS,
+            CORE_RADIUS,
             team,
-        }),
+        )),
     }
 }
 
@@ -1108,7 +1116,7 @@ fn nearby_hero_target(field: &WaveField<'_, '_>, unit: &Minion) -> Option<WaveTa
     }
     field
         .heroes
-        .iter()
+        .values()
         .filter(|hero| hero.is_alive())
         .filter(|hero| unit.position.distance_squared(hero.position) <= HERO_ACQUIRE_RANGE.powi(2))
         .filter(|hero| can_strike(field.map, unit, hero.hurtbox()))
@@ -1393,7 +1401,7 @@ fn advance_strike(
 fn apply_wave_attacks(
     units: &mut [Minion],
     attacks: &mut Vec<WaveAttack>,
-    heroes: &mut [&mut HeroState],
+    heroes: &mut SeatMap<&mut HeroState>,
     towers: &mut [Tower],
     events: &mut Vec<SimEvent>,
 ) -> WaveDamage {
@@ -1412,7 +1420,7 @@ fn apply_wave_attacks(
                 }
             }
             WaveTarget::Hero(id) | WaveTarget::NearbyHero(id) => {
-                if let Some(target) = heroes.iter_mut().find(|hero| hero.instance == id) {
+                if let Some(target) = heroes.get_mut(id) {
                     target.receive_hit_at(source, 12.0 * multiplier, tick_fraction, events);
                 }
             }

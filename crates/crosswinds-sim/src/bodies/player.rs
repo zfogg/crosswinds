@@ -16,7 +16,7 @@ const XP_RADIUS: f32 = 12.0;
 
 const BASIC_ATTACK_RECOVERY_SECONDS: f32 = 0.37;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Hash, Serialize, PartialEq, Eq)]
 pub enum HeroId {
     Brann,
     Sable,
@@ -64,6 +64,29 @@ pub enum AbilityId {
 }
 
 impl AbilityId {
+    pub const ALL: [Self; 20] = [
+        Self::BrannShoulderCharge,
+        Self::BrannGuardStance,
+        Self::BrannAnchorSweep,
+        Self::BrannShockwave,
+        Self::SablePiercingShot,
+        Self::SableSidestep,
+        Self::SableSnaringLine,
+        Self::SableVolley,
+        Self::IoneArcingOrb,
+        Self::IoneGroundSlow,
+        Self::IoneShield,
+        Self::IoneStormZone,
+        Self::PipFoldaway,
+        Self::PipExpressRoute,
+        Self::PipParcelPost,
+        Self::PipGrandOpening,
+        Self::KestralBelayLine,
+        Self::KestralCrossCut,
+        Self::KestralLeewardVault,
+        Self::KestralTempestMooring,
+    ];
+
     pub fn uses_ground_target(self) -> bool {
         self.meta().uses_ground_target
     }
@@ -130,9 +153,9 @@ pub(crate) enum HeroPassiveState {
     Sable(crate::passives::SablePassiveState),
     Ione(crate::passives::IonePassiveState),
     Pip {
-        streak: crate::delivery_streak::DeliveryStreak,
+        streak: crate::heroes::pip::parcel::DeliveryStreak,
     },
-    Kestral(crate::kestral::KestralState),
+    Kestral(crate::heroes::kestral::KestralState),
 }
 
 impl HeroPassiveState {
@@ -145,6 +168,46 @@ impl HeroPassiveState {
                 streak: Default::default(),
             },
             HeroId::Kestral => Self::Kestral(Default::default()),
+        }
+    }
+
+    pub fn tick_decay(&mut self, now: f32) {
+        use crate::StackingPassive;
+        match self {
+            Self::Brann(state) => state.ballast.tick_decay(now),
+            Self::Sable(state) => {
+                if state.twin_shot_until > 0.0 && now > state.twin_shot_until {
+                    state.twin_shot_until = 0.0;
+                }
+            }
+            Self::Ione(state) => state.tick_decay(now),
+            Self::Pip { .. } | Self::Kestral(_) => {}
+        }
+    }
+
+    pub fn on_death(&mut self) {
+        match self {
+            Self::Pip { streak } => {
+                streak.reset();
+            }
+            Self::Brann(_) | Self::Sable(_) | Self::Ione(_) | Self::Kestral(_) => {}
+        }
+    }
+
+    pub fn is_ready(&self, now: f32) -> bool {
+        use crate::StackingPassive;
+        match self {
+            Self::Brann(state) => {
+                state.ballast.stacks() >= state.ballast.max_stacks()
+                    && (state.ballast.expires_at() == 0.0 || now < state.ballast.expires_at())
+            }
+            Self::Sable(state) => state.twin_shot_until > 0.0 && now <= state.twin_shot_until,
+            Self::Ione(state) => state.charges.values().any(|counter| {
+                counter.stacks() >= counter.max_stacks()
+                    && (counter.expires_at() == 0.0 || now < counter.expires_at())
+            }),
+            Self::Pip { streak } => streak.ready(),
+            Self::Kestral(state) => state.ambush_lash_ready,
         }
     }
 }
@@ -398,19 +461,33 @@ impl AttackWindup {
     }
 }
 
+impl crate::CatalogEntry for HeroDefinition {
+    type Id = HeroId;
+
+    fn id(&self) -> Self::Id {
+        self.id
+    }
+
+    fn slug(&self) -> &str {
+        &self.name
+    }
+}
+
 impl HeroDefinition {
-    pub fn roster() -> &'static [Self] {
-        static ROSTER: LazyLock<Vec<HeroDefinition>> = LazyLock::new(|| {
-            ron::from_str(include_str!("../../../../assets/heroes/roster.ron"))
-                .expect("assets/heroes/roster.ron must contain valid hero definitions")
+    pub fn catalog() -> &'static crate::RonCatalog<Self> {
+        static ROSTER: LazyLock<crate::RonCatalog<HeroDefinition>> = LazyLock::new(|| {
+            crate::RonCatalog::from_ron_str(include_str!("../../../../assets/heroes/roster.ron"))
         });
         &ROSTER
     }
 
+    pub fn roster() -> &'static [Self] {
+        Self::catalog().all()
+    }
+
     fn for_id(id: HeroId) -> Self {
-        Self::roster()
-            .iter()
-            .find(|hero| hero.id == id)
+        Self::catalog()
+            .get(id)
             .unwrap_or_else(|| panic!("assets/heroes/roster.ron is missing {id:?}"))
             .clone()
     }
@@ -423,32 +500,7 @@ impl HeroState {
             return false;
         }
         match skill_type {
-            crate::SkillType::SkillPassive => match skill {
-                crate::SkillId::BrannDeadweightMomentum => {
-                    use crate::StackingPassive;
-                    self.brann_state()
-                        .is_some_and(|state| state.ballast.stacks() >= 3)
-                }
-                crate::SkillId::SableRiggingRhythm => self
-                    .sable_state()
-                    .is_some_and(|state| state.twin_shot_until > 0.0),
-                crate::SkillId::IoneStaticCharge => {
-                    use crate::StackingPassive;
-                    self.ione_state().is_some_and(|state| {
-                        state
-                            .charges
-                            .iter()
-                            .any(|(_, counter)| counter.stacks() >= 3)
-                    })
-                }
-                crate::SkillId::PipPriorityParcel => self
-                    .pip_streak()
-                    .is_some_and(crate::delivery_streak::DeliveryStreak::ready),
-                crate::SkillId::KestralAmbushLash => self
-                    .kestral_state()
-                    .is_some_and(|kestral| kestral.ambush_lash_ready),
-                _ => false,
-            },
+            crate::SkillType::SkillPassive => self.passive.is_ready(0.0),
             crate::SkillType::SkillPrimary
             | crate::SkillType::SkillSecondary
             | crate::SkillType::SkillTertiary
@@ -481,62 +533,40 @@ impl HeroState {
         if skill.hero() != self.definition.id {
             return false;
         }
-        let owner = self.instance;
-        match skill {
-            crate::SkillId::IoneGroundSlow => {
-                let bridge = game.shortcut_active();
-                game.zones().iter().any(|zone| {
-                    matches!(zone.owner, Combatant::Hero { id, .. } if id == owner)
-                        && zone.kind == crate::ZoneKind::GroundSlow
-                        && zone.remaining > 0.0
-                        && zone.reaches(game.terrain(), self.position - Vec3::Y, bridge)
-                })
-            }
-            crate::SkillId::IoneStormZone => {
-                let bridge = game.shortcut_active();
-                game.zones().iter().any(|zone| {
-                    matches!(zone.owner, Combatant::Hero { id, .. } if id == owner)
-                        && zone.kind == crate::ZoneKind::Storm
-                        && zone.remaining > 0.0
-                        && zone.reaches(game.terrain(), self.position - Vec3::Y, bridge)
-                })
-            }
-            crate::SkillId::IoneStaticCharge => {
-                self.is_in_own_zone(game, crate::SkillId::IoneGroundSlow)
-                    || self.is_in_own_zone(game, crate::SkillId::IoneStormZone)
-            }
-            crate::SkillId::PipGrandOpening => game.delivery_zones().iter().any(|zone| {
-                zone.owner == owner && zone.is_active() && zone.contains(self.position)
-            }),
-            crate::SkillId::KestralTempestMooring => game.tempest_moorings().iter().any(|zone| {
-                zone.owner == owner && zone.is_active() && zone.contains(self.position)
-            }),
-            _ => false,
-        }
+        let bridge = game.shortcut_active();
+        let matches_skill = |source: Option<crate::SkillId>| match skill {
+            crate::SkillId::IoneStaticCharge => matches!(
+                source,
+                Some(crate::SkillId::IoneGroundSlow | crate::SkillId::IoneStormZone)
+            ),
+            other => source == Some(other),
+        };
+        game.ground_areas().any(|area| {
+            area.owner_hero() == Some(self.instance)
+                && matches_skill(area.skill_source())
+                && area.contains_actor(game.terrain(), self.position, bridge)
+        })
     }
 
-    pub(crate) fn pip_streak(&self) -> Option<&crate::delivery_streak::DeliveryStreak> {
-        match &self.passive {
-            HeroPassiveState::Pip { streak, .. } => Some(streak),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn pip_streak_mut(&mut self) -> Option<&mut crate::delivery_streak::DeliveryStreak> {
+    pub(crate) fn pip_streak_mut(
+        &mut self,
+    ) -> Option<&mut crate::heroes::pip::parcel::DeliveryStreak> {
         match &mut self.passive {
             HeroPassiveState::Pip { streak, .. } => Some(streak),
             _ => None,
         }
     }
 
-    pub(crate) fn kestral_state(&self) -> Option<&crate::kestral::KestralState> {
+    pub(crate) fn kestral_state(&self) -> Option<&crate::heroes::kestral::KestralState> {
         match &self.passive {
             HeroPassiveState::Kestral(state) => Some(state),
             _ => None,
         }
     }
 
-    pub(crate) fn kestral_state_mut(&mut self) -> Option<&mut crate::kestral::KestralState> {
+    pub(crate) fn kestral_state_mut(
+        &mut self,
+    ) -> Option<&mut crate::heroes::kestral::KestralState> {
         match &mut self.passive {
             HeroPassiveState::Kestral(state) => Some(state),
             _ => None,
@@ -553,13 +583,6 @@ impl HeroState {
     pub(crate) fn brann_state_mut(&mut self) -> Option<&mut crate::passives::BrannPassiveState> {
         match &mut self.passive {
             HeroPassiveState::Brann(state) => Some(state),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn sable_state(&self) -> Option<&crate::passives::SablePassiveState> {
-        match &self.passive {
-            HeroPassiveState::Sable(state) => Some(state),
             _ => None,
         }
     }
@@ -651,11 +674,7 @@ impl CombatBody for HeroState {
     }
 
     fn hurtbox(&self) -> Hurtbox {
-        Hurtbox {
-            position: self.position,
-            radius: HERO_CAPSULE_RADIUS,
-            team: self.team,
-        }
+        Hurtbox::from_team(self.position, HERO_CAPSULE_RADIUS, self.team)
     }
 
     fn health(&self) -> f32 {
@@ -683,11 +702,8 @@ impl CombatBody for HeroState {
             |status| !matches!(status, StatusEffect::Shield { amount, .. } if *amount <= 0.0),
         );
         self.health = (self.health - damage).max(0.0);
-        if previous > 0.0
-            && self.health <= 0.0
-            && let Some(streak) = self.pip_streak_mut()
-        {
-            streak.reset();
+        if previous > 0.0 && self.health <= 0.0 {
+            self.passive.on_death();
         }
         previous - self.health
     }

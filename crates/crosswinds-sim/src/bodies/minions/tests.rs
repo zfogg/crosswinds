@@ -50,10 +50,11 @@ fn minions_push_movable_cover_only_when_the_mode_enables_it() {
         unit.facing = Vec3::X;
         let start = game.pushable_walls[wall].bounds().center[0];
         let mut events = Vec::new();
+        let mut heroes = SeatMap::default();
         WaveWalk {
             before: &mut [],
             after: &mut [],
-            heroes: &mut [],
+            heroes: &mut heroes,
             towers: &[],
             walls: &mut game.pushable_walls,
             minions_can_push: game.waves.minions_can_push_movables,
@@ -135,10 +136,11 @@ fn enabled_minion_push_cannot_drive_a_wall_through_fixed_cover() {
     unit.position = Vec3::new(-6.0, MINION_RADIUS, -2.6);
     unit.facing = Vec3::X;
     for tick in 0..100 {
+        let mut heroes = SeatMap::default();
         WaveWalk {
             before: &mut [],
             after: &mut [],
-            heroes: &mut [],
+            heroes: &mut heroes,
             towers: &[],
             walls: &mut game.pushable_walls,
             minions_can_push: true,
@@ -391,10 +393,14 @@ fn walking_minions_push_both_heroes_and_other_minions_without_overlap() {
         game.hero.position.x = hero_x;
         mover.position = Vec3::new(start, MINION_RADIUS, 4.0);
         other.position = Vec3::new(minion_x, MINION_RADIUS, 4.0);
+        let mut heroes = SeatMap::default();
         WaveWalk {
             before: &mut [],
             after: std::slice::from_mut(other),
-            heroes: &mut [&mut game.hero],
+            heroes: &mut {
+                heroes.insert(game.hero.instance, &mut game.hero);
+                heroes
+            },
             towers: &[],
             walls: &mut [],
             minions_can_push: false,
@@ -735,12 +741,11 @@ fn crossing_the_foe_front_and_hitting_the_hero_reforms_the_defending_wave() {
     let map = test_arena();
     let mut game = MatchState::on_map(HeroId::Sable, map);
     // Keep both heroes under manual control while using the normal match tick and attack path.
-    game.other_heroes.push(HeroState::at_spawn(
+    game.bots.clear();
+    game.other_heroes.insert(
         HeroInstanceId(2),
-        HeroId::Sable,
-        Team::Tide,
-        map,
-    ));
+        HeroState::at_spawn(HeroInstanceId(2), HeroId::Sable, Team::Tide, map),
+    );
     game.towers.clear();
     game.waves.until_next = 30.0;
     game.hero.position = Vec3::new(-0.45, 1.0, -1.75);

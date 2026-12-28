@@ -1,6 +1,6 @@
 use glam::Vec3;
 
-use crate::{Combatant, Terrain};
+use crate::{Allegiance, Combatant, GroundArea, HeroInstanceId, SkillId, Terrain};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneKind {
@@ -55,5 +55,41 @@ impl PlacedZone {
         let reached = map.zone_reach(self.center, feet, bridge);
         let difference = reached - feet;
         difference.with_y(0.0).length_squared() < 0.015 * 0.015 && difference.y.abs() < 0.20
+    }
+}
+
+impl GroundArea for PlacedZone {
+    fn area_id(&self) -> u32 {
+        self.id
+    }
+
+    fn owner_hero(&self) -> Option<HeroInstanceId> {
+        match self.owner {
+            Combatant::Hero { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    fn allegiance(&self) -> Allegiance {
+        self.owner.allegiance()
+    }
+
+    fn skill_source(&self) -> Option<SkillId> {
+        Some(match self.kind {
+            ZoneKind::GroundSlow => SkillId::IoneGroundSlow,
+            ZoneKind::Storm => SkillId::IoneStormZone,
+        })
+    }
+
+    fn center(&self) -> Vec3 {
+        self.center
+    }
+
+    fn radius(&self) -> f32 {
+        self.radius
+    }
+
+    fn is_active(&self) -> bool {
+        self.remaining > 0.0
     }
 }

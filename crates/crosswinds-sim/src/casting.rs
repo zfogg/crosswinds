@@ -3,9 +3,10 @@ use glam::Vec3;
 use crate::commands::ActionWindup;
 
 use crate::{
-    AbilityId, AbilityRank, AbilityRejection, Bolt, BoltEffect, CombatBody, HeroInstanceId,
-    MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave, SimEvent,
-    StatusEffect, ZoneKind, brann, physics::projectiles::OrbArc,
+    AbilityId, AbilityRank, AbilityRejection, CombatBody, HeroInstanceId, MatchOutcome, MatchState,
+    PlacedZone, PlacementPreview, Player, Shockwave, SimEvent, StatusEffect, ZoneKind,
+    heroes::brann,
+    physics::projectiles::{Bolt, BoltEffect, OrbArc},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -178,7 +179,7 @@ mod folding_screen_tests {
     #[test]
     fn server_tick_path_releases_foldaway_at_the_latest_aim() {
         let mut game = game();
-        game.campaign_bots.clear();
+        game.bots.clear();
         let hero = game.hero.instance;
         let commands = [
             (
@@ -282,7 +283,7 @@ mod folding_screen_tests {
     #[test]
     fn express_route_tracks_aim_then_moves_over_ticks_and_leaves_a_ribbon() {
         let mut game = game();
-        game.campaign_bots.clear();
+        game.bots.clear();
         let definition = &mut game.hero.definition.abilities[1];
         definition.id = AbilityId::PipExpressRoute;
         definition.mana = 45.0;
@@ -336,7 +337,7 @@ mod parcel_post_tests {
         definition.windup = 0.25;
         definition.recovery = 0.2;
         game.hero.ability_states[2].rank = 1;
-        game.campaign_bots.clear();
+        game.bots.clear();
         game
     }
 

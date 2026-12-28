@@ -312,9 +312,11 @@ impl crate::Damageable for PushableWall {
         crate::Hurtbox {
             position: Vec3::from_array(self.bounds.center),
             radius: size.x.max(size.z) * 0.5,
-            team: self
+            allegiance: self
                 .folding_screen()
-                .map_or(crate::Team::Tide, |screen| screen.team),
+                .map_or(crate::Allegiance::Neutral, |screen| {
+                    crate::Allegiance::Team(screen.team)
+                }),
         }
     }
 

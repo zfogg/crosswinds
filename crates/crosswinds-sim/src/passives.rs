@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CAMPAIGN_TEAM_SIZE, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState,
-    SimEvent, Slowable, StatusEffect,
+    AbilityId, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState, SeatMap, SimEvent,
+    Slowable, StatusEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -94,31 +94,24 @@ pub struct SablePassiveState {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IonePassiveState {
-    pub charges: [(u8, StackCounter<3>); CAMPAIGN_TEAM_SIZE * 2],
+    pub charges: SeatMap<StackCounter<3>>,
 }
 
 impl IonePassiveState {
-    pub fn counter_for_mut(&mut self, target: HeroInstanceId) -> &mut StackCounter<3> {
-        let seat = usize::from(target.0) % self.charges.len();
-        if self.charges[seat].0 != target.0 {
-            self.charges[seat] = (target.0, StackCounter::default());
-        }
-        &mut self.charges[seat].1
+    pub fn counter_for_mut(&mut self, target: HeroInstanceId) -> Option<&mut StackCounter<3>> {
+        self.charges
+            .entry_or_insert_with(target, StackCounter::default)
     }
 
     pub fn stacks_for(&self, target: HeroInstanceId, now: f32) -> u8 {
-        let seat = usize::from(target.0) % self.charges.len();
-        let (id, counter) = self.charges[seat];
-        if id == target.0 && (counter.expires_at == 0.0 || now < counter.expires_at) {
-            counter.count
-        } else {
-            0
-        }
+        self.charges
+            .get(target)
+            .filter(|counter| counter.expires_at == 0.0 || now < counter.expires_at)
+            .map_or(0, |counter| counter.count)
     }
 
-    #[allow(dead_code)]
     pub fn tick_decay(&mut self, now: f32) {
-        for (_, counter) in &mut self.charges {
+        for counter in self.charges.values_mut() {
             counter.tick_decay(now);
         }
     }
@@ -127,22 +120,8 @@ impl IonePassiveState {
 impl MatchState {
     pub(crate) fn tick_passives(&mut self) {
         let now = self.time;
-        for hero in [&mut self.hero, &mut self.enemy]
-            .into_iter()
-            .chain(&mut self.other_heroes)
-        {
-            if let Some(state) = hero.brann_state_mut() {
-                state.ballast.tick_decay(now);
-            }
-            if let Some(state) = hero.sable_state_mut()
-                && state.twin_shot_until > 0.0
-                && now > state.twin_shot_until
-            {
-                state.twin_shot_until = 0.0;
-            }
-            if let Some(state) = hero.ione_state_mut() {
-                state.tick_decay(now);
-            }
+        for hero in self.heroes_mut() {
+            hero.passive.tick_decay(now);
         }
     }
 
@@ -278,7 +257,9 @@ impl MatchState {
             let Some(state) = hero.ione_state_mut() else {
                 return;
             };
-            let counter = state.counter_for_mut(target_id);
+            let Some(counter) = state.counter_for_mut(target_id) else {
+                return;
+            };
             counter.add_stack(stacks, now, 5.0);
             counter.consume_if_ready(now)
         };
