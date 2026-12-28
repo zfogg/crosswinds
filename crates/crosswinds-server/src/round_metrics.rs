@@ -97,7 +97,9 @@ impl RoundStats {
                 stats.dash_distance += f64::from(distance);
                 stats.dashes += 1;
             }
-            SimEvent::AssistCredited { killer, assistant } => {
+            SimEvent::AssistCredited {
+                killer, assistant, ..
+            } => {
                 combat.assists += 1;
                 let (a, b) = pair(killer.0, assistant.0);
                 combat.cooperations[a][b] += 1;
@@ -421,6 +423,7 @@ mod tests {
         for (killer, assistant) in [(0, 1), (1, 0)] {
             stats.observe(SimEvent::AssistCredited {
                 killer: HeroInstanceId(killer),
+                victim: HeroInstanceId(5),
                 assistant: HeroInstanceId(assistant),
             });
         }

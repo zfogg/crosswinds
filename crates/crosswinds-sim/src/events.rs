@@ -58,6 +58,7 @@ pub enum SimEvent {
     },
     AssistCredited {
         killer: HeroInstanceId,
+        victim: HeroInstanceId,
         assistant: HeroInstanceId,
     },
     Death(Death),

@@ -846,6 +846,7 @@ impl MatchState {
                     count += 1;
                     self.events.push(SimEvent::AssistCredited {
                         killer,
+                        victim,
                         assistant: contributor,
                     });
                 }

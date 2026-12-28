@@ -51,8 +51,12 @@ impl MatchState {
         for event in &self.events {
             match *event {
                 SimEvent::Death(death) => deaths.push(death),
-                SimEvent::AssistCredited { killer, assistant } => {
-                    assists.push((killer, assistant));
+                SimEvent::AssistCredited {
+                    killer,
+                    victim,
+                    assistant,
+                } => {
+                    assists.push((killer, victim, assistant));
                 }
                 _ => {}
             }
@@ -94,9 +98,10 @@ impl MatchState {
                 let mut recipients = [HeroInstanceId(0); CAMPAIGN_TEAM_SIZE];
                 let mut count = 0usize;
                 match death.victim {
-                    Combatant::Hero { .. } => {
-                        for &(assist_killer, assistant) in &assists {
+                    Combatant::Hero { id: victim_id, .. } => {
+                        for &(assist_killer, assist_victim, assistant) in &assists {
                             if assist_killer == killer_id
+                                && assist_victim == victim_id
                                 && assistant != killer_id
                                 && !recipients[..count].contains(&assistant)
                                 && count < recipients.len()
@@ -200,5 +205,79 @@ mod tests {
         game.award_defeat_xp();
         assert_eq!(game.hero.xp, 48.0);
         assert_eq!(game.enemy.xp, 24.0);
+    }
+
+    #[test]
+    fn same_tick_double_kill_isolates_assist_pools_per_victim() {
+        use crate::{RandomSeed, TeamRole};
+
+        let mut game = MatchState::campaign_with_seed(
+            [
+                HeroId::Brann,
+                HeroId::Sable,
+                HeroId::Ione,
+                HeroId::Pip,
+                HeroId::Kestral,
+            ],
+            [
+                HeroId::Brann,
+                HeroId::Sable,
+                HeroId::Ione,
+                HeroId::Pip,
+                HeroId::Kestral,
+            ],
+            RandomSeed::from_u64(42_098),
+        );
+        let killer_id = TeamRole::Top.hero(Team::Tide);
+        let ally_a = TeamRole::Mid.hero(Team::Tide);
+        let ally_b = TeamRole::Adc.hero(Team::Tide);
+        let ally_c = TeamRole::Support.hero(Team::Tide);
+        let victim_1_id = TeamRole::Top.hero(Team::Gale);
+        let victim_2_id = TeamRole::Mid.hero(Team::Gale);
+
+        let killer = game.hero_instance(killer_id).unwrap().combatant();
+        let victim_1 = game.hero_instance(victim_1_id).unwrap().combatant();
+        let victim_2 = game.hero_instance(victim_2_id).unwrap().combatant();
+        let assist_pool = victim_1.gold_bounty().assist_pool;
+        assert!(assist_pool > 0);
+
+        let gold_before = |g: &MatchState, id| g.hero_instance(id).unwrap().inventory.gold;
+        let a_before = gold_before(&game, ally_a);
+        let b_before = gold_before(&game, ally_b);
+        let c_before = gold_before(&game, ally_c);
+
+        game.events.extend([
+            SimEvent::Death(Death {
+                killer,
+                victim: victim_1,
+                position: Vec3::ZERO,
+            }),
+            SimEvent::Death(Death {
+                killer,
+                victim: victim_2,
+                position: Vec3::ZERO,
+            }),
+            SimEvent::AssistCredited {
+                killer: killer_id,
+                victim: victim_1_id,
+                assistant: ally_a,
+            },
+            SimEvent::AssistCredited {
+                killer: killer_id,
+                victim: victim_2_id,
+                assistant: ally_b,
+            },
+            SimEvent::AssistCredited {
+                killer: killer_id,
+                victim: victim_2_id,
+                assistant: ally_c,
+            },
+        ]);
+
+        game.award_defeat_gold(&[]);
+
+        assert_eq!(gold_before(&game, ally_a) - a_before, assist_pool);
+        assert_eq!(gold_before(&game, ally_b) - b_before, assist_pool / 2);
+        assert_eq!(gold_before(&game, ally_c) - c_before, assist_pool / 2);
     }
 }
