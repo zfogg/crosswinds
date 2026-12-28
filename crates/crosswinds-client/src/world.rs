@@ -63,18 +63,11 @@ pub(crate) fn setup(
         &textures,
         map_props,
     );
-    core_foliage::build(
+    terrain::build_campaign(
         &mut commands,
         &mut meshes,
         &mut materials,
         &mut images,
-        terrain,
-        campaign_props,
-    );
-    scenery::build_coast(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
         terrain,
         campaign_props,
     );

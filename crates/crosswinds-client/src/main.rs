@@ -27,7 +27,6 @@ mod campaign_identity;
 mod capture_file;
 mod cast_visual;
 mod cel_shading;
-mod core_foliage;
 mod deaths;
 mod debug_view;
 mod fireball;
@@ -38,7 +37,6 @@ mod impacts;
 mod ladder;
 mod loading;
 mod minion_visual;
-mod movable_terrain;
 mod net;
 mod neutral_visual;
 mod ocean_fft;
@@ -63,8 +61,8 @@ mod social;
 mod sound;
 mod spectator;
 mod status_visual;
-mod storm_bridge;
 mod structure_markings;
+mod terrain;
 mod too_small;
 mod ui;
 mod ultimate_visual;
@@ -263,7 +261,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             .set(background::task_pools(automated))
             .disable::<bevy::log::LogPlugin>(),
         scenery::MapArt,
-        storm_bridge::StormBridge,
+        terrain::TerrainPlugin,
         water::GaleWater,
         avatar::HeroArt,
         menu::MatchMenu,
@@ -307,7 +305,6 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         too_small::MinimumViewport,
     ))
     .add_plugins(cel_shading::CelShading)
-    .add_plugins(movable_terrain::MovableTerrain)
     .add_plugins((
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
@@ -401,7 +398,6 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
             present_towers,
             avatar::animate_joints,
             scenery::animate_cores,
-            core_foliage::animate,
             structure_markings::place_arena_healing_mark,
             reticle::update_reticle,
             sound::mix_ambience,

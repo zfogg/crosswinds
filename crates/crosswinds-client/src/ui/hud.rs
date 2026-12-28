@@ -416,7 +416,7 @@ fn refresh(
                         format!("Capturing {remaining:.1}s")
                     }
                     AnchorState::Open { remaining }
-                        if remaining < crate::storm_bridge::WARNING_SECONDS =>
+                        if remaining < crate::terrain::WARNING_SECONDS =>
                     {
                         format!("Closing {remaining:.1}s")
                     }

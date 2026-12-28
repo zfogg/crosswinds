@@ -28,7 +28,7 @@ impl Plugin for StormBridge {
             .insert_asset(
                 PathBuf::new(),
                 Path::new(SHADER),
-                include_bytes!("../../../assets/shaders/storm_bridge.wesl").as_slice(),
+                include_bytes!("../../../../assets/shaders/storm_bridge.wesl").as_slice(),
             );
         app.add_plugins(MaterialPlugin::<BridgeMaterial>::default())
             .add_systems(Startup, spawn)
@@ -206,14 +206,16 @@ fn draw_anchor(game: Res<Game>, screen: Res<State<Screen>>, mut gizmos: Gizmos) 
         AnchorState::Ready => (Color::srgb(1.0, 0.67, 0.31), 0.0),
     };
     const SEGMENTS: usize = 48;
-    let ring = |segment: usize, radius| {
-        let angle = segment as f32 * std::f32::consts::TAU / SEGMENTS as f32;
-        center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius
-    };
-    gizmos.linestrip((0..=SEGMENTS).map(|i| ring(i, site.radius)), color);
+    gizmos.linestrip(
+        (0..=SEGMENTS).map(|i| super::ring_point(center, site.radius, i, SEGMENTS)),
+        color,
+    );
     if progress > 0.0 {
         let filled = (SEGMENTS as f32 * progress.clamp(0.0, 1.0)).ceil() as usize;
-        gizmos.linestrip((0..=filled).map(|i| ring(i, site.radius * 0.91)), color);
+        gizmos.linestrip(
+            (0..=filled).map(|i| super::ring_point(center, site.radius * 0.91, i, SEGMENTS)),
+            color,
+        );
     }
 }
 
@@ -246,10 +248,7 @@ fn draw_map_landmarks(
             Color::srgb(0.64, 0.48, 0.30)
         };
         gizmos.linestrip(
-            (0..=RING_SEGMENTS).map(|i| {
-                let angle = i as f32 * std::f32::consts::TAU / RING_SEGMENTS as f32;
-                origin + Vec3::new(angle.cos(), 0.0, angle.sin()) * vent.radius
-            }),
+            (0..=RING_SEGMENTS).map(|i| super::ring_point(origin, vent.radius, i, RING_SEGMENTS)),
             color,
         );
         if ready {
@@ -281,10 +280,8 @@ fn draw_map_landmarks(
             Color::srgb(0.42, 0.60, 0.50)
         };
         gizmos.linestrip(
-            (0..=RING_SEGMENTS).map(|i| {
-                let angle = i as f32 * std::f32::consts::TAU / RING_SEGMENTS as f32;
-                center + Vec3::new(angle.cos(), 0.0, angle.sin()) * camp.leash_radius
-            }),
+            (0..=RING_SEGMENTS)
+                .map(|i| super::ring_point(center, camp.leash_radius, i, RING_SEGMENTS)),
             ring_color,
         );
         let lantern = Vec3::from_array(camp.lantern_position);

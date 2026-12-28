@@ -12,10 +12,10 @@ use crate::{
     delivery_banner_visual::Banner,
     menu::LiveMatch,
     minion_visual::MinionModel,
-    movable_terrain::WallModel,
     presentation::{Actor, TowerVisual},
     presentation_time,
-    scenery::{ArenaCoverModel, CoreModel},
+    scenery::CoreModel,
+    terrain::{ArenaCoverModel, WallModel},
     tick, tick_event_time,
     ui::arena_hud::BargeModel,
 };
