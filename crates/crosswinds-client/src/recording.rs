@@ -143,6 +143,10 @@ struct Scheduled {
 pub(crate) struct Recordings(VecDeque<Scheduled>);
 
 impl Recordings {
+    pub(crate) fn is_requested(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     pub(crate) fn from_args(args: &ArgMatches) -> Result<Self, clap::Error> {
         let invalid =
             |message: String| crate::screenshots::cli().error(ErrorKind::InvalidValue, message);

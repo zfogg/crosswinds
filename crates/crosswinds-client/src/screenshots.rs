@@ -27,12 +27,16 @@ use crate::{Game, menu::Screen};
 #[cfg(windows)]
 mod windows_print_screen;
 
-pub(crate) struct Screenshots(CapturePlan);
+pub(crate) struct Screenshots {
+    plan: CapturePlan,
+    cli_requested: bool,
+}
 
 impl Screenshots {
     pub(crate) fn from_args(args: clap::ArgMatches, scripted: bool) -> Result<Self, clap::Error> {
         let (delays, directory) = capture_options(args)?;
-        let requested = directory.is_some() || scripted || !delays.is_empty();
+        let cli_requested = directory.is_some() || !delays.is_empty();
+        let requested = cli_requested || scripted;
         let directory = screenshot_directory(directory.as_deref())?;
         if requested {
             fs::create_dir_all(&directory).map_err(|error| {
@@ -45,15 +49,22 @@ impl Screenshots {
                 )
             })?;
         }
-        Ok(Self(CapturePlan {
-            pending: delays.into(),
-            directory,
-            hotkey_requests: 0,
-            script_requests: 0,
-            script_submitted: 0,
-            script_completed: 0,
-            script_deadline: None,
-        }))
+        Ok(Self {
+            plan: CapturePlan {
+                pending: delays.into(),
+                directory,
+                hotkey_requests: 0,
+                script_requests: 0,
+                script_submitted: 0,
+                script_completed: 0,
+                script_deadline: None,
+            },
+            cli_requested,
+        })
+    }
+
+    pub(crate) fn is_requested(&self) -> bool {
+        self.cli_requested
     }
 }
 
@@ -294,7 +305,7 @@ impl Plugin for Screenshots {
         let start = FirstMatchFrame::default();
         #[cfg(windows)]
         windows_print_screen::install(app);
-        app.insert_resource(self.0.clone())
+        app.insert_resource(self.plan.clone())
             .insert_resource(start.clone())
             .init_resource::<ScreenshotClipboard>()
             .add_systems(Update, (poll_print_screen, expire_toast))
@@ -306,7 +317,7 @@ impl Plugin for Screenshots {
                 )
                     .chain(),
             );
-        if !self.0.pending.is_empty() {
+        if !self.plan.pending.is_empty() {
             app.sub_app_mut(RenderApp)
                 .insert_resource(start)
                 .add_systems(ExtractSchedule, extract_match_tick)

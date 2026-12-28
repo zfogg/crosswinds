@@ -227,12 +227,16 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     let demo_friends = cfg!(debug_assertions) && args.get_flag("demo-friends");
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
-    let automated = script.is_automated()
-        || targeted
-        || online_script.is_some()
-        || std::env::var_os("CODEX_THREAD_ID").is_some();
+    let scripted = script.is_automated() || targeted || online_script.is_some();
+    let automated = scripted || std::env::var_os("CODEX_THREAD_ID").is_some();
     let startup_priority = background::configure(automated);
-    let settings = match settings::ClientSettings::load() {
+    let persist_settings = settings::should_persist_settings(
+        scripted,
+        screenshots.is_requested() || recordings.is_requested(),
+        std::env::var_os("CODEX_THREAD_ID").is_some(),
+        std::env::var_os("CROSSWINDS_SETTINGS").is_some(),
+    );
+    let settings = match settings::ClientSettings::load_with_persistence(persist_settings) {
         Ok(settings) => settings,
         Err(error) => {
             eprintln!("{error}");
@@ -407,7 +411,9 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     )
     .add_systems(
         Update,
-        (settings::select_display_mode, settings::apply_display_mode).chain(),
+        (settings::select_display_mode, settings::apply_display_mode)
+            .chain()
+            .after(loading::StartupWindowReveal),
     )
     .add_systems(
         Last,
