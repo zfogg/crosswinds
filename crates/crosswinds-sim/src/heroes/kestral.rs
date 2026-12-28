@@ -855,16 +855,19 @@ impl MatchState {
                     (hero_mut.ability_states[idx].cooldown - CROSS_CUT_COOLDOWN_REFUND).max(0.0);
             }
 
-            let mut bonus = if beat == 2 { 15.0 } else { 0.0 };
-            if ambush {
-                bonus += AMBUSH_LASH_BONUS_DAMAGE;
-            }
+            let finisher_bonus = if beat == 2 { 15.0 } else { 0.0 };
             let mut events = std::mem::take(&mut self.events);
             if let Some(target) = self.hero_instance_mut(target_id) {
-                if bonus > 0.0 {
-                    target.receive_hit(killer, bonus, &mut events);
+                if finisher_bonus > 0.0 {
+                    target.receive_hit(killer, finisher_bonus, &mut events);
                 }
                 if ambush {
+                    target.receive_passive_hit(
+                        killer,
+                        AMBUSH_LASH_BONUS_DAMAGE,
+                        crate::SkillId::KestralAmbushLash,
+                        &mut events,
+                    );
                     target.apply_slow(0.65, 1.25);
                 }
             }

@@ -13,7 +13,9 @@ use crosswinds_sim::{
 
 use crate::match_host::LiveRound;
 
-pub(crate) use events::event;
+#[cfg(test)]
+use events::event;
+pub(crate) use events::event_for_match;
 
 /// Controls which entities, world props, and events are replicated to each viewer.
 ///
@@ -207,5 +209,9 @@ impl<'a> ViewerScope<'a> {
 
     pub(super) fn can_see_cast_lifecycle(&self, caster: PlayerId) -> bool {
         self.is_omniscient() || self.viewer == Some(caster)
+    }
+
+    pub(super) fn can_see_death_recap(&self, victim: PlayerId) -> bool {
+        self.is_omniscient() || self.viewer == Some(victim)
     }
 }

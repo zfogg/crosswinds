@@ -71,6 +71,17 @@ impl CombatBody for Tower {
         self.health = (self.health - amount).max(0.0);
         previous - self.health
     }
+
+    fn take_damage_detailed(
+        &mut self,
+        amount: f32,
+        _events: &mut Vec<crate::SimEvent>,
+    ) -> (f32, f32) {
+        if self.spawn_guard {
+            return (0.0, amount.max(0.0));
+        }
+        (self.take_damage(amount), 0.0)
+    }
 }
 
 pub(crate) fn core_protected(towers: &[Tower], team: Team) -> bool {

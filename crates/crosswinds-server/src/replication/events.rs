@@ -7,7 +7,7 @@ use crosswinds_protocol::{
 };
 use crosswinds_sim::{
     AttackOutcome, DeliveryTransition, DeliveryZoneFrame, ImpactFeedbackTarget, ImpactMarkTarget,
-    PushableWall, SimEvent, TerrainSurface,
+    MatchState, PushableWall, SimEvent, TerrainSurface,
 };
 
 use crate::match_host::RecordedEvent;
@@ -92,6 +92,8 @@ fn filter_recorded_event(
         GameplayEvent::Bridge { .. } => true,
         GameplayEvent::MinionStrike { id, .. } => scope.can_see_entity(NetEntityId::Minion(*id)),
         GameplayEvent::CrowdControlApplied { target, .. } => scope.can_see_event_entity(*target),
+        GameplayEvent::DeathRecap(recap) => scope.can_see_death_recap(recap.victim),
+        GameplayEvent::Announcer(_) => true,
     };
     keep.then_some(event)
 }
@@ -175,6 +177,8 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             teams: [hit.source.team().into(), hit.target.team().into()],
             position: hit.position.to_array(),
             amount: hit.amount,
+            kind: hit.kind,
+            mitigated: hit.mitigated,
             tick_fraction: hit.tick_fraction,
         }),
         SimEvent::ProjectileImpact(hit) => Some(GameplayEvent::Impact {
@@ -214,6 +218,16 @@ pub(crate) fn event(event: SimEvent) -> Option<GameplayEvent> {
             kind,
             duration,
         }),
+        SimEvent::Announcer(announcer) => Some(GameplayEvent::Announcer(announcer)),
         _ => None,
+    }
+}
+
+pub(crate) fn event_for_match(sim: &MatchState, sim_event: SimEvent) -> Option<GameplayEvent> {
+    match sim_event {
+        SimEvent::DeathRecapAvailable { victim, .. } => sim
+            .last_death_recap(victim)
+            .map(|recap| GameplayEvent::DeathRecap(recap.into())),
+        other => event(other),
     }
 }

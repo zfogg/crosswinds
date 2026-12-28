@@ -2,6 +2,7 @@ pub(crate) mod arena_hud;
 
 pub(crate) mod campaign_account_ui;
 pub(crate) mod campaign_queue;
+pub(crate) mod death_recap;
 pub(crate) mod debrief;
 #[cfg(debug_assertions)]
 pub(crate) mod debug_menu;

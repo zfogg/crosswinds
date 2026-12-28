@@ -178,9 +178,9 @@ fn udp_handshake_rejects_old_protocol_version_35_against_current_36() {
     let mut client = TestClient::connect(address, &invite);
 
     let current = Compatibility::current();
-    assert_eq!(current.version, 36);
+    assert_eq!(current.version, 37);
     let old = Compatibility {
-        version: 35,
+        version: 36,
         ..current
     };
     assert_eq!(

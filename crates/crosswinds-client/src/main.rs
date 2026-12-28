@@ -317,6 +317,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         bevy::feathers::dark_theme::create_dark_theme(),
     ))
     .add_plugins(ui::arena_hud::ArenaHud)
+    .add_plugins(ui::death_recap::DeathRecapOverlay)
     .add_plugins(frame_pacing::FramePacing)
     .add_systems(Update, background::restore_after_startup)
     .add_plugins((screenshots, recordings))

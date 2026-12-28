@@ -2,6 +2,7 @@
 
 mod aim;
 mod anchor;
+mod announcer;
 pub mod bodies;
 mod bot;
 #[cfg(test)]
@@ -9,6 +10,7 @@ mod campaign;
 mod casting;
 mod catalog;
 mod channel;
+mod combat_ledger;
 mod commands;
 mod events;
 mod foliage;
@@ -34,6 +36,10 @@ pub mod zones;
 
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
 pub use anchor::{AnchorSite, AnchorState};
+pub use announcer::{
+    AnnouncerEvent, AnnouncerObjective, HeroKillStreak, KILLING_SPREE_THRESHOLD, KillTracker,
+    MULTIKILL_WINDOW_SECONDS, shutdown_bonus_gold,
+};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, Allegiance, BasicWindupView,
     CORE_HEAL_RADIUS, CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId,
@@ -43,6 +49,10 @@ pub use bodies::{
 pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
 pub use channel::{ActiveChannel, ChannelAction, ChannelInterrupt, ChannelKind, InterruptPolicy};
+pub use combat_ledger::{
+    CombatLedger, DeathRecap, DeathRecapEntry, LEDGER_CAPACITY, LEDGER_WINDOW_SECONDS, LedgerEntry,
+    LedgerPayload,
+};
 pub use commands::{MatchCommand, WindupClock};
 pub use events::{
     AbilityRejection, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
@@ -61,7 +71,7 @@ pub use objectives::{ObjectiveEvent, ObjectiveKind};
 pub use passives::{PassiveTriggerKind, StackingPassive};
 pub use physics::{
     AttackOutcome, AttackResolution, BodyPushable, BodyUnpushable, CollisionFootprint, CombatBody,
-    Combatant, ConstrainedMove, Damage, Damageable, Death, Deck, DynamicPushableFrame,
+    Combatant, ConstrainedMove, Damage, DamageKind, Damageable, Death, Deck, DynamicPushableFrame,
     FreeHorizontal, HeroSilhouette, HitShape, HorizontalCollider, HorizontalFoeBoundary,
     HorizontalFriendlyBoundary, HorizontalLine, Hurtbox, MINION_MODEL_LIFT, MotionConstraint,
     MotionRule, Movable, MovableContact, MovableContext, MovableInteraction, MovablePressure,

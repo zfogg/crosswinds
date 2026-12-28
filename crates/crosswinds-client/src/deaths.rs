@@ -1,7 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use bevy::{prelude::*, text::FontSize};
-use crosswinds_sim::{Combatant, Death, HeroDefinition, HeroInstanceId, SimEvent, Team};
+use crosswinds_sim::{
+    AnnouncerEvent, CombatBody, Combatant, Death, HeroDefinition, HeroInstanceId, MatchState,
+    SimEvent, Team,
+};
 
 use crate::{
     Game,
@@ -10,10 +13,15 @@ use crate::{
 };
 
 const FEED_SECONDS: f64 = 60.0;
-const ANNOUNCEMENT_SECONDS: f64 = 2.6;
-const MULTIKILL_SECONDS: f32 = 10.0;
+const ANNOUNCEMENT_SECONDS: f64 = 2.8;
 const PAGE_SIZE: usize = 8;
 pub(crate) const MINION_FALL_SECONDS: f32 = 0.72;
+
+#[derive(Clone, Debug, PartialEq)]
+struct BannerEntry {
+    text: String,
+    color: Color,
+}
 
 pub(crate) struct DeathFeedback;
 
@@ -31,9 +39,8 @@ impl Plugin for DeathFeedback {
 pub(crate) struct DeathLog {
     feed: VecDeque<(Death, f64)>,
     corpses: Vec<(Death, f32)>,
-    streaks: HashMap<HeroInstanceId, (f32, u32)>,
-    announcements: VecDeque<String>,
-    showing: Option<(String, f64)>,
+    announcements: VecDeque<BannerEntry>,
+    showing: Option<(BannerEntry, f64)>,
     page: usize,
 }
 
@@ -43,26 +50,11 @@ impl DeathLog {
         if matches!(death.victim, Combatant::Minion { .. }) {
             self.corpses.push((death, match_time));
         }
-        if let (Combatant::Hero { id, .. }, Combatant::Hero { .. }) = (death.killer, death.victim) {
-            let streak = self.streaks.entry(id).or_insert((match_time, 0));
-            let (previous, count) = *streak;
-            let count = if match_time - previous <= MULTIKILL_SECONDS {
-                count + 1
-            } else {
-                1
-            };
-            *streak = (match_time, count);
-            let title = match count {
-                1 => return,
-                2 => "DOUBLE KILL".into(),
-                3 => "TRIPLE KILL".into(),
-                4 => "QUADRA KILL".into(),
-                5 => "PENTA KILL".into(),
-                _ => format!("{count} KILLS"),
-            };
-            self.announcements
-                .push_back(format!("{}  /  {title}", name(death.killer)));
-        }
+    }
+
+    fn push_announcer(&mut self, event: AnnouncerEvent, game: &MatchState) {
+        self.announcements
+            .push_back(format_announcer_banner(event, game));
     }
 
     fn advance(&mut self, now: f64) {
@@ -76,7 +68,7 @@ impl DeathLog {
             self.showing = self
                 .announcements
                 .pop_front()
-                .map(|label| (label, now + ANNOUNCEMENT_SECONDS));
+                .map(|banner| (banner, now + ANNOUNCEMENT_SECONDS));
         }
     }
 
@@ -96,9 +88,75 @@ fn record(mut log: ResMut<DeathLog>, game: Res<Game>, real: Res<Time<Real>>) {
     log.corpses
         .retain(|(_, started)| game.0.time - started < MINION_FALL_SECONDS);
     for event in &game.0.events {
-        if let SimEvent::Death(death) = *event {
-            log.add(death, real.elapsed_secs_f64(), game.0.time);
+        match *event {
+            SimEvent::Death(death) => log.add(death, real.elapsed_secs_f64(), game.0.time),
+            SimEvent::Announcer(announcer) => log.push_announcer(announcer, &game.0),
+            _ => {}
         }
+    }
+}
+
+fn hero_label(game: &MatchState, id: HeroInstanceId) -> String {
+    game.hero_instance(id).map_or_else(
+        || format!("Hero {}", id.0 + 1),
+        |hero| name(hero.combatant()),
+    )
+}
+
+fn team_label(team: Team) -> &'static str {
+    match team {
+        Team::Tide => "TIDE",
+        Team::Gale => "GALE",
+    }
+}
+
+fn format_announcer_banner(event: AnnouncerEvent, game: &MatchState) -> BannerEntry {
+    match event {
+        AnnouncerEvent::FirstBlood { killer, victim } => BannerEntry {
+            text: format!(
+                "FIRST BLOOD  /  {} eliminated {}",
+                hero_label(game, killer),
+                hero_label(game, victim)
+            ),
+            color: Color::srgb(1.0, 0.36, 0.30),
+        },
+        AnnouncerEvent::MultiKill { killer, count } => BannerEntry {
+            text: format!(
+                "{}  /  {}",
+                hero_label(game, killer),
+                AnnouncerEvent::multikill_title(count)
+            ),
+            color: Color::srgb(1.0, 0.78, 0.32),
+        },
+        AnnouncerEvent::KillingSpree { killer, streak } => BannerEntry {
+            text: format!(
+                "{}  /  {} ({streak} kills)",
+                hero_label(game, killer),
+                AnnouncerEvent::spree_title(streak)
+            ),
+            color: Color::srgb(1.0, 0.64, 0.28),
+        },
+        AnnouncerEvent::Shutdown {
+            killer,
+            victim,
+            ended_streak,
+            bonus_gold,
+        } => BannerEntry {
+            text: format!(
+                "SHUTDOWN (+{bonus_gold}g)  /  {} halted {} ({ended_streak})",
+                hero_label(game, killer),
+                hero_label(game, victim)
+            ),
+            color: Color::srgb(0.45, 0.90, 1.0),
+        },
+        AnnouncerEvent::Ace { team } => BannerEntry {
+            text: format!("ACE!  /  {} WIPED THE ENEMY TEAM", team_label(team)),
+            color: Color::srgb(1.0, 0.88, 0.38),
+        },
+        AnnouncerEvent::ObjectiveClaimed { team, kind } => BannerEntry {
+            text: format!("{}  /  {}", team_label(team), kind.headline()),
+            color: Color::srgb(0.38, 0.92, 0.78),
+        },
     }
 }
 
@@ -185,7 +243,7 @@ fn present(
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<Screen>>,
     mut log: ResMut<DeathLog>,
-    mut labels: Query<(&DeathLabel, &mut Text, &mut Visibility)>,
+    mut labels: Query<(&DeathLabel, &mut Text, &mut TextColor, &mut Visibility)>,
 ) {
     let visible = matches!(
         screen.get(),
@@ -200,9 +258,9 @@ fn present(
         log.page = log.page.saturating_sub(1);
     }
     log.page = log.page.min(pages - 1);
-    for (label, mut text, mut visibility) in &mut labels {
-        let content = if !visible {
-            String::new()
+    for (label, mut text, mut color, mut visibility) in &mut labels {
+        let (content, next_color) = if !visible {
+            (String::new(), None)
         } else {
             match label {
                 DeathLabel::Feed if !log.feed.is_empty() => {
@@ -219,15 +277,20 @@ fn present(
                     if pages > 1 {
                         rows.push(format!("PgUp/PgDn  {}/{}", log.page + 1, pages));
                     }
-                    rows.join("\n")
+                    (rows.join("\n"), None)
                 }
-                DeathLabel::Announcement => log
-                    .showing
-                    .as_ref()
-                    .map_or_else(String::new, |(label, _)| label.clone()),
-                DeathLabel::Feed => String::new(),
+                DeathLabel::Announcement => log.showing.as_ref().map_or_else(
+                    || (String::new(), None),
+                    |(banner, _)| (banner.text.clone(), Some(banner.color)),
+                ),
+                DeathLabel::Feed => (String::new(), None),
             }
         };
+        if let Some(tint) = next_color
+            && color.0 != tint
+        {
+            color.0 = tint;
+        }
         visibility.set_if_neq(if content.is_empty() {
             Visibility::Hidden
         } else {
@@ -241,39 +304,84 @@ fn present(
 
 #[cfg(test)]
 mod tests {
-    use crosswinds_sim::HeroId;
+    use crosswinds_sim::{AnnouncerObjective, HeroId};
 
     use super::*;
 
     #[test]
-    fn simultaneous_streak_announcements_wait_for_the_active_banner() {
+    fn simultaneous_announcer_banners_wait_for_the_active_banner() {
+        let game = MatchState::campaign([HeroId::Brann; 5], [HeroId::Sable; 5]);
+        let mut log = DeathLog::default();
+        let killer = HeroInstanceId(0);
+        let victim = HeroInstanceId(5);
+        for event in [
+            AnnouncerEvent::FirstBlood { killer, victim },
+            AnnouncerEvent::MultiKill { killer, count: 2 },
+            AnnouncerEvent::MultiKill { killer, count: 3 },
+            AnnouncerEvent::Shutdown {
+                killer: victim,
+                victim: killer,
+                ended_streak: 3,
+                bonus_gold: 150,
+            },
+            AnnouncerEvent::Ace { team: Team::Tide },
+            AnnouncerEvent::ObjectiveClaimed {
+                team: Team::Tide,
+                kind: AnnouncerObjective::AnchorCaptured,
+            },
+        ] {
+            log.push_announcer(event, &game);
+        }
+
+        log.advance(1.0);
+        assert!(log.showing.as_ref().unwrap().0.text.contains("FIRST BLOOD"));
+        log.advance(4.0);
+        assert!(log.showing.as_ref().unwrap().0.text.contains("DOUBLE KILL"));
+        log.advance(7.0);
+        assert!(log.showing.as_ref().unwrap().0.text.contains("TRIPLE KILL"));
+        log.advance(10.0);
+        assert!(
+            log.showing
+                .as_ref()
+                .unwrap()
+                .0
+                .text
+                .contains("SHUTDOWN (+150g)")
+        );
+        log.advance(13.0);
+        assert!(log.showing.as_ref().unwrap().0.text.contains("ACE!"));
+        log.advance(16.0);
+        assert!(
+            log.showing
+                .as_ref()
+                .unwrap()
+                .0
+                .text
+                .contains("STORM ANCHOR CAPTURED")
+        );
+    }
+
+    #[test]
+    fn death_feed_expires_after_feed_window() {
         let mut log = DeathLog::default();
         let death = Death {
             killer: Combatant::Hero {
-                id: crosswinds_sim::HeroInstanceId(0),
+                id: HeroInstanceId(0),
                 team: Team::Tide,
                 hero: HeroId::Brann,
             },
             victim: Combatant::Hero {
-                id: crosswinds_sim::HeroInstanceId(1),
+                id: HeroInstanceId(1),
                 team: Team::Gale,
                 hero: HeroId::Sable,
             },
             position: Default::default(),
         };
-        for time in [1.0, 2.0, 2.0, 2.0, 2.0] {
+        for time in [1.0, 2.0, 2.0] {
             log.add(death, time, time as f32);
-            log.advance(time);
         }
-        assert!(log.showing.as_ref().unwrap().0.contains("DOUBLE"));
-        log.advance(4.6);
-        assert!(log.showing.as_ref().unwrap().0.contains("TRIPLE"));
-        log.advance(7.3);
-        assert!(log.showing.as_ref().unwrap().0.contains("QUADRA"));
-        log.advance(10.0);
-        assert!(log.showing.as_ref().unwrap().0.contains("PENTA"));
         log.advance(61.0);
-        assert_eq!(log.feed.len(), 4);
+        assert_eq!(log.feed.len(), 2);
         log.advance(62.0);
         assert!(log.feed.is_empty());
     }

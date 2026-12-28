@@ -422,6 +422,33 @@ panels:
     layout:
       x: 1
       y: 11
-      w: 12
+      w: 6
       h: 1
     position: 20
+  - title: Combat announcer and death recaps
+    display_type: table
+    query: |
+      WITH points AS (
+        SELECT name, value, attributes, service_name
+        FROM telemetry_metrics
+        WHERE session_id = $session_id
+          AND name IN ('combat.announcer_event', 'combat.death_recap_generated')
+        QUALIFY aggregation_temporality = 'Delta' OR row_number() OVER (
+          PARTITION BY series_key, json_extract_string(resource, '$."service.instance.id"')
+          ORDER BY timestamp_ns DESC
+        ) = 1
+      )
+      SELECT service_name, name,
+             coalesce(json_extract_string(attributes, '$."announcer.kind"'),
+                      json_extract_string(attributes, '$."killer.kind"')) AS category,
+             sum(value) AS events
+      FROM points
+      GROUP BY 1, 2, 3
+      ORDER BY service_name, name, category
+    settings: {}
+    layout:
+      x: 7
+      y: 11
+      w: 6
+      h: 1
+    position: 21

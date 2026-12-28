@@ -2106,3 +2106,151 @@ fn hero_frame_replicates_cc_mask_and_effective_max_vitals_and_scrubs_when_concea
         "CC event on concealed hero must not leak to opposing team"
     );
 }
+
+#[test]
+fn damage_kind_death_recap_scoping_and_announcer_events_replicate_cleanly() {
+    use crosswinds_sim::{
+        AbilityId, AnnouncerEvent, AnnouncerObjective, CombatBody, DamageKind, StatModifiers,
+        StatusEffect,
+    };
+
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Brann));
+    }
+    let mut round = LiveRound::new(MatchId(82), lobby.roster(), None);
+    let killer_player = PlayerId(0);
+    let victim_id = round.sim.enemy.instance;
+    let victim_player = PlayerId(victim_id.0);
+    let killer_combatant = round.sim.hero.combatant();
+
+    // Place killer and victim near each other so damage events are visible.
+    round.sim.enemy.position = round.sim.hero.position + glam::Vec3::Z * 3.0;
+    round.sim.enemy.health = 80.0;
+    round.sim.enemy.statuses.push(StatusEffect::StatMod {
+        tag: "test_armor",
+        modifiers: StatModifiers {
+            armor: 100.0,
+            ..Default::default()
+        },
+        remaining: 10.0,
+    });
+
+    // Emit typed ability damage directly and verify wire conversion preserves kind + mitigated.
+    let mut sim_events = Vec::new();
+    round.sim.enemy.receive_ability_hit(
+        killer_combatant,
+        60.0,
+        AbilityId::BrannShockwave,
+        &mut sim_events,
+    );
+    let wire_damage = super::event(sim_events[0]).expect("damage converts to GameplayEvent");
+    assert!(
+        matches!(
+            wire_damage,
+            GameplayEvent::Damage {
+                kind: DamageKind::Ability(AbilityId::BrannShockwave),
+                amount,
+                mitigated,
+                ..
+            } if (amount - 30.0).abs() < 1e-3 && (mitigated - 30.0).abs() < 1e-3
+        ),
+        "expected Shockwave DamageKind with 30 dealt + 30 mitigated, got {wire_damage:?}"
+    );
+
+    // Build a DeathRecap and AnnouncerEvent, record them on the round, and verify visibility:
+    // - DeathRecap is delivered to the victim and omniscient spectators, NEVER to opposing players.
+    // - AnnouncerEvent is delivered to all players and spectators.
+    round.sim.enemy.combat_ledger.record_damage(
+        round.sim.time,
+        killer_combatant,
+        DamageKind::Ability(AbilityId::BrannShockwave),
+        30.0,
+        30.0,
+    );
+    let recap = round.sim.enemy.combat_ledger.build_death_recap(
+        round.sim.time,
+        victim_id,
+        killer_combatant,
+    );
+    round.sim.set_replica_death_recap(recap);
+    let wire_recap = super::event_for_match(
+        &round.sim,
+        crosswinds_sim::SimEvent::DeathRecapAvailable {
+            victim: victim_id,
+            killer: killer_combatant,
+        },
+    )
+    .expect("DeathRecapAvailable translates to GameplayEvent::DeathRecap");
+    let wire_announcer = super::event(crosswinds_sim::SimEvent::Announcer(
+        AnnouncerEvent::ObjectiveClaimed {
+            team: crosswinds_sim::Team::Tide,
+            kind: AnnouncerObjective::AnchorCaptured,
+        },
+    ))
+    .expect("Announcer event translates to GameplayEvent::Announcer");
+
+    round
+        .events
+        .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+            tick: 10,
+            ordinal: 0,
+            effect: wire_recap,
+        }));
+    round
+        .events
+        .push_back(crate::match_host::RecordedEvent::visible(MatchEvent {
+            tick: 10,
+            ordinal: 1,
+            effect: wire_announcer,
+        }));
+
+    let victim_snap = Visibility::default().snapshot(&round, victim_player, 10, None);
+    assert!(
+        victim_snap.events.iter().any(
+            |ev| matches!(ev.effect, GameplayEvent::DeathRecap(ref r) if r.victim == victim_player)
+        ),
+        "victim must receive their own DeathRecap"
+    );
+    assert!(
+        victim_snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::Announcer(_))),
+        "victim must receive Announcer events"
+    );
+
+    let killer_snap = Visibility::default().snapshot(&round, killer_player, 10, None);
+    assert!(
+        !killer_snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::DeathRecap(_))),
+        "opposing killer must NOT receive the victim's private DeathRecap"
+    );
+    assert!(
+        killer_snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::Announcer(_))),
+        "killer must receive Announcer events"
+    );
+
+    let spec_snap = Visibility::default().spectator_snapshot(&round, 10);
+    assert!(
+        spec_snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::DeathRecap(_))),
+        "spectators must receive DeathRecap events"
+    );
+    assert!(
+        spec_snap
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::Announcer(_))),
+        "spectators must receive Announcer events"
+    );
+}

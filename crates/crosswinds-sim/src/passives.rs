@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AbilityId, CcKind, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState, SeatMap,
-    SimEvent, StatusEffect,
+    SimEvent, SkillId, StatusEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -161,7 +161,12 @@ impl MatchState {
             if consumed {
                 let mut events = std::mem::take(&mut self.events);
                 let target_pos = if let Some(target) = self.hero_instance_mut(target_id) {
-                    target.receive_hit(killer, 20.0, &mut events);
+                    target.receive_passive_hit(
+                        killer,
+                        20.0,
+                        SkillId::BrannDeadweightMomentum,
+                        &mut events,
+                    );
                     target.apply_cc_with_events(
                         killer,
                         CcKind::Slow { multiplier: 0.65 },
@@ -275,7 +280,7 @@ impl MatchState {
 
         let mut events = std::mem::take(&mut self.events);
         let target_pos = if let Some(target) = self.hero_instance_mut(target_id) {
-            target.receive_hit(killer, 35.0, &mut events);
+            target.receive_passive_hit(killer, 35.0, SkillId::IoneStaticCharge, &mut events);
             target.position
         } else {
             return;
@@ -317,15 +322,20 @@ impl MatchState {
         match (nearest_hero, nearest_minion) {
             (Some((hid, hd)), Some((_mid, md))) if hd <= md => {
                 if let Some(other) = self.hero_instance_mut(hid) {
-                    other.receive_hit(killer, 20.0, &mut events);
+                    other.receive_passive_hit(killer, 20.0, SkillId::IoneStaticCharge, &mut events);
                 }
             }
             (_, Some((mid, _))) => {
-                self.waves.units[mid].receive_hit(killer, 20.0, &mut events);
+                self.waves.units[mid].receive_passive_hit(
+                    killer,
+                    20.0,
+                    SkillId::IoneStaticCharge,
+                    &mut events,
+                );
             }
             (Some((hid, _)), None) => {
                 if let Some(other) = self.hero_instance_mut(hid) {
-                    other.receive_hit(killer, 20.0, &mut events);
+                    other.receive_passive_hit(killer, 20.0, SkillId::IoneStaticCharge, &mut events);
                 }
             }
             (None, None) => {}

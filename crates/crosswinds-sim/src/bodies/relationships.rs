@@ -116,7 +116,17 @@ mod tests {
             (TeamRole::Mid, 10.0),
             (TeamRole::Support, 1.0),
         ] {
-            game.enemy.recent_attackers[usize::from(role.hero(Team::Tide).0)] = Some(hit_at);
+            let source = game
+                .hero_instance(role.hero(Team::Tide))
+                .unwrap()
+                .combatant();
+            game.enemy.combat_ledger.record_damage(
+                hit_at,
+                source,
+                crate::DamageKind::BasicAttack,
+                25.0,
+                0.0,
+            );
         }
         game.record_defeat(Death {
             killer,

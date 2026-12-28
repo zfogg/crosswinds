@@ -2,7 +2,9 @@
 
 use crosswinds_sim as sim;
 
-use crate::{AbilitySlot, AnchorFrame, HeroPick, NetEntityId, PlayerId, Team};
+use crate::{
+    AbilitySlot, AnchorFrame, DeathRecap, DeathRecapEntry, HeroPick, NetEntityId, PlayerId, Team,
+};
 
 impl From<sim::Team> for Team {
     fn from(team: sim::Team) -> Self {
@@ -95,6 +97,30 @@ impl From<AnchorFrame> for sim::AnchorState {
             AnchorFrame::Scheduled { team } => Self::Scheduled { team: team.into() },
             AnchorFrame::Open { remaining } => Self::Open { remaining },
             AnchorFrame::Cooling { remaining } => Self::Cooling { remaining },
+        }
+    }
+}
+
+impl From<&sim::DeathRecap> for DeathRecap {
+    fn from(recap: &sim::DeathRecap) -> Self {
+        Self {
+            victim: recap.victim.into(),
+            killer: recap.killer.into(),
+            killer_team: recap.killer.team().into(),
+            window_seconds: recap.window_seconds,
+            total_cc_seconds: recap.total_cc_seconds,
+            breakdown: recap
+                .breakdown
+                .iter()
+                .map(|entry| DeathRecapEntry {
+                    source: entry.source.into(),
+                    source_team: entry.source.team().into(),
+                    kind: entry.kind,
+                    total_damage: entry.total_damage,
+                    total_mitigated: entry.total_mitigated,
+                    hit_count: entry.hit_count,
+                })
+                .collect(),
         }
     }
 }

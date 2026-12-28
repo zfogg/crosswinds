@@ -670,7 +670,8 @@ fn territorial_wave(attacker: Team) -> Waves {
 
 fn hero_hit(attacker: &HeroState, victim: &HeroState) -> Damage {
     Damage {
-        ability: None,
+        kind: crate::DamageKind::BasicAttack,
+        mitigated: 0.0,
         source: attacker.combatant(),
         target: victim.combatant(),
         position: victim.position,
@@ -1085,7 +1086,8 @@ fn retaliating_minions_return_to_the_wave_when_the_last_hero_hit_expires() {
     state.hero.position = Vec3::new(1.75, 1.0, 4.0);
     state.enemy.position = Vec3::new(1.2, 1.0, 4.9);
     let hit = Damage {
-        ability: None,
+        kind: crate::DamageKind::BasicAttack,
+        mitigated: 0.0,
         source: state.hero.combatant(),
         target: state.enemy.combatant(),
         amount: 20.0,
@@ -1226,7 +1228,8 @@ fn defending_a_hero_overrides_minion_targets_until_the_aggressor_leaves() {
     waves.retaliate(
         map,
         Damage {
-            ability: None,
+            kind: crate::DamageKind::BasicAttack,
+            mitigated: 0.0,
             source: state.hero.combatant(),
             target: state.enemy.combatant(),
             position: state.enemy.position,
@@ -1281,7 +1284,8 @@ fn defending_minions_hold_briefly_when_an_aggressor_breaks_sight() {
     waves.units[1].position = position;
     state.enemy.position = position + Vec3::Y;
     let hit = Damage {
-        ability: None,
+        kind: crate::DamageKind::BasicAttack,
+        mitigated: 0.0,
         source: state.hero.combatant(),
         target: state.enemy.combatant(),
         position: state.enemy.position,
@@ -1322,7 +1326,8 @@ fn defending_minions_do_not_aggro_across_an_open_gap() {
     let id = unit.id;
     unit.position = Vec3::new(-2.5, MINION_RADIUS, 0.0);
     let damage = Damage {
-        ability: None,
+        kind: crate::DamageKind::BasicAttack,
+        mitigated: 0.0,
         source: Combatant::Hero {
             id: HeroInstanceId(0),
             team: Team::Tide,

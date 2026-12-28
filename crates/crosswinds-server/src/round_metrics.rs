@@ -112,7 +112,7 @@ impl RoundStats {
             }
             SimEvent::Damage(hit) => {
                 let damage = f64::from(hit.amount);
-                if let Some(ability) = hit.ability {
+                if let Some(ability) = hit.ability() {
                     let stats = &mut abilities[ability_index(ability)];
                     stats.hits += 1;
                     stats.damage += damage;
@@ -406,7 +406,11 @@ mod tests {
                 source,
                 target,
                 amount,
-                ability,
+                kind: ability.map_or(
+                    crosswinds_sim::DamageKind::BasicAttack,
+                    crosswinds_sim::DamageKind::Ability,
+                ),
+                mitigated: 0.0,
                 position: Default::default(),
                 tick_fraction: 0.5,
             }));
