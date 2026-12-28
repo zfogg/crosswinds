@@ -143,6 +143,10 @@ pub trait CombatBody: HorizontalCollider {
     }
     fn take_damage(&mut self, amount: f32) -> f32;
 
+    fn take_damage_with_events(&mut self, amount: f32, _events: &mut Vec<SimEvent>) -> f32 {
+        self.take_damage(amount)
+    }
+
     fn facing(&self) -> Vec3 {
         Vec3::NEG_Z
     }
@@ -190,7 +194,7 @@ pub trait CombatBody: HorizontalCollider {
             source: killer,
             target: self.combatant(),
             position: self.hurtbox().position,
-            amount: self.take_damage(amount),
+            amount: self.take_damage_with_events(amount, events),
             ability,
             tick_fraction,
         };

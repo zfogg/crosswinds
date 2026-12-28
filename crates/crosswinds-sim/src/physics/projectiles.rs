@@ -75,7 +75,10 @@ pub(crate) enum BoltEffect {
         hit_heroes: Vec<HeroInstanceId>,
         hit_minions: Vec<u32>,
     },
-    Snare(f32),
+    Snare {
+        slow_duration: f32,
+        root_duration: Option<f32>,
+    },
     Parcel(f32),
 }
 
@@ -201,7 +204,7 @@ impl Bolt {
             gravity: 0.0,
             remaining: hero.definition().attack_range,
             flight_remaining: None,
-            damage: hero.definition().attack_damage,
+            damage: hero.effective_stats().attack_damage,
             ability: None,
             effect: BoltEffect::Stop,
             delivery: None,

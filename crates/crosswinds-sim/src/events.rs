@@ -4,10 +4,10 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AttackResolution, Combatant, ContestedPushTransition, Damage, Death,
-    DeliveryTransition, DeliveryZoneTransition, ExpressDashTransition, HeroInstanceId,
-    KestralTransition, PassiveTriggerKind, ProjectileImpact, ScreenTransition, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    AbilityId, AttackResolution, CcKind, ChannelInterrupt, ChannelKind, CleanseFilter, Combatant,
+    ContestedPushTransition, Damage, Death, DeliveryTransition, DeliveryZoneTransition,
+    ExpressDashTransition, HeroInstanceId, KestralTransition, PassiveTriggerKind, ProjectileImpact,
+    ScreenTransition, Team, TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -143,6 +143,26 @@ pub enum SimEvent {
         kind: PassiveTriggerKind,
         position: Vec3,
     },
+    CrowdControlApplied {
+        source: Combatant,
+        target: Combatant,
+        kind: CcKind,
+        duration: f32,
+    },
+    CrowdControlCleansed {
+        target: Combatant,
+        filter: CleanseFilter,
+        removed: usize,
+    },
+    ChannelCompleted {
+        hero: HeroInstanceId,
+        kind: ChannelKind,
+    },
+    ChannelInterrupted {
+        hero: HeroInstanceId,
+        kind: ChannelKind,
+        reason: ChannelInterrupt,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,4 +176,5 @@ pub enum WindRibbonTransition {
 pub enum AbilityRejection {
     Cooldown,
     Mana,
+    CrowdControlled,
 }

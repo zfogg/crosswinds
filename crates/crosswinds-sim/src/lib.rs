@@ -8,6 +8,7 @@ mod bot;
 mod campaign;
 mod casting;
 mod catalog;
+mod channel;
 mod commands;
 mod events;
 mod foliage;
@@ -25,6 +26,8 @@ mod random;
 pub mod script;
 mod seat_map;
 pub mod skills;
+mod stats;
+mod status;
 mod team_roles;
 mod terrain;
 pub mod zones;
@@ -39,7 +42,8 @@ pub use bodies::{
 };
 pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
-pub use commands::MatchCommand;
+pub use channel::{ActiveChannel, ChannelAction, ChannelInterrupt, ChannelKind, InterruptPolicy};
+pub use commands::{MatchCommand, WindupClock};
 pub use events::{
     AbilityRejection, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
     WindRibbonTransition,
@@ -77,6 +81,11 @@ pub use seat_map::{SEAT_COUNT, SeatMap};
 pub use skills::{
     ABILITY_META, AbilityMeta, AbilityReach, AttackStyle, HeroKit, PassiveMeta, SkillId,
     SkillShape, SkillType,
+};
+pub use stats::{EffectiveStats, StatContributor, StatModifiers};
+pub use status::{
+    CcKind, CcMask, CcOutcome, CcTracker, CleanseFilter, CrowdControllable,
+    DR_MIN_DURATION_SECONDS, DR_MULTIPLIERS, DR_WINDOW_SECONDS,
 };
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{

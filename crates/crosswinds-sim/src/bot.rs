@@ -91,7 +91,7 @@ impl Bot {
             self.bypass = None;
             return Order::Wait;
         }
-        let health = bot.health / bot.definition.health;
+        let health = bot.health / bot.effective_stats().max_health;
         if health <= 0.3 {
             self.retreating = true;
         } else if health >= 0.7 {

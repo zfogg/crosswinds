@@ -1,6 +1,9 @@
 use bevy::{picking::hover::Hovered, ui::Pressed, ui_widgets::Button};
 use bevy::{prelude::*, text::FontSize, window::PrimaryWindow};
-use crosswinds_sim::{AnchorState, HeroId, MatchCommand, Player, TargetKind, TowerLine};
+use crosswinds_sim::{
+    AnchorState, CcMask, CrowdControllable, EffectiveStats, HeroId, MatchCommand, Player,
+    TargetKind, TowerLine,
+};
 
 use crate::{
     Game, MatchHud, PlayerInput,
@@ -37,11 +40,15 @@ impl Plugin for CombatHud {
 
 #[derive(Component)]
 enum Readout {
+    CcBanner,
     Summary,
     Vitals,
     Ability(usize),
     RankBinding(usize),
 }
+
+#[derive(Component)]
+struct CcBannerContainer;
 
 #[derive(Component, Clone, Copy)]
 enum Meter {
@@ -102,6 +109,25 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
             },
         ))
         .with_children(|panel| {
+            panel
+                .spawn((
+                    CcBannerContainer,
+                    BackgroundColor(Color::srgba(0.68, 0.16, 0.14, 0.92)),
+                    Node {
+                        display: Display::None,
+                        padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                ))
+                .with_children(|banner| {
+                    banner.spawn((
+                        Readout::CcBanner,
+                        Text::default(),
+                        font(13.0),
+                        TextColor(Color::srgb(1.0, 0.96, 0.84)),
+                    ));
+                });
             panel.spawn((
                 Readout::Summary,
                 Text::default(),
@@ -227,8 +253,6 @@ fn spawn(mut commands: Commands, game: Option<Res<Game>>, assets: Option<Res<Ass
         });
 }
 
-use crosswinds_sim::Slowable;
-
 #[cfg(test)]
 use crosswinds_sim::{AbilityDefinition, AbilityState};
 
@@ -283,13 +307,48 @@ fn tooltip_uses_the_ability_definition_and_current_rank() {
     assert_eq!(casting[2], "100 mana · 19.0s cooldown\n3.2s remaining");
 }
 
+fn cc_badge_label(mask: CcMask) -> Option<String> {
+    let mut tags = Vec::new();
+    if mask.stunned {
+        tags.push("STUNNED");
+    }
+    if mask.rooted {
+        tags.push("ROOTED");
+    }
+    if mask.silenced {
+        tags.push("SILENCED");
+    }
+    if mask.cc_immune {
+        tags.push("CC IMMUNE");
+    }
+    (!tags.is_empty()).then(|| tags.join(" · "))
+}
+
+pub(crate) fn format_effective_stats_summary(stats: EffectiveStats) -> String {
+    let mut parts = vec![
+        format!("AD {:.0}", stats.attack_damage),
+        format!("ARM {:.0}", stats.armor),
+    ];
+    if stats.cooldown_haste > 0.0 {
+        parts.push(format!("AH {:.0}", stats.cooldown_haste));
+    }
+    if (stats.ability_power_scale - 1.0).abs() > 0.005 {
+        parts.push(format!("AP {:.0}%", stats.ability_power_scale * 100.0));
+    }
+    if (stats.healing_received_scale - 1.0).abs() > 0.005 {
+        parts.push(format!("HEAL {:.0}%", stats.healing_received_scale * 100.0));
+    }
+    parts.join("  ")
+}
+
 fn refresh(
     game: Res<Game>,
     settings: Res<ClientSettings>,
     spectator: Option<Res<crate::spectator::SpectatorState>>,
     mut root: Query<&mut Visibility, With<CombatHudRoot>>,
+    mut cc_banner: Query<(&mut Node, &mut BackgroundColor), With<CcBannerContainer>>,
     mut labels: Query<(&Readout, &mut Text)>,
-    mut meters: Query<(&Meter, &mut Node)>,
+    mut meters: Query<(&Meter, &mut Node), Without<CcBannerContainer>>,
     seats: Option<Res<crate::script::ScriptSeats>>,
 ) {
     if spectator.is_some_and(|s| s.active) {
@@ -302,11 +361,42 @@ fn refresh(
     let hero = seats
         .as_ref()
         .map_or(&game.hero, |seats| seats.controlled(game));
+    let stats = hero.effective_stats();
+    let cc = hero.cc_mask();
+    let cc_text = (hero.health > 0.0).then(|| cc_badge_label(cc)).flatten();
+    if let Ok((mut banner_node, mut banner_bg)) = cc_banner.single_mut() {
+        let display = if cc_text.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if banner_node.display != display {
+            banner_node.display = display;
+        }
+        let color = if cc.stunned {
+            Color::srgba(0.84, 0.56, 0.10, 0.94)
+        } else if cc.silenced {
+            Color::srgba(0.50, 0.18, 0.68, 0.94)
+        } else if cc.rooted {
+            Color::srgba(0.72, 0.22, 0.14, 0.94)
+        } else {
+            Color::srgba(0.24, 0.52, 0.44, 0.94)
+        };
+        if banner_bg.0 != color {
+            banner_bg.0 = color;
+        }
+    }
     let threshold = hero.xp_goal();
     for (meter, mut node) in &mut meters {
         let ratio = match meter {
-            Meter::Health => hero.health / hero.definition.health,
-            Meter::Mana => hero.mana / hero.definition.mana,
+            Meter::Health => hero.health / stats.max_health.max(1.0),
+            Meter::Mana => {
+                if stats.max_mana > 0.0 {
+                    hero.mana / stats.max_mana
+                } else {
+                    0.0
+                }
+            }
             Meter::Experience => hero.xp / threshold,
         };
         let width = Val::Percent(ratio.clamp(0.0, 1.0) * 100.0);
@@ -316,6 +406,7 @@ fn refresh(
     }
     for (readout, mut text) in &mut labels {
         let updated = match *readout {
+            Readout::CcBanner => cc_text.clone().unwrap_or_default(),
             Readout::Summary if game.arena_tickets().is_some() => format!("LV {}", hero.level),
             Readout::Summary => {
                 let anchor = match game.anchor {
@@ -346,8 +437,12 @@ fn refresh(
                     format!("XP {:.0}/{threshold:.0}", hero.xp)
                 };
                 let mut vitals = format!(
-                    "HP {:.0}/{:.0}   Mana {:.0}/{:.0}   {status}",
-                    hero.health, hero.definition.health, hero.mana, hero.definition.mana
+                    "HP {:.0}/{:.0}   Mana {:.0}/{:.0}   {status}   {}",
+                    hero.health,
+                    stats.max_health,
+                    hero.mana,
+                    stats.max_mana,
+                    format_effective_stats_summary(stats)
                 );
                 if hero.health > 0.0 {
                     let shield = hero.shield_amount();
@@ -355,7 +450,7 @@ fn refresh(
                         use std::fmt::Write;
                         let _ = write!(vitals, "   Shield {:.0}", shield.ceil());
                     }
-                    if hero.is_slowed() {
+                    if cc.slowed {
                         vitals.push_str("   Slowed");
                     }
                 }
@@ -376,6 +471,10 @@ fn refresh(
                                     }
                                 },
                             )
+                        } else if cc.stunned {
+                            "STUNNED".to_owned()
+                        } else if cc.silenced {
+                            "SILENCED".to_owned()
                         } else if game
                             .cast_view_for(hero.instance, 0.0)
                             .is_some_and(|cast| cast.ability == definition.id && cast.windup)
@@ -510,7 +609,11 @@ fn target_health(
         .and_then(|contact| contact.target)
         .and_then(|mut target| {
             if let (TargetKind::Hero(id), Some(round)) = (target.kind, round) {
-                target.health = round.latest_hero(id.into())?.vitals?.health;
+                let vitals = round.latest_hero(id.into())?.vitals?;
+                target.health = vitals.health;
+                if vitals.max_health > 0.0 {
+                    target.max_health = vitals.max_health;
+                }
             }
             Some(target)
         });
@@ -524,21 +627,32 @@ fn target_health(
     else {
         return;
     };
-    let name = match target.kind {
+    let (name, target_cc) = match target.kind {
         TargetKind::Hero(id) => game
             .0
             .hero_instance(id)
-            .map_or("Enemy hero", |hero| hero.definition.name.as_str()),
-        TargetKind::Minion => "Gale minion",
-        TargetKind::Tower(TowerLine::Outer) => "Outer tower",
-        TargetKind::Tower(TowerLine::Middle) => "Middle tower",
-        TargetKind::Tower(TowerLine::Inner) => "Inner tower",
-        TargetKind::Tower(TowerLine::CoreGuard) => "Core guard",
-        TargetKind::Barge => "Anchor barge",
-        TargetKind::Core { protected: true } => "Core / Shielded",
-        TargetKind::Core { protected: false } => "Core",
+            .map_or(("Enemy hero", None), |hero| {
+                (
+                    hero.definition.name.as_str(),
+                    cc_badge_label(hero.cc_mask()),
+                )
+            }),
+        TargetKind::Minion => ("Gale minion", None),
+        TargetKind::Tower(TowerLine::Outer) => ("Outer tower", None),
+        TargetKind::Tower(TowerLine::Middle) => ("Middle tower", None),
+        TargetKind::Tower(TowerLine::Inner) => ("Inner tower", None),
+        TargetKind::Tower(TowerLine::CoreGuard) => ("Core guard", None),
+        TargetKind::Barge => ("Anchor barge", None),
+        TargetKind::Core { protected: true } => ("Core / Shielded", None),
+        TargetKind::Core { protected: false } => ("Core", None),
     };
-    let text = format!("{name}\n{:.0} / {:.0}", target.health, target.max_health);
+    let text = match target_cc {
+        Some(badge) => format!(
+            "{name} [{badge}]\n{:.0} / {:.0}",
+            target.health, target.max_health
+        ),
+        None => format!("{name}\n{:.0} / {:.0}", target.health, target.max_health),
+    };
     if **label != text {
         **label = text;
     }
@@ -614,5 +728,45 @@ mod tests {
         let mut game = app.world_mut().resource_mut::<Game>();
         assert!(game.0.apply_command(commands[0]));
         assert_eq!(game.0.hero.skill_points, 0);
+    }
+
+    #[test]
+    fn cc_badge_and_effective_stats_summary_reflect_active_states() {
+        assert_eq!(cc_badge_label(CcMask::default()), None);
+        assert_eq!(
+            cc_badge_label(CcMask {
+                stunned: true,
+                rooted: true,
+                ..Default::default()
+            }),
+            Some("STUNNED · ROOTED".into())
+        );
+        assert_eq!(
+            cc_badge_label(CcMask {
+                silenced: true,
+                ..Default::default()
+            }),
+            Some("SILENCED".into())
+        );
+
+        let mut game = MatchState::new(HeroId::Brann);
+        game.hero.add_stat_mod(
+            "hud_test",
+            crosswinds_sim::StatModifiers {
+                flat_attack_damage: 20.0,
+                armor: 50.0,
+                cooldown_haste: 25.0,
+                ability_power_mult: 0.20,
+                healing_received_mult: -0.40,
+                ..Default::default()
+            },
+            5.0,
+        );
+        let summary = format_effective_stats_summary(game.hero.effective_stats());
+        assert!(summary.contains("AD 75"), "summary: {summary}");
+        assert!(summary.contains("ARM 50"), "summary: {summary}");
+        assert!(summary.contains("AH 25"), "summary: {summary}");
+        assert!(summary.contains("AP 120%"), "summary: {summary}");
+        assert!(summary.contains("HEAL 60%"), "summary: {summary}");
     }
 }

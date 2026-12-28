@@ -9,9 +9,9 @@ use bevy::{
     window::PrimaryWindow,
 };
 use crosswinds_sim::{
-    AbilityDefinition, AbilityId, AbilityState, DeliveryTransition, HeroDefinition, HeroId,
-    HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player, SimEvent,
-    SkillId, SkillType,
+    AbilityDefinition, AbilityId, AbilityState, DeliveryTransition, EffectiveStats, HeroDefinition,
+    HeroId, HeroState, KestralTransition, MatchState, PassiveMeta, PassiveTriggerKind, Player,
+    SimEvent, SkillId, SkillType,
 };
 
 use crate::{
@@ -110,6 +110,7 @@ impl SkillSlotDescriptor for PassiveDescriptor {
 pub(crate) struct AbilityDescriptor<'a> {
     pub(crate) definition: &'a AbilityDefinition,
     pub(crate) state: Option<&'a AbilityState>,
+    pub(crate) effective_stats: Option<EffectiveStats>,
     pub(crate) reach: String,
     pub(crate) keybind: String,
 }
@@ -127,17 +128,49 @@ impl SkillSlotDescriptor for AbilityDescriptor<'_> {
         match self.state {
             Some(state) => {
                 let rank_index = state.rank.max(1) - 1;
-                let cooldown = self
+                let base_cooldown = self
                     .definition
                     .ranks
                     .get(rank_index)
                     .map_or(0.0, |entry| entry.cooldown);
+                let cooldown_line = match self.effective_stats {
+                    Some(stats) if stats.cooldown_haste > 0.0 => format!(
+                        "{:.1}s cooldown (base {base_cooldown:.1}s, +{:.0} haste)",
+                        stats.scaled_cooldown(base_cooldown),
+                        stats.cooldown_haste
+                    ),
+                    _ => format!("{base_cooldown:.1}s cooldown"),
+                };
                 let mut lines = vec![
                     format!("Level {}", state.rank),
                     self.reach.clone(),
                     format!("{:.0} mana", self.definition.mana),
-                    format!("{cooldown:.1}s cooldown"),
+                    cooldown_line,
                 ];
+                if let Some(stats) = self.effective_stats {
+                    if (stats.ability_power_scale - 1.0).abs() > 0.005 {
+                        lines.push(format!(
+                            "Ability Power: {:.0}%",
+                            stats.ability_power_scale * 100.0
+                        ));
+                    }
+                    if stats.armor != 0.0 || stats.attack_damage != 0.0 {
+                        // Surface non-default live stat deltas concisely on live HUD tooltips.
+                        let mut deltas = Vec::new();
+                        if stats.armor.abs() > 0.05 {
+                            deltas.push(format!("Armor {:.0}", stats.armor));
+                        }
+                        if (stats.healing_received_scale - 1.0).abs() > 0.005 {
+                            deltas.push(format!(
+                                "Healing {:.0}%",
+                                stats.healing_received_scale * 100.0
+                            ));
+                        }
+                        if !deltas.is_empty() {
+                            lines.push(deltas.join(", "));
+                        }
+                    }
+                }
                 if state.rank == 0 {
                     let unlock_level = self.definition.ranks.first().map_or(1, |entry| entry.level);
                     if unlock_level > 1 {
@@ -904,6 +937,7 @@ pub(crate) fn build_entry(
             let desc = AbilityDescriptor {
                 definition: ability,
                 state,
+                effective_stats: live_hero.map(HeroState::effective_stats),
                 reach: reach_label(def, ability.id),
                 keybind,
             };
@@ -1278,5 +1312,44 @@ mod tests {
         );
         assert!(left >= tooltip::DEFAULT_EDGE_MARGIN);
         assert!(top >= tooltip::DEFAULT_EDGE_MARGIN);
+    }
+
+    #[test]
+    fn ability_tooltip_displays_cooldown_haste_and_effective_stat_modifiers() {
+        let mut game = MatchState::new(HeroId::Sable);
+        assert!(game.apply_command(crosswinds_sim::MatchCommand::RankUp {
+            ability: AbilityId::SablePiercingShot,
+        }));
+        game.hero.add_stat_mod(
+            "haste_test",
+            crosswinds_sim::StatModifiers {
+                cooldown_haste: 100.0,
+                ability_power_mult: 0.25,
+                armor: 40.0,
+                ..Default::default()
+            },
+            10.0,
+        );
+        let entry = build_entry(
+            HeroId::Sable,
+            SkillSlotKind::Ability(0),
+            Some(&game),
+            Some(&game.hero),
+            None,
+        )
+        .expect("sable ability entry");
+        assert!(
+            entry
+                .stats
+                .contains("2.5s cooldown (base 5.0s, +100 haste)"),
+            "stats: {}",
+            entry.stats
+        );
+        assert!(
+            entry.stats.contains("Ability Power: 125%"),
+            "stats: {}",
+            entry.stats
+        );
+        assert!(entry.stats.contains("Armor 40"), "stats: {}", entry.stats);
     }
 }

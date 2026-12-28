@@ -5,11 +5,12 @@ use std::{ops::Deref, sync::Arc};
 use glam::Vec3;
 
 use crate::{
-    AbilityId, AimContact, AnchorState, AttackOutcome, AttackResolution, AttackStyle,
-    BasicWindupView, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CombatBody, Combatant,
-    DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
-    DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId,
-    HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
+    AbilityId, ActiveChannel, AimContact, AnchorState, AttackOutcome, AttackResolution,
+    AttackStyle, BasicWindupView, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CcKind,
+    CcOutcome, ChannelAction, ChannelInterrupt, CleanseFilter, CombatBody, Combatant,
+    CrowdControllable, DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition,
+    DeliveryZone, DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId,
+    HeroInstanceId, HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
     MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
     MovableResponse, PassiveTriggerKind, PhysicalBody, PlacedZone, Player, ProjectileFrame,
     PushableWall, RandomSeed, SEAT_COUNT, ScreenTransition, SeatMap, Shockwave, SimEvent, SimRng,
@@ -535,6 +536,7 @@ impl MatchState {
         for hero in self.heroes_mut() {
             hero.tick_vitals(dt, hero.healing_center(&terrain));
         }
+        self.advance_hero_channels(dt);
         if self.map.anchor_site().is_some() {
             self.anchor.update(
                 dt,
@@ -931,9 +933,94 @@ impl MatchState {
         })
     }
 
+    /// Apply crowd control to a hero, interrupting channels if required and emitting
+    /// [`SimEvent::CrowdControlApplied`] (and [`SimEvent::ChannelInterrupted`]) on success.
+    pub fn apply_cc_to_hero(
+        &mut self,
+        source: Combatant,
+        target_id: HeroInstanceId,
+        kind: CcKind,
+        base_duration: f32,
+    ) -> CcOutcome {
+        let Some(target) = self.hero_instance_mut(target_id) else {
+            return CcOutcome::IgnoredWeaker;
+        };
+        if !target.is_alive() {
+            return CcOutcome::IgnoredWeaker;
+        }
+        let had_channel = target.active_channel.map(|ch| ch.kind());
+        let target_combatant = target.combatant();
+        let outcome = target.apply_cc(kind, base_duration);
+        let channel_interrupted = had_channel.filter(|_| target.active_channel.is_none());
+        if let Some(channel_kind) = channel_interrupted {
+            self.events.push(SimEvent::ChannelInterrupted {
+                hero: target_id,
+                kind: channel_kind,
+                reason: ChannelInterrupt::HardCc(kind),
+            });
+        }
+        if let CcOutcome::Applied {
+            effective_duration, ..
+        } = outcome
+        {
+            self.events.push(SimEvent::CrowdControlApplied {
+                source,
+                target: target_combatant,
+                kind,
+                duration: effective_duration,
+            });
+        }
+        outcome
+    }
+
+    /// Cleanse crowd control from a hero matching `filter` and emit
+    /// [`SimEvent::CrowdControlCleansed`] when at least one effect was removed.
+    pub fn cleanse_hero(&mut self, target_id: HeroInstanceId, filter: CleanseFilter) -> usize {
+        let Some(target) = self.hero_instance_mut(target_id) else {
+            return 0;
+        };
+        let target_combatant = target.combatant();
+        let removed = target.cleanse(filter);
+        if removed > 0 {
+            self.events.push(SimEvent::CrowdControlCleansed {
+                target: target_combatant,
+                filter,
+                removed,
+            });
+        }
+        removed
+    }
+
+    /// Start an interruptible [`ActiveChannel`] on `id`.
+    pub fn start_hero_channel(&mut self, id: HeroInstanceId, channel: ActiveChannel) -> bool {
+        self.hero_instance_mut(id)
+            .is_some_and(|hero| hero.start_channel(channel))
+    }
+
+    fn advance_hero_channels(&mut self, dt: f32) {
+        let mut completed = Vec::new();
+        for hero in self.heroes_mut() {
+            if !hero.is_alive() {
+                hero.active_channel = None;
+                continue;
+            }
+            let Some(channel) = hero.active_channel.as_mut() else {
+                continue;
+            };
+            if channel.advance(dt) {
+                let kind = channel.kind();
+                hero.active_channel = None;
+                completed.push((hero.instance, kind));
+            }
+        }
+        for (hero, kind) in completed {
+            self.events.push(SimEvent::ChannelCompleted { hero, kind });
+        }
+    }
+
     pub(crate) fn advance_basic_attack(&mut self, id: HeroInstanceId, dt: f32) {
         let actor = self.hero_instance_mut(id).expect("active hero");
-        if !actor.is_alive() {
+        if !actor.is_alive() || actor.cc_mask().blocks_attacks() {
             if actor.pending_attack.take().is_some() {
                 let source = actor.combatant();
                 self.events.push(SimEvent::AttackCanceled { source });
@@ -957,7 +1044,7 @@ impl MatchState {
         let origin = attacker.position;
         let killer = attacker.combatant();
         let range = attacker.definition.attack_range;
-        let damage = attacker.definition.attack_damage;
+        let damage = attacker.effective_stats().attack_damage;
         let is_pip = attacker.definition.id == HeroId::Pip;
         let attacker_id_kind = attacker.definition.id;
         let is_melee = attacker.definition.id.kit().attack_style() == AttackStyle::Melee;
@@ -1480,7 +1567,16 @@ impl MatchState {
                         {
                             zone_static_hits.push((id, hero.instance));
                         }
-                    } else if hero.apply_slow(0.45, 0.6) {
+                    } else if let CcOutcome::Applied {
+                        effective_duration, ..
+                    } = hero.apply_cc(CcKind::Slow { multiplier: 0.45 }, 0.6)
+                    {
+                        self.events.push(SimEvent::CrowdControlApplied {
+                            source: killer,
+                            target: hero.combatant(),
+                            kind: CcKind::Slow { multiplier: 0.45 },
+                            duration: effective_duration,
+                        });
                         self.events
                             .push(SimEvent::AbilityControl(AbilityId::IoneGroundSlow));
                         if let Combatant::Hero {
@@ -1614,7 +1710,7 @@ impl MatchState {
                 TargetVitals {
                     kind: TargetKind::Hero(hero.instance),
                     health: hero.health,
-                    max_health: hero.definition.health,
+                    max_health: hero.effective_stats().max_health,
                 },
             );
         }
@@ -2050,8 +2146,35 @@ impl MatchState {
                                 hit_heroes.push(opponent.instance);
                                 continues = true;
                             }
-                            BoltEffect::Snare(remaining) => {
-                                opponent.apply_slow(0.45, *remaining);
+                            BoltEffect::Snare {
+                                slow_duration,
+                                root_duration,
+                            } => {
+                                if let CcOutcome::Applied {
+                                    effective_duration, ..
+                                } = opponent.apply_cc(
+                                    CcKind::Slow { multiplier: 0.45 },
+                                    *slow_duration,
+                                ) {
+                                    self.events.push(SimEvent::CrowdControlApplied {
+                                        source: bolt.source,
+                                        target: opponent.combatant(),
+                                        kind: CcKind::Slow { multiplier: 0.45 },
+                                        duration: effective_duration,
+                                    });
+                                }
+                                if let Some(root_s) = *root_duration
+                                    && let CcOutcome::Applied {
+                                        effective_duration, ..
+                                    } = opponent.apply_cc(CcKind::Root, root_s)
+                                {
+                                    self.events.push(SimEvent::CrowdControlApplied {
+                                        source: bolt.source,
+                                        target: opponent.combatant(),
+                                        kind: CcKind::Root,
+                                        duration: effective_duration,
+                                    });
+                                }
                                 if let Some(ability) = bolt.ability {
                                     self.events.push(SimEvent::AbilityControl(ability));
                                 }
@@ -2063,8 +2186,18 @@ impl MatchState {
                                     opponent.statuses.push(StatusEffect::Shield { amount, remaining: (2.0 - elapsed).max(0.0) });
                                     opponent.statuses.push(StatusEffect::Haste { multiplier: 1.25, remaining: (1.5 - elapsed).max(0.0) });
                                     self.events.push(SimEvent::AbilityShield { ability: AbilityId::PipParcelPost, amount });
-                                } else {
-                                    opponent.apply_slow(0.7, (1.5 - elapsed).max(0.0));
+                                } else if let CcOutcome::Applied {
+                                    effective_duration, ..
+                                } = opponent.apply_cc(
+                                    CcKind::Slow { multiplier: 0.7 },
+                                    (1.5 - elapsed).max(0.0),
+                                ) {
+                                    self.events.push(SimEvent::CrowdControlApplied {
+                                        source: bolt.source,
+                                        target: opponent.combatant(),
+                                        kind: CcKind::Slow { multiplier: 0.7 },
+                                        duration: effective_duration,
+                                    });
                                 }
                                 self.events.push(SimEvent::AbilityControl(AbilityId::PipParcelPost));
                             }
@@ -2093,8 +2226,14 @@ impl MatchState {
                                 hit_minions.push(unit.id);
                                 continues = true;
                             }
-                            BoltEffect::Snare(remaining) => {
-                                unit.apply_slow(0.45, *remaining);
+                            BoltEffect::Snare {
+                                slow_duration,
+                                root_duration,
+                            } => {
+                                unit.apply_slow(0.45, *slow_duration);
+                                if let Some(root_s) = *root_duration {
+                                    unit.apply_cc(CcKind::Root, root_s);
+                                }
                             }
                             BoltEffect::Parcel(_) => {
                                 unit.apply_slow(0.7, 1.5);
