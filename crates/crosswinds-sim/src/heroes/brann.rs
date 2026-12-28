@@ -49,6 +49,7 @@ impl Shockwave {
         dt: f32,
         map: &Terrain,
         bridge_open: bool,
+        secondary_bridge_open: bool,
         heroes: &mut SeatMap<&mut HeroState>,
         minions: &mut [crate::Minion],
         towers: &[Tower],
@@ -101,11 +102,12 @@ impl Shockwave {
                         .filter_map(crate::Minion::collision_footprint),
                 )
                 .chain(fixed.clone());
-            hero.position = map.move_with_bodies(
+            hero.position = map.move_with_bodies_and_bridges(
                 CollisionFootprint::hero(hero.definition.id, hero.position, hero.facing),
                 knockback(hero.position),
                 false,
                 bridge_open,
+                secondary_bridge_open,
                 GroundedBody::Hero,
                 BodyInteraction::Block,
                 blockers,
@@ -260,6 +262,7 @@ mod tests {
         wave.step(
             0.3,
             map,
+            false,
             false,
             &mut heroes,
             &mut game.waves.units,

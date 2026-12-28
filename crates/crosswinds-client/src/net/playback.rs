@@ -119,6 +119,31 @@ fn record_rejected_tempest_mooring_snapshot() {
     operation.finish("rejected", None);
 }
 
+fn record_rejected_wind_lift_snapshot() {
+    use gotel::opentelemetry::{Context, KeyValue, metrics::Counter, trace::SpanKind};
+    use std::{sync::OnceLock, time::SystemTime};
+    static REJECTED: OnceLock<Counter<u64>> = OnceLock::new();
+    if let Some(meter) = gotel::process::meter("crosswinds") {
+        REJECTED
+            .get_or_init(|| {
+                meter
+                    .u64_counter("game.wind_lift_snapshot_rejections")
+                    .build()
+            })
+            .add(1, &[KeyValue::new("reason", "invalid_snapshot")]);
+    }
+    let operation = gotel::process::Span::at(
+        "game.wind_lift_snapshot_rejected",
+        SpanKind::Internal,
+        &Context::current(),
+        SystemTime::now(),
+    );
+    operation.attribute("reason", "invalid_snapshot");
+    let _guard = operation.context().attach();
+    warn!(name: "game.wind_lift_snapshot_rejected", reason = "invalid_snapshot", "game.wind_lift_snapshot_rejected");
+    operation.finish("rejected", None);
+}
+
 pub(crate) struct Playback {
     player: PlayerId,
     pub id: MatchId,
@@ -366,8 +391,10 @@ impl Playback {
             if !game.set_replica_tempest_moorings(&newest.tempest_moorings) {
                 record_rejected_tempest_mooring_snapshot();
             }
-            if !newest.wind_lift_cooldowns.is_empty() {
-                let _ = game.set_replica_wind_lift_cooldowns(&newest.wind_lift_cooldowns);
+            if !newest.wind_lift_cooldowns.is_empty()
+                && !game.set_replica_wind_lift_cooldowns(&newest.wind_lift_cooldowns)
+            {
+                record_rejected_wind_lift_snapshot();
             }
             game.set_replica_dual_bridge_override(newest.dual_bridge_override);
         }
@@ -465,7 +492,9 @@ impl Playback {
                         }),
                 );
             let current_bridge =
-                matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. });
+                matches!(newest.anchor, crosswinds_protocol::AnchorFrame::Open { .. })
+                    || newest.dual_bridge_override > 0.0;
+            let current_secondary_bridge = newest.dual_bridge_override > 0.0;
             let stride = newest.simulation_rate.max(1.0).ceil() as u64;
             let mut frames = self.submitted.iter().peekable();
             while let Some(frame) = frames.next() {
@@ -476,25 +505,29 @@ impl Playback {
                     (frame.tick.max(newest.tick + 1), end)
                 };
                 for tick in start..end.min(frame.tick + 9 * stride) {
-                    let bridge = if tick < newest.bridge_effective_tick {
+                    let (bridge, secondary_bridge) = if tick < newest.bridge_effective_tick {
                         self.snapshots
                             .iter()
                             .rfind(|snapshot| snapshot.tick <= tick)
-                            .map_or(!current_bridge, |snapshot| {
-                                matches!(
-                                    snapshot.anchor,
-                                    crosswinds_protocol::AnchorFrame::Open { .. }
+                            .map_or((!current_bridge, !current_secondary_bridge), |snapshot| {
+                                (
+                                    matches!(
+                                        snapshot.anchor,
+                                        crosswinds_protocol::AnchorFrame::Open { .. }
+                                    ) || snapshot.dual_bridge_override > 0.0,
+                                    snapshot.dual_bridge_override > 0.0,
                                 )
                             })
                     } else {
-                        current_bridge
+                        (current_bridge, current_secondary_bridge)
                     };
-                    hero.position = map.predict_hero_movement_with_bodies(
+                    hero.position = map.predict_hero_movement_with_bodies_and_bridges(
                         CollisionFootprint::hero(hero.kit, hero.position, hero.facing),
                         [frame.movement[0], 0.0, frame.movement[1]].into(),
                         MATCH_TICK_SECONDS,
                         local.speed_multiplier,
                         bridge,
+                        secondary_bridge,
                         blockers.clone(),
                     );
                 }
@@ -945,7 +978,7 @@ fn convert_event(event: &GameplayEvent, frame: &Snapshot) -> Option<SimEvent> {
             elevation_delta,
         } => Some(SimEvent::WindLiftUsed {
             vent_id,
-            rider: player.into(),
+            rider: player.map(Into::into),
             origin: origin.into(),
             elevation_delta,
         }),
@@ -1871,5 +1904,95 @@ pub(in crate::net) mod tests {
         playback.push(gone, 0.300);
         playback.present(&mut game, 0.367);
         assert!(game.tempest_moorings().is_empty());
+    }
+
+    #[test]
+    fn predicts_walking_across_secondary_storm_bridge_and_rejects_bad_wind_lifts() {
+        let map = Terrain::gale_reach();
+        let [s_start, s_end] = map
+            .secondary_shortcut_endpoints()
+            .expect("Gale Reach secondary_shortcut");
+        let across = (s_end - s_start).normalize();
+        // Find the last solid cliff point right before the suspended secondary Storm Bridge span.
+        let mut edge = s_start;
+        for step in 1..=100 {
+            let probe = s_start.lerp(s_end, step as f32 / 100.0);
+            if !map
+                .ground_point([probe.x, probe.y + 1.0, probe.z].into(), false)
+                .is_some_and(|ground| (ground.y - s_start.y).abs() < 0.25)
+            {
+                break;
+            }
+            edge = probe;
+        }
+        let start_pos = [edge.x, edge.y + 1.0, edge.z];
+
+        // Without DualBridgeOverride, client prediction must stay blocked at the cliff lip.
+        let mut closed = world(100);
+        closed.heroes[0].position = start_pos;
+        closed.anchor = AnchorFrame::Ready;
+        closed.dual_bridge_override = 0.0;
+        let mut closed_playback = Playback::new(closed, PlayerId(0), 0.0);
+        let mut closed_game = MatchState::new(HeroId::Sable);
+        for step in 1..=20u64 {
+            closed_playback.submitted.push_back(InputFrame {
+                match_id: MatchId(1),
+                tick: 100 + step,
+                sequence: step as u32,
+                movement: [across.x, across.z],
+                facing: [across.x, across.z],
+                aim: Aim::Direction(across.to_array()),
+                attack_held: false,
+                action: None,
+            });
+        }
+        closed_playback.present(&mut closed_game, 0.0);
+        assert!(
+            !map.on_secondary_bridge(closed_game.hero.position),
+            "closed secondary bridge must block client prediction at cliff lip, got {}",
+            closed_game.hero.position
+        );
+
+        let mut baseline = world(100);
+        baseline.heroes[0].position = start_pos;
+        baseline.anchor = AnchorFrame::Ready;
+        baseline.dual_bridge_override = 44.0;
+        baseline.bridge_effective_tick = 100;
+        baseline.wind_lift_cooldowns = vec![0.0, 6.0, 0.0, 12.0];
+
+        let mut playback = Playback::new(baseline.clone(), PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        playback.present(&mut game, 0.0);
+        assert!(game.shortcut_active());
+        assert!(game.secondary_shortcut_active());
+        assert_eq!(game.wind_lift_cooldowns(), &[0.0, 6.0, 0.0, 12.0]);
+
+        // Submit predicted movement inputs walking onto the secondary Storm Bridge.
+        for step in 1..=20u64 {
+            playback.submitted.push_back(InputFrame {
+                match_id: MatchId(1),
+                tick: 100 + step,
+                sequence: step as u32,
+                movement: [across.x, across.z],
+                facing: [across.x, across.z],
+                aim: Aim::Direction(across.to_array()),
+                attack_held: false,
+                action: None,
+            });
+        }
+        playback.present(&mut game, 0.0);
+        assert!(
+            map.on_secondary_bridge(game.hero.position),
+            "client prediction should walk onto secondary Storm Bridge during DualBridgeOverride, got {}",
+            game.hero.position
+        );
+
+        // Malformed wind_lift_cooldowns snapshot is rejected without clobbering prior state.
+        let mut bad = baseline;
+        bad.tick = 106;
+        bad.wind_lift_cooldowns = vec![f32::NAN, 0.0, 0.0, 0.0];
+        assert!(playback.push(bad, 0.1));
+        playback.present(&mut game, 0.1);
+        assert_eq!(game.wind_lift_cooldowns(), &[0.0, 6.0, 0.0, 12.0]);
     }
 }

@@ -218,7 +218,7 @@ pub(crate) fn play(
             | SimEvent::AnchorClosed
             | SimEvent::DualBridgeOverride { .. } => (6, 0.58),
             SimEvent::WindLiftUsed { rider, origin, .. } => {
-                let gain = if *rider == game.0.hero.instance {
+                let gain = if *rider == Some(game.0.hero.instance) {
                     0.72
                 } else {
                     let distance = origin.distance(game.0.hero.position);

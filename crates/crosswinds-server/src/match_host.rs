@@ -130,6 +130,16 @@ fn sim_event_visibility(
                 && mark_target_visible_to(sim, team, target, point);
             (visible, true)
         }
+        SimEvent::WindLiftUsed { origin, .. } => {
+            const CHIME_RANGE_SQ: f32 = 45.0 * 45.0;
+            let audible = sim.can_scout_point_for_team(team, origin)
+                || sim.heroes().any(|hero| {
+                    hero.team == team
+                        && hero.health > 0.0
+                        && hero.position.distance_squared(origin) <= CHIME_RANGE_SQ
+                });
+            (audible, true)
+        }
         _ => (true, true),
     }
 }
@@ -409,9 +419,9 @@ impl LiveRound {
         for event in &self.sim.events {
             play_telemetry::match_event(event, self.sim.time, || self.trace_parent.clone());
             match *event {
-                SimEvent::AnchorOpened | SimEvent::AnchorClosed => {
-                    self.bridge_effective_tick = tick
-                }
+                SimEvent::AnchorOpened
+                | SimEvent::AnchorClosed
+                | SimEvent::DualBridgeOverride { .. } => self.bridge_effective_tick = tick,
                 SimEvent::CastStarted { caster, ability } => {
                     if let Some(hero) = self.sim.hero_instance(caster)
                         && let Some(slot) = crosswinds_protocol::sim::ability_slot(hero, ability)

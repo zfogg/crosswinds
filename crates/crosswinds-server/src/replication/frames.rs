@@ -159,7 +159,7 @@ fn hero_frame(scope: &ViewerScope<'_>, hero: &HeroState) -> HeroFrame {
         respawn_seconds: hero.respawn_time_remaining(sim.time),
         slowed: hero.is_slowed(),
         speed_multiplier: hero.speed_multiplier(),
-        dashing: sim.is_body_dashing(hero.instance_id()),
+        dashing: sim.is_express_dashing(hero.instance_id()),
         abilities,
         cast,
     };

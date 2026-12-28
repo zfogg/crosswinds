@@ -239,14 +239,25 @@ impl OrbArc {
         }
     }
 
-    pub fn terrain_clear(self, map: &Terrain, shortcut: bool) -> bool {
+    pub fn terrain_clear_with_bridges(
+        self,
+        map: &Terrain,
+        shortcut: bool,
+        secondary_shortcut: bool,
+    ) -> bool {
         let steps = (self.duration / ORB_TRACE_STEP).ceil() as u32;
         let mut from = self.origin;
         for step in 1..=steps {
             let time = (step as f32 * ORB_TRACE_STEP).min(self.duration);
             let to = self.position_at(time);
             if map
-                .sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut)
+                .sphere_cast_with_bridges(
+                    from.to_array(),
+                    to.to_array(),
+                    BOLT_RADIUS,
+                    shortcut,
+                    secondary_shortcut,
+                )
                 .is_some()
             {
                 return false;

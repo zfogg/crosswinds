@@ -125,7 +125,7 @@ pub enum SimEvent {
     },
     WindLiftUsed {
         vent_id: u8,
-        rider: HeroInstanceId,
+        rider: Option<HeroInstanceId>,
         origin: Vec3,
         elevation_delta: f32,
     },

@@ -945,8 +945,8 @@ fn local_snapshot_from_game(sim: &crosswinds_sim::MatchState) -> crosswinds_prot
         tempest_moorings: Vec::new(),
         pushable_latched: Vec::new(),
         pushable_cooldowns: Vec::new(),
-        wind_lift_cooldowns: Vec::new(),
-        dual_bridge_override: 0.0,
+        wind_lift_cooldowns: sim.wind_lift_cooldowns().to_vec(),
+        dual_bridge_override: sim.dual_bridge_override_remaining(),
         cores: [
             crosswinds_protocol::CoreFrame {
                 team: crosswinds_protocol::Team::Tide,

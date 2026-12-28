@@ -699,9 +699,10 @@ mod tests {
             BodyInteraction::Block,
             std::iter::once(blocker),
         );
-        let sliding = map.slide_walking_body(
+        let sliding = map.slide_walking_body_with_bridges(
             mover,
             step,
+            false,
             false,
             GroundedBody::Minion,
             std::iter::once(blocker),
@@ -2376,13 +2377,36 @@ impl Terrain {
         bridge_open: bool,
         blockers: impl Iterator<Item = CollisionFootprint> + Clone,
     ) -> Vec3 {
+        self.predict_hero_movement_with_bodies_and_bridges(
+            hero,
+            direction,
+            seconds,
+            speed_multiplier,
+            bridge_open,
+            false,
+            blockers,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_hero_movement_with_bodies_and_bridges(
+        &self,
+        hero: CollisionFootprint,
+        direction: Vec3,
+        seconds: f32,
+        speed_multiplier: f32,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+        blockers: impl Iterator<Item = CollisionFootprint> + Clone,
+    ) -> Vec3 {
         let Some(heading) = direction.with_y(0.0).try_normalize() else {
             return hero.position;
         };
-        self.slide_walking_body(
+        self.slide_walking_body_with_bridges(
             hero,
             heading * crate::commands::PLAYER_SPEED * seconds * speed_multiplier,
             bridge_open,
+            secondary_bridge_open,
             GroundedBody::Hero,
             blockers,
         )
@@ -2443,7 +2467,11 @@ impl MatchState {
             piece: MovablePiece::Cover,
         };
         let footprint = wall.collision_footprint()?;
-        let floor = self.map.wall_floor(footprint)?;
+        let floor = self.map.wall_floor_with_bridges(
+            footprint,
+            self.shortcut_active(),
+            self.secondary_shortcut_active(),
+        )?;
         wall.bounds.center[1] = floor - footprint.bottom;
         let footprint = wall.collision_footprint()?;
         if self.map.wall_overlaps_cover(footprint)
@@ -2483,7 +2511,9 @@ impl MatchState {
             .with_y(0.0)
             .try_normalize()
             .unwrap_or(hero.facing);
-        let ground = self.map.ground_point(aim, self.shortcut_active())?;
+        let bridge = self.shortcut_active();
+        let secondary = self.secondary_shortcut_active();
+        let ground = self.map.ground_point_with_bridges(aim, bridge, secondary)?;
         let size = if direction.x.abs() > direction.z.abs() {
             [0.28, 2.2, 2.4]
         } else {
@@ -2497,7 +2527,9 @@ impl MatchState {
             return None;
         }
         let footprint = box_footprint(&bounds);
-        let floor = self.map.wall_floor(footprint)?;
+        let floor = self
+            .map
+            .wall_floor_with_bridges(footprint, bridge, secondary)?;
         bounds.center[1] = floor - footprint.bottom;
         let footprint = box_footprint(&bounds);
         if self.next_pushable_id == u32::MAX
@@ -2566,11 +2598,12 @@ impl MatchState {
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
         let blocked_by_terrain = self
             .map
-            .sphere_cast_in_match(
+            .sphere_cast_with_bridges(
                 origin.to_array(),
                 aim.to_array(),
                 0.02,
                 self.shortcut_active(),
+                self.secondary_shortcut_active(),
             )
             .is_some_and(|fraction| fraction < contact);
         let blocked_by_cover = self
@@ -2637,11 +2670,13 @@ impl MatchState {
                 center + Vec3::new(half.x, 0.0, -half.z),
                 center + Vec3::new(half.x, 0.0, half.z),
             ];
-            let bridge = self.map.anchor_site().is_some() && self.anchor.is_open();
+            let bridge = self.shortcut_active();
+            let secondary = self.secondary_shortcut_active();
             self.map
                 .decks()
                 .iter()
                 .chain(bridge.then(|| self.map.shortcut()))
+                .chain(secondary.then(|| self.map.secondary_shortcut()).flatten())
                 .any(|deck| {
                     corners.iter().all(|&corner| {
                         deck.height_at(corner)
@@ -2650,7 +2685,14 @@ impl MatchState {
                 })
         };
         !(!supported
-            || self.map.wall_floor(footprint).is_none()
+            || self
+                .map
+                .wall_floor_with_bridges(
+                    footprint,
+                    self.shortcut_active(),
+                    self.secondary_shortcut_active(),
+                )
+                .is_none()
             || self.map.wall_overlaps_cover(footprint)
             || self
                 .map
@@ -3026,11 +3068,12 @@ impl MatchState {
             return false;
         }
         let step = (to_anchor / len) * step_len;
-        let next = self.map.move_with_bodies(
+        let next = self.map.move_with_bodies_and_bridges(
             CollisionFootprint::minion(unit.position),
             step,
             false,
-            self.anchor.is_open(),
+            self.shortcut_active(),
+            self.secondary_shortcut_active(),
             GroundedBody::Minion,
             BodyInteraction::Block,
             self.blockers_except(unit.combatant()),
@@ -3090,11 +3133,12 @@ impl MatchState {
                 PushTarget::Wall(index) if owned(index) => None,
                 _ => Some(footprint),
             });
-        let end = self.map.move_with_bodies(
+        let end = self.map.move_with_bodies_and_bridges(
             mover,
             step,
             false,
-            self.anchor.is_open(),
+            self.shortcut_active(),
+            self.secondary_shortcut_active(),
             GroundedBody::Hero,
             BodyInteraction::Block,
             blockers,

@@ -189,11 +189,12 @@ impl MatchState {
             .chain(self.map.core_blockers())
             .collect();
         let desired = direction * requested;
-        let wall_end = self.map.move_with_bodies(
+        let wall_end = self.map.move_with_bodies_and_bridges(
             wall_body,
             desired,
             false,
-            self.anchor.is_open(),
+            self.shortcut_active(),
+            self.secondary_shortcut_active(),
             GroundedBody::Wall,
             BodyInteraction::Block,
             blockers.iter().copied(),
@@ -210,11 +211,12 @@ impl MatchState {
                 PushTarget::Wall(_) => GroundedBody::Wall,
                 _ => return false,
             };
-            let end = self.map.move_with_bodies(
+            let end = self.map.move_with_bodies_and_bridges(
                 defender.footprint,
                 desired,
                 false,
-                self.anchor.is_open(),
+                self.shortcut_active(),
+                self.secondary_shortcut_active(),
                 body_type,
                 BodyInteraction::Block,
                 blockers.iter().copied(),

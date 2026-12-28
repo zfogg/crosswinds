@@ -48,9 +48,22 @@ impl PlacedZone {
     }
 
     /// Geometry-only reach check used by `advance_zones` (including final pulses right as
-    /// `remaining` reaches `0.0`), sharing [`super::point_within_ground_reach`] with [`GroundArea`].
-    pub(crate) fn reaches(&self, map: &Terrain, feet: Vec3, bridge: bool) -> bool {
-        super::point_within_ground_reach(map, self.center, self.radius, feet, bridge)
+    /// `remaining` reaches `0.0`), sharing [`super::point_within_ground_reach_with_bridges`] with [`GroundArea`].
+    pub(crate) fn reaches_with_bridges(
+        &self,
+        map: &Terrain,
+        feet: Vec3,
+        bridge: bool,
+        secondary_bridge: bool,
+    ) -> bool {
+        super::point_within_ground_reach_with_bridges(
+            map,
+            self.center,
+            self.radius,
+            feet,
+            bridge,
+            secondary_bridge,
+        )
     }
 }
 
