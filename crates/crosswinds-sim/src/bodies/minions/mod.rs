@@ -1457,7 +1457,13 @@ impl BodyPushable for Minion {
 
 impl Slowable for Minion {
     fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
-        if duration <= 0.0 || multiplier >= 1.0 || self.cc.is_cc_immune() {
+        if !self.is_alive()
+            || !duration.is_finite()
+            || duration <= 0.0
+            || !multiplier.is_finite()
+            || multiplier >= 1.0
+            || self.cc.is_cc_immune()
+        {
             return false;
         }
         let multiplier = multiplier.clamp(0.05, 1.0);
@@ -1493,7 +1499,7 @@ impl CrowdControllable for Minion {
     }
 
     fn apply_cc(&mut self, kind: CcKind, base_duration: f32) -> CcOutcome {
-        if base_duration <= 0.0 {
+        if !self.is_alive() || !base_duration.is_finite() || base_duration <= 0.0 {
             return CcOutcome::IgnoredWeaker;
         }
         if self.cc.is_cc_immune() {

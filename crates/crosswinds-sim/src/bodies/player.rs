@@ -934,6 +934,40 @@ impl HeroState {
         self.cc.dr_stacks()
     }
 
+    /// Apply crowd control to this hero and record any resulting [`SimEvent::ChannelInterrupted`]
+    /// and [`SimEvent::CrowdControlApplied`] events consistently across all combat paths.
+    pub(crate) fn apply_cc_with_events(
+        &mut self,
+        source: Combatant,
+        kind: CcKind,
+        base_duration: f32,
+        events: &mut Vec<SimEvent>,
+    ) -> CcOutcome {
+        let had_channel = self.active_channel.map(|channel| channel.kind());
+        let outcome = self.apply_cc(kind, base_duration);
+        if let Some(channel_kind) = had_channel
+            && self.active_channel.is_none()
+        {
+            events.push(SimEvent::ChannelInterrupted {
+                hero: self.instance,
+                kind: channel_kind,
+                reason: ChannelInterrupt::HardCc(kind),
+            });
+        }
+        if let CcOutcome::Applied {
+            effective_duration, ..
+        } = outcome
+        {
+            events.push(SimEvent::CrowdControlApplied {
+                source,
+                target: self.combatant(),
+                kind,
+                duration: effective_duration,
+            });
+        }
+        outcome
+    }
+
     pub(crate) fn face(&mut self, direction: Vec3) {
         if self.is_alive()
             && let Some(heading) = direction.with_y(0.0).try_normalize()
@@ -996,7 +1030,13 @@ impl BodyPushable for HeroState {
 
 impl Slowable for HeroState {
     fn apply_slow(&mut self, multiplier: f32, duration: f32) -> bool {
-        if duration <= 0.0 || multiplier >= 1.0 || self.cc.is_cc_immune() {
+        if !self.is_alive()
+            || !duration.is_finite()
+            || duration <= 0.0
+            || !multiplier.is_finite()
+            || multiplier >= 1.0
+            || self.cc.is_cc_immune()
+        {
             return false;
         }
         let multiplier = multiplier.clamp(0.05, 1.0);
@@ -1050,7 +1090,7 @@ impl CrowdControllable for HeroState {
     }
 
     fn apply_cc(&mut self, kind: CcKind, base_duration: f32) -> CcOutcome {
-        if base_duration <= 0.0 {
+        if !self.is_alive() || !base_duration.is_finite() || base_duration <= 0.0 {
             return CcOutcome::IgnoredWeaker;
         }
         if self.cc.is_cc_immune() {

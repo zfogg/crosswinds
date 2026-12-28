@@ -3,9 +3,9 @@ use glam::Vec3;
 use crate::commands::ActionWindup;
 
 use crate::{
-    AbilityId, AbilityRank, AbilityRejection, CombatBody, CrowdControllable, HeroInstanceId,
-    MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave, SimEvent,
-    StatusEffect, ZoneKind,
+    AbilityId, AbilityRank, AbilityRejection, ChannelInterrupt, CombatBody, CrowdControllable,
+    HeroInstanceId, MatchOutcome, MatchState, PlacedZone, PlacementPreview, Player, Shockwave,
+    SimEvent, StatusEffect, ZoneKind,
     heroes::brann,
     physics::projectiles::{Bolt, BoltEffect, OrbArc},
 };
@@ -693,14 +693,14 @@ impl MatchState {
             || hero.pending_attack.is_some()
             || (ability == AbilityId::PipExpressRoute && self.is_express_dashing(id));
         self.events.push(SimEvent::AbilityAttempt(ability));
+        if busy {
+            return false;
+        }
         if cast_blocked {
             self.events.push(SimEvent::AbilityRejected {
                 ability,
                 reason: AbilityRejection::CrowdControlled,
             });
-            return false;
-        }
-        if busy {
             return false;
         }
         let hero = self.hero_instance(id).expect("active caster");
@@ -779,6 +779,14 @@ impl MatchState {
                 delivery_gust,
             }),
         };
+        let caster = self.hero_instance_mut(id).expect("active caster");
+        if let Some(kind) = caster.interrupt_channel(ChannelInterrupt::AttackOrCast) {
+            self.events.push(SimEvent::ChannelInterrupted {
+                hero: id,
+                kind,
+                reason: ChannelInterrupt::AttackOrCast,
+            });
+        }
         self.hero_instance_mut(id)
             .expect("active caster")
             .ability_action = Some(action);

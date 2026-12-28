@@ -172,7 +172,7 @@ impl CcTracker {
     }
 
     pub fn grant_cc_immunity(&mut self, duration: f32) {
-        if duration > 0.0 {
+        if duration.is_finite() && duration > 0.0 {
             self.cc_immunity_remaining = self.cc_immunity_remaining.max(duration);
         }
     }
@@ -180,7 +180,7 @@ impl CcTracker {
     /// Apply a hard CC (`Root`, `Silence`, or `Stun`) with rolling diminishing returns.
     pub fn apply_hard_cc(&mut self, kind: CcKind, base_duration: f32) -> CcOutcome {
         debug_assert!(kind.is_hard_cc(), "apply_hard_cc requires hard CC kind");
-        if base_duration <= 0.0 {
+        if !base_duration.is_finite() || base_duration <= 0.0 {
             return CcOutcome::IgnoredWeaker;
         }
         if self.is_cc_immune() {

@@ -2,9 +2,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, AbilityRejection, CAMPAIGN_TEAM_SIZE, ChannelInterrupt, CombatBody,
-    CrowdControllable, HeroInstanceId, MATCH_TICK_SECONDS, MatchOutcome, MatchState, Player,
-    SimEvent, bodies::player::AttackWindup,
+    AbilityId, CAMPAIGN_TEAM_SIZE, ChannelInterrupt, CombatBody, CrowdControllable, HeroInstanceId,
+    MATCH_TICK_SECONDS, MatchOutcome, MatchState, Player, SimEvent, bodies::player::AttackWindup,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,14 +238,6 @@ impl MatchState {
         match command {
             MatchCommand::Move { .. } if cc.blocks_movement() => return false,
             MatchCommand::BasicAttack if cc.blocks_attacks() => return false,
-            MatchCommand::Cast { ability } if cc.blocks_casts() => {
-                self.events.push(SimEvent::AbilityAttempt(ability));
-                self.events.push(SimEvent::AbilityRejected {
-                    ability,
-                    reason: AbilityRejection::CrowdControlled,
-                });
-                return false;
-            }
             _ => {}
         }
         if let MatchCommand::Move { direction } = command {
@@ -342,16 +333,7 @@ impl MatchState {
                 self.events.push(event);
                 true
             }
-            MatchCommand::Cast { ability } => {
-                if let Some(kind) = hero.interrupt_channel(ChannelInterrupt::AttackOrCast) {
-                    self.events.push(SimEvent::ChannelInterrupted {
-                        hero: id,
-                        kind,
-                        reason: ChannelInterrupt::AttackOrCast,
-                    });
-                }
-                self.cast_for(id, ability)
-            }
+            MatchCommand::Cast { ability } => self.cast_for(id, ability),
             MatchCommand::RankUp { ability } => self.rank_up_for(id, ability),
             MatchCommand::Rematch => false,
         }

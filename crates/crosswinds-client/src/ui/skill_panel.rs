@@ -154,21 +154,18 @@ impl SkillSlotDescriptor for AbilityDescriptor<'_> {
                             stats.ability_power_scale * 100.0
                         ));
                     }
-                    if stats.armor != 0.0 || stats.attack_damage != 0.0 {
-                        // Surface non-default live stat deltas concisely on live HUD tooltips.
-                        let mut deltas = Vec::new();
-                        if stats.armor.abs() > 0.05 {
-                            deltas.push(format!("Armor {:.0}", stats.armor));
-                        }
-                        if (stats.healing_received_scale - 1.0).abs() > 0.005 {
-                            deltas.push(format!(
-                                "Healing {:.0}%",
-                                stats.healing_received_scale * 100.0
-                            ));
-                        }
-                        if !deltas.is_empty() {
-                            lines.push(deltas.join(", "));
-                        }
+                    let mut deltas = Vec::new();
+                    if stats.armor.abs() > 0.05 {
+                        deltas.push(format!("Armor {:.0}", stats.armor));
+                    }
+                    if (stats.healing_received_scale - 1.0).abs() > 0.005 {
+                        deltas.push(format!(
+                            "Healing {:.0}%",
+                            stats.healing_received_scale * 100.0
+                        ));
+                    }
+                    if !deltas.is_empty() {
+                        lines.push(deltas.join(", "));
                     }
                 }
                 if state.rank == 0 {

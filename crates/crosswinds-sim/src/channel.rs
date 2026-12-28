@@ -90,7 +90,9 @@ pub trait ChannelAction {
             ChannelInterrupt::Moved => policy.cancel_on_move,
             ChannelInterrupt::Damaged => policy.cancel_on_damage,
             ChannelInterrupt::AttackOrCast => policy.cancel_on_attack_or_cast,
-            ChannelInterrupt::HardCc(kind) => policy.cancel_on_hard_cc && kind.is_hard_cc(),
+            ChannelInterrupt::HardCc(kind) => {
+                policy.cancel_on_hard_cc && kind.interrupts_channels()
+            }
             ChannelInterrupt::Death | ChannelInterrupt::Manual => true,
         }
     }
@@ -161,7 +163,7 @@ mod tests {
         assert!(recall.should_interrupt(ChannelInterrupt::AttackOrCast));
         assert!(recall.should_interrupt(ChannelInterrupt::HardCc(CcKind::Stun)));
         assert!(recall.should_interrupt(ChannelInterrupt::HardCc(CcKind::Silence)));
-        assert!(recall.should_interrupt(ChannelInterrupt::HardCc(CcKind::Root)));
+        assert!(!recall.should_interrupt(ChannelInterrupt::HardCc(CcKind::Root)));
         assert!(
             !recall.should_interrupt(ChannelInterrupt::HardCc(CcKind::Slow { multiplier: 0.5 }))
         );

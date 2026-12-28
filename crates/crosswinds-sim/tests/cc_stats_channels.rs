@@ -503,3 +503,139 @@ fn rank_3_snaring_line_applies_both_slow_and_root_and_emits_cc_events() {
     assert!(game.enemy.cc_mask().slowed);
     assert!(game.enemy.cc_mask().rooted);
 }
+
+#[test]
+fn failed_casts_preserve_channel_while_valid_direct_cast_and_shockwave_interrupt_with_events() {
+    let mut game = MatchState::on_map_with_seed(
+        HeroId::Sable,
+        common::arena(),
+        crosswinds_sim::RandomSeed::from_u64(55),
+    );
+    let hero_id = game.hero.instance;
+    let source = game.enemy.combatant();
+    let locked_ability = AbilityId::SablePiercingShot;
+
+    // Start Recall; attempting a locked cast must NOT cancel Recall.
+    assert!(game.start_hero_channel(hero_id, ActiveChannel::recall(4.0)));
+    assert!(!game.apply_command(MatchCommand::Cast {
+        ability: locked_ability,
+    }));
+    assert!(
+        game.hero.active_channel().is_some(),
+        "failed cast (locked ability) must not cancel active Recall"
+    );
+    assert!(
+        !game
+            .events
+            .iter()
+            .any(|event| matches!(event, SimEvent::ChannelInterrupted { .. }))
+    );
+
+    // Root blocks movement but does NOT interrupt stationary channels.
+    assert!(matches!(
+        game.apply_cc_to_hero(source, hero_id, CcKind::Root, 1.0),
+        CcOutcome::Applied { .. }
+    ));
+    assert!(
+        game.hero.active_channel().is_some(),
+        "Root must not interrupt Recall"
+    );
+
+    // Unlocking and invoking MatchState::cast() directly DOES interrupt Recall and emit ChannelInterrupted.
+    common::unlock(&mut game, locked_ability);
+    game.events.clear();
+    assert!(game.cast(locked_ability));
+    assert!(game.hero.active_channel().is_none());
+    assert!(game.events.iter().any(|event| matches!(
+        event,
+        SimEvent::ChannelInterrupted {
+            hero,
+            kind: ChannelKind::Recall,
+            reason: ChannelInterrupt::AttackOrCast,
+        } if *hero == hero_id
+    )));
+
+    // BrannShockwave inner-ring stun on a hero in a hard_cc_only channel emits ChannelInterrupted.
+    let mut brann_game = MatchState::on_map_with_seed(
+        HeroId::Brann,
+        common::arena(),
+        crosswinds_sim::RandomSeed::from_u64(56),
+    );
+    brann_game.hero.position = Vec3::new(-4.0, 1.0, 0.0);
+    brann_game.enemy.position = Vec3::new(-2.0, 1.0, 0.0);
+    let enemy_id = brann_game.enemy.instance;
+    assert!(brann_game.start_hero_channel(
+        enemy_id,
+        ActiveChannel::new(ChannelKind::Recall, 4.0, InterruptPolicy::hard_cc_only()),
+    ));
+    brann_game.grant_xp(1500.0);
+    assert!(brann_game.apply_command(MatchCommand::RankUp {
+        ability: AbilityId::BrannShockwave,
+    }));
+    common::release(&mut brann_game, AbilityId::BrannShockwave);
+    let mut saw_interrupt = false;
+    for _ in 0..20 {
+        brann_game.tick(MATCH_TICK_SECONDS);
+        if brann_game.events.iter().any(|event| {
+            matches!(
+                event,
+                SimEvent::ChannelInterrupted {
+                    hero,
+                    kind: ChannelKind::Recall,
+                    reason: ChannelInterrupt::HardCc(CcKind::Stun),
+                } if *hero == enemy_id
+            )
+        }) {
+            saw_interrupt = true;
+            break;
+        }
+    }
+    assert!(
+        saw_interrupt,
+        "Shockwave stun must emit ChannelInterrupted for hard_cc_only channel"
+    );
+    assert!(brann_game.enemy.active_channel().is_none());
+}
+
+#[test]
+fn lethal_hits_and_non_finite_durations_do_not_apply_cc_or_emit_spurious_events() {
+    let mut game = MatchState::on_map_with_seed(
+        HeroId::Sable,
+        common::arena(),
+        crosswinds_sim::RandomSeed::from_u64(77),
+    );
+    // NaN / non-positive durations are rejected safely.
+    assert_eq!(
+        game.enemy.apply_cc(CcKind::Stun, f32::NAN),
+        CcOutcome::IgnoredWeaker
+    );
+    assert!(!game.enemy.cc_mask().stunned);
+    game.enemy.grant_cc_immunity(f32::NAN);
+    assert!(!game.enemy.cc_mask().cc_immune);
+
+    // Lethal Snaring Line hit must NOT apply slow/CC to the dead hero or emit CrowdControlApplied.
+    game.enemy.position = Vec3::new(0.0, 1.0, 0.0);
+    game.enemy.health = 5.0;
+    common::release(&mut game, AbilityId::SableSnaringLine);
+    let mut saw_cc_on_corpse = false;
+    for _ in 0..25 {
+        game.tick(MATCH_TICK_SECONDS);
+        if game
+            .events
+            .iter()
+            .any(|event| matches!(event, SimEvent::CrowdControlApplied { .. }))
+        {
+            saw_cc_on_corpse = true;
+        }
+        if !game.enemy.is_alive() {
+            break;
+        }
+    }
+    assert!(!game.enemy.is_alive());
+    assert!(
+        !saw_cc_on_corpse,
+        "lethal Snaring Line must not emit CrowdControlApplied on dead target"
+    );
+    assert!(!game.enemy.cc_mask().has_any_cc());
+    assert_eq!(game.enemy.cc_dr_stacks(), 0);
+}

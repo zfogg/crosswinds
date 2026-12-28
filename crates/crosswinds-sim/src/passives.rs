@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CcKind, CcOutcome, CombatBody, CrowdControllable, Damageable, HeroId,
-    HeroInstanceId, MatchState, SeatMap, SimEvent, StatusEffect,
+    AbilityId, CcKind, CombatBody, Damageable, HeroId, HeroInstanceId, MatchState, SeatMap,
+    SimEvent, StatusEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -162,17 +162,12 @@ impl MatchState {
                 let mut events = std::mem::take(&mut self.events);
                 let target_pos = if let Some(target) = self.hero_instance_mut(target_id) {
                     target.receive_hit(killer, 20.0, &mut events);
-                    if let CcOutcome::Applied {
-                        effective_duration, ..
-                    } = target.apply_cc(CcKind::Slow { multiplier: 0.65 }, 1.0)
-                    {
-                        events.push(SimEvent::CrowdControlApplied {
-                            source: killer,
-                            target: target.combatant(),
-                            kind: CcKind::Slow { multiplier: 0.65 },
-                            duration: effective_duration,
-                        });
-                    }
+                    target.apply_cc_with_events(
+                        killer,
+                        CcKind::Slow { multiplier: 0.65 },
+                        1.0,
+                        &mut events,
+                    );
                     target.position
                 } else {
                     origin

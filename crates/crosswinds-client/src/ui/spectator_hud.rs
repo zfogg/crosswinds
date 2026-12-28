@@ -1088,7 +1088,7 @@ fn refresh_team_cards(
     for (HeroHpBar(team, idx), mut node) in &mut hp_bars {
         let id = TeamRole::ALL[*idx].hero(*team);
         let pct = game.0.hero_instance(id).map_or(0.0, |h| {
-            let max_hp = h.definition().health;
+            let max_hp = h.effective_stats().max_health;
             if max_hp > 0.0 {
                 (h.health() / max_hp * 100.0).clamp(0.0, 100.0)
             } else {
@@ -1101,7 +1101,7 @@ fn refresh_team_cards(
     for (HeroMpBar(team, idx), mut node) in &mut mp_bars {
         let id = TeamRole::ALL[*idx].hero(*team);
         let pct = game.0.hero_instance(id).map_or(0.0, |h| {
-            let max_mp = h.definition().mana;
+            let max_mp = h.effective_stats().max_mana;
             if max_mp > 0.0 {
                 (h.mana().unwrap_or(0.0) / max_mp * 100.0).clamp(0.0, 100.0)
             } else {

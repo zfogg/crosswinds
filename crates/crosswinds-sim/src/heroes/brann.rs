@@ -125,17 +125,11 @@ impl Shockwave {
                 events,
             );
             if inner_ring
-                && hero.is_alive()
-                && let CcOutcome::Applied {
-                    effective_duration, ..
-                } = hero.apply_cc(CcKind::Stun, 0.6)
+                && matches!(
+                    hero.apply_cc_with_events(self.caster, CcKind::Stun, 0.6, events),
+                    CcOutcome::Applied { .. }
+                )
             {
-                events.push(SimEvent::CrowdControlApplied {
-                    source: self.caster,
-                    target: hero.combatant(),
-                    kind: CcKind::Stun,
-                    duration: effective_duration,
-                });
                 events.push(SimEvent::AbilityControl(crate::AbilityId::BrannShockwave));
             }
             self.hit_heroes.push(hero.instance);
