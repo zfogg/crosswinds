@@ -207,7 +207,13 @@ impl MatchState {
         let team = hero.team;
         let Some(center) = point
             .is_finite()
-            .then(|| self.map.ground_point(point, self.shortcut_active()))
+            .then(|| {
+                self.map.ground_point_with_bridges(
+                    point,
+                    self.shortcut_active(),
+                    self.secondary_shortcut_active(),
+                )
+            })
             .flatten()
         else {
             return false;

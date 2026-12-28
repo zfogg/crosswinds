@@ -318,10 +318,14 @@ fn snapshots_publish_the_authoritative_movable_wall_position() {
         assert!(lobby.pick(player, HeroPick::Sable));
     }
     let mut round = LiveRound::new(MatchId(1), lobby.roster(), None);
+    let wall_count = round.sim.pushable_walls().len();
+    assert_eq!(wall_count, 7);
+    let mut first_only = vec![false; wall_count];
+    first_only[0] = true;
     let baseline = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
-    assert_eq!(baseline.pushable_walls.len(), 1);
-    assert_eq!(baseline.pushable_latched, [false]);
-    assert_eq!(baseline.pushable_cooldowns, [false]);
+    assert_eq!(baseline.pushable_walls.len(), wall_count);
+    assert_eq!(baseline.pushable_latched, vec![false; wall_count]);
+    assert_eq!(baseline.pushable_cooldowns, vec![false; wall_count]);
     round.sim.hero.position = glam::Vec3::new(-158.5, -1.0, 19.0);
     round.sim.hero.facing = -glam::Vec3::X;
     for _ in 0..2400 {
@@ -335,16 +339,16 @@ fn snapshots_publish_the_authoritative_movable_wall_position() {
     }
     let update = Visibility::default().snapshot(&round, PlayerId(0), 2, None);
     assert!(update.pushable_walls[0][0] < baseline.pushable_walls[0][0] - 7.9);
-    assert_eq!(update.pushable_latched, [true]);
+    assert_eq!(update.pushable_latched, first_only);
     let other_player = Visibility::default().snapshot(&round, PlayerId(1), 2, None);
-    assert_eq!(other_player.pushable_latched, [true]);
+    assert_eq!(other_player.pushable_latched, first_only);
     round.sim.hero.position = glam::Vec3::new(-155.0, -1.0, 19.0);
     round.sim.tick(90.1);
     let released = Visibility::default().snapshot(&round, PlayerId(1), 3, None);
-    assert_eq!(released.pushable_latched, [false]);
+    assert_eq!(released.pushable_latched, vec![false; wall_count]);
     round.sim.tick(4.0);
     let cooling = Visibility::default().snapshot(&round, PlayerId(1), 4, None);
-    assert_eq!(cooling.pushable_cooldowns, [true]);
+    assert_eq!(cooling.pushable_cooldowns, first_only);
 }
 
 #[test]
@@ -2021,4 +2025,112 @@ fn passive_event_visibility_is_captured_at_event_tick_including_position() {
             .any(|ev| matches!(ev.effect, GameplayEvent::PassiveTriggered { .. })),
         "passive event at an unscouted bush position must stay hidden even when caster is visible"
     );
+}
+
+#[test]
+fn wind_lift_cooldowns_dual_bridge_override_and_chime_scoping_replicate() {
+    let mut lobby = Lobby::new(60);
+    for i in 0..SEAT_COUNT {
+        let player = PlayerId(i as u8);
+        assert!(lobby.connect(player));
+        assert!(lobby.pick(player, HeroPick::Sable));
+    }
+    let mut round = LiveRound::new_with_seed(
+        MatchId(46),
+        lobby.roster(),
+        None,
+        crosswinds_sim::RandomSeed::parse("map-46-repl").unwrap(),
+    );
+    let vent3 = round.sim.terrain().wind_lifts[3].clone();
+    let origin3 = glam::Vec3::from_array(vent3.origin);
+
+    // Move Gale hero onto WindLift 3 and keep Tide hero far away at spawn (>45m).
+    round.sim.enemy.position = origin3 + glam::Vec3::Y;
+    round.sim.trigger_dual_bridge_override(45.0);
+    round.step(10, [None; SEAT_COUNT]);
+
+    // Far Tide viewer sees wind_lift_cooldowns & dual_bridge_override, but NOT distant chime.
+    let far_tide = Visibility::default().snapshot(&round, PlayerId(0), 10, None);
+    assert_eq!(far_tide.wind_lift_cooldowns.len(), 4);
+    assert!(far_tide.wind_lift_cooldowns[3] > 10.0);
+    assert!(far_tide.dual_bridge_override > 44.0);
+    assert!(
+        !far_tide
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::WindLiftUsed { .. })),
+        "distant unscouted viewer must not receive WindLift chime"
+    );
+
+    // Walking into audible range on a LATER tick must NOT retroactively leak the tick-10 chime.
+    round.sim.hero.position = origin3 + glam::Vec3::new(15.0, 1.0, 0.0);
+    let arrived_later = Visibility::default().snapshot(&round, PlayerId(0), 10, None);
+    assert!(
+        !arrived_later
+            .events
+            .iter()
+            .any(|ev| matches!(ev.effect, GameplayEvent::WindLiftUsed { vent_id: 3, .. })),
+        "tick-time audibility must prevent stale WindLift chimes from leaking when walking closer later"
+    );
+
+    // Omniscient spectator receives WindLiftUsed with full rider identity.
+    let spec = Visibility::default().spectator_snapshot(&round, 10);
+    assert!(
+        spec.events.iter().any(|ev| matches!(
+            ev.effect,
+            GameplayEvent::WindLiftUsed {
+                vent_id: 3,
+                player: Some(PlayerId(5)),
+                ..
+            }
+        )),
+        "spectator should receive WindLiftUsed with rider identity"
+    );
+
+    // Launch Gale hero (PlayerId(5)) on WindLift 0 while Tide hero is 32m away (outside 24m
+    // sight range, inside 45m audible chime range). Tide must hear the chime with rider scrubbed
+    // to `player: None`, while spectator still sees `Some(PlayerId(5))`.
+    let mut round_mid = LiveRound::new_with_seed(
+        MatchId(47),
+        lobby.roster(),
+        None,
+        crosswinds_sim::RandomSeed::parse("map-46-repl-mid").unwrap(),
+    );
+    let vent0 = round_mid.sim.terrain().wind_lifts[0].clone();
+    let origin0 = glam::Vec3::from_array(vent0.origin);
+    round_mid.sim.enemy.position = origin0 + glam::Vec3::Y;
+    round_mid.sim.hero.position = origin0 + glam::Vec3::new(32.0, 1.0, 0.0);
+    round_mid.step(11, [None; SEAT_COUNT]);
+
+    let mid_range_tide = Visibility::default().snapshot(&round_mid, PlayerId(0), 11, None);
+    assert!(
+        mid_range_tide.events.iter().any(|ev| matches!(
+            ev.effect,
+            GameplayEvent::WindLiftUsed {
+                vent_id: 0,
+                player: None,
+                ..
+            }
+        )),
+        "unseen rider within audible chime range must have player identity scrubbed to None"
+    );
+    let spec_11 = Visibility::default().spectator_snapshot(&round_mid, 11);
+    assert!(
+        spec_11.events.iter().any(|ev| matches!(
+            ev.effect,
+            GameplayEvent::WindLiftUsed {
+                vent_id: 0,
+                player: Some(PlayerId(5)),
+                ..
+            }
+        )),
+        "spectator should see exact rider PlayerId(5)"
+    );
+
+    // Expiring DualBridgeOverride during a server step advances `bridge_effective_tick`.
+    round_mid.sim.trigger_dual_bridge_override(0.01);
+    round_mid.step(12, [None; SEAT_COUNT]);
+    let after_expiry = Visibility::default().snapshot(&round_mid, PlayerId(0), 12, None);
+    assert_eq!(after_expiry.bridge_effective_tick, 12);
+    assert_eq!(after_expiry.dual_bridge_override, 0.0);
 }

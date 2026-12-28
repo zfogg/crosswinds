@@ -6,8 +6,8 @@ use glam::Vec3;
 
 use crate::{
     AbilityId, AimContact, AnchorState, AttackOutcome, AttackResolution, AttackStyle,
-    BasicWindupView, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CombatBody, Combatant,
-    DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
+    BasicWindupView, BossPitPhase, CAMPAIGN_TEAM_SIZE, CORE_MAX_HEALTH, CORE_RADIUS, CombatBody,
+    Combatant, DELIVERY_BANNER_RADIUS, Damage, Damageable, Death, DeliveryTransition, DeliveryZone,
     DeliveryZoneTransition, DeployedZone, Foe, Friend, GroundArea, HeroId, HeroInstanceId,
     HeroState, Hurtbox, ImpactFeedbackTarget, ImpactMarkTarget, MINION_RADIUS,
     MOORING_CAPSTAN_RADIUS, MatchCommand, MatchOutcome, Minion, MovableContext, MovableInteraction,
@@ -69,6 +69,9 @@ pub struct MatchState {
     pub(crate) other_heroes: SeatMap<HeroState>,
     pub(crate) bots: SeatMap<bot::Bot>,
     pub anchor: AnchorState,
+    pub(crate) dual_bridge_override_remaining: f32,
+    pub(crate) wind_lift_cooldowns: Vec<f32>,
+    pub(crate) boss_pit_phase: Option<BossPitPhase>,
     pub events: Vec<SimEvent>,
     pub combat_relationships: bodies::CombatRelationships,
     pub(crate) recent_actions: Vec<(HeroInstanceId, MatchCommand)>,
@@ -198,6 +201,9 @@ impl MatchState {
             other_heroes: SeatMap::default(),
             bots,
             anchor: AnchorState::Ready,
+            dual_bridge_override_remaining: 0.0,
+            wind_lift_cooldowns: vec![0.0; map.wind_lifts.len()],
+            boss_pit_phase: None,
             events: Vec::new(),
             combat_relationships: bodies::CombatRelationships::default(),
             recent_actions: Vec::new(),
@@ -513,7 +519,10 @@ impl MatchState {
         self.advance_contested_pushes();
         self.advance_gates(dt);
         self.advance_terrain_impulses(dt);
+        self.advance_wind_lifts(dt);
         self.advance_body_dashes(dt);
+        self.advance_dual_bridge_override(dt);
+        self.advance_boss_pit_phase();
         self.step_kestral(dt);
         self.tick_passives();
         if let Some(before) = self.map.cover_heights() {
@@ -904,11 +913,12 @@ impl MatchState {
                 && ally.position.distance_squared(target) <= 24.0_f32.powi(2)
                 && self
                     .map
-                    .sphere_cast_in_match(
+                    .sphere_cast_with_bridges(
                         ally.position.to_array(),
                         target.to_array(),
                         0.01,
                         self.shortcut_active(),
+                        self.secondary_shortcut_active(),
                     )
                     .is_none()
                 && self
@@ -952,6 +962,7 @@ impl MatchState {
 
     pub(crate) fn release_attack(&mut self, id: HeroInstanceId, direction: Vec3) {
         let shortcut_active = self.shortcut_active();
+        let secondary_shortcut_active = self.secondary_shortcut_active();
         let attacker = self.hero_instance(id).expect("active hero");
         let team = attacker.team;
         let origin = attacker.position;
@@ -1098,11 +1109,12 @@ impl MatchState {
             })
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((target, position, _)) = target {
-            let terrain_contact = self.map.sphere_cast_in_match(
+            let terrain_contact = self.map.sphere_cast_with_bridges(
                 origin.to_array(),
                 position.to_array(),
                 0.02,
                 shortcut_active,
+                secondary_shortcut_active,
             );
             let wall_contact = self
                 .pushable_walls
@@ -1324,10 +1336,11 @@ impl MatchState {
     /// Return the last reachable ground point from a zone center toward its edge.
     pub fn zone_reach(&self, center: [f32; 3], edge: [f32; 3]) -> [f32; 3] {
         self.map
-            .zone_reach(
+            .zone_reach_with_bridges(
                 Vec3::from_array(center),
                 Vec3::from_array(edge),
                 self.shortcut_active(),
+                self.secondary_shortcut_active(),
             )
             .to_array()
     }
@@ -1337,12 +1350,15 @@ impl MatchState {
     }
 
     pub(crate) fn advance_shockwaves(&mut self, dt: f32) {
+        let bridge_open = self.shortcut_active();
+        let secondary_bridge_open = self.secondary_shortcut_active();
         let mut heroes = hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
         self.shockwaves.retain_mut(|wave| {
             wave.step(
                 dt,
                 &self.map,
-                self.anchor.is_open(),
+                bridge_open,
+                secondary_bridge_open,
                 &mut heroes,
                 &mut self.waves.units,
                 &self.towers,
@@ -1436,13 +1452,14 @@ impl MatchState {
 
     pub(crate) fn advance_zones(&mut self, dt: f32) {
         let bridge = self.shortcut_active();
+        let secondary_bridge = self.secondary_shortcut_active();
         let terrain = self.map.clone();
         let map = &*terrain;
         let mut zone_static_hits = Vec::new();
         self.zones.retain_mut(|zone| {
             let killer = zone.owner;
             if map
-                .ground_point(zone.center, bridge)
+                .ground_point_with_bridges(zone.center, bridge, secondary_bridge)
                 .is_none_or(|floor| (floor.y - zone.center.y).abs() > 0.04)
             {
                 return false;
@@ -1462,7 +1479,12 @@ impl MatchState {
                     .filter(|hero| {
                         hero.team != killer.team()
                             && hero.is_alive()
-                            && zone.reaches(map, hero.position - Vec3::Y, bridge)
+                            && zone.reaches_with_bridges(
+                                map,
+                                hero.position - Vec3::Y,
+                                bridge,
+                                secondary_bridge,
+                            )
                     })
                 {
                     if zone.kind == ZoneKind::Storm {
@@ -1496,7 +1518,12 @@ impl MatchState {
                 for unit in self.waves.units.iter_mut().filter(|unit| {
                     unit.team != killer.team()
                         && unit.is_alive()
-                        && zone.reaches(map, unit.position - Vec3::Y * MINION_RADIUS, bridge)
+                        && zone.reaches_with_bridges(
+                            map,
+                            unit.position - Vec3::Y * MINION_RADIUS,
+                            bridge,
+                            secondary_bridge,
+                        )
                 }) {
                     if zone.kind == ZoneKind::Storm {
                         unit.receive_ability_hit(
@@ -1512,7 +1539,12 @@ impl MatchState {
                 if zone.kind == ZoneKind::Storm {
                     self.delivery_zones.retain_mut(|banner| {
                         if banner.team != killer.team()
-                            && zone.reaches(map, banner.center, bridge)
+                            && zone.reaches_with_bridges(
+                                map,
+                                banner.center,
+                                bridge,
+                                secondary_bridge,
+                            )
                             && banner.damage(killer.team(), zone.damage)
                             && banner.health <= 0.0
                         {
@@ -1527,7 +1559,12 @@ impl MatchState {
                     && let Some(body) = self.barge.as_mut().and_then(|barge| barge.body.as_mut())
                     && body.team != killer.team()
                     && body.is_alive()
-                    && zone.reaches(map, body.position - Vec3::Y * BARGE_RADIUS, bridge)
+                    && zone.reaches_with_bridges(
+                        map,
+                        body.position - Vec3::Y * BARGE_RADIUS,
+                        bridge,
+                        secondary_bridge,
+                    )
                 {
                     body.receive_ability_hit(
                         killer,
@@ -1579,12 +1616,127 @@ impl MatchState {
         self.map.core_position(self.hero.team.opponent()) + Vec3::Y * CORE_RADIUS
     }
 
+    pub fn primary_bridge_open(&self) -> bool {
+        self.anchor.is_open() || self.dual_bridge_override_active()
+    }
+
+    pub fn secondary_bridge_open(&self) -> bool {
+        self.map.secondary_shortcut().is_some() && self.dual_bridge_override_active()
+    }
+
+    pub fn dual_bridge_override_remaining(&self) -> f32 {
+        self.dual_bridge_override_remaining
+    }
+
+    pub fn dual_bridge_override_active(&self) -> bool {
+        self.dual_bridge_override_remaining > 0.0
+    }
+
+    /// Force both primary and secondary Storm Bridges open with active tailwind haste
+    /// (e.g., 45s override on Tempest Leviathan kill).
+    pub fn trigger_dual_bridge_override(&mut self, duration_s: f32) {
+        if !duration_s.is_finite() || duration_s <= 0.0 || self.map.anchor_site().is_none() {
+            return;
+        }
+        let was_active = self.dual_bridge_override_remaining > 0.0;
+        self.dual_bridge_override_remaining = self.dual_bridge_override_remaining.max(duration_s);
+        if !was_active {
+            self.events.push(SimEvent::DualBridgeOverride {
+                active: true,
+                duration_s: self.dual_bridge_override_remaining,
+            });
+        }
+    }
+
+    pub fn set_replica_dual_bridge_override(&mut self, remaining: f32) {
+        if remaining.is_finite() && remaining >= 0.0 {
+            self.dual_bridge_override_remaining = remaining;
+        }
+    }
+
+    pub fn boss_pit_phase(&self) -> Option<BossPitPhase> {
+        self.boss_pit_phase
+    }
+
+    /// Emit the boss-pit Storm Barge summon telemetry event (consumed by #36 Squall Herald kill).
+    pub fn notify_boss_pit_barge_summoned(&mut self, team: Team) {
+        self.events.push(SimEvent::BossPitBargeSummoned { team });
+    }
+
+    fn advance_dual_bridge_override(&mut self, dt: f32) {
+        if self.dual_bridge_override_remaining > 0.0 {
+            self.dual_bridge_override_remaining =
+                (self.dual_bridge_override_remaining - dt).max(0.0);
+            if self.dual_bridge_override_remaining <= 0.0 {
+                self.events.push(SimEvent::DualBridgeOverride {
+                    active: false,
+                    duration_s: 0.0,
+                });
+            } else {
+                // Active tailwind haste for heroes crossing either Storm Bridge during override.
+                const TAILWIND_MULTIPLIER: f32 = 1.25;
+                const TAILWIND_REFRESH_S: f32 = 0.25;
+                let terrain = self.map.clone();
+                for hero in self.heroes_mut() {
+                    if hero.is_alive() && terrain.on_any_bridge(hero.position) {
+                        if let Some(StatusEffect::Haste { remaining, .. }) =
+                            hero.statuses.iter_mut().find(|status| {
+                                matches!(
+                                    status,
+                                    StatusEffect::Haste { multiplier, .. }
+                                        if (*multiplier - TAILWIND_MULTIPLIER).abs() < 0.001
+                                )
+                            })
+                        {
+                            *remaining = remaining.max(TAILWIND_REFRESH_S);
+                        } else {
+                            hero.statuses.push(StatusEffect::Haste {
+                                multiplier: TAILWIND_MULTIPLIER,
+                                remaining: TAILWIND_REFRESH_S,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn advance_boss_pit_phase(&mut self) {
+        let Some(camp) = self.map.camps.iter().find(|camp| camp.evolution.is_some()) else {
+            return;
+        };
+        let Some(evolution) = &camp.evolution else {
+            return;
+        };
+        let target_phase = if self.time >= evolution.evolve_at_s {
+            Some(BossPitPhase::TempestLeviathan)
+        } else if self.time >= camp.initial_spawn_s {
+            Some(BossPitPhase::SquallHerald)
+        } else {
+            None
+        };
+        if let Some(phase) = target_phase
+            && self.boss_pit_phase != Some(phase)
+        {
+            self.boss_pit_phase = Some(phase);
+            self.events.push(SimEvent::BossPitEvolved { phase });
+        }
+    }
+
     pub fn shortcut_active(&self) -> bool {
         self.map.anchor_site().is_some()
-            && (self.anchor.is_open()
+            && (self.primary_bridge_open()
                 || self
                     .heroes()
                     .any(|hero| hero.is_alive() && self.map.on_bridge(hero.position)))
+    }
+
+    pub fn secondary_shortcut_active(&self) -> bool {
+        self.map.secondary_shortcut().is_some()
+            && (self.secondary_bridge_open()
+                || self
+                    .heroes()
+                    .any(|hero| hero.is_alive() && self.map.on_secondary_bridge(hero.position)))
     }
 
     pub fn aim_point(&self, camera_origin: [f32; 3], ray_end: [f32; 3]) -> [f32; 3] {
@@ -1596,7 +1748,13 @@ impl MatchState {
         let end = Vec3::from_array(ray_end);
         let mut nearest = self
             .map
-            .sphere_cast_in_match(camera_origin, ray_end, 0.01, self.shortcut_active())
+            .sphere_cast_with_bridges(
+                camera_origin,
+                ray_end,
+                0.01,
+                self.shortcut_active(),
+                self.secondary_shortcut_active(),
+            )
             .unwrap_or(1.0);
         let mut target = None;
         let mut consider = |hit: Option<f32>, vitals: TargetVitals| {
@@ -1773,6 +1931,7 @@ impl MatchState {
         let map = &*terrain;
         let arena = self.arena.is_some();
         let shortcut_active = self.shortcut_active();
+        let secondary_shortcut_active = self.secondary_shortcut_active();
         let mut heroes = hero_slots_mut(&mut self.hero, &mut self.enemy, &mut self.other_heroes);
         let mut impulses = Vec::new();
         let mut delivery_outcomes = Vec::new();
@@ -1793,7 +1952,7 @@ impl MatchState {
             let fraction = if dt > 0.0 { step_fraction * (flight_dt / dt) } else { 0.0 };
             let end = bolt.position + step * step_fraction;
             let target_team = bolt.team.opponent();
-            let wall = map.sphere_cast_in_match(bolt.position.to_array(), end.to_array(), projectile_radius, shortcut_active)
+            let wall = map.sphere_cast_with_bridges(bolt.position.to_array(), end.to_array(), projectile_radius, shortcut_active, secondary_shortcut_active)
                 .into_iter()
                 .map(|fraction| (fraction, None))
                 .chain(self.pushable_walls.iter().enumerate().filter_map(|(index, wall)| bolt.contact(wall, end - bolt.position).map(|hit| (hit.fraction, Some((index, hit.normal))))))
@@ -1875,7 +2034,7 @@ impl MatchState {
                             normal,
                         ))
                     } else {
-                        map.sphere_surface_contact(bolt.position, end, projectile_radius, shortcut_active)
+                        map.sphere_surface_contact_with_bridges(bolt.position, end, projectile_radius, shortcut_active, secondary_shortcut_active)
                             .map(|surface| (ImpactMarkTarget::Terrain(surface.surface), surface.point, surface.normal))
                     };
                     if let Some((target, point, normal)) = mark {
@@ -1910,7 +2069,7 @@ impl MatchState {
                             let bush = target.and_then(|_| concealment_bushes(map).find(|bush| bush.contains(candidate.position)));
                             heroes.values().any(|ally| ally.team == bolt.team && ally.is_alive() && ally.position.distance_squared(candidate.position) <= 24.0 * 24.0 && bush.is_none_or(|bush| bush.contains(ally.position)))
                         },
-                        |from, to| map.sphere_cast_in_match(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut_active).is_none()
+                        |from, to| map.sphere_cast_with_bridges(from.to_array(), to.to_array(), BOLT_RADIUS, shortcut_active, secondary_shortcut_active).is_none()
                             && self.pushable_walls.iter().enumerate().all(|(other, wall)| other == index || wall.sphere_cast(from, to, BOLT_RADIUS).is_none()),
                     );
                     if let Some(target) = chosen && let Some(direction) = (target.position - exit).try_normalize() {

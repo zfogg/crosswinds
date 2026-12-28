@@ -3,11 +3,13 @@
 use super::*;
 use crate::heroes::kestral::BelayZip;
 use express_dash::ExpressDash;
+use wind_lift::WindLiftFlight;
 
 #[derive(Debug)]
 pub(crate) enum BodyDashKind {
     ExpressRoute(ExpressDash),
     BelayZip(BelayZip),
+    WindLift(WindLiftFlight),
 }
 
 #[derive(Debug)]
@@ -43,6 +45,14 @@ impl MatchState {
                         self.body_dashes.push(BodyDash {
                             owner: dash.owner,
                             kind: BodyDashKind::BelayZip(next),
+                        });
+                    }
+                }
+                BodyDashKind::WindLift(flight) => {
+                    if let Some(next) = self.step_wind_lift(flight, dt) {
+                        self.body_dashes.push(BodyDash {
+                            owner: dash.owner,
+                            kind: BodyDashKind::WindLift(next),
                         });
                     }
                 }

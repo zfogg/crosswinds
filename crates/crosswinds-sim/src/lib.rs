@@ -1,7 +1,6 @@
 //! Deterministic, window-free gameplay model. The client and future server both consume this crate.
 
 mod aim;
-mod anchor;
 pub mod bodies;
 mod bot;
 #[cfg(test)]
@@ -10,7 +9,6 @@ mod casting;
 mod catalog;
 mod commands;
 mod events;
-mod foliage;
 pub mod heroes;
 mod match_state;
 pub mod modes;
@@ -30,7 +28,6 @@ mod terrain;
 pub mod zones;
 
 pub use aim::{AimContact, PlacementPreview, TargetKind, TargetVitals};
-pub use anchor::{AnchorSite, AnchorState};
 pub use bodies::{
     AbilityDefinition, AbilityId, AbilityRank, AbilityState, Allegiance, BasicWindupView,
     CORE_HEAL_RADIUS, CORE_RADIUS, Foe, Friend, HERO_RESPAWN_SECONDS, HeroDefinition, HeroId,
@@ -41,10 +38,9 @@ pub use casting::CastView;
 pub use catalog::{CatalogEntry, RonCatalog};
 pub use commands::MatchCommand;
 pub use events::{
-    AbilityRejection, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
+    AbilityRejection, BossPitPhase, ImpactFeedbackTarget, ImpactMarkTarget, MatchOutcome, SimEvent,
     WindRibbonTransition,
 };
-pub use foliage::{CORE_GROVE, ConcealmentBush, HEADLAND_GROVES, concealment_bushes};
 pub use heroes::{
     DELIVERY_BANNER_RADIUS, DeliveryGustFrame, DeliveryTransition, DeliveryZone, DeliveryZoneFrame,
     DeliveryZoneTransition, FoldingScreen, KestralTransition, MOORING_CAPSTAN_RADIUS,
@@ -80,8 +76,10 @@ pub use skills::{
 };
 pub use team_roles::{CAMPAIGN_TEAM_SIZE, TeamRole};
 pub use terrain::{
-    BridgeContact, HERO_CAPSULE_RADIUS, HERO_CAPSULE_SEGMENT, PushSurface, PushableKind, Terrain,
-    TerrainBox, TerrainSurface, TerrainSurfaceContact,
+    AnchorSite, AnchorState, BossEvolution, BridgeContact, BushSite, CORE_GROVE, CampBuffKind,
+    CampId, CampSite, ConcealmentBush, DropEdge, HEADLAND_GROVES, HERO_CAPSULE_RADIUS,
+    HERO_CAPSULE_SEGMENT, NeutralKind, PushSurface, PushableKind, Terrain, TerrainBox,
+    TerrainSurface, TerrainSurfaceContact, WindLiftSite, concealment_bushes,
 };
 pub use zones::{DeployedZone, GroundArea, PlacedZone, ZoneBehavior, ZoneKind};
 

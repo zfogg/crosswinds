@@ -34,6 +34,14 @@ pub(super) fn pushable_wall_cooldowns(walls: &[&PushableWall]) -> Vec<bool> {
     walls.iter().map(|wall| wall.is_cooling_down()).collect()
 }
 
+pub(super) fn wind_lift_cooldowns(sim: &MatchState) -> Vec<f32> {
+    sim.wind_lift_cooldowns().to_vec()
+}
+
+pub(super) fn dual_bridge_override(sim: &MatchState) -> f32 {
+    sim.dual_bridge_override_remaining()
+}
+
 pub(super) fn dynamic_pushables(
     sim: &MatchState,
     walls: &[&PushableWall],

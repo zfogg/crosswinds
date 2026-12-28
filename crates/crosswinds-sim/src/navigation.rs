@@ -16,6 +16,7 @@ pub struct Navigator {
 struct Path {
     goal: Vec3,
     bridge_open: bool,
+    secondary_bridge_open: bool,
     points: VecDeque<Vec3>,
 }
 
@@ -26,6 +27,27 @@ impl Navigator {
             .flat_map(|path| path.points.iter().copied())
     }
 
+    /// Compute a planned path using the map's lanes, junctions, one-way drop ledges,
+    /// upward WindLift vents, and open Storm Bridges.
+    pub fn plan_path(
+        map: &Terrain,
+        from: Vec3,
+        goal: Vec3,
+        bridge_open: bool,
+    ) -> Option<Vec<Vec3>> {
+        Self::plan_path_with_bridges(map, from, goal, bridge_open, false)
+    }
+
+    pub fn plan_path_with_bridges(
+        map: &Terrain,
+        from: Vec3,
+        goal: Vec3,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Option<Vec<Vec3>> {
+        path_graph(map, from, goal, bridge_open, secondary_bridge_open).map(Vec::from)
+    }
+
     pub(crate) fn heading(
         &mut self,
         map: &Terrain,
@@ -33,7 +55,7 @@ impl Navigator {
         goal: Vec3,
         bridge_open: bool,
     ) -> Vec3 {
-        self.heading_with_tolerance(map, from, goal, bridge_open, 0.1, false)
+        self.heading_with_tolerance(map, from, goal, bridge_open, false, 0.1, false)
     }
 
     /// Steer a fixed-speed hero toward a ground coordinate using the map and its cover.
@@ -44,19 +66,50 @@ impl Navigator {
         destination: Vec2,
         bridge_open: bool,
     ) -> Vec3 {
+        self.walking_heading_with_bridges(map, from, destination, bridge_open, false)
+    }
+
+    pub fn walking_heading_with_bridges(
+        &mut self,
+        map: &Terrain,
+        from: Vec3,
+        destination: Vec2,
+        bridge_open: bool,
+        secondary_bridge_open: bool,
+    ) -> Vec3 {
         let point = Vec3::new(destination.x, from.y, destination.y);
-        if map.arena_site().is_none() && !bridge_open && map.on_bridge(from) {
-            return self.heading_with_tolerance(map, from, point, bridge_open, 0.38, true);
+        if map.arena_site().is_none()
+            && ((!bridge_open && map.on_bridge(from))
+                || (!secondary_bridge_open && map.on_secondary_bridge(from)))
+        {
+            return self.heading_with_tolerance(
+                map,
+                from,
+                point,
+                bridge_open,
+                secondary_bridge_open,
+                0.38,
+                true,
+            );
         }
         if let Some(path) = &self.plan
             && path.bridge_open == bridge_open
+            && path.secondary_bridge_open == secondary_bridge_open
             && path.goal.with_y(0.0) == point.with_y(0.0)
         {
-            return self.heading_with_tolerance(map, from, path.goal, bridge_open, 0.38, true);
+            return self.heading_with_tolerance(
+                map,
+                from,
+                path.goal,
+                bridge_open,
+                secondary_bridge_open,
+                0.38,
+                true,
+            );
         }
         if map.arena_site().is_some() {
             return if map.on_arena_floor(point, crate::HERO_CAPSULE_RADIUS) {
-                self.heading_with_tolerance(map, from, point.with_y(1.0), false, 0.38, true)
+                self.heading_with_tolerance(map, from, point.with_y(1.0), false, false, 0.38, true)
             } else {
                 Vec3::ZERO
             };
@@ -65,6 +118,11 @@ impl Navigator {
             .decks()
             .iter()
             .chain(bridge_open.then(|| map.shortcut()))
+            .chain(
+                secondary_bridge_open
+                    .then(|| map.secondary_shortcut())
+                    .flatten(),
+            )
             .filter_map(|deck| deck.height_at(point))
             .min_by(|a, b| {
                 (a + 1.0 - from.y)
@@ -75,13 +133,22 @@ impl Navigator {
             self.plan = Some(Path {
                 goal: point,
                 bridge_open,
+                secondary_bridge_open,
                 points: VecDeque::new(),
             });
             return Vec3::ZERO;
         };
         let goal = point.with_y(height + 1.0);
         // A player walks at a full fixed step, so it may step over a small waypoint.
-        self.heading_with_tolerance(map, from, goal, bridge_open, 0.38, true)
+        self.heading_with_tolerance(
+            map,
+            from,
+            goal,
+            bridge_open,
+            secondary_bridge_open,
+            0.38,
+            true,
+        )
     }
 
     /// Recover locally where possible, then let the next heading rebuild the full route.
@@ -101,12 +168,14 @@ impl Navigator {
         self.plan = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn heading_with_tolerance(
         &mut self,
         map: &Terrain,
         from: Vec3,
         goal: Vec3,
         bridge_open: bool,
+        secondary_bridge_open: bool,
         tolerance: f32,
         direct_path: bool,
     ) -> Vec3 {
@@ -120,26 +189,46 @@ impl Navigator {
                 b - from
             };
         }
+        if map.arena_site().is_none()
+            && !secondary_bridge_open
+            && map.on_secondary_bridge(from)
+            && let Some([a, b]) = map
+                .secondary_shortcut_endpoints()
+                .map(|pair| pair.map(|point| point + Vec3::Y))
+        {
+            self.plan = None;
+            let exit = |point: Vec3| from.distance(point) + point.distance(goal);
+            return if exit(a) <= exit(b) {
+                a - from
+            } else {
+                b - from
+            };
+        }
         if !direct_path
             && from.distance_squared(goal) < GRAPH_CONNECTION_RANGE.powi(2)
-            && clear(map, from, goal, bridge_open)
+            && clear_with_bridges(map, from, goal, bridge_open, secondary_bridge_open)
         {
             self.plan = None;
             return goal - from;
         }
         let stale = self.plan.as_ref().is_none_or(|path| {
-            path.goal.distance_squared(goal) > 1.2 * 1.2 || path.bridge_open != bridge_open
+            path.goal.distance_squared(goal) > 1.2 * 1.2
+                || path.bridge_open != bridge_open
+                || path.secondary_bridge_open != secondary_bridge_open
         });
         if stale {
-            let points = if direct_path && clear(map, from, goal, bridge_open) {
+            let points = if direct_path
+                && clear_with_bridges(map, from, goal, bridge_open, secondary_bridge_open)
+            {
                 VecDeque::from([goal])
             } else {
-                path_graph(map, from, goal, bridge_open)
+                path_graph(map, from, goal, bridge_open, secondary_bridge_open)
                     .unwrap_or_else(|| route(map, from, goal, bridge_open))
             };
             self.plan = Some(Path {
                 goal,
                 bridge_open,
+                secondary_bridge_open,
                 points,
             });
         }
@@ -159,7 +248,31 @@ impl Navigator {
     }
 }
 
-fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Option<VecDeque<Vec3>> {
+fn intern_node(
+    nodes: &mut Vec<Vec3>,
+    neighbors: &mut Vec<Vec<(usize, u32)>>,
+    point: Vec3,
+) -> usize {
+    nodes
+        .iter()
+        .enumerate()
+        .skip(2)
+        .find(|(_, node)| **node == point)
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| {
+            nodes.push(point);
+            neighbors.push(Vec::new());
+            nodes.len() - 1
+        })
+}
+
+fn path_graph(
+    map: &Terrain,
+    from: Vec3,
+    goal: Vec3,
+    bridge_open: bool,
+    secondary_bridge_open: bool,
+) -> Option<VecDeque<Vec3>> {
     let mut nodes = vec![from, goal];
     let mut neighbors = vec![Vec::new(), Vec::new()];
     let lane_paths =
@@ -169,7 +282,14 @@ fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Optio
         .iter()
         .map(|path| path.iter().copied().map(Vec3::from_array).collect());
     let shortcut = bridge_open.then(|| map.shortcut_endpoints().to_vec());
-    for path in lane_paths.chain(junction_paths).chain(shortcut) {
+    let secondary = secondary_bridge_open
+        .then(|| map.secondary_shortcut_endpoints().map(|pair| pair.to_vec()))
+        .flatten();
+    for path in lane_paths
+        .chain(junction_paths)
+        .chain(shortcut)
+        .chain(secondary)
+    {
         let mut previous = None;
         // Leave attachment points along long causeways so a bot can replan midway.
         let steps = path.windows(2).flat_map(|edge| {
@@ -178,31 +298,100 @@ fn path_graph(map: &Terrain, from: Vec3, goal: Vec3, bridge_open: bool) -> Optio
             (0..segments).map(move |step| start.lerp(end, step as f32 / segments as f32))
         });
         for position in steps.chain(path.last().copied()) {
-            let point = position + Vec3::Y;
-            let index = nodes
-                .iter()
-                .enumerate()
-                .skip(2)
-                .find(|(_, node)| **node == point)
-                .map(|(index, _)| index)
-                .unwrap_or_else(|| {
-                    nodes.push(point);
-                    neighbors.push(Vec::new());
-                    nodes.len() - 1
-                });
+            let index = intern_node(&mut nodes, &mut neighbors, position + Vec3::Y);
             if let Some(last) = previous {
                 connect(&mut neighbors, &nodes, last, index);
             }
             previous = Some(index);
         }
     }
-    for endpoint in [0, 1] {
-        for index in 2..nodes.len() {
-            if nodes[endpoint].distance_squared(nodes[index]) <= GRAPH_CONNECTION_RANGE.powi(2)
-                && clear(map, nodes[endpoint], nodes[index], bridge_open)
+    let road_node_count = nodes.len();
+    let mut special_nodes = Vec::new();
+    for drop in &map.drop_edges {
+        let top = intern_node(
+            &mut nodes,
+            &mut neighbors,
+            Vec3::from_array(drop.from) + Vec3::Y,
+        );
+        let bottom = intern_node(
+            &mut nodes,
+            &mut neighbors,
+            Vec3::from_array(drop.to) + Vec3::Y,
+        );
+        // Navigable downward only (Basalt Crags -> junction, Overlook balcony -> Tempest Eye).
+        connect_one_way(&mut neighbors, &nodes, top, bottom, 0);
+        special_nodes.push(top);
+        special_nodes.push(bottom);
+    }
+    for lift in &map.wind_lifts {
+        let origin = intern_node(
+            &mut nodes,
+            &mut neighbors,
+            Vec3::from_array(lift.origin) + Vec3::Y,
+        );
+        let landing = intern_node(
+            &mut nodes,
+            &mut neighbors,
+            Vec3::from_array(lift.landing) + Vec3::Y,
+        );
+        // Navigable upward only; slight penalty reflects travel time + audio chime reveal.
+        connect_one_way(&mut neighbors, &nodes, origin, landing, 150);
+        special_nodes.push(origin);
+        special_nodes.push(landing);
+    }
+    // Attach drop-edge and WindLift endpoints to reachable nearby nodes.
+    let attach_range_sq = (GRAPH_CONNECTION_RANGE * 1.4).powi(2);
+    for &special in &special_nodes {
+        for other in 2..nodes.len() {
+            if other == special
+                || (other >= road_node_count && special >= road_node_count && other < special)
             {
-                connect(&mut neighbors, &nodes, endpoint, index);
+                continue;
             }
+            if nodes[special].distance_squared(nodes[other]) <= attach_range_sq {
+                if clear_with_bridges(
+                    map,
+                    nodes[other],
+                    nodes[special],
+                    bridge_open,
+                    secondary_bridge_open,
+                ) {
+                    connect_one_way(&mut neighbors, &nodes, other, special, 0);
+                }
+                if clear_with_bridges(
+                    map,
+                    nodes[special],
+                    nodes[other],
+                    bridge_open,
+                    secondary_bridge_open,
+                ) {
+                    connect_one_way(&mut neighbors, &nodes, special, other, 0);
+                }
+            }
+        }
+    }
+    for index in 2..nodes.len() {
+        if nodes[0].distance_squared(nodes[index]) <= GRAPH_CONNECTION_RANGE.powi(2)
+            && clear_with_bridges(
+                map,
+                nodes[0],
+                nodes[index],
+                bridge_open,
+                secondary_bridge_open,
+            )
+        {
+            connect_one_way(&mut neighbors, &nodes, 0, index, 0);
+        }
+        if nodes[index].distance_squared(nodes[1]) <= GRAPH_CONNECTION_RANGE.powi(2)
+            && clear_with_bridges(
+                map,
+                nodes[index],
+                nodes[1],
+                bridge_open,
+                secondary_bridge_open,
+            )
+        {
+            connect_one_way(&mut neighbors, &nodes, index, 1, 0);
         }
     }
     astar(
@@ -218,6 +407,17 @@ fn connect(neighbors: &mut [Vec<(usize, u32)>], nodes: &[Vec3], a: usize, b: usi
     let cost = (nodes[a].distance(nodes[b]) * 100.0).ceil() as u32;
     neighbors[a].push((b, cost));
     neighbors[b].push((a, cost));
+}
+
+fn connect_one_way(
+    neighbors: &mut [Vec<(usize, u32)>],
+    nodes: &[Vec3],
+    from: usize,
+    to: usize,
+    penalty: u32,
+) {
+    let cost = (nodes[from].distance(nodes[to]) * 100.0).ceil() as u32 + penalty;
+    neighbors[from].push((to, cost));
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -239,6 +439,16 @@ const NEIGHBORS: [IVec2; 8] = [
 ];
 
 fn clear(map: &Terrain, from: Vec3, to: Vec3, bridge: bool) -> bool {
+    clear_with_bridges(map, from, to, bridge, false)
+}
+
+fn clear_with_bridges(
+    map: &Terrain,
+    from: Vec3,
+    to: Vec3,
+    bridge: bool,
+    secondary_bridge: bool,
+) -> bool {
     let tower_blocked = map.arena_site().is_some()
         && map.towers.iter().any(|site| {
             let tower = crate::CollisionFootprint::tower(
@@ -250,7 +460,7 @@ fn clear(map: &Terrain, from: Vec3, to: Vec3, bridge: bool) -> bool {
         });
     !tower_blocked
         && map
-            .move_capsule(from, to - from, false, bridge)
+            .move_capsule_with_bridges(from, to - from, false, bridge, secondary_bridge)
             .distance_squared(to)
             <= 0.001 * 0.001
 }

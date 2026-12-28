@@ -1,9 +1,9 @@
 use std::{sync::OnceLock, time::SystemTime};
 
 use crosswinds_sim::{
-    AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
-    KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition, SimEvent, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
+    AbilityId, AbilityRejection, BossPitPhase, Combatant, DeliveryZoneTransition,
+    ExpressDashTransition, KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition,
+    SimEvent, Team, TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -307,6 +307,111 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         let _guard = operation.context().attach();
         bevy_log::info!(name: "game.folding_screen", state, "game.folding_screen");
         operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::WindLiftUsed {
+        vent_id,
+        elevation_delta,
+        ..
+    } = event
+    {
+        static USES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            USES.get_or_init(|| meter.u64_counter("wind_lift.uses").build())
+                .add(
+                    1,
+                    &[KeyValue::new("wind_lift.vent_id", i64::from(*vent_id))],
+                );
+        }
+        let operation = span("wind_lift.used", &parent());
+        operation.attribute("wind_lift.vent_id", i64::from(*vent_id));
+        operation.attribute("wind_lift.elevation_delta", f64::from(*elevation_delta));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "wind_lift.used",
+            vent_id = *vent_id,
+            elevation_delta = *elevation_delta,
+            "wind_lift.used"
+        );
+        operation.finish("used", None);
+        return;
+    }
+    if let SimEvent::DualBridgeOverride { active, duration_s } = event {
+        static OVERRIDES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = if *active { "opened" } else { "closed" };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            OVERRIDES
+                .get_or_init(|| meter.u64_counter("bridge.dual_overrides").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("bridge.dual_override", &parent());
+        operation.attribute("state", state);
+        operation.attribute("bridge.duration_seconds", f64::from(*duration_s));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "bridge.dual_override",
+            state,
+            duration_s = *duration_s,
+            "bridge.dual_override"
+        );
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::BreachGatePushed { gate_id } = event {
+        static GATE_PUSHES: OnceLock<Counter<u64>> = OnceLock::new();
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            GATE_PUSHES
+                .get_or_init(|| meter.u64_counter("breach_gate.pushes").build())
+                .add(1, &[KeyValue::new("gate.id", i64::from(*gate_id))]);
+        }
+        let operation = span("breach_gate.pushed", &parent());
+        operation.attribute("gate.id", i64::from(*gate_id));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "breach_gate.pushed",
+            gate_id = *gate_id,
+            "breach_gate.pushed"
+        );
+        operation.finish("pushed", None);
+        return;
+    }
+    if let SimEvent::BossPitEvolved { phase } = event {
+        static EVOLUTIONS: OnceLock<Counter<u64>> = OnceLock::new();
+        let phase_name = match phase {
+            BossPitPhase::SquallHerald => "squall_herald",
+            BossPitPhase::TempestLeviathan => "tempest_leviathan",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            EVOLUTIONS
+                .get_or_init(|| meter.u64_counter("boss_pit.evolutions").build())
+                .add(1, &[KeyValue::new("phase", phase_name)]);
+        }
+        let operation = span("boss_pit.evolved", &parent());
+        operation.attribute("phase", phase_name);
+        operation.attribute("game.time_seconds", f64::from(time));
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "boss_pit.evolved", phase = phase_name, "boss_pit.evolved");
+        operation.finish(phase_name, None);
+        return;
+    }
+    if let SimEvent::BossPitBargeSummoned { team } = event {
+        static BARGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let team_str = team_name(*team);
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            BARGES
+                .get_or_init(|| meter.u64_counter("boss_pit.barge_summons").build())
+                .add(1, &[KeyValue::new("game.team", team_str)]);
+        }
+        let operation = span("boss_pit.barge_summoned", &parent());
+        operation.attribute("game.team", team_str);
+        operation.attribute("game.time_seconds", f64::from(time));
+        let _guard = operation.context().attach();
+        bevy_log::info!(
+            name: "boss_pit.barge_summoned",
+            team = team_str,
+            "boss_pit.barge_summoned"
+        );
+        operation.finish("summoned", None);
         return;
     }
     if let SimEvent::TerrainPushStarted { one_way } = event {

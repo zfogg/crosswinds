@@ -34,6 +34,12 @@ pub enum ImpactMarkTarget {
     Banner(u32),
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum BossPitPhase {
+    SquallHerald,
+    TempestLeviathan,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
     AbilityAttempt(AbilityId),
@@ -113,6 +119,25 @@ pub enum SimEvent {
     AnchorOpened,
     AnchorCaptured(Team),
     AnchorClosed,
+    DualBridgeOverride {
+        active: bool,
+        duration_s: f32,
+    },
+    WindLiftUsed {
+        vent_id: u8,
+        rider: Option<HeroInstanceId>,
+        origin: Vec3,
+        elevation_delta: f32,
+    },
+    BreachGatePushed {
+        gate_id: u32,
+    },
+    BossPitEvolved {
+        phase: BossPitPhase,
+    },
+    BossPitBargeSummoned {
+        team: Team,
+    },
     Dash,
     ShieldApplied,
     ZoneCreated,

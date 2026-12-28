@@ -1,7 +1,16 @@
 //! Shared locations for Campaign scenery and bush concealment.
 
-use crate::{Team, Terrain};
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use super::Terrain;
+
+/// Data-driven concealment brush authored in map RON (`Terrain::bushes`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BushSite {
+    pub center: [f32; 3],
+    pub radius: f32,
+}
 
 // Offsets from Tide's core. Gale's headland faces the opposite direction.
 pub const CORE_GROVE: [(f32, f32, f32, bool); 8] = [
@@ -76,22 +85,14 @@ impl ConcealmentBush {
     }
 }
 
-/// The same authored locations and scale used by the Campaign foliage renderer.
+/// Data-driven concealment bushes authored in each map's RON file (`Terrain::bushes`).
+/// Decorative headland trees remain separate scenery; all gameplay concealment
+/// (headlands, jungle coves, caldera rim, anchor flanks) comes from one authoritative source.
 pub fn concealment_bushes(map: &Terrain) -> impl Iterator<Item = ConcealmentBush> + '_ {
-    map.cores
-        .iter()
-        .filter(move |_| map.arena_site().is_none())
-        .flat_map(|core| {
-            let sign = if core.team == Team::Tide { 1.0 } else { -1.0 };
-            CORE_GROVE
-                .into_iter()
-                .chain(HEADLAND_GROVES)
-                .filter(|(_, _, _, tree)| !tree)
-                .map(move |(x, z, size, _)| ConcealmentBush {
-                    center: Vec3::from_array(core.position) + Vec3::new(sign * x, -0.04, sign * z),
-                    radius: 1.42 * size,
-                })
-        })
+    map.bushes.iter().map(|site| ConcealmentBush {
+        center: Vec3::from_array(site.center),
+        radius: site.radius,
+    })
 }
 
 #[cfg(test)]

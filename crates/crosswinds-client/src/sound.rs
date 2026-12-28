@@ -6,9 +6,10 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 33;
+const CUE_COUNT: usize = 34;
 const BARGE_ARRIVAL: usize = 12;
 const SABLE_RHYTHM: usize = 28;
+const WIND_LIFT: usize = 33;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
@@ -98,6 +99,7 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/kestral-crosscut.ogg")),
         cue(include_bytes!("../../../assets/audio/kestral-vault.ogg")),
         cue(include_bytes!("../../../assets/audio/kestral-mooring.ogg")),
+        cue(include_bytes!("../../../assets/audio/wind-lift.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -212,7 +214,18 @@ pub(crate) fn play(
             }
             SimEvent::AbilityCanceled(_) if game.0.hero.health > 0.0 => (11, 0.35),
             SimEvent::AbilityRanked(_) | SimEvent::LevelUp => (5, 0.48),
-            SimEvent::AnchorOpened | SimEvent::AnchorClosed => (6, 0.58),
+            SimEvent::AnchorOpened
+            | SimEvent::AnchorClosed
+            | SimEvent::DualBridgeOverride { .. } => (6, 0.58),
+            SimEvent::WindLiftUsed { rider, origin, .. } => {
+                let gain = if *rider == Some(game.0.hero.instance) {
+                    0.72
+                } else {
+                    let distance = origin.distance(game.0.hero.position);
+                    0.62 * (1.0 - distance / 45.0).max(0.0)
+                };
+                (WIND_LIFT, gain)
+            }
             SimEvent::Death(death) => match death.victim {
                 Combatant::Hero { .. } => (7, 0.70),
                 Combatant::Minion { .. } => {

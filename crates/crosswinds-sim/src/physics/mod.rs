@@ -6,9 +6,13 @@ pub(crate) mod decks;
 pub(crate) mod hit_geometry;
 pub(crate) mod horizontal_boundary;
 pub(crate) mod locomotion;
-mod movable;
 pub(crate) mod projectiles;
 
+pub use crate::terrain::movable::{
+    ConstrainedMove, FreeHorizontal, MotionConstraint, MotionRule, Movable, MovableContact,
+    MovableContext, MovableInteraction, MovablePressure, MovableResponse, OneWayRail, PhysicalBody,
+    PhysicalShape, contested_push_ratio,
+};
 pub use combat_body::{
     AttackOutcome, AttackResolution, CombatBody, Combatant, Damage, Damageable, Death, Hurtbox,
 };
@@ -20,11 +24,6 @@ pub use horizontal_boundary::{HorizontalFoeBoundary, HorizontalFriendlyBoundary,
 pub use locomotion::{
     BodyPushable, BodyUnpushable, CollisionFootprint, DynamicPushableFrame, HorizontalCollider,
     PushableWall,
-};
-pub use movable::{
-    ConstrainedMove, FreeHorizontal, MotionConstraint, MotionRule, Movable, MovableContact,
-    MovableContext, MovableInteraction, MovablePressure, MovableResponse, OneWayRail, PhysicalBody,
-    PhysicalShape, contested_push_ratio,
 };
 pub use projectiles::{
     BOLT_RADIUS as PROJECTILE_RADIUS, ProjectileFrame, ProjectileImpact, ProjectileKind,

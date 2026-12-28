@@ -516,6 +516,64 @@ def compass_rose(center):
         )
 
 
+def caldera_pit(center, pit_radius, leash_radius, lantern_position):
+    """Build the 26m open-sky stepped basalt caldera bowl for Tempest Eye."""
+    # Stepped outer rim curb rings framing the open-sky caldera bowl.
+    rim_rings = [
+        (0.06, pit_radius - 0.55),
+        (0.28, pit_radius - 0.15),
+        (0.42, pit_radius + 0.35),
+        (0.0, pit_radius + 0.70),
+    ]
+    lathe(center, rim_rings, "basalt", sides=48)
+    lathe(center, [(0.02, leash_radius + 0.14), (0.02, leash_radius - 0.14)], "verdigris", sides=64)
+    lathe(center, [(0.028, leash_radius + 0.05), (0.028, leash_radius - 0.05)], "bronze", sides=64)
+    # Diegetic signal-glass storm lantern bollard at the pit entrance.
+    spawn_lantern(lantern_position, tall=True)
+
+
+def camp_amphitheater(center, leash_radius, lantern_position):
+    """Inlaid bronze/verdigris leash ring and diegetic signal-glass respawn bollard."""
+    lathe(
+        center, [(0.018, leash_radius + 0.12), (0.018, leash_radius - 0.12)], "verdigris", sides=48
+    )
+    lathe(
+        center, [(0.024, leash_radius + 0.045), (0.024, leash_radius - 0.045)], "bronze", sides=48
+    )
+    spawn_lantern(lantern_position, tall=False)
+
+
+def spawn_lantern(base, *, tall=False):
+    height = 2.6 if tall else 1.85
+    box(base + UP * 0.16, (0.72, 0.32, 0.72), "slate")
+    box(base + UP * (height * 0.5 + 0.16), (0.34, height, 0.34), "bronze")
+    box(base + UP * (height + 0.24), (0.50, 0.12, 0.50), "verdigris")
+    box(base + UP * (height + 0.52), (0.36, 0.44, 0.36), "signal glass")
+    box(base + UP * (height + 0.80), (0.54, 0.10, 0.54), "bronze")
+
+
+def wind_lift_vent(origin, radius):
+    """Recessed bronze/verdigris storm turbine grate for a +4m vertical WindLift vent."""
+    lathe(
+        origin,
+        [(0.04, radius + 0.25), (0.14, radius + 0.06), (0.02, radius - 0.18)],
+        "bronze",
+        sides=32,
+    )
+    lathe(origin, [(0.025, radius - 0.18), (0.025, radius * 0.42)], "verdigris", sides=32)
+    lathe(origin, [(0.032, radius * 0.42), (0.032, 0.12)], "signal glass", sides=24)
+    for spoke in range(6):
+        angle = spoke * math.pi / 3
+        axis = Vector((math.cos(angle), 0.0, math.sin(angle)))
+        beam(
+            origin + UP * 0.05 - axis * (radius * 0.85),
+            origin + UP * 0.05 + axis * (radius * 0.85),
+            0.12,
+            0.06,
+            "bronze",
+        )
+
+
 def build():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     rng = random.Random(18490)
@@ -525,6 +583,21 @@ def build():
         "Stormway": ("causeway", "sandstone"),
         "Low Docks": ("dock wood", "pale wood"),
         "Mooring yards": ("dock wood", "pale wood"),
+        "Tempest Eye sunken caldera (26m diameter, y=-2m) and approaches.": (
+            "wet basalt",
+            "basalt strata",
+        ),
+        "Symmetric Overlook Balconies (y=+4m) and WindLift launch pads.": ("high stone", "slate"),
+        "Upper jungle coves: Gale Wisp Choir (y=+2m) and Basalt Crags (y=+3m).": (
+            "high stone",
+            "basalt strata",
+        ),
+        "Lower jungle coves: Reef Brute & Barnacle Skitterers (y=-2m) and WindLift ridges (y=+2m).": (
+            "wet basalt",
+            "slate",
+        ),
+        "Deep headland coves: Ironclad Hermit (y=0m).": ("causeway", "slate"),
+        "Contested center crossing coves: Slipstream Striders (y=+1m).": ("causeway", "sandstone"),
     }
     # Order overlapping surfaces at junctions to keep coplanar faces from flickering.
     lifts = {
@@ -533,6 +606,12 @@ def build():
         "Stormway": 0.053,
         "Low Docks": 0.002,
         "Mooring yards": 0.056,
+        "Tempest Eye sunken caldera (26m diameter, y=-2m) and approaches.": 0.006,
+        "Symmetric Overlook Balconies (y=+4m) and WindLift launch pads.": 0.024,
+        "Upper jungle coves: Gale Wisp Choir (y=+2m) and Basalt Crags (y=+3m).": 0.014,
+        "Lower jungle coves: Reef Brute & Barnacle Skitterers (y=-2m) and WindLift ridges (y=+2m).": 0.008,
+        "Deep headland coves: Ironclad Hermit (y=0m).": 0.012,
+        "Contested center crossing coves: Slipstream Striders (y=+1m).": 0.015,
     }
     label = ""
     count = 0
@@ -575,29 +654,62 @@ def build():
             count += 1
 
     cover_pattern = r"center: (\([^)]+\)), size: (\([^)]+\))"
-    solids = [
-        (Vector(ast.literal_eval(a)), ast.literal_eval(b))
-        for a, b in re.findall(cover_pattern, section("cover", "pushables"))
-    ]
-    assert len(solids) == 46, "Review the landmarks when changing Gale Reach's cover layout"
-    for index, (center, size) in enumerate(solids):
-        if index < 4:
+    cover_label = ""
+    bell_pedestals = []
+    crane_posts = []
+    for line in section("cover", "pushables").splitlines():
+        if "//" in line:
+            cover_label = line.split("//", 1)[1].strip()
+        match = re.search(cover_pattern, line)
+        if not match:
+            continue
+        center = Vector(ast.literal_eval(match.group(1)))
+        size = ast.literal_eval(match.group(2))
+        if cover_label == "Aqueduct piers":
             aqueduct_pier(center, size, rng)
-        elif 8 <= index <= 11:
+        elif cover_label == "Dock warehouses":
             warehouse(center, size)
-        elif 24 <= index <= 27:
+        elif cover_label == "Mooring posts":
             mooring_post(center, size)
-        elif 28 <= index <= 31:
+            if len(crane_posts) < 2:
+                crane_posts.append((center, size))
+        elif cover_label == "Cargo stacks":
             cargo_stack(center, size)
-        elif 32 <= index <= 35:
+        elif cover_label == "Aqueduct screens":
             aqueduct_screen(center, size)
-        elif 36 <= index <= 43:
+        elif cover_label.startswith("Ruined Stormway buttresses") or cover_label.startswith(
+            "The alcoves"
+        ):
             court_buttress(center, size)
         else:
             cover(center, size)
-    bell_court(*(center + UP * (size[1] * 0.5) for center, size in solids[6:8]))
-    for index in (24, 25):
-        dock_crane(*solids[index])
+            if cover_label == "Bell court pedestals":
+                bell_pedestals.append((center, size))
+    if len(bell_pedestals) == 2:
+        bell_court(*(center + UP * (size[1] * 0.5) for center, size in bell_pedestals))
+    for center, size in crane_posts:
+        dock_crane(center, size)
+
+    # Generate Tempest Eye caldera, camp amphitheater rings/lanterns, and WindLift vents.
+    if "    wind_lifts: [" in SOURCE:
+        lift_pattern = r"origin: (\([^)]+\)),\s*landing: \([^)]+\),\s*radius: ([\d.]+)"
+        for origin_str, radius_str in re.findall(lift_pattern, section("wind_lifts", "camps")):
+            wind_lift_vent(Vector(ast.literal_eval(origin_str)), float(radius_str))
+    if "    camps: [" in SOURCE:
+        camp_block = section("camps", "bushes")
+        camp_pattern = re.compile(
+            r'name:\s*"([^"]+)",\s*position:\s*(\([^)]+\)),\s*pit_radius:\s*([\d.]+),\s*'
+            r"leash_radius:\s*([\d.]+),\s*lantern_position:\s*(\([^)]+\))",
+            re.DOTALL,
+        )
+        for name, pos_str, pit_r, leash_r, lantern_str in camp_pattern.findall(camp_block):
+            pos = Vector(ast.literal_eval(pos_str))
+            lantern = Vector(ast.literal_eval(lantern_str))
+            if name == "Tempest Eye":
+                caldera_pit(pos, float(pit_r), float(leash_r), lantern)
+            else:
+                camp_amphitheater(pos, float(leash_r), lantern)
+
     outcrops = SOURCE.split("    outcrops:", 1)[1].split("    lanes:", 1)[0]
     profile_rows = re.search(r"profile:\s*(\[[^\]]+\])", outcrops)[1]
     profile = ast.literal_eval(profile_rows)

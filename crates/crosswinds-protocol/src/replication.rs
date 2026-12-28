@@ -23,6 +23,10 @@ pub struct Snapshot {
     pub tempest_moorings: Vec<crosswinds_sim::TempestMooringFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
+    #[serde(default)]
+    pub wind_lift_cooldowns: Vec<f32>,
+    #[serde(default)]
+    pub dual_bridge_override: f32,
     pub cores: [CoreFrame; 2],
     pub arena: Option<ArenaFrame>,
     pub anchor: AnchorFrame,
@@ -257,6 +261,15 @@ pub enum GameplayEvent {
     },
     Bridge {
         open: bool,
+    },
+    DualBridgeOverride {
+        active: bool,
+    },
+    WindLiftUsed {
+        vent_id: u8,
+        player: Option<PlayerId>,
+        origin: [f32; 3],
+        elevation_delta: f32,
     },
     MinionStrike {
         id: u32,

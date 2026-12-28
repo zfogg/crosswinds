@@ -231,6 +231,8 @@ mod tests {
             tempest_moorings: Vec::new(),
             pushable_latched: Vec::new(),
             pushable_cooldowns: Vec::new(),
+            wind_lift_cooldowns: Vec::new(),
+            dual_bridge_override: 0.0,
             cores: [
                 crosswinds_protocol::CoreFrame {
                     team: crosswinds_protocol::Team::Tide,

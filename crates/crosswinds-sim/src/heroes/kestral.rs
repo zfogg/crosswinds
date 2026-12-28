@@ -270,9 +270,13 @@ impl MatchState {
         let end = origin + dir * BELAY_RANGE;
         let shortcut_active = self.shortcut_active();
 
-        let terrain_t =
-            self.map
-                .sphere_cast_in_match(origin.to_array(), end.to_array(), 0.14, shortcut_active);
+        let terrain_t = self.map.sphere_cast_with_bridges(
+            origin.to_array(),
+            end.to_array(),
+            0.14,
+            shortcut_active,
+            self.secondary_shortcut_active(),
+        );
 
         let wall_hit = self
             .pushable_walls
@@ -487,11 +491,12 @@ impl MatchState {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let terrain_contact = self
             .map
-            .sphere_cast_in_match(
+            .sphere_cast_with_bridges(
                 origin.to_array(),
                 probe_end.to_array(),
                 0.15,
                 self.shortcut_active(),
+                self.secondary_shortcut_active(),
             )
             .map(|t| {
                 let hit_pos = origin.lerp(probe_end, t);
@@ -619,6 +624,7 @@ impl MatchState {
                 PushableKind::Planter
                     | PushableKind::HollowLog
                     | PushableKind::CourierCart
+                    | PushableKind::CargoCrate
                     | PushableKind::FoldingScreen
             ) && wall
                 .sphere_cast(hero.position, hero.position + step, HERO_CAPSULE_RADIUS)
@@ -640,6 +646,7 @@ impl MatchState {
                             PushableKind::Planter
                                 | PushableKind::HollowLog
                                 | PushableKind::CourierCart
+                                | PushableKind::CargoCrate
                                 | PushableKind::FoldingScreen
                         ) =>
                     {
@@ -647,11 +654,12 @@ impl MatchState {
                     }
                     _ => Some(footprint),
                 });
-            let candidate = self.map.move_with_bodies(
+            let candidate = self.map.move_with_bodies_and_bridges(
                 mover,
                 step,
                 false,
-                self.anchor.is_open(),
+                self.shortcut_active(),
+                self.secondary_shortcut_active(),
                 GroundedBody::Hero,
                 BodyInteraction::Block,
                 blockers,

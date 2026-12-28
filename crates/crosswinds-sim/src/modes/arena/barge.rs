@@ -7,7 +7,7 @@ use super::{ArenaScoreEvent, ArenaSite};
 
 pub const BARGE_RADIUS: f32 = 1.0;
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BargeRules {
     pub first_offer: f32,
