@@ -309,7 +309,6 @@ impl Plugin for MatchMenu {
                     .run_if(in_state(Screen::Results)),
             );
         for screen in [
-            Screen::Loading,
             Screen::LoadFailed,
             Screen::Title,
             Screen::Heroes,
@@ -337,7 +336,7 @@ fn show_menu(
 ) {
     let mut actions = Vec::new();
     let (heading, detail) = match screen.get() {
-        Screen::Loading => ("Crosswinds", "Loading maps"),
+        Screen::Loading => return,
         Screen::LoadFailed => (
             "Crosswinds",
             "A game map could not load. Restart to try again.",

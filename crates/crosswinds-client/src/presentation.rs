@@ -246,6 +246,9 @@ pub(crate) fn present_camera(
     mut previous_subject: Local<Option<crosswinds_sim::HeroInstanceId>>,
 ) {
     let screen = &view.screen;
+    if *screen.get() == Screen::Loading {
+        return;
+    }
     let Ok((mut transform, fog)) = camera.single_mut() else {
         return;
     };
@@ -260,11 +263,13 @@ pub(crate) fn present_camera(
         {
             fog.falloff = FogFalloff::ExponentialSquared { density };
         }
+        if fog.color != HORIZON {
+            fog.color = HORIZON;
+        }
     }
     match screen.get() {
-        Screen::Exiting => {}
-        Screen::Loading
-        | Screen::LoadFailed
+        Screen::Exiting | Screen::Loading => {}
+        Screen::LoadFailed
         | Screen::Title
         | Screen::TitleSettings(_)
         | Screen::Debug(menu::DebugOrigin::Title, _)

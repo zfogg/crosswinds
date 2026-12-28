@@ -204,6 +204,7 @@ fn filter_model_textures(
     mut changes: MessageReader<AssetEvent<Image>>,
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
+    mut pending: Local<std::collections::VecDeque<AssetId<Image>>>,
 ) {
     for change in changes.read() {
         let AssetEvent::Added { id } = *change else {
@@ -212,9 +213,16 @@ fn filter_model_textures(
         let Some(path) = assets.get_path(id) else {
             continue;
         };
-        if path.path().extension().is_some_and(|ext| ext == "glb")
-            && let Some(mut image) = images.get_mut(id)
-        {
+        if path.path().extension().is_some_and(|ext| ext == "glb") {
+            pending.push_back(id);
+        }
+    }
+    // Cap mipmap generation per frame so large map GLBs never hitch the loading animation.
+    for _ in 0..2 {
+        let Some(id) = pending.pop_front() else {
+            break;
+        };
+        if let Some(mut image) = images.get_mut(id) {
             build_mips(&mut image);
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }

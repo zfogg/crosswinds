@@ -38,7 +38,7 @@ struct BridgeUniform {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct BridgeMaterial {
+pub(crate) struct BridgeMaterial {
     #[uniform(0)]
     look: BridgeUniform,
 }
@@ -55,6 +55,27 @@ impl Material for BridgeMaterial {
     fn enable_shadows() -> bool {
         false
     }
+}
+
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<BridgeMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: storm_bridge"),
+        Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
+        MeshMaterial3d(materials.add(BridgeMaterial {
+            look: BridgeUniform {
+                start_width: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                axis_length: Vec4::new(0.0, 0.0, 1.0, 1.0),
+                status: Vec4::ZERO,
+            },
+        })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
 }
 
 fn spawn(

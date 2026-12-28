@@ -114,12 +114,18 @@ fn image(data: Vec<u8>, storage: bool) -> Image {
 }
 
 #[derive(Resource)]
-struct OceanPipeline {
+pub(crate) struct OceanPipeline {
     textures: BindGroupLayoutDescriptor,
     evolution: BindGroupLayoutDescriptor,
     evolve: CachedComputePipelineId,
     horizontal: CachedComputePipelineId,
     vertical: CachedComputePipelineId,
+}
+
+impl OceanPipeline {
+    pub(crate) fn compute_pipeline_ids(&self) -> [CachedComputePipelineId; 3] {
+        [self.evolve, self.horizontal, self.vertical]
+    }
 }
 
 fn pipeline(mut commands: Commands, cache: Res<PipelineCache>, assets: Res<AssetServer>) {

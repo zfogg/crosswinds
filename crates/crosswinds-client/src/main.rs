@@ -37,6 +37,7 @@ mod impact_marks;
 mod impacts;
 mod ladder;
 mod loading;
+mod loading_scene;
 mod minion_visual;
 mod movable_terrain;
 mod net;
@@ -225,11 +226,13 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         0
     };
     let demo_friends = cfg!(debug_assertions) && args.get_flag("demo-friends");
+    let loading_preview = loading::LoadingPreview::from_args(&args)?;
     let screenshots = screenshots::Screenshots::from_args(args, script.has_screenshots())
         .unwrap_or_else(|error| error.exit());
     let automated = script.is_automated()
         || targeted
         || online_script.is_some()
+        || loading_preview.exit_when_done
         || std::env::var_os("CODEX_THREAD_ID").is_some();
     let startup_priority = background::configure(automated);
     let settings = match settings::ClientSettings::load() {
@@ -276,7 +279,11 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         debug_view::DebugViews,
         minion_visual::MinionVisuals,
     ))
-    .add_plugins((impact_flash::ImpactFlashes, impact_marks::ImpactMarks))
+    .add_plugins((
+        loading_scene::LoadingScene,
+        impact_flash::ImpactFlashes,
+        impact_marks::ImpactMarks,
+    ))
     .add_plugins((
         renderer::PersistentPipelineCache,
         art_textures::ArtTextures,
@@ -343,7 +350,8 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .init_resource::<settings::DisplayNotice>()
     .init_resource::<settings::DisplaySync>()
     .init_resource::<settings::WindowChrome>()
-    .insert_resource(ClearColor(Color::BLACK))
+    .insert_resource(loading_preview)
+    .insert_resource(ClearColor(loading_scene::LOADING_FOG_COLOR))
     .insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.77, 0.83, 1.0),
         brightness: 360.0,
@@ -429,11 +437,14 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
     .add_systems(OnExit(Screen::Playing), hide_match_hud)
     .add_systems(
         FixedUpdate,
-        (tick, (sound::play, shoulder::record_shake))
-            .chain()
-            .run_if(script::can_tick)
-            .run_if(loading::match_frame_ready)
-            .run_if(in_state(LiveMatch)),
+        (
+            (tick, (sound::play, shoulder::record_shake))
+                .chain()
+                .run_if(script::can_tick)
+                .run_if(loading::match_frame_ready)
+                .run_if(in_state(LiveMatch)),
+            loading::step_preview_recording.run_if(in_state(Screen::Loading)),
+        ),
     );
     Ok(app.run())
 }

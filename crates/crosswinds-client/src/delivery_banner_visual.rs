@@ -52,9 +52,24 @@ struct BannerAssets {
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct DeliveryMaterial {
+pub(crate) struct DeliveryMaterial {
     #[uniform(0)]
     style: f32,
+}
+
+pub(crate) fn spawn_warmup_probe(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<DeliveryMaterial>,
+    position: Vec3,
+) {
+    commands.spawn((
+        crate::loading::WarmupProbe,
+        Name::new("Warmup probe: grand_opening"),
+        Mesh3d(meshes.add(Circle::new(1.0))),
+        MeshMaterial3d(materials.add(DeliveryMaterial { style: 0.0 })),
+        Transform::from_translation(position).with_scale(Vec3::splat(0.001)),
+    ));
 }
 
 /// The perspective is always the local player's team, including while spectating.
