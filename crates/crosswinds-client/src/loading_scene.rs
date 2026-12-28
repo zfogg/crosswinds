@@ -1456,6 +1456,7 @@ fn spawn_loading_hud(commands: &mut Commands, initial_hero: HeroId, preview_enab
 
 fn despawn_loading_scene(
     mut commands: Commands,
+    mut showcase: ResMut<ShowcaseState>,
     dioramas: Query<Entity, With<LoadingDiorama>>,
     huds: Query<Entity, With<LoadingHud>>,
     mut camera: Query<Option<&mut DistanceFog>, With<CameraRig>>,
@@ -1466,6 +1467,7 @@ fn despawn_loading_scene(
     for entity in &huds {
         commands.entity(entity).despawn();
     }
+    *showcase = ShowcaseState::default();
     if let Ok(Some(mut fog)) = camera.single_mut() {
         fog.color = HORIZON;
         fog.falloff = FogFalloff::ExponentialSquared {

@@ -10,9 +10,13 @@ use bevy::{
 
 pub(crate) struct ArtTextures;
 
+#[derive(Resource, Default)]
+pub(crate) struct PendingModelMips(pub(crate) usize);
+
 impl Plugin for ArtTextures {
     fn build(&self, app: &mut App) {
         app.init_resource::<PropTextures>()
+            .init_resource::<PendingModelMips>()
             .add_systems(Update, report_display_density)
             .add_systems(PostUpdate, filter_model_textures.after(AssetEventSystems));
     }
@@ -204,6 +208,7 @@ fn filter_model_textures(
     mut changes: MessageReader<AssetEvent<Image>>,
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
+    mut pending_count: ResMut<PendingModelMips>,
     mut pending: Local<std::collections::VecDeque<AssetId<Image>>>,
 ) {
     for change in changes.read() {
@@ -227,6 +232,7 @@ fn filter_model_textures(
             image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         }
     }
+    pending_count.0 = pending.len();
 }
 
 pub(crate) fn build_mips(image: &mut Image) {

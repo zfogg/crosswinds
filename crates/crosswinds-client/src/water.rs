@@ -137,10 +137,30 @@ pub(crate) fn spawn_ocean_surface(
     commands.spawn((
         crate::loading::WarmupProbe,
         Name::new("Warmup probe: gale_water"),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(1.0, 1.0))),
+        // Match `sea_mesh()` vertex layout (POSITION + NORMAL only, no UV_0) so
+        // Bevy specializes the exact `OceanSurface` pipeline variant.
+        Mesh3d(meshes.add(sea_warmup_probe_mesh())),
         MeshMaterial3d(material),
         Transform::from_translation(probe_position).with_scale(Vec3::splat(0.001)),
     ));
+}
+
+fn sea_warmup_probe_mesh() -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-0.5, 0.0, -0.5],
+            [0.5, 0.0, -0.5],
+            [-0.5, 0.0, 0.5],
+            [0.5, 0.0, 0.5],
+        ],
+    )
+    .with_inserted_indices(Indices::U32(vec![0, 2, 1, 1, 2, 3]))
 }
 
 // A metre per texel. The small overlap covers both texel quantization and
@@ -304,5 +324,30 @@ fn animate_sea(
         {
             material.extension.palette.look = look;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sea_warmup_probe_matches_ocean_surface_vertex_layout() {
+        let sea = sea_mesh();
+        let probe = sea_warmup_probe_mesh();
+        assert_eq!(probe.primitive_topology(), sea.primitive_topology());
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_POSITION),
+            sea.contains_attribute(Mesh::ATTRIBUTE_POSITION)
+        );
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_NORMAL),
+            sea.contains_attribute(Mesh::ATTRIBUTE_NORMAL)
+        );
+        assert_eq!(
+            probe.contains_attribute(Mesh::ATTRIBUTE_UV_0),
+            sea.contains_attribute(Mesh::ATTRIBUTE_UV_0)
+        );
+        assert!(!probe.contains_attribute(Mesh::ATTRIBUTE_UV_0));
     }
 }

@@ -25,8 +25,8 @@ use crosswinds_sim::HeroId;
 use gotel::opentelemetry::{Context, KeyValue, metrics::Histogram, trace::SpanKind};
 
 use crate::{
-    CameraRig, Game,
-    art_textures::PropTextures,
+    Game,
+    art_textures::{PendingModelMips, PropTextures},
     delivery_banner_visual::{self, DeliveryMaterial},
     loading_scene,
     menu::{LiveMatch, Screen},
@@ -75,7 +75,10 @@ impl Plugin for LoadGaleReach {
             .init_resource::<WarmupTelemetry>()
             .add_systems(Update, reveal_startup_window)
             .add_systems(OnEnter(LiveMatch), begin_match_warmup)
-            .add_systems(OnExit(Screen::Loading), cleanup_warmup_probes)
+            .add_systems(
+                OnExit(Screen::Loading),
+                (cleanup_warmup_probes, world::attach_prepared_storm_sky),
+            )
             .add_systems(
                 Update,
                 (advance_warmup_stages, tick_loading_preview, finish_loading)
@@ -225,11 +228,14 @@ impl WarmupStage {
         )
     }
 
-    fn required_shader_count(self) -> usize {
-        REQUIRED_STAGE_SHADERS
-            .iter()
-            .filter(|&&(stage, _)| stage == self)
-            .count()
+    fn required_shader_mask(self) -> u16 {
+        let mut mask = 0_u16;
+        for (bit, &(stage, _)) in REQUIRED_STAGE_SHADERS.iter().enumerate() {
+            if stage == self {
+                mask |= 1_u16 << bit;
+            }
+        }
+        mask
     }
 }
 
@@ -297,31 +303,33 @@ impl PipelineAudit {
     }
 
     pub(crate) fn from_entries(
-        entries: impl IntoIterator<Item = (Option<WarmupStage>, PipelineStatus)>,
+        entries: impl IntoIterator<Item = (Option<usize>, PipelineStatus)>,
         waiting_count: usize,
         active_stage: WarmupStage,
     ) -> Self {
         let mut audit = Self::default();
-        let mut stage_seen = [0_usize; WarmupStage::COUNT];
-        let mut stage_ready = [0_usize; WarmupStage::COUNT];
-        let mut stage_pending = [0_usize; WarmupStage::COUNT];
-        let mut stage_error = [0_usize; WarmupStage::COUNT];
+        let mut seen_mask = 0_u16;
+        let mut ready_mask = 0_u16;
+        let mut pending_mask = 0_u16;
+        let mut error_mask = 0_u16;
 
-        for (stage, status) in entries {
+        for (shader_index, status) in entries {
             audit.total_pipelines += 1;
             match status {
                 PipelineStatus::Ready => audit.ready_pipelines += 1,
                 PipelineStatus::Pending => audit.pending_pipelines += 1,
                 PipelineStatus::Error => audit.errored_pipelines += 1,
             }
-            if let Some(stage) = stage {
-                let idx = stage.index();
-                stage_seen[idx] += 1;
+            if let Some(shader_idx) = shader_index
+                && let Some(&(stage, _)) = REQUIRED_STAGE_SHADERS.get(shader_idx)
+            {
+                let bit = 1_u16 << shader_idx;
+                seen_mask |= bit;
                 match status {
-                    PipelineStatus::Ready => stage_ready[idx] += 1,
-                    PipelineStatus::Pending => stage_pending[idx] += 1,
+                    PipelineStatus::Ready => ready_mask |= bit,
+                    PipelineStatus::Pending => pending_mask |= bit,
                     PipelineStatus::Error => {
-                        stage_error[idx] += 1;
+                        error_mask |= bit;
                         if audit.first_errored_stage.is_none() {
                             audit.first_errored_stage = Some(stage);
                         }
@@ -336,16 +344,18 @@ impl PipelineAudit {
 
         for stage in WarmupStage::ALL {
             let idx = stage.index();
-            audit.stage_health[idx] = if stage_error[idx] > 0 {
+            let req = stage.required_shader_mask();
+            if req == 0 {
+                audit.stage_health[idx] = STAGE_HEALTH_UNSEEN;
+                continue;
+            }
+            audit.stage_health[idx] = if (error_mask & req) != 0 {
                 STAGE_HEALTH_ERROR
-            } else if stage_pending[idx] > 0 {
+            } else if (pending_mask & req) != 0 {
                 STAGE_HEALTH_PENDING
-            } else if stage_seen[idx] > 0
-                && stage_ready[idx] == stage_seen[idx]
-                && stage_ready[idx] >= stage.required_shader_count()
-            {
+            } else if (ready_mask & req) == req {
                 STAGE_HEALTH_READY
-            } else if stage_seen[idx] > 0 {
+            } else if (seen_mask & req) != 0 {
                 STAGE_HEALTH_PENDING
             } else {
                 STAGE_HEALTH_UNSEEN
@@ -361,12 +371,11 @@ impl PipelineAudit {
     }
 }
 
-fn stage_for_shader_path(path: &str) -> Option<WarmupStage> {
+fn required_shader_index(path: &str) -> Option<usize> {
     let normalized = path.replace('\\', "/");
     REQUIRED_STAGE_SHADERS
         .iter()
-        .find(|&&(_, suffix)| normalized.ends_with(suffix))
-        .map(|&(stage, _)| stage)
+        .position(|&(_, suffix)| normalized.ends_with(suffix))
 }
 
 fn descriptor_shader_handles(descriptor: &PipelineDescriptor) -> Vec<&Handle<Shader>> {
@@ -401,11 +410,17 @@ fn audit_pipeline_cache(
 ) -> PipelineAudit {
     let mut entries = Vec::new();
     let mut ocean_ids = [usize::MAX; 3];
+    // `OceanPipeline::compute_pipeline_ids()` order: [evolve (ocean_spectrum), horizontal (stockham), vertical (stockham)].
+    const OCEAN_SHADER_INDICES: [usize; 3] = [0, 1, 1];
     if let Some(ocean) = ocean {
-        for (slot, id) in ocean_ids.iter_mut().zip(ocean.compute_pipeline_ids()) {
+        for ((slot, id), shader_idx) in ocean_ids
+            .iter_mut()
+            .zip(ocean.compute_pipeline_ids())
+            .zip(OCEAN_SHADER_INDICES)
+        {
             *slot = id.id();
             let status = classify_pipeline_state(pipelines.get_compute_pipeline_state(id));
-            entries.push((Some(WarmupStage::OceanSpectrum), status));
+            entries.push((Some(shader_idx), status));
         }
     }
 
@@ -414,16 +429,16 @@ fn audit_pipeline_cache(
             continue;
         }
         let status = classify_pipeline_state(&cached.state);
-        let mut matched_stage = None;
+        let mut matched_shader = None;
         for handle in descriptor_shader_handles(&cached.descriptor) {
             if let Some(path) = handle.path()
-                && let Some(stage) = stage_for_shader_path(&path.path().to_string_lossy())
+                && let Some(idx) = required_shader_index(&path.path().to_string_lossy())
             {
-                matched_stage = Some(stage);
+                matched_shader = Some(idx);
                 break;
             }
         }
-        entries.push((matched_stage, status));
+        entries.push((matched_shader, status));
     }
 
     let waiting_count = pipelines.waiting_pipelines().count();
@@ -1107,6 +1122,7 @@ struct WarmupWorldContext<'w> {
     preview: Option<Res<'w, LoadingPreview>>,
     parents: Option<Res<'w, WorldMapParents>>,
     textures: Option<Res<'w, PropTextures>>,
+    pending_mips: Option<Res<'w, PendingModelMips>>,
     ocean_field: Option<Res<'w, OceanField>>,
 }
 
@@ -1117,7 +1133,6 @@ fn advance_warmup_stages(
     mut telemetry: ResMut<WarmupTelemetry>,
     mut shaders: WarmupShaders,
     scenes: Query<&InitialScene>,
-    cameras: Query<Entity, With<CameraRig>>,
     probes: Query<Entity, With<WarmupProbe>>,
     mut coastline: Local<Option<CoastlineBuilder>>,
 ) {
@@ -1181,9 +1196,10 @@ fn advance_warmup_stages(
         .store(tracker.stage.index() as u8, Ordering::Release);
 
     // Hold off heavy asset & shader warmup until the lightweight loading screen has
-    // rendered and submitted its first frame (with a small frame-count fallback for
-    // headless tests without a RenderApp).
-    if !ctx.startup.is_finished() && tracker.startup_wait_frames < 4 {
+    // rendered and submitted its first frame. Only use the 4-frame fallback when no
+    // RenderApp is running (`render_frame == 0`, e.g. headless unit tests) so cold-cache
+    // frame 1 is never delayed by early heavy warmup work.
+    if !ctx.startup.is_finished() && (render_frame > 0 || tracker.startup_wait_frames < 4) {
         tracker.startup_wait_frames += 1;
         return;
     }
@@ -1277,9 +1293,7 @@ fn advance_warmup_stages(
                         probe_pos,
                     );
                 }
-                if let Ok(camera) = cameras.single() {
-                    world::attach_storm_sky(&mut commands, &mut shaders.images, camera);
-                }
+                world::prepare_storm_sky(&mut commands, &mut shaders.images);
             }
             WarmupStage::CoastlineAndMaps => {
                 if let Some(parents) = ctx.parents.as_deref() {
@@ -1342,7 +1356,13 @@ fn advance_warmup_stages(
         WarmupStage::CoastlineAndMaps => {
             let coast_done = coastline.as_ref().is_none_or(CoastlineBuilder::is_complete);
             let scenes_done = total_count > 0 && ready_count == total_count;
-            coast_done && scenes_done && render_observed && waiting == 0 && errored == 0
+            let mips_done = ctx.pending_mips.as_ref().is_none_or(|mips| mips.0 == 0);
+            coast_done
+                && scenes_done
+                && mips_done
+                && render_observed
+                && waiting == 0
+                && errored == 0
         }
     };
 
@@ -1775,15 +1795,16 @@ mod tests {
 
         // Simulate waiting_pipelines == 0 (Bevy removed the permanently failed pipeline from
         // waiting_pipelines) while all other required stages compiled cleanly.
-        let mut entries: Vec<(Option<WarmupStage>, PipelineStatus)> = REQUIRED_STAGE_SHADERS
+        let mut entries: Vec<(Option<usize>, PipelineStatus)> = REQUIRED_STAGE_SHADERS
             .iter()
-            .map(|&(stage, path)| {
+            .enumerate()
+            .map(|(idx, &(_, path))| {
                 let status = if path == "shaders/anchor_slam.wesl" {
                     classify_pipeline_state(&failed_state)
                 } else {
                     PipelineStatus::Ready
                 };
-                (Some(stage), status)
+                (Some(idx), status)
             })
             .collect();
         entries.push((None, PipelineStatus::Ready));
@@ -1866,6 +1887,41 @@ mod tests {
         assert_eq!(
             preview.display_stage_status(tracker, WarmupStage::CombatShaders),
             StageStatus::Error
+        );
+    }
+
+    #[test]
+    fn multi_shader_stage_requires_every_distinct_shader_entry_to_be_ready() {
+        let anchor_idx = required_shader_index("embedded://shaders/anchor_slam.wesl").unwrap();
+        // Two ready pipeline variants of `anchor_slam.wesl` must NOT satisfy `CombatShaders`
+        // while its sibling shader `ione_zone.wesl` has not compiled yet.
+        let audit = PipelineAudit::from_entries(
+            [
+                (Some(anchor_idx), PipelineStatus::Ready),
+                (Some(anchor_idx), PipelineStatus::Ready),
+            ],
+            0,
+            WarmupStage::CombatShaders,
+        );
+        assert_eq!(
+            audit.stage_health[WarmupStage::CombatShaders.index()],
+            STAGE_HEALTH_PENDING
+        );
+        assert!(!audit.required_stages_ready());
+
+        // Once the sibling shader compiles too, the stage becomes ready.
+        let ione_idx = required_shader_index("embedded://shaders/ione_zone.wesl").unwrap();
+        let audit_complete = PipelineAudit::from_entries(
+            [
+                (Some(anchor_idx), PipelineStatus::Ready),
+                (Some(ione_idx), PipelineStatus::Ready),
+            ],
+            0,
+            WarmupStage::CombatShaders,
+        );
+        assert_eq!(
+            audit_complete.stage_health[WarmupStage::CombatShaders.index()],
+            STAGE_HEALTH_READY
         );
     }
 }

@@ -76,13 +76,31 @@ pub(crate) fn build_props_stage(
     scenery::spawn_arena_cover_meshes(commands, meshes, materials, textures);
 }
 
-/// Deferred storm skybox attachment, invoked during incremental loading warmup.
-pub(crate) fn attach_storm_sky(
-    commands: &mut Commands,
-    images: &mut Assets<Image>,
-    camera: Entity,
+/// Decoded storm skybox prepared during warmup and attached on `OnExit(Screen::Loading)`
+/// so the loading diorama keeps a consistent twilight backdrop without a mid-load pop.
+#[derive(Resource, Default)]
+pub(crate) struct PendingStormSky(pub(crate) Option<bevy::light::Skybox>);
+
+/// Deferred storm skybox decode & mipmap generation, invoked during incremental warmup.
+pub(crate) fn prepare_storm_sky(commands: &mut Commands, images: &mut Assets<Image>) {
+    commands.insert_resource(PendingStormSky(Some(scenery::storm_sky(images))));
+}
+
+/// Attaches the pre-decoded storm skybox to `CameraRig` when leaving `Screen::Loading`.
+pub(crate) fn attach_prepared_storm_sky(
+    mut commands: Commands,
+    pending: Option<ResMut<PendingStormSky>>,
+    cameras: Query<Entity, With<CameraRig>>,
 ) {
-    commands.entity(camera).insert(scenery::storm_sky(images));
+    let Some(mut pending) = pending else {
+        return;
+    };
+    let Some(skybox) = pending.0.take() else {
+        return;
+    };
+    if let Ok(camera) = cameras.single() {
+        commands.entity(camera).insert(skybox);
+    }
 }
 
 /// Deferred campaign foliage and coastal rocks setup, invoked during incremental warmup.
