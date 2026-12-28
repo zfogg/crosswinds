@@ -1833,6 +1833,32 @@ fn tempest_moorings_and_passive_events_replicate_and_respect_bush_concealment() 
     let seen_snap = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
     assert_eq!(seen_snap.tempest_moorings.len(), 1);
 
+    // Also verify Vesper SanctuaryZone replication, bush concealment, and spectator parity.
+    round.sim.hero.position = bush.center + glam::Vec3::X * (bush.radius + 6.0);
+    assert!(
+        round
+            .sim
+            .set_replica_sanctuary_zones(&[crosswinds_sim::SanctuaryZoneFrame {
+                owner: 5,
+                team: Team::Gale,
+                center: bush.center.to_array(),
+                radius: crosswinds_sim::SANCTUARY_RADIUS,
+                health: 240.0,
+                max_health: 240.0,
+                remaining: 6.0,
+            }])
+    );
+    let own_sanctuary = Visibility::default().snapshot(&round, PlayerId(5), 1, None);
+    assert_eq!(own_sanctuary.sanctuary_zones.len(), 1);
+    let hidden_sanctuary = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+    assert!(hidden_sanctuary.sanctuary_zones.is_empty());
+    let spec_sanctuary = Visibility::default().spectator_snapshot(&round, 1);
+    assert_eq!(spec_sanctuary.sanctuary_zones.len(), 1);
+    round.sim.hero.position = bush.center + glam::Vec3::Y;
+    let seen_sanctuary = Visibility::default().snapshot(&round, PlayerId(0), 1, None);
+    assert_eq!(seen_sanctuary.sanctuary_zones.len(), 1);
+    assert!(round.sim.set_replica_sanctuary_zones(&[]));
+
     // Damage and destroy the mooring, verifying both teams see health drop then disappear.
     assert!(
         round

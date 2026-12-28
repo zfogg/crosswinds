@@ -6,9 +6,10 @@ use crosswinds_sim::{AbilityId, AttackOutcome, AttackResolution, CombatBody, Com
 
 use crate::{Game, menu::Screen, settings::ClientSettings};
 
-const CUE_COUNT: usize = 33;
+const CUE_COUNT: usize = 38;
 const BARGE_ARRIVAL: usize = 12;
 const SABLE_RHYTHM: usize = 28;
+const VESPER_CHIME: usize = 37;
 
 #[derive(Resource)]
 pub(crate) struct CombatSounds([Handle<AudioSource>; CUE_COUNT]);
@@ -18,6 +19,15 @@ impl CombatSounds {
         if volume > 0.0 {
             commands.spawn((
                 AudioPlayer::new(self.0[SABLE_RHYTHM].clone()),
+                PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
+            ));
+        }
+    }
+
+    pub(crate) fn play_vesper_chime(&self, commands: &mut Commands, volume: f32) {
+        if volume > 0.0 {
+            commands.spawn((
+                AudioPlayer::new(self.0[VESPER_CHIME].clone()),
                 PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)),
             ));
         }
@@ -98,6 +108,11 @@ pub(crate) fn load(mut commands: Commands, mut assets: ResMut<Assets<AudioSource
         cue(include_bytes!("../../../assets/audio/kestral-crosscut.ogg")),
         cue(include_bytes!("../../../assets/audio/kestral-vault.ogg")),
         cue(include_bytes!("../../../assets/audio/kestral-mooring.ogg")),
+        cue(include_bytes!("../../../assets/audio/vesper-bolt.ogg")),
+        cue(include_bytes!("../../../assets/audio/vesper-squall.ogg")),
+        cue(include_bytes!("../../../assets/audio/vesper-repulse.ogg")),
+        cue(include_bytes!("../../../assets/audio/vesper-bell.ogg")),
+        cue(include_bytes!("../../../assets/audio/vesper-chime.ogg")),
     ]));
     commands.insert_resource(PresenceSounds {
         online: cue(include_bytes!("../../../assets/audio/friend-online.ogg")),
@@ -389,6 +404,13 @@ mod tests {
             ability_cue(AbilityId::KestralTempestMooring),
         ];
         assert_eq!(kestral_cues, [29, 30, 31, 32]);
+        let vesper_cues = [
+            ability_cue(AbilityId::VesperTollingBolt),
+            ability_cue(AbilityId::VesperDampeningSquall),
+            ability_cue(AbilityId::VesperGaleRepulse),
+            ability_cue(AbilityId::VesperEyeOfTheBell),
+        ];
+        assert_eq!(vesper_cues, [33, 34, 35, 36]);
     }
 
     #[test]

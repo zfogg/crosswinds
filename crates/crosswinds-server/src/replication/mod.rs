@@ -7,8 +7,8 @@ mod tests;
 
 use crosswinds_protocol::{NetEntityId, PlayerId, ServerTick, Snapshot};
 use crosswinds_sim::{
-    DeliveryZone, Friend, HeroState, MatchState, Player, PushableWall, StatusEffect, Team,
-    TempestMooring, WindRibbon,
+    DeliveryZone, Friend, HeroState, MatchState, Player, PushableWall, SanctuaryZone, StatusEffect,
+    Team, TempestMooring, WindRibbon,
 };
 
 use crate::match_host::LiveRound;
@@ -72,6 +72,7 @@ impl Visibility {
         let dynamic_pushables = frames::dynamic_pushables(sim, &walls);
         let delivery_zones = frames::delivery_zones(&scope);
         let tempest_moorings = frames::tempest_moorings(&scope);
+        let sanctuary_zones = frames::sanctuary_zones(&scope);
         let events = events::filter_events(&round.events, &scope, &walls, &delivery_zones);
 
         Snapshot {
@@ -86,6 +87,7 @@ impl Visibility {
             wind_ribbons: frames::wind_ribbons(&scope),
             delivery_zones,
             tempest_moorings,
+            sanctuary_zones,
             pushable_latched: frames::pushable_wall_latched(&walls),
             pushable_cooldowns: frames::pushable_wall_cooldowns(&walls),
             arena: frames::arena_frame(sim),
@@ -191,6 +193,13 @@ impl<'a> ViewerScope<'a> {
             || self
                 .viewer_team
                 .is_some_and(|team| self.sim.can_scout_tempest_mooring(team, zone))
+    }
+
+    pub(super) fn can_scout_sanctuary_zone(&self, zone: &SanctuaryZone) -> bool {
+        self.is_omniscient()
+            || self
+                .viewer_team
+                .is_some_and(|team| self.sim.can_scout_sanctuary_zone(team, zone))
     }
 
     pub(super) fn can_scout_wind_ribbon(&self, ribbon: &WindRibbon) -> bool {

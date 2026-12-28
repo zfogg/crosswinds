@@ -21,6 +21,7 @@ pub struct Snapshot {
     pub wind_ribbons: Vec<crosswinds_sim::WindRibbonFrame>,
     pub delivery_zones: Vec<crosswinds_sim::DeliveryZoneFrame>,
     pub tempest_moorings: Vec<crosswinds_sim::TempestMooringFrame>,
+    pub sanctuary_zones: Vec<crosswinds_sim::SanctuaryZoneFrame>,
     pub pushable_latched: Vec<bool>,
     pub pushable_cooldowns: Vec<bool>,
     pub cores: [CoreFrame; 2],
@@ -169,7 +170,7 @@ pub struct ZoneFrame {
     pub center: [f32; 3],
     pub radius: f32,
     pub remaining: f32,
-    pub storm: bool,
+    pub kind: crosswinds_sim::ZoneKind,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]

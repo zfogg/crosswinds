@@ -8,6 +8,7 @@ use crate::{
     ContestedPushTransition, Damage, Death, DeliveryTransition, DeliveryZoneTransition,
     ExpressDashTransition, HeroInstanceId, KestralTransition, PassiveTriggerKind, ProjectileImpact,
     ScreenTransition, Team, TerrainImpulseSource, TerrainImpulseTransition, TerrainSurface,
+    VesperTransition,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -138,6 +139,7 @@ pub enum SimEvent {
     ExpressDash(ExpressDashTransition),
     TerrainImpulse(TerrainImpulseTransition, TerrainImpulseSource),
     Kestral(KestralTransition),
+    Vesper(VesperTransition),
     PassiveTriggered {
         owner: HeroInstanceId,
         kind: PassiveTriggerKind,

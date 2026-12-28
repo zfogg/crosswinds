@@ -1,11 +1,16 @@
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 
-use crate::{Allegiance, Combatant, GroundArea, HeroInstanceId, SkillId, Terrain};
+use crate::{
+    Allegiance, Combatant, GroundArea, HeroInstanceId, SkillId, Terrain,
+    heroes::vesper::{DAMPENING_SQUALL_DURATION, DAMPENING_SQUALL_RADIUS},
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 pub enum ZoneKind {
     GroundSlow,
     Storm,
+    DampeningSquall,
 }
 
 impl ZoneKind {
@@ -13,6 +18,7 @@ impl ZoneKind {
         match self {
             Self::GroundSlow => 2.7 * power.sqrt(),
             Self::Storm => 3.2 * power.sqrt(),
+            Self::DampeningSquall => DAMPENING_SQUALL_RADIUS * power.sqrt(),
         }
     }
 }
@@ -27,6 +33,8 @@ pub struct PlacedZone {
     pub owner: Combatant,
     pub(crate) until_pulse: f32,
     pub(crate) damage: f32,
+    pub(crate) silenced_heroes: Vec<HeroInstanceId>,
+    pub(crate) silenced_minions: Vec<u32>,
 }
 
 impl PlacedZone {
@@ -34,6 +42,7 @@ impl PlacedZone {
         let (remaining, damage) = match kind {
             ZoneKind::GroundSlow => (3.0, 0.0),
             ZoneKind::Storm => (4.0, 32.0 * power),
+            ZoneKind::DampeningSquall => (DAMPENING_SQUALL_DURATION, 0.0),
         };
         Self {
             id: 0,
@@ -44,6 +53,8 @@ impl PlacedZone {
             owner,
             until_pulse: 0.0,
             damage,
+            silenced_heroes: Vec::new(),
+            silenced_minions: Vec::new(),
         }
     }
 
@@ -74,6 +85,7 @@ impl GroundArea for PlacedZone {
         Some(match self.kind {
             ZoneKind::GroundSlow => SkillId::IoneGroundSlow,
             ZoneKind::Storm => SkillId::IoneStormZone,
+            ZoneKind::DampeningSquall => SkillId::VesperDampeningSquall,
         })
     }
 

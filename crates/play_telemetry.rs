@@ -3,7 +3,7 @@ use std::{sync::OnceLock, time::SystemTime};
 use crosswinds_sim::{
     AbilityId, AbilityRejection, Combatant, DeliveryZoneTransition, ExpressDashTransition,
     KestralTransition, MatchOutcome, PassiveTriggerKind, ScreenTransition, SimEvent, Team,
-    TerrainImpulseSource, TerrainImpulseTransition, WindRibbonTransition,
+    TerrainImpulseSource, TerrainImpulseTransition, VesperTransition, WindRibbonTransition,
 };
 use gotel::{
     opentelemetry::{
@@ -185,6 +185,7 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
             PassiveTriggerKind::SableTwinRigFired => "sable_twin_rig_fired",
             PassiveTriggerKind::SableTailwind => "sable_tailwind",
             PassiveTriggerKind::IoneArcFlash => "ione_arc_flash",
+            PassiveTriggerKind::VesperResonantChime => "vesper_resonant_chime",
         };
         if let Some(meter) = gotel::process::meter("crosswinds") {
             TRIGGERS
@@ -223,6 +224,27 @@ pub(crate) fn match_event(event: &SimEvent, time: f32, parent: impl FnOnce() -> 
         operation.attribute("state", state);
         let _guard = operation.context().attach();
         bevy_log::info!(name: "game.kestral", state, "game.kestral");
+        operation.finish(state, None);
+        return;
+    }
+    if let SimEvent::Vesper(transition) = event {
+        static CHANGES: OnceLock<Counter<u64>> = OnceLock::new();
+        let state = match transition {
+            VesperTransition::ChimeCrescendo => "chime_crescendo",
+            VesperTransition::TollingBoltHeal => "tolling_bolt_heal",
+            VesperTransition::GaleRepulse => "gale_repulse",
+            VesperTransition::SanctuaryPlanted => "sanctuary_planted",
+            VesperTransition::SanctuaryDestroyed => "sanctuary_destroyed",
+        };
+        if let Some(meter) = gotel::process::meter("crosswinds") {
+            CHANGES
+                .get_or_init(|| meter.u64_counter("game.vesper_transitions").build())
+                .add(1, &[KeyValue::new("state", state)]);
+        }
+        let operation = span("game.vesper", &parent());
+        operation.attribute("state", state);
+        let _guard = operation.context().attach();
+        bevy_log::info!(name: "game.vesper", state, "game.vesper");
         operation.finish(state, None);
         return;
     }

@@ -216,7 +216,12 @@ fn present_fireballs(
     let active = game
         .0
         .projectile_frames()
-        .filter(|flight| flight.kind == ProjectileKind::Fireball)
+        .filter(|flight| {
+            matches!(
+                flight.kind,
+                ProjectileKind::Fireball | ProjectileKind::TollingBolt
+            )
+        })
         .map(|flight| {
             let start = Vec3::from_array(flight.previous);
             let end = Vec3::from_array(flight.position);
@@ -227,8 +232,10 @@ fn present_fireballs(
             )
         });
     let final_steps = impacts.0.iter().filter_map(|impact| {
-        if impact.hit.kind != ProjectileKind::Fireball
-            || !impact.hit.stopped
+        if !matches!(
+            impact.hit.kind,
+            ProjectileKind::Fireball | ProjectileKind::TollingBolt
+        ) || !impact.hit.stopped
             || now >= impact.time
             || impact.time <= impact.start
         {

@@ -19,7 +19,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var tint = vec3<f32>(0.025, 0.43, 0.80);
     var light = vec3<f32>(0.16, 1.11, 1.48);
     var pattern = 0.0;
-    if storm > 0.5 {
+    if storm > 1.5 {
+        // Vesper's Dampening Squall: muted twilight bronze-violet anti-heal silence mist.
+        tint = vec3<f32>(0.24, 0.14, 0.34);
+        light = vec3<f32>(1.18, 0.86, 0.42);
+        let ripples = sin(radius * 18.0 - time * 3.6);
+        let rings = 1.0 - smoothstep(0.05, 0.28, abs(ripples));
+        let hush = 0.5 + 0.5 * cos(angle * 6.0 - time * 1.4 + radius * 4.0);
+        pattern = rings * (0.28 + 0.52 * hush) * smoothstep(0.10, 0.35, radius);
+    } else if storm > 0.5 {
         tint = vec3<f32>(0.28, 0.10, 0.60);
         light = vec3<f32>(1.30, 0.45, 2.10);
         let twist = sin(radius * 13.0 - time * 5.0) * 0.68

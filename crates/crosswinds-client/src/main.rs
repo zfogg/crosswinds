@@ -88,6 +88,7 @@ mod delivery_banner_visual;
 mod kestral_visual;
 mod passive_effects;
 mod priority_stamp_visual;
+mod vesper_visual;
 mod water;
 mod wind_ribbon_visual;
 mod zone_visual;
@@ -307,6 +308,7 @@ fn run(shutdown: shutdown::ShutdownHandle) -> Result<AppExit, clap::Error> {
         wind_ribbon_visual::WindRibbonVisual,
         delivery_banner_visual::DeliveryBannerVisual,
         kestral_visual::KestralVisual,
+        vesper_visual::VesperVisual,
         passive_effects::PassiveEffects,
         priority_stamp_visual::PriorityStampVisual,
         ui::tooltip::TooltipPlugin,

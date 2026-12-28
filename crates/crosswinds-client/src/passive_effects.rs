@@ -293,6 +293,37 @@ fn react_to_passives(
                     ));
                 }
             }
+            PassiveTriggerKind::VesperResonantChime => {
+                let ground_y = (pos.y - 0.72).max(0.16);
+                let center = pos.with_y(ground_y);
+                let ring_mat = std_materials.add(StandardMaterial {
+                    base_color: Color::srgba(0.95, 0.80, 0.34, 0.90),
+                    emissive: LinearRgba::rgb(4.2, 3.2, 0.8),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Blend,
+                    ..default()
+                });
+                commands.spawn((
+                    ElectricBurstPart {
+                        elapsed: 0.0,
+                        duration: 0.56,
+                        kind: ElectricPartKind::Ring { max_scale: 6.5 },
+                        material: ring_mat.clone(),
+                    },
+                    Mesh3d(meshes.add(Torus::new(0.06, 1.0))),
+                    MeshMaterial3d(ring_mat),
+                    Transform::from_translation(center + Vec3::Y * 0.16),
+                    bevy::light::NotShadowCaster,
+                ));
+                let vol = settings.master_volume() * 0.45;
+                if owner == game.0.hero.instance {
+                    sounds.play_vesper_chime(&mut commands, vol);
+                } else {
+                    let dist = pos.distance(Vec3::from_array(game.0.hero.position.to_array()));
+                    let falloff = (1.0 - dist / 18.0).max(0.0);
+                    sounds.play_vesper_chime(&mut commands, vol * falloff);
+                }
+            }
             PassiveTriggerKind::BrannBallastReady => {}
         }
     }

@@ -45,6 +45,7 @@ impl SustainedSkill for AbilityId {
             }
             Self::IoneGroundSlow => ZoneKind::GroundSlow,
             Self::IoneStormZone => ZoneKind::Storm,
+            Self::VesperDampeningSquall => ZoneKind::DampeningSquall,
             Self::BrannShoulderCharge
             | Self::BrannAnchorSweep
             | Self::BrannShockwave
@@ -52,7 +53,9 @@ impl SustainedSkill for AbilityId {
             | Self::SableSidestep
             | Self::SableSnaringLine
             | Self::SableVolley
-            | Self::IoneArcingOrb => return None,
+            | Self::IoneArcingOrb
+            | Self::VesperTollingBolt
+            | Self::VesperGaleRepulse => return None,
             Self::PipExpressRoute | Self::PipParcelPost => return None,
             Self::PipGrandOpening => {
                 return Some(
@@ -67,6 +70,13 @@ impl SustainedSkill for AbilityId {
             Self::KestralTempestMooring => {
                 return Some(
                     game.tempest_moorings()
+                        .iter()
+                        .any(|zone| zone.owner == hero.instance_id() && zone.is_active()),
+                );
+            }
+            Self::VesperEyeOfTheBell => {
+                return Some(
+                    game.sanctuary_zones()
                         .iter()
                         .any(|zone| zone.owner == hero.instance_id() && zone.is_active()),
                 );

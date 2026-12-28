@@ -15,6 +15,7 @@ pub enum PassiveTriggerKind {
     SableTwinRigFired,
     SableTailwind,
     IoneArcFlash,
+    VesperResonantChime,
 }
 
 /// Shared contract for passives that accumulate bounded stacks with an expiration timer.
