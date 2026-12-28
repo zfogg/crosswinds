@@ -1052,6 +1052,24 @@ fn record_window_settings_change(
     }
 }
 
+/// Windows Winit applies maximize requests after mode changes, so a live
+/// transition from a possibly maximized windowed state into exclusive
+/// fullscreen restores the window first on one frame and switches video mode
+/// on the next. At startup (`DisplayChange::Pending`) the newly created window
+/// is not maximized unless Winit explicitly reports so, avoiding an unnecessary
+/// extra frame that would also discard startup monitor/clamp context.
+fn should_restore_window_before_exclusive_fullscreen(
+    is_windows: bool,
+    window_mode: WindowMode,
+    change: DisplayChange,
+    observed_maximized: Option<bool>,
+) -> bool {
+    is_windows
+        && window_mode == WindowMode::Windowed
+        && change != DisplayChange::RestoringWindow
+        && (change != DisplayChange::Pending || observed_maximized == Some(true))
+}
+
 pub(crate) fn apply_display_mode(
     _main_thread: NonSendMarker,
     settings: Res<ClientSettings>,
@@ -1320,10 +1338,12 @@ pub(crate) fn apply_display_mode(
             if let Some(mode) = exact_mode(&monitor.video_modes, size) {
                 // Winit applies maximize requests after mode changes. Restore first so
                 // an exclusive Windows window cannot retain the maximized work area.
-                if cfg!(windows)
-                    && window.mode == WindowMode::Windowed
-                    && sync.change != DisplayChange::RestoringWindow
-                {
+                if should_restore_window_before_exclusive_fullscreen(
+                    cfg!(windows),
+                    window.mode,
+                    sync.change,
+                    observe_winit_maximized(window_entity),
+                ) {
                     window.set_maximized(false);
                     sync.change = DisplayChange::RestoringWindow;
                     sync.pending_maximize = Some((false, now));
@@ -3494,5 +3514,72 @@ mod tests {
         assert!(sync.pending_unmaximize_restore.is_none());
         assert_eq!(sync.last_observed_size, Some(target_size));
         assert_eq!(sync.last_observed_position, Some(target_pos));
+    }
+
+    #[test]
+    fn windows_exclusive_fullscreen_restore_skips_unmaximized_startup_and_runs_on_live_transitions()
+    {
+        let size = UVec2::new(1920, 1080);
+        let handled_windowed = DisplayChange::Handled(DisplayMode::Windowed, size, false, None);
+        let handled_fs_win =
+            DisplayChange::Handled(DisplayMode::FullscreenWindowed, size, true, None);
+        let active_fullscreen =
+            WindowMode::Fullscreen(MonitorSelection::Primary, VideoModeSelection::Current);
+
+        // Fresh Windows startup window is unmaximized: enter fullscreen immediately.
+        assert!(!should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            DisplayChange::Pending,
+            None,
+        ));
+        assert!(!should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            DisplayChange::Pending,
+            Some(false),
+        ));
+        // If Winit somehow reports the startup window already maximized, restore first.
+        assert!(should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            DisplayChange::Pending,
+            Some(true),
+        ));
+
+        // Live transitions on Windows from Windowed / FullscreenWindowed restore first,
+        // then apply exclusive fullscreen on the next frame (RestoringWindow).
+        assert!(should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            handled_fs_win,
+            None,
+        ));
+        assert!(should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            handled_windowed,
+            None,
+        ));
+        assert!(!should_restore_window_before_exclusive_fullscreen(
+            true,
+            WindowMode::Windowed,
+            DisplayChange::RestoringWindow,
+            None,
+        ));
+        // Already in exclusive fullscreen (e.g. resolution/monitor switch): no restore needed.
+        assert!(!should_restore_window_before_exclusive_fullscreen(
+            true,
+            active_fullscreen,
+            handled_fs_win,
+            Some(true),
+        ));
+        // Non-Windows platforms never use the Windows restore hop.
+        assert!(!should_restore_window_before_exclusive_fullscreen(
+            false,
+            WindowMode::Windowed,
+            handled_fs_win,
+            Some(true),
+        ));
     }
 }
