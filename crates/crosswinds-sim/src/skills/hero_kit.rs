@@ -2,8 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AbilityReach, SkillShape};
-use crate::{AbilityId, HERO_CAPSULE_RADIUS, HeroId};
+use super::AbilityReach;
+use crate::{AbilityId, HeroId};
+
+pub use crate::heroes::{
+    brann::BrannKit, ione::IoneKit, kestral::KestralKit, pip::PipKit, sable::SableKit,
+};
 
 #[allow(dead_code)]
 pub const MAX_DESCRIPTION_CHARS: usize = 150;
@@ -252,156 +256,6 @@ pub trait HeroKit: Sync {
     }
 }
 
-pub struct BrannKit;
-pub struct SableKit;
-pub struct IoneKit;
-pub struct PipKit;
-pub struct KestralKit;
-
-static BRANN_PASSIVE: PassiveMeta = PassiveMeta {
-    name: "Deadweight Momentum",
-    description: "Iron weighs the tide: 3 hits arm Anchor Slam (+20 dmg, 35% slow 1s, -1s Guard CD). Steadfast halves knockback while shielded.",
-    icon_slug: "brann-passive",
-};
-
-static SABLE_PASSIVE: PassiveMeta = PassiveMeta {
-    name: "Rigging Rhythm",
-    description: "Every cast tunes the bowstring: next basic fires a 45% twin bolt within 3s. Hitting slowed foes grants 20% Tailwind haste for 0.8s.",
-    icon_slug: "sable-passive",
-};
-
-static IONE_PASSIVE: PassiveMeta = PassiveMeta {
-    name: "Static Charge",
-    description: "Storms remember every spark: 3 hits trigger Arc Flash (+35 dmg, 20 chain dmg within 4.5m, +15 mana). Own zones speed bolts 1.35x.",
-    icon_slug: "ione-passive",
-};
-
-static PIP_PASSIVE: PassiveMeta = PassiveMeta {
-    name: "Priority Parcel",
-    description: "Every route leaves a stamp: after 2 hero hits, your next shot ricochets off your screen and briefly reveals the target.",
-    icon_slug: "pip-passive",
-};
-
-static KESTRAL_PASSIVE: PassiveMeta = PassiveMeta {
-    name: "Ambush Lash",
-    description: "Out of sight, first to strike: entering bush, dropping height, or vaulting primes your next melee hit (+25 dmg, 35% slow 1.25s).",
-    icon_slug: "kestral-passive",
-};
-
-impl HeroKit for BrannKit {
-    fn id(&self) -> HeroId {
-        HeroId::Brann
-    }
-    fn slug(&self) -> &'static str {
-        "brann"
-    }
-    fn attack_style(&self) -> AttackStyle {
-        AttackStyle::Melee
-    }
-    fn collision_radii(&self) -> (f32, f32) {
-        (HERO_CAPSULE_RADIUS, 0.31)
-    }
-    fn passive_skill(&self) -> SkillId {
-        SkillId::BrannDeadweightMomentum
-    }
-    fn passive(&self) -> &'static PassiveMeta {
-        &BRANN_PASSIVE
-    }
-    fn shoulder_armor_width(&self) -> f32 {
-        0.39
-    }
-}
-
-impl HeroKit for SableKit {
-    fn id(&self) -> HeroId {
-        HeroId::Sable
-    }
-    fn slug(&self) -> &'static str {
-        "sable"
-    }
-    fn attack_style(&self) -> AttackStyle {
-        AttackStyle::Ranged
-    }
-    fn collision_radii(&self) -> (f32, f32) {
-        (0.49, 0.23)
-    }
-    fn passive_skill(&self) -> SkillId {
-        SkillId::SableRiggingRhythm
-    }
-    fn passive(&self) -> &'static PassiveMeta {
-        &SABLE_PASSIVE
-    }
-}
-
-impl HeroKit for IoneKit {
-    fn id(&self) -> HeroId {
-        HeroId::Ione
-    }
-    fn slug(&self) -> &'static str {
-        "ione"
-    }
-    fn attack_style(&self) -> AttackStyle {
-        AttackStyle::Ranged
-    }
-    fn collision_radii(&self) -> (f32, f32) {
-        (0.50, 0.24)
-    }
-    fn passive_skill(&self) -> SkillId {
-        SkillId::IoneStaticCharge
-    }
-    fn passive(&self) -> &'static PassiveMeta {
-        &IONE_PASSIVE
-    }
-}
-
-impl HeroKit for PipKit {
-    fn id(&self) -> HeroId {
-        HeroId::Pip
-    }
-    fn slug(&self) -> &'static str {
-        "pip"
-    }
-    fn attack_style(&self) -> AttackStyle {
-        AttackStyle::Ranged
-    }
-    fn collision_radii(&self) -> (f32, f32) {
-        (0.43, 0.20)
-    }
-    fn passive_skill(&self) -> SkillId {
-        SkillId::PipPriorityParcel
-    }
-    fn passive(&self) -> &'static PassiveMeta {
-        &PIP_PASSIVE
-    }
-    fn capsule_top(&self) -> f32 {
-        0.75
-    }
-    fn hit_geometry_verticals(&self) -> (f32, f32, f32, f32) {
-        (0.29, 0.22, 0.08, 0.55)
-    }
-}
-
-impl HeroKit for KestralKit {
-    fn id(&self) -> HeroId {
-        HeroId::Kestral
-    }
-    fn slug(&self) -> &'static str {
-        "kestral"
-    }
-    fn attack_style(&self) -> AttackStyle {
-        AttackStyle::Melee
-    }
-    fn collision_radii(&self) -> (f32, f32) {
-        (0.50, 0.24)
-    }
-    fn passive_skill(&self) -> SkillId {
-        SkillId::KestralAmbushLash
-    }
-    fn passive(&self) -> &'static PassiveMeta {
-        &KESTRAL_PASSIVE
-    }
-}
-
 static BRANN_KIT: BrannKit = BrannKit;
 static SABLE_KIT: SableKit = SableKit;
 static IONE_KIT: IoneKit = IoneKit;
@@ -437,206 +291,26 @@ pub struct AbilityMeta {
 }
 
 pub const ABILITY_META: [AbilityMeta; 20] = [
-    AbilityMeta {
-        id: AbilityId::BrannShoulderCharge,
-        telemetry_name: "brann_charge",
-        metric_name: "brann_shoulder_charge",
-        metric_index: 0,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::Dash, "3 m"),
-        tooltip: "Surge like a breaking prow, dashing 3m forward to slam enemies in your lane for heavy physical impact.",
-        sound_cue: 0,
-    },
-    AbilityMeta {
-        id: AbilityId::BrannGuardStance,
-        telemetry_name: "brann_guard",
-        metric_name: "brann_guard_stance",
-        metric_index: 1,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::SelfShield, "shield"),
-        tooltip: "Brace behind hull-plate resolve, raising a temporary shield that absorbs incoming strikes.",
-        sound_cue: 1,
-    },
-    AbilityMeta {
-        id: AbilityId::BrannAnchorSweep,
-        telemetry_name: "brann_sweep",
-        metric_name: "brann_anchor_sweep",
-        metric_index: 2,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::ArcSlash, "3.4 m"),
-        tooltip: "Swing your heavy iron in a 3.4m arc, cleaving nearby foes and driving back the frontline.",
-        sound_cue: 2,
-    },
-    AbilityMeta {
-        id: AbilityId::BrannShockwave,
-        telemetry_name: "brann_shockwave",
-        metric_name: "brann_shockwave",
-        metric_index: 3,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::RingArea, "7.25 m"),
-        tooltip: "Drive the anchor into stone, unleashing a 7.25m seismic ring that batters every foe in reach.",
-        sound_cue: 3,
-    },
-    AbilityMeta {
-        id: AbilityId::SablePiercingShot,
-        telemetry_name: "sable_shot",
-        metric_name: "sable_piercing_shot",
-        metric_index: 4,
-        uses_ground_target: false,
-        reach: AbilityReach::AttackRange(SkillShape::LineShot),
-        tooltip: "Loose a high-tension bolt that punches straight through every enemy lined in its path.",
-        sound_cue: 4,
-    },
-    AbilityMeta {
-        id: AbilityId::SableSidestep,
-        telemetry_name: "sable_step",
-        metric_name: "sable_sidestep",
-        metric_index: 5,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::Dash, "3 m"),
-        tooltip: "Vault lightly off the leeward rail, dashing 3m to your right to slip incoming fire.",
-        sound_cue: 5,
-    },
-    AbilityMeta {
-        id: AbilityId::SableSnaringLine,
-        telemetry_name: "sable_snare",
-        metric_name: "sable_snaring_line",
-        metric_index: 6,
-        uses_ground_target: false,
-        reach: AbilityReach::AttackRange(SkillShape::LineShot),
-        tooltip: "Thread a weighted line downrange, dealing damage and slowing the first enemy it binds.",
-        sound_cue: 6,
-    },
-    AbilityMeta {
-        id: AbilityId::SableVolley,
-        telemetry_name: "sable_volley",
-        metric_name: "sable_volley",
-        metric_index: 7,
-        uses_ground_target: false,
-        reach: AbilityReach::AttackRange(SkillShape::FanArea),
-        tooltip: "Fan five feathered bolts across the wind, raking a wide cone with rapid piercing fire.",
-        sound_cue: 7,
-    },
-    AbilityMeta {
-        id: AbilityId::IoneArcingOrb,
-        telemetry_name: "ione_orb",
-        metric_name: "ione_arcing_orb",
-        metric_index: 8,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::ArcShot, "16.5 m"),
-        tooltip: "Arc a condensed thunderhead 16.5m to a target point, detonating in crackling lightning on impact.",
-        sound_cue: 8,
-    },
-    AbilityMeta {
-        id: AbilityId::IoneGroundSlow,
-        telemetry_name: "ione_slow",
-        metric_name: "ione_ground_slow",
-        metric_index: 9,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::SlowZone, "16.5 m"),
-        tooltip: "Call down a slick squall at 16.5m range, dragging at enemy footing while accelerating your bolts.",
-        sound_cue: 9,
-    },
-    AbilityMeta {
-        id: AbilityId::IoneShield,
-        telemetry_name: "ione_shield",
-        metric_name: "ione_shield",
-        metric_index: 10,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::SelfShield, "shield"),
-        tooltip: "Wrap yourself in a humming gale-ward, absorbing incoming damage behind crackling air.",
-        sound_cue: 10,
-    },
-    AbilityMeta {
-        id: AbilityId::IoneStormZone,
-        telemetry_name: "ione_storm",
-        metric_name: "ione_storm_zone",
-        metric_index: 11,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::DamageZone, "16.5 m"),
-        tooltip: "Anchor a raging tempest within 16.5m, shocking enemies over time and supercharging your attacks.",
-        sound_cue: 11,
-    },
-    AbilityMeta {
-        id: AbilityId::PipFoldaway,
-        telemetry_name: "pip_foldaway",
-        metric_name: "pip_foldaway",
-        metric_index: 12,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::DeployTerrain, "12 m"),
-        tooltip: "Unfold a portable mail screen up to 12m away; aim at the frame and cast again to snap it home.",
-        sound_cue: 1,
-    },
-    AbilityMeta {
-        id: AbilityId::PipExpressRoute,
-        telemetry_name: "pip_express_route",
-        metric_name: "pip_express_route",
-        metric_index: 13,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::Dash, "4.5 m"),
-        tooltip: "Jet 4.5m forward, threading your screen or shoving scenery to leave a haste-lined courier path.",
-        sound_cue: 12,
-    },
-    AbilityMeta {
-        id: AbilityId::PipParcelPost,
-        telemetry_name: "pip_parcel_post",
-        metric_name: "pip_parcel_post",
-        metric_index: 14,
-        uses_ground_target: false,
-        reach: AbilityReach::AttackRange(SkillShape::LineShot),
-        tooltip: "Hurl a sealed parcel downrange to shield an ally, slow a foe, or shove heavy cover aside.",
-        sound_cue: 13,
-    },
-    AbilityMeta {
-        id: AbilityId::PipGrandOpening,
-        telemetry_name: "pip_grand_opening",
-        metric_name: "pip_grand_opening",
-        metric_index: 15,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::BuffZone, "16.5 m"),
-        tooltip: "Plant a bright guild banner up to 16.5m away, empowering allied pushes with steady windward vigor.",
-        sound_cue: 11,
-    },
-    AbilityMeta {
-        id: AbilityId::KestralBelayLine,
-        telemetry_name: "kestral_belay_line",
-        metric_name: "kestral_belay_line",
-        metric_index: 16,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::GrappleLine, "16 m"),
-        tooltip: "Snap a taut 16m line to zip off walls, yank loose cover, or clash blades-first into a foe.",
-        sound_cue: 16,
-    },
-    AbilityMeta {
-        id: AbilityId::KestralCrossCut,
-        telemetry_name: "kestral_cross_cut",
-        metric_name: "kestral_cross_cut",
-        metric_index: 17,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::ArcSlash, "3.8 m"),
-        tooltip: "Reset your swing and carve a 3.8m crescent; blade sparks rebound cleanly off walls and cover.",
-        sound_cue: 17,
-    },
-    AbilityMeta {
-        id: AbilityId::KestralLeewardVault,
-        telemetry_name: "kestral_leeward_vault",
-        metric_name: "kestral_leeward_vault",
-        metric_index: 18,
-        uses_ground_target: false,
-        reach: AbilityReach::fixed(SkillShape::VaultLeap, "7.5 m"),
-        tooltip: "Tumble 7.5m through the gale, vaulting low cover or slipping unseen into coastal brush.",
-        sound_cue: 18,
-    },
-    AbilityMeta {
-        id: AbilityId::KestralTempestMooring,
-        telemetry_name: "kestral_tempest_mooring",
-        metric_name: "kestral_tempest_mooring",
-        metric_index: 19,
-        uses_ground_target: true,
-        reach: AbilityReach::fixed(SkillShape::RingTrap, "16.5 m"),
-        tooltip: "Plant a capstan ring within 16.5m; foes crossing its taut mooring lines snap them for burst damage.",
-        sound_cue: 19,
-    },
+    crate::heroes::brann::shoulder_charge::META,
+    crate::heroes::brann::guard_stance::META,
+    crate::heroes::brann::anchor_sweep::META,
+    crate::heroes::brann::shockwave::META,
+    crate::heroes::sable::piercing_shot::META,
+    crate::heroes::sable::sidestep::META,
+    crate::heroes::sable::snaring_line::META,
+    crate::heroes::sable::volley::META,
+    crate::heroes::ione::arcing_orb::META,
+    crate::heroes::ione::ground_slow::META,
+    crate::heroes::ione::shield::META,
+    crate::heroes::ione::storm_zone::META,
+    crate::heroes::pip::foldaway::META,
+    crate::heroes::pip::express_route::META,
+    crate::heroes::pip::parcel_post::META,
+    crate::heroes::pip::grand_opening::META,
+    crate::heroes::kestral::belay_line::META,
+    crate::heroes::kestral::cross_cut::META,
+    crate::heroes::kestral::leeward_vault::META,
+    crate::heroes::kestral::tempest_mooring::META,
 ];
 
 const _: () = {

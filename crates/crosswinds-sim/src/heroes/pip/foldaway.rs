@@ -1,13 +1,26 @@
-//! Tick-driven state for Pip's deployable folding screen.
+//! Pip's primary skill: Foldaway (deployable folding screen).
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CAMPAIGN_TEAM_SIZE, HeroInstanceId, Team};
+use crate::{
+    AbilityId, AbilityMeta, AbilityReach, CAMPAIGN_TEAM_SIZE, HeroInstanceId, SkillShape, Team,
+};
 
 const FOLD_SECONDS: f32 = 0.4;
 const HOLD_SECONDS: f32 = 7.0;
 const HEALTH: f32 = 200.0;
 const BONUS_HEALTH: f32 = 60.0;
+
+pub const META: AbilityMeta = AbilityMeta {
+    id: AbilityId::PipFoldaway,
+    telemetry_name: "pip_foldaway",
+    metric_name: "pip_foldaway",
+    metric_index: 12,
+    uses_ground_target: true,
+    reach: AbilityReach::fixed(SkillShape::DeployTerrain, "12 m"),
+    tooltip: "Unfold a portable mail screen up to 12m away; aim at the frame and cast again to snap it home.",
+    sound_cue: 1,
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ScreenPhase {

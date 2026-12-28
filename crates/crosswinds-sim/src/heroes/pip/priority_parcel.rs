@@ -1,10 +1,16 @@
-//! Pip's server-authoritative basic-attack streak and priority-parcel ricochet targeting.
+//! Pip's passive: Priority Parcel (basic-attack streak and screen-ricochet targeting).
 
 use glam::Vec3;
 
-use crate::{PROJECTILE_RADIUS, TerrainBox};
+use crate::{PROJECTILE_RADIUS, PassiveMeta, TerrainBox};
 
 const SEARCH_RADIUS: f32 = 8.0;
+
+pub const PASSIVE: PassiveMeta = PassiveMeta {
+    name: "Priority Parcel",
+    description: "Every route leaves a stamp: after 2 hero hits, your next shot ricochets off your screen and briefly reveals the target.",
+    icon_slug: "pip-passive",
+};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DeliveryStreak {

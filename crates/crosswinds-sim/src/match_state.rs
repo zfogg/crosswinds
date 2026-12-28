@@ -24,7 +24,7 @@ use crate::{
     bot, commands, concealment_bushes,
     heroes::{
         kestral,
-        pip::parcel::{self, DeliveryStreak},
+        pip::priority_parcel::{self as parcel, DeliveryStreak},
     },
     modes::{
         self,

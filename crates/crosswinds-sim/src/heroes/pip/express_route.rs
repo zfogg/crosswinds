@@ -1,8 +1,6 @@
-//! The short-lived route left by Pip's dash.
+//! Pip's secondary skill: Express Route (courier dash + allied wind ribbon).
 
 use glam::Vec3;
-
-const MAX_RIBBON_LENGTH: f32 = crate::physics::locomotion::EXPRESS_DASH_DISTANCE + 0.1;
 use parry3d::{
     math::{Pose, Vector},
     query::{ShapeCastOptions, cast_shapes},
@@ -11,13 +9,26 @@ use parry3d::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CombatBody, HeroInstanceId, MatchState, SimEvent, StatusEffect, Team, WindRibbonTransition,
+    AbilityId, AbilityMeta, AbilityReach, CombatBody, HeroInstanceId, MatchState, SimEvent,
+    SkillShape, StatusEffect, Team, WindRibbonTransition,
 };
 
+const MAX_RIBBON_LENGTH: f32 = crate::physics::locomotion::EXPRESS_DASH_DISTANCE + 0.1;
 const LIFETIME: f32 = 2.0;
 const WIDTH: f32 = 0.55;
 const HASTE: f32 = 1.3;
 const HASTE_SECONDS: f32 = 1.5;
+
+pub const META: AbilityMeta = AbilityMeta {
+    id: AbilityId::PipExpressRoute,
+    telemetry_name: "pip_express_route",
+    metric_name: "pip_express_route",
+    metric_index: 13,
+    uses_ground_target: false,
+    reach: AbilityReach::fixed(SkillShape::Dash, "4.5 m"),
+    tooltip: "Jet 4.5m forward, threading your screen or shoving scenery to leave a haste-lined courier path.",
+    sound_cue: 12,
+};
 
 #[derive(Clone, Debug)]
 pub struct WindRibbon {

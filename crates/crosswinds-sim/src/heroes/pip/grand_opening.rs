@@ -1,11 +1,11 @@
-//! Server-authoritative lifecycle of Pip's delivery banner.
+//! Pip's ultimate skill: Grand Opening (deployable guild banner + delivery gust).
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AbilityId, CombatBody, DeployedZone, HeroInstanceId, MatchState, SimEvent, Slowable, Team,
-    TerrainImpulseSource, ZoneBehavior,
+    AbilityId, AbilityMeta, AbilityReach, CombatBody, DeployedZone, HeroInstanceId, MatchState,
+    SimEvent, SkillShape, Slowable, Team, TerrainImpulseSource, ZoneBehavior,
 };
 
 const RADIUS: f32 = 7.0;
@@ -13,6 +13,17 @@ const DURATION: f32 = 8.0;
 const HEALTH: f32 = 220.0;
 const GUST_SPEED: f32 = 10.0;
 pub const DELIVERY_BANNER_RADIUS: f32 = 0.42;
+
+pub const META: AbilityMeta = AbilityMeta {
+    id: AbilityId::PipGrandOpening,
+    telemetry_name: "pip_grand_opening",
+    metric_name: "pip_grand_opening",
+    metric_index: 15,
+    uses_ground_target: true,
+    reach: AbilityReach::fixed(SkillShape::BuffZone, "16.5 m"),
+    tooltip: "Plant a bright guild banner up to 16.5m away, empowering allied pushes with steady windward vigor.",
+    sound_cue: 11,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeliveryZoneTransition {
@@ -198,6 +209,13 @@ impl MatchState {
         }
         self.delivery_zones = zones;
         true
+    }
+
+    pub(crate) fn on_pip_grand_opening_released(&mut self, id: HeroInstanceId) {
+        let hero = self.hero_instance_mut(id).expect("active caster");
+        if let Some(index) = hero.ability_index(AbilityId::PipFoldaway) {
+            hero.ability_states[index].cooldown = 0.0;
+        }
     }
 
     pub(crate) fn plant_delivery_zone(&mut self, owner: HeroInstanceId, point: Vec3) -> bool {
