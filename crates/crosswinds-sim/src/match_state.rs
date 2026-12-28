@@ -1728,7 +1728,12 @@ impl MatchState {
                 for camp in &mut self.jungle.camps {
                     for unit in camp.units.iter_mut().filter(|unit| {
                         unit.is_alive()
-                            && zone.reaches(map, unit.position - Vec3::Y * unit.radius(), bridge)
+                            && zone.reaches_with_bridges(
+                                map,
+                                unit.position - Vec3::Y * unit.radius(),
+                                bridge,
+                                secondary_bridge,
+                            )
                     }) {
                         if zone.kind == ZoneKind::Storm {
                             unit.receive_ability_hit(
