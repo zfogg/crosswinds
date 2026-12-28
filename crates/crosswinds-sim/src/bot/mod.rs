@@ -72,29 +72,7 @@ impl<'a> BotContext<'a> {
 
     /// Returns whether `hero` is visible to this bot's team (respecting bush concealment).
     pub fn is_hero_visible(&self, hero: &HeroState) -> bool {
-        const SCOUT_RANGE: f32 = 24.0;
-        let team = self.me().team;
-        if hero.hidden_from_viewer {
-            return false;
-        }
-        if hero.is_friend_of(team)
-            || hero.statuses.iter().any(|status| {
-                matches!(
-                    status,
-                    StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0
-                )
-            })
-        {
-            return true;
-        }
-        let Some(bush) = concealment_bushes(self.map).find(|bush| bush.contains(hero.position))
-        else {
-            return true;
-        };
-        self.team_heroes().any(|ally| {
-            ally.position.distance_squared(hero.position) <= SCOUT_RANGE * SCOUT_RANGE
-                && bush.contains(ally.position)
-        })
+        hero_visible_to_team(self.map, &self.heroes, self.me().team, hero)
     }
 
     /// Living visible hostile heroes.
@@ -189,7 +167,12 @@ impl<'a> BotContext<'a> {
         let me = self.me();
         let bridge = self.bridge_open();
         let center = self.map.ground_point(aim, bridge)?;
-        if center.distance_squared(me.position) > 16.5 * 16.5 {
+        let max_range = if ability == AbilityId::PipFoldaway {
+            12.0
+        } else {
+            16.5
+        };
+        if center.distance_squared(me.position) > max_range * max_range {
             return None;
         }
         let clear = if ability == AbilityId::IoneArcingOrb {
@@ -357,11 +340,14 @@ impl Bot {
     }
 
     pub(crate) fn decide(&mut self, input: BotTickInput<'_>) -> Order {
-        // Track every living hero's velocity across ticks so intercept works under both
-        // `MatchState::step` and `apply_command + tick`.
+        let Some(me) = input.heroes.get(input.self_id).copied() else {
+            return Order::Wait;
+        };
+        // Track every living visible hero's velocity across ticks so intercept works under both
+        // `MatchState::step` and `apply_command + tick` without leaking concealed bush movement.
         let mut hero_velocities = SeatMap::default();
         for (id, hero) in input.heroes.iter() {
-            if !hero.is_alive() {
+            if !hero.is_alive() || !hero_visible_to_team(input.map, &input.heroes, me.team, hero) {
                 self.memory.hero_samples.remove(id);
                 continue;
             }
@@ -375,9 +361,6 @@ impl Bot {
             }
         }
 
-        let Some(me) = input.heroes.get(input.self_id).copied() else {
-            return Order::Wait;
-        };
         if !me.is_alive() || input.time < 4.0 {
             self.memory.bypass = None;
             return Order::Wait;
@@ -920,6 +903,37 @@ pub(crate) enum Order {
     Shoot(Vec3),
     Cast(AbilityId, BotAim),
     Wait,
+}
+
+fn hero_visible_to_team(
+    map: &Terrain,
+    heroes: &SeatMap<&HeroState>,
+    team: Team,
+    hero: &HeroState,
+) -> bool {
+    const SCOUT_RANGE: f32 = 24.0;
+    if hero.hidden_from_viewer {
+        return false;
+    }
+    if hero.is_friend_of(team)
+        || hero.statuses.iter().any(|status| {
+            matches!(
+                status,
+                StatusEffect::Revealed { to, remaining } if *to == team && *remaining > 0.0
+            )
+        })
+    {
+        return true;
+    }
+    let Some(bush) = concealment_bushes(map).find(|bush| bush.contains(hero.position)) else {
+        return true;
+    };
+    heroes.values().copied().any(|ally| {
+        ally.is_friend_of(team)
+            && ally.is_alive()
+            && ally.position.distance_squared(hero.position) <= SCOUT_RANGE * SCOUT_RANGE
+            && bush.contains(ally.position)
+    })
 }
 
 fn is_defensive_or_escape(ability: AbilityId) -> bool {

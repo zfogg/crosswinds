@@ -171,9 +171,17 @@ fn nearest_lane_id_for_point(ctx: &BotContext<'_>, point: Vec3) -> &'static str 
             }
         }
     }
+    if let Some(lane) = ctx.map.lanes.get(best_idx) {
+        match lane.id.as_str() {
+            "high_road" => return "high_road",
+            "stormway" => return "stormway",
+            "low_docks" => return "low_docks",
+            _ => {}
+        }
+    }
     match best_idx {
         0 => "high_road",
-        2 => "low_docks",
+        idx if idx + 1 == ctx.map.lanes.len() => "low_docks",
         _ => "stormway",
     }
 }
