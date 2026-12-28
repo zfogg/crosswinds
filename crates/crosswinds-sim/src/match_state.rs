@@ -1073,18 +1073,18 @@ impl MatchState {
         if !hero.can_access_shop(&terrain) {
             return false;
         }
-        let before_max_hp = hero.effective_stats().max_health;
-        let before_max_mp = hero.effective_stats().max_mana;
+        let before = hero.effective_stats();
         let Some(outcome) = hero.inventory.try_buy(item) else {
             return false;
         };
         let after = hero.effective_stats();
-        if hero.is_alive() {
-            let hp_delta = (after.max_health - before_max_hp).max(0.0);
-            let mp_delta = (after.max_mana - before_max_mp).max(0.0);
-            hero.health = (hero.health + hp_delta).min(after.max_health);
-            hero.mana = (hero.mana + mp_delta).min(after.max_mana);
-        }
+        Self::rescale_vitals_for_max_change(
+            hero,
+            before.max_health,
+            before.max_mana,
+            after.max_health,
+            after.max_mana,
+        );
         self.events.push(SimEvent::ItemPurchased {
             hero: id,
             item: outcome.item,
@@ -1103,12 +1103,18 @@ impl MatchState {
         if !hero.can_access_shop(&terrain) {
             return false;
         }
+        let before = hero.effective_stats();
         let Some(outcome) = hero.inventory.try_sell(usize::from(slot)) else {
             return false;
         };
         let after = hero.effective_stats();
-        hero.health = hero.health.min(after.max_health);
-        hero.mana = hero.mana.min(after.max_mana);
+        Self::rescale_vitals_for_max_change(
+            hero,
+            before.max_health,
+            before.max_mana,
+            after.max_health,
+            after.max_mana,
+        );
         self.events.push(SimEvent::ItemSold {
             hero: id,
             item: outcome.item,
@@ -1117,6 +1123,34 @@ impl MatchState {
             full_undo: outcome.full_undo,
         });
         true
+    }
+
+    /// Preserve current HP/MP percentage across max-vital changes so buy + undo is
+    /// strictly HP/MP-neutral and cannot be abused as an instant base heal.
+    fn rescale_vitals_for_max_change(
+        hero: &mut HeroState,
+        before_max_hp: f32,
+        before_max_mp: f32,
+        after_max_hp: f32,
+        after_max_mp: f32,
+    ) {
+        if !hero.is_alive() {
+            hero.health = hero.health.min(after_max_hp);
+            hero.mana = hero.mana.min(after_max_mp);
+            return;
+        }
+        if (after_max_hp - before_max_hp).abs() > f32::EPSILON && before_max_hp > 0.0 {
+            let ratio = (hero.health / before_max_hp).clamp(0.0, 1.0);
+            hero.health = (ratio * after_max_hp).clamp(1.0, after_max_hp);
+        } else {
+            hero.health = hero.health.min(after_max_hp);
+        }
+        if (after_max_mp - before_max_mp).abs() > f32::EPSILON && before_max_mp > 0.0 {
+            let ratio = (hero.mana / before_max_mp).clamp(0.0, 1.0);
+            hero.mana = (ratio * after_max_mp).clamp(0.0, after_max_mp);
+        } else {
+            hero.mana = hero.mana.min(after_max_mp);
+        }
     }
 
     /// Authoritative Active Relic selection (available while in base or dead).

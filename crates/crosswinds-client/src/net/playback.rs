@@ -347,6 +347,7 @@ impl Playback {
         if let Some(Action::Cast(slot)) = frame.action
             && let Some(hero) = newest.heroes.iter().find(|hero| hero.player == self.player)
             && hero.alive
+            && !hero.in_stasis
             && !hero.cc_mask.blocks_casts()
             && hero.cast.is_none()
             && hero.abilities[slot.index()].rank > 0
@@ -449,7 +450,11 @@ impl Playback {
                 cast.pose = (cast.pose + (cast.pose - old_cast.pose) * fraction).clamp(0.0, 1.0);
             }
         }
-        if hero.health > 0.0 && !local.dashing && !local.cc_mask.blocks_movement() {
+        if hero.health > 0.0
+            && !local.dashing
+            && !local.in_stasis
+            && !local.cc_mask.blocks_movement()
+        {
             let map = game.terrain();
             let blockers = newest
                 .heroes
@@ -1719,6 +1724,29 @@ pub(in crate::net) mod tests {
         playback
             .make_input(&game, &mut input, true, 0.0, false)
             .unwrap();
+        playback.present(&mut game, 0.0);
+        assert_eq!(game.hero.position, authority);
+    }
+
+    #[test]
+    fn stasis_suppresses_local_movement_and_cast_prediction() {
+        let mut baseline = world(100);
+        baseline.heroes[0].in_stasis = true;
+        let authority = Vec3::from_array(baseline.heroes[0].position);
+        let mut playback = Playback::new(baseline, PlayerId(0), 0.0);
+        let mut game = MatchState::new(HeroId::Sable);
+        let ability = game.hero.definition.abilities[0].id;
+        let mut input = PlayerInput {
+            movement: Vec3::X,
+            facing: Vec3::X,
+            pending: vec![MatchCommand::Cast { ability }],
+            ..default()
+        };
+        let frame = playback
+            .make_input(&game, &mut input, true, 0.0, false)
+            .unwrap();
+        assert_eq!(frame.action, Some(Action::Cast(AbilitySlot::First)));
+        assert!(playback.predicted_cast.is_none());
         playback.present(&mut game, 0.0);
         assert_eq!(game.hero.position, authority);
     }

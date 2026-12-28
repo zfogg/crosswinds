@@ -173,25 +173,29 @@ impl RelicBehavior for StormBlinkRelic {
             && !cc.blocks_movement()
             && ctx.hero.cover_ride.is_none()
             && !ctx.hero.damaged_recently()
+            && !ctx.state.is_express_dashing(ctx.hero.instance)
     }
 
     fn activate(&self, ctx: &mut RelicExecution<'_>) -> bool {
-        let Some(hero) = ctx.state.hero_instance(ctx.hero_id) else {
-            return false;
+        let (direction, landed) = {
+            let Some(hero) = ctx.state.hero_instance(ctx.hero_id) else {
+                return false;
+            };
+            let direction = hero
+                .aim_direction()
+                .with_y(0.0)
+                .try_normalize()
+                .or_else(|| hero.facing.with_y(0.0).try_normalize())
+                .unwrap_or(Vec3::NEG_Z);
+            let step = direction * STORM_BLINK_RANGE;
+            let landed = ctx.state.hero_motion(
+                hero,
+                step,
+                false,
+                crate::physics::locomotion::BodyInteraction::PassThrough,
+            );
+            (direction, landed)
         };
-        let direction = hero
-            .aim_direction()
-            .with_y(0.0)
-            .try_normalize()
-            .or_else(|| hero.facing.with_y(0.0).try_normalize())
-            .unwrap_or(Vec3::NEG_Z);
-        let origin = hero.position;
-        let step = direction * STORM_BLINK_RANGE;
-        let bridge = ctx.state.shortcut_active();
-        let landed = ctx
-            .state
-            .terrain()
-            .move_capsule(origin, step, bridge, false);
         let Some(hero) = ctx.state.hero_instance_mut(ctx.hero_id) else {
             return false;
         };
@@ -234,7 +238,10 @@ impl RelicBehavior for AegisBellRelic {
 
     fn can_activate(&self, ctx: &RelicContext<'_>) -> bool {
         let cc = ctx.hero.cc_mask();
-        ctx.hero.is_alive() && !ctx.hero.in_stasis() && !cc.blocks_casts()
+        ctx.hero.is_alive()
+            && !ctx.hero.in_stasis()
+            && !cc.blocks_casts()
+            && !ctx.state.is_express_dashing(ctx.hero.instance)
     }
 
     fn activate(&self, ctx: &mut RelicExecution<'_>) -> bool {

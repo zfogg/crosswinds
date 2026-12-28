@@ -264,9 +264,7 @@ impl Inventory {
             .any(|id| catalog.get(id).is_some_and(|def| def.passive == passive))
     }
 
-    /// Calculate the net gold cost and component slots consumed if buying `item`.
-    /// Returns `None` if `item` does not exist in the catalog or inventory cannot hold it.
-    pub fn purchase_plan(&self, item: ItemId) -> Option<(u32, [bool; MAX_ITEM_SLOTS], usize)> {
+    fn component_discount(&self, item: ItemId) -> Option<(u32, [bool; MAX_ITEM_SLOTS])> {
         let catalog = ItemCatalog::global();
         let def = catalog.get(item)?;
         let mut consumed = [false; MAX_ITEM_SLOTS];
@@ -284,34 +282,23 @@ impl Inventory {
                 }
             }
         }
+        Some((def.cost.saturating_sub(discount), consumed))
+    }
+
+    /// Calculate the net gold cost and component slots consumed if buying `item`.
+    /// Returns `None` if `item` does not exist in the catalog or inventory cannot hold it.
+    pub fn purchase_plan(&self, item: ItemId) -> Option<(u32, [bool; MAX_ITEM_SLOTS], usize)> {
+        let (net_cost, consumed) = self.component_discount(item)?;
         let target_slot = consumed
             .iter()
             .position(|&used| used)
             .or_else(|| self.items.iter().position(Option::is_none))?;
-        let net_cost = def.cost.saturating_sub(discount);
         Some((net_cost, consumed, target_slot))
     }
 
-    /// Effective upgrade cost of `item` given currently owned components.
+    /// Effective upgrade cost of `item` given currently owned components (for shop price display).
     pub fn effective_cost(&self, item: ItemId) -> Option<u32> {
-        let catalog = ItemCatalog::global();
-        let def = catalog.get(item)?;
-        let mut consumed = [false; MAX_ITEM_SLOTS];
-        let mut discount = 0u32;
-        for &component_id in &def.builds_from {
-            if let Some((slot, _)) = self
-                .items
-                .iter()
-                .enumerate()
-                .find(|&(slot, held)| !consumed[slot] && *held == Some(component_id))
-            {
-                consumed[slot] = true;
-                if let Some(comp_def) = catalog.get(component_id) {
-                    discount = discount.saturating_add(comp_def.cost);
-                }
-            }
-        }
-        Some(def.cost.saturating_sub(discount))
+        self.component_discount(item).map(|(net_cost, _)| net_cost)
     }
 
     /// Attempt to purchase `item`, applying component discounts automatically.

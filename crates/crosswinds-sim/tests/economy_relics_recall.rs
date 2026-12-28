@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
 use crosswinds_sim::{
-    AEGIS_STASIS_DURATION_SECONDS, BREEZE_STRIDE_MOVE_BONUS, BREEZE_STRIDE_OOC_SECONDS,
-    BountySource, CcKind, CcOutcome, ChannelAction, ChannelInterrupt, ChannelKind, CombatBody,
-    Combatant, CrowdControllable, Damage, Death, HEAVY_CLEATS_PUSH_BONUS, HeroId, ItemCatalog,
-    ItemCategory, ItemId, ItemPassiveId, MATCH_TICK_HZ, MatchCommand, MatchState,
+    AEGIS_STASIS_DURATION_SECONDS, AnchorState, BREEZE_STRIDE_MOVE_BONUS,
+    BREEZE_STRIDE_OOC_SECONDS, BountySource, CcKind, CcOutcome, ChannelAction, ChannelInterrupt,
+    ChannelKind, CombatBody, Combatant, CrowdControllable, Death, HEAVY_CLEATS_PUSH_BONUS, HeroId,
+    ItemCatalog, ItemCategory, ItemId, ItemPassiveId, MATCH_TICK_HZ, MatchCommand, MatchState,
     PASSIVE_GOLD_PER_SECOND_ARENA, PASSIVE_GOLD_PER_SECOND_CAMPAIGN, RECALL_DURATION_SECONDS,
     RandomSeed, RecallChannel, RelicId, SELL_REFUND_PERCENT, SPELLBLADE_BONUS_DAMAGE,
-    STARTING_GOLD_ARENA, STARTING_GOLD_CAMPAIGN, STORM_BLINK_COMBAT_LOCKOUT_SECONDS, SimEvent,
-    Team, TeamRole, concealment_bushes, recommended_items_for_hero, shutdown_bonus_gold,
+    STARTING_GOLD_ARENA, STARTING_GOLD_CAMPAIGN, STORM_BLINK_COMBAT_LOCKOUT_SECONDS,
+    STORM_BLINK_RANGE, SimEvent, Team, TeamRole, TowerLine, concealment_bushes,
+    recommended_items_for_hero, shutdown_bonus_gold,
 };
 use glam::Vec3;
 
@@ -96,44 +97,17 @@ fn items_ron_catalog_is_valid_complete_and_deterministic() {
 
 #[test]
 fn bounty_pipeline_awards_last_hit_assist_global_and_shutdown_gold() {
-    let mut game = MatchState::campaign_with_seed(
-        [
-            HeroId::Brann,
-            HeroId::Sable,
-            HeroId::Ione,
-            HeroId::Pip,
-            HeroId::Kestral,
-        ],
-        [
-            HeroId::Sable,
-            HeroId::Brann,
-            HeroId::Ione,
-            HeroId::Pip,
-            HeroId::Kestral,
-        ],
-        RandomSeed::from_u64(42),
-    );
-    let killer_id = TeamRole::Top.hero(Team::Tide);
-    let ally_id = TeamRole::Mid.hero(Team::Tide);
-    let far_ally_id = TeamRole::ALL[4].hero(Team::Tide);
-    let victim_id = TeamRole::Top.hero(Team::Gale);
-
-    let fight_pos = Vec3::new(0.0, 1.0, 0.0);
-    game.hero.position = fight_pos;
-    game.enemy.position = fight_pos + Vec3::X * 2.0;
-    game.enemy.kill_streak = 4; // Shutdown bonus: (4 - 2) * 100 = 200g
+    let mut duel = MatchState::new_with_seed(HeroId::Brann, RandomSeed::from_u64(77));
     assert_eq!(shutdown_bonus_gold(4), 200);
     assert_eq!(shutdown_bonus_gold(2), 0);
     assert_eq!(shutdown_bonus_gold(99), 500);
 
-    // Move Mid ally near the fight and Bot ally far away.
-    // Use public step/command? We can check bounties directly via Combatant::BountySource
-    // and verify full tick bounty resolution on hero kill + minion + tower.
-    let hero_bounty = game.enemy.combatant().gold_bounty();
+    // Verify BountySource values across Hero, Minion, Tower, and Barge.
+    let hero_bounty = duel.enemy.combatant().gold_bounty();
     assert_eq!(hero_bounty.killer_gold, 300);
     assert_eq!(hero_bounty.assist_pool, 150);
     assert_eq!(hero_bounty.global_team_gold, 0);
-    assert_eq!(game.enemy.combatant().xp_bounty(), 75.0);
+    assert_eq!(duel.enemy.combatant().xp_bounty(), 75.0);
 
     let minion = Combatant::Minion {
         team: Team::Gale,
@@ -160,67 +134,12 @@ fn bounty_pipeline_awards_last_hit_assist_global_and_shutdown_gold() {
     assert_eq!(barge.gold_bounty().global_team_gold, 50);
     assert_eq!(barge.xp_bounty(), 50.0);
 
-    // Simulate damage from ally_id then lethal death by killer_id + tower fall by minion.
-    let killer_gold_before = game.hero_instance(killer_id).unwrap().inventory.gold;
-    let ally_gold_before = game.hero_instance(ally_id).unwrap().inventory.gold;
-    let far_ally_gold_before = game.hero_instance(far_ally_id).unwrap().inventory.gold;
-
-    // Damage from Mid ally puts them in recent_attackers, then killer lands lethal blow.
-    game.events.clear();
-    game.events.push(SimEvent::Damage(Damage {
-        source: Combatant::Hero {
-            id: ally_id,
-            team: Team::Tide,
-            hero: HeroId::Sable,
-        },
-        target: game.enemy.combatant(),
-        amount: 50.0,
-        ability: None,
-        position: game.enemy.position,
-        tick_fraction: 0.5,
-    }));
-    game.events.push(SimEvent::Death(Death {
-        killer: Combatant::Hero {
-            id: killer_id,
-            team: Team::Tide,
-            hero: HeroId::Brann,
-        },
-        victim: game.enemy.combatant(),
-        position: game.enemy.position,
-    }));
-    game.events.push(SimEvent::Death(Death {
-        killer: Combatant::Minion {
-            team: Team::Tide,
-            id: 99,
-        },
-        victim: tower,
-        position: Vec3::ZERO,
-    }));
-    game.events.push(SimEvent::Death(Death {
-        killer: Combatant::Hero {
-            id: killer_id,
-            team: Team::Tide,
-            hero: HeroId::Brann,
-        },
-        victim: minion,
-        position: fight_pos,
-    }));
-
-    // Run a single zero-dt-style check via tick? tick() clears events first, so instead
-    // trigger a real lethal blow on enemy by reducing HP and attacking, plus test passive gold.
-    let _ = (
-        victim_id,
-        killer_gold_before,
-        ally_gold_before,
-        far_ally_gold_before,
-    );
-
-    let mut duel = MatchState::new_with_seed(HeroId::Brann, RandomSeed::from_u64(77));
+    // Hero kill + shutdown bonus (3-kill streak => +100g => 400g total).
     duel.hero.position = Vec3::new(0.0, 1.0, 0.0);
     duel.enemy.position = Vec3::new(0.0, 1.0, -2.0);
     duel.hero.facing = Vec3::NEG_Z;
     duel.enemy.health = 10.0;
-    duel.enemy.kill_streak = 3; // +100g shutdown bonus
+    duel.enemy.kill_streak = 3;
     let gold_before = duel.hero.inventory.gold;
     assert!(duel.apply_command(MatchCommand::Aim {
         direction: [0.0, 0.0, -1.0],
@@ -247,6 +166,74 @@ fn bounty_pipeline_awards_last_hit_assist_global_and_shutdown_gold() {
     assert!(duel.hero.inventory.gold >= gold_before + 400);
     assert_eq!(duel.hero.kill_streak, 1);
     assert_eq!(duel.enemy.kill_streak, 0);
+
+    // 5v5 campaign tower kill awards global_team_gold (150g) to all allied teammates.
+    let mut campaign = MatchState::campaign_with_seed(
+        [
+            HeroId::Sable,
+            HeroId::Brann,
+            HeroId::Ione,
+            HeroId::Pip,
+            HeroId::Kestral,
+        ],
+        [
+            HeroId::Sable,
+            HeroId::Brann,
+            HeroId::Ione,
+            HeroId::Pip,
+            HeroId::Kestral,
+        ],
+        RandomSeed::from_u64(42),
+    );
+    let gale_tower_pos = campaign
+        .towers()
+        .iter()
+        .find(|t| t.team == Team::Gale && t.line == TowerLine::Outer)
+        .expect("gale outer tower")
+        .position;
+    let killer_id = TeamRole::Top.hero(Team::Tide);
+    let ally_id = TeamRole::Mid.hero(Team::Tide);
+    let ally_before = campaign.hero_instance(ally_id).unwrap().inventory.gold;
+    campaign.hero.position = Vec3::new(
+        gale_tower_pos.x - 6.0,
+        gale_tower_pos.y + 0.1,
+        gale_tower_pos.z,
+    );
+    campaign.hero.health = 5000.0;
+    let mut tower_destroyed = false;
+    for _ in 0..900 {
+        let dir = (gale_tower_pos - campaign.hero.position).normalize_or_zero();
+        campaign.step_campaign([
+            (
+                killer_id,
+                MatchCommand::Aim {
+                    direction: dir.to_array(),
+                },
+            ),
+            (killer_id, MatchCommand::BasicAttack),
+        ]);
+        if campaign.events.iter().any(|e| {
+            matches!(
+                e,
+                SimEvent::Death(Death {
+                    victim: Combatant::Tower {
+                        team: Team::Gale,
+                        ..
+                    },
+                    ..
+                })
+            )
+        }) {
+            tower_destroyed = true;
+            break;
+        }
+        campaign.hero.health = 5000.0;
+    }
+    assert!(tower_destroyed, "expected Gale tower destruction");
+    assert!(
+        campaign.hero_instance(ally_id).unwrap().inventory.gold >= ally_before + 150,
+        "allied teammate must receive 150g global tower bounty"
+    );
 }
 
 #[test]
@@ -324,6 +311,25 @@ fn shop_buy_upgrade_discount_sell_and_undo_prevent_exploits() {
     game.hero.position = Vec3::new(0.0, 1.0, 0.0);
     game.hero.health = 0.0;
     assert!(game.apply_command(MatchCommand::BuyItem { item: boots }));
+
+    // Buy + 100%-undo must be strictly HP/MP-neutral (no instant full-heal exploit!).
+    let mut heal_check = MatchState::new_with_seed(HeroId::Brann, RandomSeed::from_u64(23));
+    heal_check.hero.inventory.gold = 3000;
+    heal_check.hero.health = 200.0;
+    heal_check.hero.mana = 50.0;
+    assert!(heal_check.apply_command(MatchCommand::BuyItem { item: ItemId(12) })); // Aegis Plate +320 HP
+    assert!(heal_check.apply_command(MatchCommand::SellItem { slot: 0 })); // Immediate undo
+    assert!(
+        (heal_check.hero.health - 200.0).abs() < 0.01,
+        "buy+undo must not heal hero (got {})",
+        heal_check.hero.health
+    );
+    assert!(
+        (heal_check.hero.mana - 50.0).abs() < 0.01,
+        "buy+undo must not restore mana (got {})",
+        heal_check.hero.mana
+    );
+    assert_eq!(heal_check.hero.inventory.gold, 3000);
 }
 
 #[test]
@@ -463,6 +469,36 @@ fn active_relics_execute_deterministically() {
     assert!(
         blink_game.hero.position.distance(before) > 3.0,
         "StormBlink should blink hero forward"
+    );
+
+    // 2b. StormBlink respects dynamic blockers (towers) and open Storm Bridge via hero_motion.
+    let mut bridge_blink = MatchState::new_with_seed(HeroId::Sable, RandomSeed::from_u64(55));
+    assert!(bridge_blink.apply_command(MatchCommand::SelectRelic {
+        relic: RelicId::StormBlink,
+    }));
+    bridge_blink.anchor = AnchorState::Open { remaining: 20.0 };
+    let tower_pos = bridge_blink
+        .towers()
+        .iter()
+        .find(|t| t.team == Team::Gale && t.line == TowerLine::Outer)
+        .expect("gale outer tower")
+        .position;
+    // Start exactly STORM_BLINK_RANGE away so an unguarded blink would land inside the tower core.
+    bridge_blink.hero.position = Vec3::new(
+        tower_pos.x - STORM_BLINK_RANGE,
+        tower_pos.y + 0.1,
+        tower_pos.z,
+    );
+    assert!(bridge_blink.apply_command(MatchCommand::Aim {
+        direction: [1.0, 0.0, 0.0],
+    }));
+    assert!(bridge_blink.apply_command(MatchCommand::UseRelic));
+    let horizontal_dist = (bridge_blink.hero.position - tower_pos)
+        .with_y(0.0)
+        .length();
+    assert!(
+        horizontal_dist >= 0.95,
+        "StormBlink must stop outside tower collision footprint (horizontal_dist={horizontal_dist})"
     );
 
     // 3. AegisBell enters stasis: immune to damage & CC, blocks movement/attacks.

@@ -446,7 +446,7 @@ fn handle_buttons(
                 _ => items
                     .get(index)
                     .and_then(|def| {
-                        let cost = hero.inventory.effective_cost(def.id)?;
+                        let (cost, _, _) = hero.inventory.purchase_plan(def.id)?;
                         (can_shop && hero.inventory.gold >= cost).then_some(CARD_AFFORDABLE)
                     })
                     .unwrap_or(CARD),

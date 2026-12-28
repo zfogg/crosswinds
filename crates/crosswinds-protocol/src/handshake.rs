@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-pub const PROTOCOL_VERSION: u32 = 36;
+pub const PROTOCOL_VERSION: u32 = 37;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Compatibility {
@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn compatibility_rejects_version_and_content_mismatches() {
         let mut client = Compatibility::current();
-        assert_eq!(client.version, 36);
+        assert_eq!(client.version, 37);
         assert_eq!(client.validate(), Ok(()));
         client.version = PROTOCOL_VERSION - 1;
         assert_eq!(client.validate(), Err(Incompatible::ProtocolVersion));
